@@ -87,7 +87,7 @@ def store_plan_via_store(spec: Any, store: SqliteArtifactStore) -> BuildPlan:
 def live_hook(
     plan: BuildPlan, manifest: PluginManifest, pool: SharedGpuInferencePool | None = None
 ) -> TickBatchedControlBridge:
-    """A bridge for the manifest's isolation: the reference policy, run where that isolation needs."""
+    """A bridge for ``manifest``'s isolation, with the reference policy where it must live."""
     if manifest.isolation is ExecutionIsolation.IN_PROCESS:
         return TickBatchedControlBridge(plan, {KEY: manifest}, plugins={KEY: SteppedPowerPolicy()})
     if manifest.isolation is ExecutionIsolation.SHARED_GPU_POOL:
