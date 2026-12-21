@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wireless-sim-platform"
+version = "0.1.0"
+description = "Python-first wireless communication simulation platform on a frozen modular ns-3 engine"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115.0",
+  "httpx>=0.28.0",
+  "jsonschema>=4.23.0",
+  "numpy>=2.0.0",
+  "packaging>=24.0",
+  "pyarrow>=18.0.0",
+  "pydantic>=2.10.0",
+  "pyyaml>=6.0.2",
+  "typer>=0.15.0",
+  "uvicorn>=0.32.0",
+]
+
+[project.scripts]
+wsim = "wsim.cli.main:app"
+
+[dependency-groups]
+dev = [
+  "mypy>=1.13.0",
+  "pytest>=8.3.0",
+  "pytest-asyncio>=0.24.0",
+  "ruff>=0.8.0",
+  "types-PyYAML>=6.0.12",
+  "types-jsonschema>=4.23.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["wsim"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+disallow_any_generics = true
+
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"

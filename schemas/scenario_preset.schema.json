@@ -1,0 +1,370 @@
+{
+  "$defs": {
+    "ChannelAuthorityMode": {
+      "enum": [
+        "physical_model",
+        "measured_loss_trace",
+        "measured_sinr_trace"
+      ],
+      "title": "ChannelAuthorityMode",
+      "type": "string"
+    },
+    "ControlScope": {
+      "additionalProperties": false,
+      "description": "Explicit target scope expanded statically during BuildPlan compilation.",
+      "properties": {
+        "all_nodes": {
+          "default": false,
+          "title": "All Nodes",
+          "type": "boolean"
+        },
+        "interface_refs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/InterfaceTargetRef"
+          },
+          "title": "Interface Refs",
+          "type": "array"
+        },
+        "node_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Node Ids",
+          "type": "array"
+        },
+        "roles": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/NodeRole"
+          },
+          "title": "Roles",
+          "type": "array"
+        },
+        "subnet_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Subnet Ids",
+          "type": "array"
+        }
+      },
+      "title": "ControlScope",
+      "type": "object"
+    },
+    "InterfaceTargetRef": {
+      "additionalProperties": false,
+      "properties": {
+        "interface_id": {
+          "minLength": 1,
+          "title": "Interface Id",
+          "type": "string"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "interface_id"
+      ],
+      "title": "InterfaceTargetRef",
+      "type": "object"
+    },
+    "ModelSpecRef": {
+      "additionalProperties": false,
+      "description": "Unified model slot pointing to a C++ Engine Primitive or Materialized Plugin.",
+      "properties": {
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "type": {
+          "minLength": 1,
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "version"
+      ],
+      "title": "ModelSpecRef",
+      "type": "object"
+    },
+    "NodeProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "interfaces": {
+          "items": {
+            "$ref": "#/$defs/RadioInterfaceSpec"
+          },
+          "minItems": 1,
+          "title": "Interfaces",
+          "type": "array"
+        },
+        "mobility": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "profile_id": {
+          "minLength": 1,
+          "title": "Profile Id",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/NodeRole"
+        }
+      },
+      "required": [
+        "profile_id",
+        "role",
+        "mobility",
+        "interfaces"
+      ],
+      "title": "NodeProfile",
+      "type": "object"
+    },
+    "NodeRole": {
+      "enum": [
+        "terminal",
+        "relay",
+        "gateway",
+        "passive_monitor",
+        "jammer"
+      ],
+      "title": "NodeRole",
+      "type": "string"
+    },
+    "PluginBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "instance_id": {
+          "minLength": 1,
+          "title": "Instance Id",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "plugin_id": {
+          "minLength": 1,
+          "title": "Plugin Id",
+          "type": "string"
+        },
+        "plugin_version": {
+          "minLength": 1,
+          "title": "Plugin Version",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/ControlScope"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TriggerPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "instance_id",
+        "plugin_id",
+        "plugin_version"
+      ],
+      "title": "PluginBinding",
+      "type": "object"
+    },
+    "RadioInterfaceSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "antenna": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "band_center_hz": {
+          "exclusiveMinimum": 0,
+          "title": "Band Center Hz",
+          "type": "number"
+        },
+        "bandwidth_hz": {
+          "exclusiveMinimum": 0,
+          "title": "Bandwidth Hz",
+          "type": "number"
+        },
+        "channel_mode": {
+          "$ref": "#/$defs/ChannelAuthorityMode",
+          "default": "physical_model"
+        },
+        "extra_protocol_stacks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ModelSpecRef"
+          },
+          "title": "Extra Protocol Stacks",
+          "type": "array"
+        },
+        "interface_id": {
+          "minLength": 1,
+          "title": "Interface Id",
+          "type": "string"
+        },
+        "per_table_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Per Table Ref"
+        },
+        "protocol_stack": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "tx_power_dbm": {
+          "title": "Tx Power Dbm",
+          "type": "number"
+        }
+      },
+      "required": [
+        "interface_id",
+        "band_center_hz",
+        "bandwidth_hz",
+        "tx_power_dbm",
+        "antenna",
+        "protocol_stack"
+      ],
+      "title": "RadioInterfaceSpec",
+      "type": "object"
+    },
+    "TriggerKind": {
+      "enum": [
+        "periodic",
+        "frame_boundary",
+        "windowed_event"
+      ],
+      "title": "TriggerKind",
+      "type": "string"
+    },
+    "TriggerPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "event_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Kind"
+        },
+        "interval_ms": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interval Ms"
+        },
+        "kind": {
+          "$ref": "#/$defs/TriggerKind"
+        },
+        "min_cooldown_ms": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Cooldown Ms"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "TriggerPolicy",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Declarative bundle composed strictly via stable-ID keyed merge/override.",
+  "properties": {
+    "default_analyzers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PluginBinding"
+      },
+      "title": "Default Analyzers",
+      "type": "object"
+    },
+    "node_profiles": {
+      "additionalProperties": {
+        "$ref": "#/$defs/NodeProfile"
+      },
+      "title": "Node Profiles",
+      "type": "object"
+    },
+    "plugin_bindings": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PluginBinding"
+      },
+      "title": "Plugin Bindings",
+      "type": "object"
+    },
+    "preset_id": {
+      "minLength": 1,
+      "title": "Preset Id",
+      "type": "string"
+    },
+    "remove_ids": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "title": "Remove Ids",
+      "type": "object"
+    },
+    "version": {
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "preset_id",
+    "version"
+  ],
+  "title": "ScenarioPreset",
+  "type": "object"
+}

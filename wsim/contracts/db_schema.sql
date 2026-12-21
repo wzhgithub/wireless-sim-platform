@@ -1,0 +1,109 @@
+-- Authoritative Phase 1 SQLite Schema (8 tables, ADR-0003 & ADR-0009)
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS assets (
+    asset_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    sha256 TEXT NOT NULL UNIQUE,
+    uri TEXT NOT NULL,
+    schema_version TEXT NOT NULL DEFAULT '1.0',
+    has_ref_signal_s INTEGER NOT NULL DEFAULT 0,
+    has_noise_plus_interference INTEGER NOT NULL DEFAULT 0,
+    has_full_psd INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    PRIMARY KEY (asset_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS presets (
+    preset_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    sha256 TEXT NOT NULL UNIQUE,
+    spec_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    PRIMARY KEY (preset_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS plugins (
+    plugin_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    engine_cap_api TEXT NOT NULL,
+    deps_lock_hash TEXT NOT NULL,
+    manifest_sha256 TEXT NOT NULL,
+    manifest_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    PRIMARY KEY (plugin_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS materialization_cache (
+    cache_key_sha256 TEXT PRIMARY KEY,
+    plugin_id TEXT NOT NULL,
+    plugin_version TEXT NOT NULL,
+    ir_id TEXT NOT NULL,
+    ir_kind TEXT NOT NULL,
+    ir_schema_version TEXT NOT NULL DEFAULT '1.0',
+    artifact_sha256 TEXT NOT NULL,
+    uri TEXT NOT NULL,
+    hardware_profile TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    FOREIGN KEY (plugin_id, plugin_version) REFERENCES plugins(plugin_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS build_plans (
+    build_plan_digest TEXT PRIMARY KEY,
+    scenario_id TEXT NOT NULL,
+    scenario_digest TEXT NOT NULL,
+    engine_cap_api TEXT NOT NULL,
+    confidence_level TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS experiments (
+    experiment_id TEXT PRIMARY KEY,
+    scenario_ref TEXT NOT NULL,
+    status TEXT NOT NULL,
+    baseline_run_id TEXT,
+    spec_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY,
+    build_plan_digest TEXT NOT NULL,
+    experiment_id TEXT,
+    parent_run_id TEXT,
+    cpu_arch TEXT NOT NULL,
+    gpu_model TEXT,
+    cuda_version TEXT,
+    replay_mode TEXT NOT NULL,
+    status TEXT NOT NULL,
+    termination_reason TEXT NOT NULL,
+    confidence_level TEXT NOT NULL,
+    manifest_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    FOREIGN KEY (build_plan_digest) REFERENCES build_plans(build_plan_digest),
+    FOREIGN KEY (experiment_id) REFERENCES experiments(experiment_id),
+    FOREIGN KEY (parent_run_id) REFERENCES runs(run_id)
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    job_id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    job_kind TEXT NOT NULL,
+    target_ref_id TEXT NOT NULL DEFAULT '',
+    submitted_host TEXT NOT NULL DEFAULT 'local',
+    status TEXT NOT NULL,
+    error_code TEXT,
+    result_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_experiment_id ON runs(experiment_id);
+CREATE INDEX IF NOT EXISTS idx_runs_build_plan ON runs(build_plan_digest);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_mat_cache_plugin ON materialization_cache(plugin_id, plugin_version);

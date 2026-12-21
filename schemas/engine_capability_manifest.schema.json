@@ -1,0 +1,193 @@
+{
+  "$defs": {
+    "ApplyBoundary": {
+      "enum": [
+        "next_tx_boundary",
+        "next_frame_boundary",
+        "immediate_with_chunk_split"
+      ],
+      "title": "ApplyBoundary",
+      "type": "string"
+    },
+    "ControlKnobSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "apply_boundary": {
+          "$ref": "#/$defs/ApplyBoundary"
+        },
+        "dirty_graphs": {
+          "default": [
+            "none"
+          ],
+          "items": {
+            "$ref": "#/$defs/DirtyGraphKind"
+          },
+          "title": "Dirty Graphs",
+          "type": "array"
+        },
+        "knob_id": {
+          "minLength": 1,
+          "title": "Knob Id",
+          "type": "string"
+        },
+        "target_level": {
+          "$ref": "#/$defs/KnobTargetLevel"
+        },
+        "value_json_schema": {
+          "additionalProperties": true,
+          "title": "Value Json Schema",
+          "type": "object"
+        }
+      },
+      "required": [
+        "knob_id",
+        "target_level",
+        "apply_boundary"
+      ],
+      "title": "ControlKnobSpec",
+      "type": "object"
+    },
+    "CpuArch": {
+      "enum": [
+        "linux/arm64",
+        "linux/amd64",
+        "darwin/x86_64",
+        "darwin/arm64"
+      ],
+      "title": "CpuArch",
+      "type": "string"
+    },
+    "DirtyGraphKind": {
+      "enum": [
+        "none",
+        "logical_graph",
+        "interference_graph"
+      ],
+      "title": "DirtyGraphKind",
+      "type": "string"
+    },
+    "KnobTargetLevel": {
+      "enum": [
+        "node",
+        "interface",
+        "subnet",
+        "global"
+      ],
+      "title": "KnobTargetLevel",
+      "type": "string"
+    },
+    "MaterializedIrKind": {
+      "enum": [
+        "antenna_gain_grid",
+        "channel_trace_tensor",
+        "per_lookup_table",
+        "discrete_event_stream"
+      ],
+      "title": "MaterializedIrKind",
+      "type": "string"
+    },
+    "PrimitiveCategory": {
+      "enum": [
+        "mac",
+        "phy",
+        "channel",
+        "antenna",
+        "mobility",
+        "traffic",
+        "jammer",
+        "fault"
+      ],
+      "title": "PrimitiveCategory",
+      "type": "string"
+    },
+    "PrimitiveSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/PrimitiveCategory"
+        },
+        "params_json_schema": {
+          "additionalProperties": true,
+          "title": "Params Json Schema",
+          "type": "object"
+        },
+        "primitive_id": {
+          "minLength": 1,
+          "title": "Primitive Id",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "primitive_id",
+        "category",
+        "version"
+      ],
+      "title": "PrimitiveSchema",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Versioned self-description exported by a Simulation Engine build.",
+  "properties": {
+    "cpu_arch": {
+      "$ref": "#/$defs/CpuArch"
+    },
+    "engine_capability_api": {
+      "minLength": 1,
+      "title": "Engine Capability Api",
+      "type": "string"
+    },
+    "knobs": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ControlKnobSpec"
+      },
+      "title": "Knobs",
+      "type": "array"
+    },
+    "ns3_baseline_id": {
+      "minLength": 1,
+      "title": "Ns3 Baseline Id",
+      "type": "string"
+    },
+    "observables": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Observables",
+      "type": "object"
+    },
+    "primitives": {
+      "items": {
+        "$ref": "#/$defs/PrimitiveSchema"
+      },
+      "title": "Primitives",
+      "type": "array"
+    },
+    "supported_ir_versions": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/MaterializedIrKind"
+      },
+      "title": "Supported Ir Versions",
+      "type": "object"
+    }
+  },
+  "required": [
+    "engine_capability_api",
+    "ns3_baseline_id",
+    "cpu_arch",
+    "supported_ir_versions",
+    "primitives"
+  ],
+  "title": "EngineCapabilityManifest",
+  "type": "object"
+}

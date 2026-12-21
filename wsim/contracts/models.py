@@ -1,0 +1,531 @@
+"""Frozen Pydantic v2 domain models and canonical digest utilities."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from wsim.contracts.enums import (
+    ApplyBoundary,
+    ChannelAuthorityMode,
+    ConfidenceLevel,
+    ControlExecutionMode,
+    CpuArch,
+    DataAssetKind,
+    DirtyGraphKind,
+    ExecutionIsolation,
+    FailureReasonCode,
+    GapPolicy,
+    JobKind,
+    JobStatus,
+    KnobTargetLevel,
+    LinkRole,
+    MaterializedIrKind,
+    NodeRole,
+    OutOfRangePolicy,
+    OutputLevel,
+    PluginKind,
+    PrimitiveCategory,
+    ReplayMode,
+    ResampleRule,
+    RunnerState,
+    TriggerKind,
+)
+
+
+class FrozenModel(BaseModel):
+    """Immutable, strictly validated contract model (forbids unknown fields)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+def _to_canonical_obj(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    if isinstance(value, dict):
+        return {
+            str(k): _to_canonical_obj(v) for k, v in sorted(value.items(), key=lambda x: str(x[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_to_canonical_obj(v) for v in value]
+    return value
+
+
+def canonical_json_bytes(value: Any) -> bytes:
+    """Serialize any model or JSON-compatible structure into deterministic UTF-8 JSON bytes."""
+    normalized = _to_canonical_obj(value)
+    return json.dumps(
+        normalized,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_canonical(value: Any) -> str:
+    return sha256_bytes(canonical_json_bytes(value))
+
+
+# ---------------------------------------------------------------------------
+# 1. Engine Capability Manifest & Control Knobs
+# ---------------------------------------------------------------------------
+
+
+class PrimitiveSchema(FrozenModel):
+    primitive_id: str = Field(min_length=1)
+    category: PrimitiveCategory
+    version: str = Field(min_length=1)
+    params_json_schema: dict[str, Any] = Field(default_factory=dict)
+
+
+class ControlKnobSpec(FrozenModel):
+    knob_id: str = Field(min_length=1)
+    value_json_schema: dict[str, Any] = Field(default_factory=dict)
+    target_level: KnobTargetLevel
+    apply_boundary: ApplyBoundary
+    dirty_graphs: tuple[DirtyGraphKind, ...] = (DirtyGraphKind.NONE,)
+
+
+class EngineCapabilityManifest(FrozenModel):
+    """Versioned self-description exported by a Simulation Engine build."""
+
+    engine_capability_api: str = Field(min_length=1)
+    ns3_baseline_id: str = Field(min_length=1)
+    cpu_arch: CpuArch
+    supported_ir_versions: dict[MaterializedIrKind, str]
+    primitives: tuple[PrimitiveSchema, ...]
+    observables: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    knobs: tuple[ControlKnobSpec, ...] = ()
+
+
+# ---------------------------------------------------------------------------
+# 2. Heterogeneous Nodes, Dual-Graph, Channel Authority & First-Class Domains
+# ---------------------------------------------------------------------------
+
+
+class ModelSpecRef(FrozenModel):
+    """Unified model slot pointing to a C++ Engine Primitive or Materialized Plugin."""
+
+    type: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class RadioInterfaceSpec(FrozenModel):
+    interface_id: str = Field(min_length=1)
+    band_center_hz: float = Field(gt=0)
+    bandwidth_hz: float = Field(gt=0)
+    tx_power_dbm: float
+    antenna: ModelSpecRef
+    protocol_stack: ModelSpecRef
+    per_table_ref: str | None = None
+    channel_mode: ChannelAuthorityMode = ChannelAuthorityMode.PHYSICAL_MODEL
+    extra_protocol_stacks: tuple[ModelSpecRef, ...] = ()
+
+
+class NodeProfile(FrozenModel):
+    profile_id: str = Field(min_length=1)
+    role: NodeRole
+    mobility: ModelSpecRef
+    interfaces: tuple[RadioInterfaceSpec, ...] = Field(min_length=1)
+
+
+class HeterogeneousNodeSpec(FrozenModel):
+    node_id: str = Field(min_length=1)
+    profile_id: str = Field(min_length=1)
+    subnet_ids: tuple[str, ...] = ()
+    position_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    metadata: dict[str, str] = Field(default_factory=dict)
+
+
+class LogicalLinkSpec(FrozenModel):
+    link_id: str = Field(min_length=1)
+    src_node_id: str = Field(min_length=1)
+    src_interface_id: str = Field(min_length=1)
+    dst_node_id: str = Field(min_length=1)
+    dst_interface_id: str = Field(min_length=1)
+    link_role: LinkRole = LinkRole.ACCESS
+
+
+class InterferencePruningPolicy(FrozenModel):
+    require_band_overlap: bool = True
+    min_rx_interference_dbm: float | None = None
+    min_i_over_n_db: float = -10.0
+    max_distance_m: float | None = Field(default=None, gt=0)
+
+
+class EnvironmentSpec(FrozenModel):
+    propagation: ModelSpecRef
+    noise_figure_db: float = 5.0
+    ambient_psd_dbm_hz: float = -174.0
+
+
+class TrafficFlowSpec(FrozenModel):
+    flow_id: str = Field(min_length=1)
+    src_node_id: str = Field(min_length=1)
+    dst_node_id: str = Field(min_length=1)
+    model: ModelSpecRef
+    start_s: float = Field(ge=0.0)
+    stop_s: float = Field(gt=0.0)
+    packet_size_bytes: int = Field(default=512, gt=0)
+    mcs: int = Field(default=2, ge=0)
+
+
+class JammerSpec(FrozenModel):
+    jammer_id: str = Field(min_length=1)
+    node_id: str = Field(min_length=1)
+    interface_id: str = Field(min_length=1)
+    waveform: ModelSpecRef
+    start_s: float = Field(default=0.0, ge=0.0)
+    stop_s: float | None = None
+
+
+class InterfaceTargetRef(FrozenModel):
+    node_id: str = Field(min_length=1)
+    interface_id: str = Field(min_length=1)
+
+
+class ControlScope(FrozenModel):
+    """Explicit target scope expanded statically during BuildPlan compilation."""
+
+    node_ids: tuple[str, ...] = ()
+    interface_refs: tuple[InterfaceTargetRef, ...] = ()
+    subnet_ids: tuple[str, ...] = ()
+    roles: tuple[NodeRole, ...] = ()
+    all_nodes: bool = False
+
+
+class FaultSpec(FrozenModel):
+    fault_id: str = Field(min_length=1)
+    target_scope: ControlScope
+    rule: ModelSpecRef
+
+
+# ---------------------------------------------------------------------------
+# 3. Collected Data Assets, 4 Canonical Materialized IRs & Cache
+# ---------------------------------------------------------------------------
+
+
+class DataAlignmentPolicy(FrozenModel):
+    epoch_offset_s: float = 0.0
+    resample: ResampleRule = ResampleRule.STEP_HOLD
+    gap_policy: GapPolicy = GapPolicy.FAIL_FAST
+    out_of_range_policy: OutOfRangePolicy = OutOfRangePolicy.FAIL_FAST
+
+
+class BindingMap(FrozenModel):
+    raw_to_node_id: dict[str, str] = Field(default_factory=dict)
+    raw_to_interface_id: dict[str, str] = Field(default_factory=dict)
+    raw_time_origin_iso: str = ""
+
+
+class CollectedDataAsset(FrozenModel):
+    asset_id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    kind: DataAssetKind
+    uri: str = Field(min_length=1)
+    sha256: str = Field(min_length=64, max_length=64)
+    schema_version: str = "1.0"
+    unit_map: dict[str, str] = Field(default_factory=dict)
+    has_reference_signal_power_s: bool = False
+    has_noise_plus_interference: bool = False
+    has_full_psd: bool = False
+    source_note: str = ""
+
+
+class DataBindingEntry(FrozenModel):
+    asset_id: str = Field(min_length=1)
+    asset_version: str = Field(min_length=1)
+    binding_map: BindingMap = Field(default_factory=BindingMap)
+    alignment: DataAlignmentPolicy = Field(default_factory=DataAlignmentPolicy)
+
+
+class MaterializationCacheKey(FrozenModel):
+    plugin_id: str = Field(min_length=1)
+    plugin_version: str = Field(min_length=1)
+    dependencies_lock_hash: str = Field(min_length=1)
+    canonical_params_sha256: str = Field(min_length=64, max_length=64)
+    upstream_asset_digests: tuple[str, ...] = ()
+    materialization_seed: int = 0
+    hardware_profile_tag: str = "cpu-generic"
+
+
+class MaterializedIrArtifact(FrozenModel):
+    ir_id: str = Field(min_length=1)
+    kind: MaterializedIrKind
+    ir_schema_version: str = "1.0"
+    cache_key_sha256: str = Field(min_length=64, max_length=64)
+    artifact_sha256: str = Field(min_length=64, max_length=64)
+    uri: str = Field(min_length=1)
+    cache_hit: bool = False
+
+
+# ---------------------------------------------------------------------------
+# 4. Plugins, Triggers, Presets, ScenarioSpec, ExperimentSpec, BuildPlan, RunManifest
+# ---------------------------------------------------------------------------
+
+
+class TriggerPolicy(FrozenModel):
+    kind: TriggerKind
+    interval_ms: float | None = Field(default=None, gt=0)
+    event_kind: str | None = None
+    min_cooldown_ms: float | None = Field(default=None, gt=0)
+
+
+class PluginBinding(FrozenModel):
+    instance_id: str = Field(min_length=1)
+    plugin_id: str = Field(min_length=1)
+    plugin_version: str = Field(min_length=1)
+    scope: ControlScope = Field(default_factory=ControlScope)
+    trigger: TriggerPolicy | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class StagePlacement(FrozenModel):
+    stage_name: str = Field(min_length=1)
+    after: tuple[str, ...] = ()
+    before: tuple[str, ...] = ()
+
+
+class PluginManifest(FrozenModel):
+    plugin_id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    kind: PluginKind
+    isolation: ExecutionIsolation = ExecutionIsolation.IN_PROCESS
+    entrypoint: str = Field(min_length=1)
+    sdk_api: str = "1.0.0"
+    engine_capability_api: str = ">=1.0.0,<2.0.0"
+    config_schema: dict[str, Any] = Field(default_factory=dict)
+    dependencies_lock_hash: str = Field(min_length=1)
+    requires_primitives: tuple[str, ...] = ()
+    requires_observables: tuple[str, ...] = ()
+    requires_knobs: tuple[str, ...] = ()
+    produces_ir_kind: MaterializedIrKind | None = None
+    requires_gpu: bool = False
+    execution_mode: ControlExecutionMode | None = None
+    stage: StagePlacement | None = None
+    writes_knobs: tuple[str, ...] = ()
+    reads_blackboard_topics: tuple[str, ...] = ()
+    writes_blackboard_topics: tuple[str, ...] = ()
+    decision_delay_s: float = Field(default=0.0, ge=0.0)
+    timeout_ms: int = Field(default=500, gt=0)
+
+
+class LockedPlugin(FrozenModel):
+    plugin_id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    kind: PluginKind
+    manifest_sha256: str = Field(min_length=64, max_length=64)
+    dependencies_lock_hash: str = Field(min_length=1)
+
+
+class PresetRef(FrozenModel):
+    preset_id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+
+
+class ScenarioPreset(FrozenModel):
+    """Declarative bundle composed strictly via stable-ID keyed merge/override."""
+
+    preset_id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    node_profiles: dict[str, NodeProfile] = Field(default_factory=dict)
+    plugin_bindings: dict[str, PluginBinding] = Field(default_factory=dict)
+    default_analyzers: dict[str, PluginBinding] = Field(default_factory=dict)
+    remove_ids: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+
+
+class ScenarioSpec(FrozenModel):
+    scenario_id: str = Field(min_length=1)
+    version: str = "1.0.0"
+    duration_s: float = Field(gt=0.0)
+    preset_refs: tuple[PresetRef, ...] = ()
+    environment: EnvironmentSpec
+    node_profiles: dict[str, NodeProfile] = Field(default_factory=dict)
+    nodes: dict[str, HeterogeneousNodeSpec] = Field(default_factory=dict)
+    logical_links: dict[str, LogicalLinkSpec] = Field(default_factory=dict)
+    traffic_flows: dict[str, TrafficFlowSpec] = Field(default_factory=dict)
+    jammers: dict[str, JammerSpec] = Field(default_factory=dict)
+    faults: dict[str, FaultSpec] = Field(default_factory=dict)
+    interference_pruning: InterferencePruningPolicy = Field(
+        default_factory=InterferencePruningPolicy
+    )
+    data_bindings: tuple[DataBindingEntry, ...] = ()
+    plugin_bindings: dict[str, PluginBinding] = Field(default_factory=dict)
+    remove_ids: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+    output_level: OutputLevel = OutputLevel.SAMPLED_TRACE
+    base_seed: int = 42
+
+
+class ExperimentSpec(FrozenModel):
+    experiment_id: str = Field(min_length=1)
+    scenario: ScenarioSpec
+    sweep_params: dict[str, list[Any]] = Field(default_factory=dict)
+    seed_list: tuple[int, ...] = (42,)
+    max_cpu_workers: int = Field(default=4, ge=1)
+    gpu_worker_slots: int = Field(default=1, ge=1)
+    target_host: Literal["local", "compute_gateway"] = "local"
+    baseline_run_id: str | None = None
+
+
+class ControlStageSlot(FrozenModel):
+    stage_name: str = Field(min_length=1)
+    instance_ids: tuple[str, ...]
+
+
+class BuildPlan(FrozenModel):
+    """Deterministic execution blueprint compiled from ScenarioSpec + EngineCapabilityManifest."""
+
+    build_plan_digest: str = Field(min_length=64, max_length=64)
+    scenario_canonical_digest: str = Field(min_length=64, max_length=64)
+    engine_capability_api: str = Field(min_length=1)
+    expanded_scenario: ScenarioSpec
+    creation_order: tuple[str, ...]
+    resolved_plugins: tuple[LockedPlugin, ...] = ()
+    resolved_assets: tuple[CollectedDataAsset, ...] = ()
+    materialized_irs: tuple[MaterializedIrArtifact, ...] = ()
+    control_dag: tuple[ControlStageSlot, ...] = ()
+    scoped_knob_owners: dict[str, str] = Field(default_factory=dict)
+    scoped_blackboard_owners: dict[str, str] = Field(default_factory=dict)
+    confidence_level: ConfidenceLevel = ConfidenceLevel.MODEL_ASSUMPTION
+
+
+# ---------------------------------------------------------------------------
+# 5. Runtime State, Lineage, Actions, Replay & RunManifest
+# ---------------------------------------------------------------------------
+
+
+class PacketLineage(FrozenModel):
+    flow_id: str = Field(min_length=1)
+    flow_packet_id: str = Field(min_length=1)
+    hop_id: int = Field(ge=0)
+    transmission_id: str = Field(min_length=1)
+    attempt_id: int = Field(ge=1)
+
+
+class PacketEventRecord(FrozenModel):
+    sim_time_s: float = Field(ge=0.0)
+    lineage: PacketLineage
+    src_node_id: str
+    src_interface_id: str
+    dst_node_id: str
+    dst_interface_id: str
+    delivered_hop: bool
+    delivered_e2e: bool
+    rx_power_dbm: float | None = None
+    interference_dbm: float | None = None
+    noise_dbm: float | None = None
+    effective_sinr_db: float | None = None
+    per: float | None = None
+    failure_reason: FailureReasonCode | None = None
+    rng_stream_id: str = ""
+
+
+class ControlAction(FrozenModel):
+    target_id: str = Field(min_length=1)
+    knob_writes: dict[str, Any] = Field(default_factory=dict)
+    reason: str = ""
+
+
+class ScheduledKnobCommit(FrozenModel):
+    apply_at_s: float = Field(ge=0.0)
+    target_id: str = Field(min_length=1)
+    knob_id: str = Field(min_length=1)
+    value: Any
+    apply_boundary: ApplyBoundary
+    dirty_graphs: tuple[DirtyGraphKind, ...] = (DirtyGraphKind.NONE,)
+    source_instance_id: str = Field(min_length=1)
+
+
+class SimViewSnapshot(FrozenModel):
+    sim_time_s: float = Field(ge=0.0)
+    target_id: str = Field(min_length=1)
+    node_metrics: dict[str, float] = Field(default_factory=dict)
+    interface_state: dict[str, Any] = Field(default_factory=dict)
+    queue_depth: int = 0
+    recent_sinr_db: float | None = None
+    recent_interference_dbm: float | None = None
+    active_neighbors: tuple[str, ...] = ()
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class ControlReplayEntry(FrozenModel):
+    sim_time_s: float = Field(ge=0.0)
+    stage_name: str
+    instance_id: str
+    target_ids: tuple[str, ...]
+    actions: tuple[ControlAction, ...] = ()
+    blackboard_writes: dict[str, Any] = Field(default_factory=dict)
+    fallback_triggered: bool = False
+    fallback_reason: str = ""
+
+
+class SimulationMetricsSummary(FrozenModel):
+    total_e2e_packets_sent: int = 0
+    total_e2e_packets_delivered: int = 0
+    e2e_delivery_ratio: float = 0.0
+    total_hop_transmissions: int = 0
+    total_hop_successes: int = 0
+    mean_e2e_delay_ms: float = 0.0
+    mean_sinr_db: float | None = None
+    failure_reason_counts: dict[str, int] = Field(default_factory=dict)
+    interference_edges_evaluated: int = 0
+    control_decisions_count: int = 0
+    control_fallback_count: int = 0
+
+
+class SimulationRunOutput(FrozenModel):
+    metrics_summary: SimulationMetricsSummary
+    packet_records: tuple[PacketEventRecord, ...] = ()
+    control_replay_entries: tuple[ControlReplayEntry, ...] = ()
+    termination_reason: str = "completed"
+    warnings: tuple[str, ...] = ()
+
+
+class RunManifest(FrozenModel):
+    run_id: str = Field(min_length=1)
+    scenario_id: str = Field(min_length=1)
+    experiment_id: str | None = None
+    parent_run_id: str | None = None
+    engine_image_digest: str = Field(min_length=1)
+    ns3_baseline_id: str = Field(min_length=1)
+    engine_capability_api: str = Field(min_length=1)
+    sdk_version: str = Field(min_length=1)
+    cpu_arch: CpuArch
+    gpu_model: str | None = None
+    cuda_version: str | None = None
+    replay_mode: ReplayMode = ReplayMode.LIVE_REEXEC
+    scenario_canonical_digest: str = Field(min_length=64, max_length=64)
+    build_plan_digest: str = Field(min_length=64, max_length=64)
+    locked_plugins: tuple[LockedPlugin, ...] = ()
+    asset_digests: dict[str, str] = Field(default_factory=dict)
+    materialized_ir_digests: dict[str, str] = Field(default_factory=dict)
+    rng_allocation_rule: str = "sha256(base_seed:stream_key)"
+    base_seed: int = 42
+    control_replay_log_uri: str | None = None
+    pruning_threshold_snapshot: InterferencePruningPolicy = Field(
+        default_factory=InterferencePruningPolicy
+    )
+    runner_state: RunnerState = RunnerState.SUCCEEDED
+    termination_reason: str = "completed"
+    confidence_level: ConfidenceLevel = ConfidenceLevel.MODEL_ASSUMPTION
+    metrics_summary: SimulationMetricsSummary = Field(default_factory=SimulationMetricsSummary)
+    artifact_checksums: dict[str, str] = Field(default_factory=dict)
+
+
+class JobRecord(FrozenModel):
+    job_id: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1)
+    job_kind: JobKind
+    target_ref_id: str = ""
+    submitted_host: str = "local"
+    status: JobStatus = JobStatus.PENDING
+    error_code: str | None = None
+    result: dict[str, Any] = Field(default_factory=dict)
