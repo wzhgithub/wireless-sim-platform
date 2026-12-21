@@ -18,6 +18,20 @@ Public seams
   canonical Parquet log of the control decisions of a run.
 """
 
+from wsim.runtime.blackboard import FrozenBlackboard, ScopedControlBlackboard
+from wsim.runtime.control_bridge import (
+    CENTRALIZED_STATE_KEY,
+    FALLBACK_REASON,
+    ControlCalendar,
+    ControlFallback,
+    FallbackKind,
+    PluginWorkerError,
+    SubprocessPluginWorker,
+    TickBatchedControlBridge,
+    WindowedEventDetector,
+    invoke_tick_batch,
+    load_entrypoint,
+)
 from wsim.runtime.lineage import PacketLineageTracker
 from wsim.runtime.runner import RunnerLifecycle, SimulationRunner, run_simulation
 from wsim.runtime.trace import (
@@ -33,9 +47,22 @@ from wsim.runtime.trace import (
 )
 
 __all__ = [
+    "CENTRALIZED_STATE_KEY",
+    "FALLBACK_REASON",
+    "ControlCalendar",
+    "ControlFallback",
+    "FallbackKind",
+    "PluginWorkerError",
+    "FrozenBlackboard",
     "PacketLineageTracker",
     "RunnerLifecycle",
+    "ScopedControlBlackboard",
     "SimulationRunner",
+    "SubprocessPluginWorker",
+    "TickBatchedControlBridge",
+    "WindowedEventDetector",
+    "invoke_tick_batch",
+    "load_entrypoint",
     "TraceEvent",
     "packet_trace_uri",
     "read_control_replay_parquet",
