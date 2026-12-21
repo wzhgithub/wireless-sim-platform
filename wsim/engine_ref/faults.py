@@ -54,7 +54,7 @@ def build_jammers(world: SimulationWorld) -> None:
     horizon_s = spec.duration_s + 1.0
     for jammer_id in sorted(spec.jammers):
         entry = spec.jammers[jammer_id]
-        interface = world.by_target.get(f"iface:{entry.node_id}/{entry.interface_id}")
+        interface = world.by_target.get(f"iface:{entry.node_id}:{entry.interface_id}")
         if interface is None:
             raise SemanticValidationError(
                 f"jammer '{jammer_id}' names unknown Radio Interface"

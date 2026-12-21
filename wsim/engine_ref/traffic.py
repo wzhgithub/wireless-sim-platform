@@ -188,11 +188,12 @@ def next_slot_start(world: SimulationWorld, interface: InterfaceRuntime) -> floa
     slot_s = params.slot_duration_s
     count = params.slots_per_frame
     cell = math.floor(world.now / slot_s + 1e-9)
-    starts = [
-        (cell + (slot - cell) % count) * slot_s
-        for slot in interface.tx_slots
-        if (cell + (slot - cell) % count) * slot_s >= world.now - 1e-12
-    ]
+    starts = []
+    for slot in interface.tx_slots:
+        start = (cell + (slot - cell) % count) * slot_s
+        if start < world.now - 1e-12:
+            start += count * slot_s  # this frame's occurrence has passed: take the next frame's
+        starts.append(start)
     return min(starts) if starts else world.now + slot_s
 
 

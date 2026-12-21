@@ -283,13 +283,15 @@ class UnifiedAdjudicationChain:
             total += chunk.interference_linear * chunk.duration_s
             jamming += chunk.jamming_linear * chunk.duration_s
             duration += chunk.duration_s
+        # Average powers over the packet, to compare like with like (the floor is a power).
         floor = self._floor_linear(wanted)
-        dominant = jamming > 0.0 and jamming > floor and jamming >= total - jamming
+        if duration > 0.0:
+            jamming /= duration
+            total /= duration
+        dominant = jamming > 0.0 and jamming > floor and 2.0 * jamming >= total
         if failure_reason in _PHY_LOSSES and dominant:
             failure_reason = FailureReasonCode.JAMMING_DOMINANT
-        interference_dbm = (
-            None if total <= 0.0 else linear_to_db(total / duration) if duration > 0.0 else None
-        )
+        interference_dbm = None if total <= 0.0 else linear_to_db(total)
         finite_sinr = None if sinr is None or not math.isfinite(sinr) else float(sinr)
         finite_header = (
             None if header_sinr is None or not math.isfinite(header_sinr) else float(header_sinr)

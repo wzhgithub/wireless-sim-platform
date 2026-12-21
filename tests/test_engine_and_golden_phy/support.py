@@ -1098,3 +1098,290 @@ def link_scenario(
     for src, src_iface, dst, dst_iface in links:
         builder.with_link(src, src_iface, dst, dst_iface)
     return builder
+
+
+# --------------------------------------------------------------------------
+# Golden Case scenarios
+# --------------------------------------------------------------------------
+
+ALPHA_TERMINALS = [f"a{cluster}{index}" for cluster in range(4) for index in range(8)]
+BRAVO_TERMINALS = [f"b{index:02d}" for index in range(24)]
+RELAY_POSITIONS = {
+    "r0": (0.0, 0.0),
+    "r1": (400.0, 0.0),
+    "r2": (0.0, 400.0),
+    "r3": (400.0, 400.0),
+}
+GATEWAY_POSITIONS = {"g0": (200.0, 220.0), "g1": (200.0, 300.0)}
+#: TDMA frame of GC-1: one TX slot per TDMA Radio Interface, so the access side is collision-free.
+GC1_TDMA = {"frame_duration_s": 0.05, "slots_per_frame": 40}
+GC1_CSMA = {"contention_window_slots": 31}
+
+
+def heterogeneous_64_scenario(
+    *, gateway_per_table_ref: str | None = None, duration_s: float = 2.0
+) -> ScenarioSpec:
+    """GC-1: 64 heterogeneous nodes (4 roles) with ~2N Logical Links around a TDMA/CSMA relay.
+
+    Subnet ``alpha`` is a TDMA access network: 32 terminals reach 4 dual-interface relays over
+    ``rf0``. Each relay bridges onto its CSMA ``rf1`` in the ``core`` backhaul band towards two
+    gateways, which serve 24 CSMA terminals of subnet ``bravo``. Two passive monitors only
+    listen. A flow from alpha to bravo therefore crosses three hops and two interfaces of one
+    relay.
+    """
+    import math
+
+    builder = ScenarioBuilder("heterogeneous-64", duration_s=duration_s)
+    builder.with_propagation("prop.log_distance.v1", exponent=3.0)
+    builder.with_profiles(
+        terminal_profile("alpha-terminal", stack_params=GC1_TDMA, tx_power_dbm=20.0),
+        relay_profile(
+            "relay",
+            access_band=ACCESS_BAND,
+            backhaul_band=BACKHAUL_BAND,
+            access_params=GC1_TDMA,
+            backhaul_params=GC1_CSMA,
+        ),
+        terminal_profile(
+            "gateway",
+            stack="mac.csma.v1",
+            band=BACKHAUL_BAND,
+            tx_power_dbm=23.0,
+            role=NodeRole.GATEWAY,
+            per_table_ref=gateway_per_table_ref,
+            stack_params=GC1_CSMA,
+        ),
+        terminal_profile(
+            "bravo-terminal",
+            stack="mac.csma.v1",
+            band=BACKHAUL_BAND,
+            tx_power_dbm=20.0,
+            stack_params=GC1_CSMA,
+        ),
+        terminal_profile(
+            "monitor", role=NodeRole.PASSIVE_MONITOR, tx_power_dbm=0.0, stack_params=GC1_TDMA
+        ),
+    )
+    for relay_id, (center_x, center_y) in RELAY_POSITIONS.items():
+        builder.with_node(relay_id, "relay", "alpha", "core", position=(center_x, center_y, 25.0))
+    for cluster, relay_id in enumerate(RELAY_POSITIONS):
+        center_x, center_y = RELAY_POSITIONS[relay_id]
+        for index in range(8):
+            terminal = f"a{cluster}{index}"
+            angle = 2.0 * math.pi * index / 8.0
+            builder.with_node(
+                terminal,
+                "alpha-terminal",
+                "alpha",
+                position=(
+                    center_x + 60.0 * math.cos(angle),
+                    center_y + 60.0 * math.sin(angle),
+                    1.5,
+                ),
+            )
+            builder.with_link(terminal, "rf0", relay_id, "rf0")
+            builder.with_link(
+                terminal, "rf0", f"a{cluster}{(index + 1) % 8}", "rf0", role=LinkRole.BACKUP
+            )
+    for gateway_id, (center_x, center_y) in GATEWAY_POSITIONS.items():
+        builder.with_node(gateway_id, "gateway", "core", position=(center_x, center_y, 30.0))
+        for relay_id in RELAY_POSITIONS:
+            builder.with_link(relay_id, "rf1", gateway_id, "rf0", role=LinkRole.RELAY)
+    builder.with_link("g0", "rf0", "g1", "rf0", role=LinkRole.BACKBONE)
+    builder.with_link("g1", "rf0", "g0", "rf0", role=LinkRole.BACKBONE)
+    for index, terminal in enumerate(BRAVO_TERMINALS):
+        gateway_id = "g0" if index < 12 else "g1"
+        center_x, center_y = GATEWAY_POSITIONS[gateway_id]
+        angle = 2.0 * math.pi * (index % 12) / 12.0
+        builder.with_node(
+            terminal,
+            "bravo-terminal",
+            "bravo",
+            position=(center_x + 70.0 * math.cos(angle), center_y + 70.0 * math.sin(angle), 1.5),
+        )
+        builder.with_link(gateway_id, "rf0", terminal, "rf0")
+        neighbour = BRAVO_TERMINALS[(index + 1) % 12 if index < 12 else 12 + (index + 1) % 12]
+        builder.with_link(terminal, "rf0", neighbour, "rf0", role=LinkRole.BACKUP)
+    builder.with_node("m0", "monitor", "alpha", position=(30.0, 30.0, 10.0))
+    builder.with_node("m1", "monitor", "alpha", position=(430.0, 430.0, 10.0))
+    for terminal, monitor in (("a01", "m0"), ("a03", "m0"), ("a21", "m1"), ("a23", "m1")):
+        builder.with_link(terminal, "rf0", monitor, "rf0", role=LinkRole.BACKUP)
+    for index, (source, destination) in enumerate(
+        [
+            ("a00", "b00"),
+            ("a10", "b06"),
+            ("a20", "b13"),
+            ("a30", "b19"),
+            ("a05", "b22"),
+            ("a25", "b08"),
+        ]
+    ):
+        builder.with_flow(f"f{index}", source, destination, rate_pps=10.0)
+    return builder.build()
+
+
+def co_channel_scenario(
+    *,
+    with_interferer: bool = False,
+    interferer_band: tuple[float, float] = ACCESS_BAND,
+    interferer_distance_m: float = 100.0,
+    with_jammer: bool = False,
+    with_weak_interferer: bool = False,
+    duration_s: float = 1.0,
+    pruning: Mapping[str, Any] | None = None,
+) -> ScenarioSpec:
+    """GC-2: victim link ``a -> b`` with co-channel transmitters that share no Logical Link with it.
+
+    ``a`` transmits in TDMA slot 0; so does every interferer, so their packets fully overlap the
+    victim's. The interfering nodes talk only to their own receivers (``x -> y``, ``w -> z``).
+    """
+    slot = {"frame_duration_s": 0.05, "slots_per_frame": 10}
+    builder = ScenarioBuilder("co-channel", duration_s=duration_s).with_profiles(
+        terminal_profile("victim-a", stack_params={**slot, "tx_slots": [0]}),
+        terminal_profile("victim-b", stack_params={**slot, "tx_slots": [5]}),
+        terminal_profile("talker", band=interferer_band, stack_params={**slot, "tx_slots": [0]}),
+        terminal_profile("listener", band=interferer_band, stack_params={**slot, "tx_slots": [6]}),
+    )
+    if with_jammer:
+        builder.with_profiles(jammer_profile())
+    builder.with_node("a", "victim-a", position=(0.0, 0.0, 1.5))
+    builder.with_node("b", "victim-b", position=(60.0, 0.0, 1.5))
+    builder.with_link("a", "rf0", "b", "rf0")
+    builder.with_flow("victim", "a", "b", rate_pps=10.0)
+    if with_interferer:
+        builder.with_node("x", "talker", position=(60.0 + interferer_distance_m, 0.0, 1.5))
+        builder.with_node("y", "listener", position=(120.0 + interferer_distance_m, 0.0, 1.5))
+        builder.with_link("x", "rf0", "y", "rf0")
+        builder.with_flow("talker", "x", "y", rate_pps=20.0)  # one packet every TDMA frame
+    if with_weak_interferer:
+        # ~1072 m from the victim receiver: about -15 dB I/N, kept only by a lowered threshold.
+        builder.with_node("w", "talker", position=(1132.0, 0.0, 1.5))
+        builder.with_node("z", "listener", position=(1192.0, 0.0, 1.5))
+        builder.with_link("w", "rf0", "z", "rf0")
+        builder.with_flow("weak", "w", "z", rate_pps=20.0)
+    if with_jammer:
+        builder.with_node("j", "jammer", "red", position=(60.0, 80.0, 10.0))
+        builder.with_jammer("barrage", "j")
+    if pruning:
+        builder.with_pruning(**pruning)
+    return builder.build()
+
+
+def assert_every_failure_is_classified(records: Sequence[PacketEventRecord], metrics: Any) -> None:
+    """No packet is lost outside the chain: each record is a delivery or one classified failure."""
+    assert all(record.failure_reason is None for record in records if record.delivered_hop)
+    lost = [record for record in records if not record.delivered_hop]
+    assert all(record.failure_reason in ALL_FAILURES for record in lost)
+    counts: dict[str, int] = {}
+    for record in lost:
+        assert record.failure_reason is not None
+        counts[record.failure_reason.value] = counts.get(record.failure_reason.value, 0) + 1
+    assert metrics.failure_reason_counts == counts
+    assert sum(counts.values()) == len(lost)
+
+
+def coupling_pairs(adapter: Any) -> set[tuple[str, str]]:
+    """``(transmitter, receiver)`` pairs of the adapter's current Interference Coupling graph."""
+    return {(edge.src_id, edge.dst_id) for edge in adapter.coupling_edges()}
+
+
+def value_of(record: PacketEventRecord, name: str) -> float:
+    """A measured field of a packet record; the record must have been adjudicated."""
+    value = getattr(record, name)
+    assert value is not None, f"record {record.lineage.transmission_id} has no {name}"
+    return float(value)
+
+
+def store_channel_trace(
+    store: ArtifactStore, rows: Sequence[Mapping[str, Any]], work_dir: Path
+) -> MaterializedIrArtifact:
+    """Write channel-trace rows as a canonical CHANNEL_TRACE_TENSOR IR and archive them."""
+    return store_ir(
+        store, MaterializedIrKind.CHANNEL_TRACE_TENSOR, channel_trace_table(rows), work_dir
+    )
+
+
+def measured_link_scenario(
+    *,
+    asset: CollectedDataAsset,
+    mode: ChannelAuthorityMode,
+    propagation: str = "prop.log_distance.v1",
+    distance_m: float = 60.0,
+    with_interferer: bool = False,
+    interferer_band: tuple[float, float] = ACCESS_BAND,
+    interferer_distance_m: float = 100.0,
+    with_jammer: bool = False,
+    per_table_ref: str | None = None,
+    gap_policy: GapPolicy = GapPolicy.FAIL_FAST,
+    out_of_range_policy: OutOfRangePolicy = OutOfRangePolicy.FAIL_FAST,
+    duration_s: float = 1.0,
+) -> ScenarioSpec:
+    """GC-3: a measured link ``a -> b`` and the co-channel sources whose interference it must add.
+
+    ``propagation`` is the environment model: a synthetic one supplies the coupling loss of the
+    interferers; ``prop.passthrough.v1`` must then declare ``interference_coupling_exponent``.
+    """
+    slot = {"frame_duration_s": 0.05, "slots_per_frame": 10}
+    builder = ScenarioBuilder("measured-link", duration_s=duration_s).with_profiles(
+        terminal_profile(
+            "measured-a",
+            stack_params={**slot, "tx_slots": [0]},
+            channel_mode=mode,
+            per_table_ref=per_table_ref,
+        ),
+        terminal_profile(
+            "measured-b",
+            stack_params={**slot, "tx_slots": [5]},
+            channel_mode=mode,
+            per_table_ref=per_table_ref,
+        ),
+        terminal_profile("talker", band=interferer_band, stack_params={**slot, "tx_slots": [0]}),
+        terminal_profile("listener", band=interferer_band, stack_params={**slot, "tx_slots": [6]}),
+    )
+    if propagation == "prop.passthrough.v1":
+        builder.with_propagation(propagation, interference_coupling_exponent=3.0)
+    else:
+        builder.with_propagation(propagation, exponent=3.0)
+    if with_jammer:
+        builder.with_profiles(jammer_profile())
+    builder.with_node("a", "measured-a", position=(0.0, 0.0, 1.5))
+    builder.with_node("b", "measured-b", position=(distance_m, 0.0, 1.5))
+    builder.with_link("a", "rf0", "b", "rf0")
+    builder.with_flow("victim", "a", "b", rate_pps=10.0)
+    if with_interferer:
+        builder.with_node("x", "talker", position=(distance_m + interferer_distance_m, 0.0, 1.5))
+        builder.with_node(
+            "y", "listener", position=(distance_m + interferer_distance_m + 60.0, 0.0, 1.5)
+        )
+        builder.with_link("x", "rf0", "y", "rf0")
+        builder.with_flow("talker", "x", "y", rate_pps=20.0)
+    if with_jammer:
+        builder.with_node("j", "jammer", "red", position=(distance_m, 80.0, 10.0))
+        builder.with_jammer("barrage", "j")
+    builder.with_trace_binding(
+        asset, ("a", "b"), gap_policy=gap_policy, out_of_range_policy=out_of_range_policy
+    )
+    return builder.build()
+
+
+def measured_asset(
+    *,
+    reference_power: bool = False,
+    noise_plus_interference: bool = False,
+    full_psd: bool = False,
+) -> CollectedDataAsset:
+    """A LINK_LOSS_OR_SNR asset for the measured link, declaring the measurements it carries."""
+    return trace_asset(
+        asset_id="measured-link-01",
+        reference_power=reference_power,
+        noise_plus_interference=noise_plus_interference,
+        full_psd=full_psd,
+    )
+
+
+def constant_loss_rows(loss_db: float, *, until_s: float = 1.0) -> list[dict[str, Any]]:
+    """One path-loss sample at the start and one at the end of ``[0, until_s]``."""
+    return [
+        trace_row("a", "b", 0.0, path_loss_db=loss_db),
+        trace_row("a", "b", until_s, path_loss_db=loss_db),
+    ]
