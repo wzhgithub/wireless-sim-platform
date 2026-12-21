@@ -4,15 +4,15 @@ sync:
 	uv sync --all-groups
 
 lint:
-	uv run ruff check wsim tests scripts
-	uv run ruff format --check wsim tests scripts
+	uv run ruff check wsim tests scripts plugins_examples
+	uv run ruff format --check wsim tests scripts plugins_examples
 
 format:
-	uv run ruff format wsim tests scripts
-	uv run ruff check --fix wsim tests scripts
+	uv run ruff format wsim tests scripts plugins_examples
+	uv run ruff check --fix wsim tests scripts plugins_examples
 
 typecheck:
-	uv run mypy wsim tests scripts
+	uv run mypy wsim tests scripts plugins_examples
 
 schema-gen:
 	uv run python scripts/export_schemas.py
