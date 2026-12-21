@@ -591,6 +591,15 @@ def test_reading_infers_the_kind_when_none_is_expected(tmp_path: Path) -> None:
     assert read_ir_parquet(path).to_pylist() == antenna_table().to_pylist()
 
 
+def test_reading_with_a_mismatched_expected_schema_version_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "antenna.parquet"
+    write_ir_parquet(MaterializedIrKind.ANTENNA_GAIN_GRID, antenna_table(), path)
+
+    assert read_ir_parquet(path, expected_schema_version="1.0").num_rows == antenna_table().num_rows
+    with pytest.raises(SchemaValidationError, match="ir_schema_version"):
+        read_ir_parquet(path, expected_schema_version="2.0")
+
+
 def test_reading_a_plain_parquet_file_is_rejected(tmp_path: Path) -> None:
     path = tmp_path / "plain.parquet"
     pq.write_table(antenna_table(), path)

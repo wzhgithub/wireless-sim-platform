@@ -214,13 +214,17 @@ def write_ir_parquet(
 
 
 def read_ir_parquet(
-    path: Path | str, *, expected_kind: MaterializedIrKind | None = None
+    path: Path | str,
+    *,
+    expected_kind: MaterializedIrKind | None = None,
+    expected_schema_version: str | None = None,
 ) -> pa.Table:
     """Read and validate a canonical IR file; return its Arrow table.
 
-    When ``expected_kind`` is given the file must declare that kind. Files that are not
-    readable Parquet, do not carry ``Materialized IR`` metadata, or break their declared
-    format raise :class:`SchemaValidationError`.
+    When ``expected_kind`` or ``expected_schema_version`` is given the file must declare
+    exactly that kind or version. Files that are not readable Parquet, do not carry
+    ``Materialized IR`` metadata, or break their declared format raise
+    :class:`SchemaValidationError`.
     """
     location = Path(path)
     try:
@@ -254,7 +258,19 @@ def read_ir_parquet(
                 "reason": "kind_mismatch",
             },
         )
-    validate_ir_table(kind, table, ir_schema_version=metadata.get(METADATA_VERSION_KEY, ""))
+    version = metadata.get(METADATA_VERSION_KEY, "")
+    if expected_schema_version is not None and version != expected_schema_version:
+        raise SchemaValidationError(
+            f"{location} declares ir_schema_version {version!r}, expected"
+            f" {expected_schema_version!r}",
+            details={
+                "path": str(location),
+                "declared_ir_schema_version": version,
+                "expected_ir_schema_version": expected_schema_version,
+                "reason": "ir_schema_version_mismatch",
+            },
+        )
+    validate_ir_table(kind, table, ir_schema_version=version)
     return table
 
 
