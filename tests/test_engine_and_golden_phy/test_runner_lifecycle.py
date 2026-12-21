@@ -21,6 +21,7 @@ from wsim.contracts import (
 )
 from wsim.engine_ref import ReferenceDiscreteEventAdapter
 from wsim.runtime import (
+    RunnerLifecycle,
     SimulationRunner,
     read_control_replay_parquet,
     run_simulation,
@@ -456,11 +457,46 @@ def test_run_simulation_conforms_to_the_run_simulator_protocol() -> None:
     )
 
 
-@pytest.mark.parametrize("state", sorted(RunnerState))
-def test_every_runner_state_is_terminal_or_has_a_declared_exit(state: RunnerState) -> None:
-    from wsim.runtime.runner import _TRANSITIONS
+@pytest.mark.parametrize(
+    ("state", "allowed"),
+    [
+        (RunnerState.CREATED, (RunnerState.VALIDATING,)),
+        (RunnerState.VALIDATING, (RunnerState.VALIDATION_FAILED, RunnerState.BUILDING_SCENARIO)),
+        (RunnerState.BUILDING_SCENARIO, (RunnerState.BUILD_FAILED, RunnerState.READY)),
+        (RunnerState.READY, (RunnerState.RUNNING, RunnerState.CANCELLED)),
+        (
+            RunnerState.RUNNING,
+            (
+                RunnerState.FINALIZING,
+                RunnerState.TIMEOUT,
+                RunnerState.CANCELLED,
+                RunnerState.RUN_FAILED,
+            ),
+        ),
+        (
+            RunnerState.FINALIZING,
+            (RunnerState.SUCCEEDED, RunnerState.ARTIFACT_FAILED, RunnerState.RUN_FAILED),
+        ),
+    ],
+)
+def test_lifecycle_graph_admits_exactly_the_documented_transitions(
+    state: RunnerState, allowed: tuple[RunnerState, ...]
+) -> None:
+    for target in RunnerState:
+        lifecycle = RunnerLifecycle()
+        lifecycle.state = state
+        lifecycle.history = [state]
+        if target in allowed:
+            lifecycle.move(target)  # the documented edge
+            assert lifecycle.history == [state, target]
+        else:
+            with pytest.raises(WsimError, match="cannot move"):
+                lifecycle.move(target)
 
-    assert state in _TRANSITIONS or state in {
+
+@pytest.mark.parametrize(
+    "state",
+    [
         RunnerState.VALIDATION_FAILED,
         RunnerState.BUILD_FAILED,
         RunnerState.TIMEOUT,
@@ -468,4 +504,13 @@ def test_every_runner_state_is_terminal_or_has_a_declared_exit(state: RunnerStat
         RunnerState.RUN_FAILED,
         RunnerState.ARTIFACT_FAILED,
         RunnerState.SUCCEEDED,
-    }
+    ],
+)
+def test_a_terminal_runner_state_admits_no_further_transition(state: RunnerState) -> None:
+    lifecycle = RunnerLifecycle()
+    lifecycle.state = state
+    lifecycle.history = [state]
+
+    for target in (RunnerState.RUNNING, RunnerState.SUCCEEDED, RunnerState.VALIDATING):
+        with pytest.raises(WsimError, match="cannot move"):
+            lifecycle.move(target)

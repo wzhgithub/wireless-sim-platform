@@ -475,31 +475,6 @@ class ScenarioBuilder:
             yield scenario_fault.rule
 
 
-def compile_scenario_with_ir(
-    spec: ScenarioSpec,
-    *artifacts: MaterializedIrArtifact,
-    manifest: EngineCapabilityManifest | None = None,
-    assets: Mapping[tuple[str, str], CollectedDataAsset] | None = None,
-    plugins: Mapping[tuple[str, str], PluginManifest] | None = None,
-) -> BuildPlan:
-    """Compile ``spec`` (Seam S1) and attach already materialized IR artifacts to the plan.
-
-    The compiler records IRs only through an injected ``Materializer``; the engine tests
-    store IR files directly, so this helper performs the same bookkeeping the compiler does:
-    the artifacts join ``materialized_irs`` and the ``build_plan_digest`` is recomputed over
-    the complete plan.
-    """
-    from wsim.compiler import compile_scenario
-
-    plan = compile_scenario(
-        spec,
-        manifest or reference_capability_manifest(),
-        assets=dict(assets or {}),
-        plugins=dict(plugins or {}),
-    )
-    return with_materialized_irs(plan, *artifacts)
-
-
 def with_materialized_irs(plan: BuildPlan, *artifacts: MaterializedIrArtifact) -> BuildPlan:
     """Return ``plan`` carrying ``artifacts`` under a digest that covers them."""
     merged = {item.ir_id: item for item in plan.materialized_irs}
@@ -643,13 +618,6 @@ def per_table_table(curves: Mapping[int, Sequence[tuple[float, float]]]) -> pa.T
         },
         schema=ir_arrow_schema(MaterializedIrKind.PER_LOOKUP_TABLE),
     )
-
-
-def stepped_per_table(
-    *, mcs: int = 2, low_sinr_db: float = 5.0, per_below: float = 1.0, per_above: float = 0.0
-) -> pa.Table:
-    """A two-point PER table: ``per_below`` at/under ``low_sinr_db`` and ``per_above`` above it."""
-    return per_table_table({mcs: [(low_sinr_db, per_below), (low_sinr_db + 10.0, per_above)]})
 
 
 def event_table(events: Iterable[tuple[str, str, float, str, Mapping[str, Any]]]) -> pa.Table:
@@ -1077,27 +1045,6 @@ def read_events(manifest: RunManifest, store: ArtifactStore) -> tuple[Any, ...]:
 
     sha256 = manifest.artifact_checksums["event_trace"]
     return read_event_trace_parquet(_stored(store, "event_trace", sha256))
-
-
-def link_scenario(
-    links: Sequence[tuple[str, str, str, str]],
-    *,
-    positions: Mapping[str, tuple[float, float, float]],
-    stack: str = "mac.tdma.v1",
-    distance_band: tuple[float, float] = ACCESS_BAND,
-    duration_s: float = 1.0,
-    tx_power_dbm: float = 20.0,
-    slots: int = 10,
-) -> ScenarioBuilder:
-    """A builder with one single-interface profile per node named in ``links``."""
-    builder = ScenarioBuilder("links", duration_s=duration_s).with_profiles(
-        terminal_profile(stack=stack, tx_power_dbm=tx_power_dbm, band=distance_band)
-    )
-    for node_id, position in positions.items():
-        builder.with_node(node_id, "terminal", position=position)
-    for src, src_iface, dst, dst_iface in links:
-        builder.with_link(src, src_iface, dst, dst_iface)
-    return builder
 
 
 # --------------------------------------------------------------------------

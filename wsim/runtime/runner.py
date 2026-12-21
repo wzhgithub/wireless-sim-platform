@@ -121,7 +121,7 @@ _TERMINAL_STATES = frozenset(
 )
 
 
-class Lifecycle:
+class RunnerLifecycle:
     """The runner state machine: every move is checked against the transition graph."""
 
     def __init__(self) -> None:
@@ -155,7 +155,7 @@ class SimulationRunner(RunSimulator):
             raise ValueError("timeout_s must be positive")
         self._timeout_s = timeout_s
         self._persist_failed_runs = persist_failed_runs
-        self._lifecycle = Lifecycle()
+        self._lifecycle = RunnerLifecycle()
         self._cancel_requested = False
         self._started_monotonic = 0.0
         self._decisions = 0
