@@ -27,7 +27,10 @@ from plugins_examples import (
 )
 from plugins_examples.analyzers import ComparisonAnalyzerPlugin
 from plugins_examples.channel_trace import RayTracedChannelPlugin, traced_path_loss_db
-from plugins_examples.control_policies import PerTargetMarlPowerPolicy
+from plugins_examples.control_policies import (
+    PerTargetMarlPowerPolicy,
+    per_target_marl_power_manifest,
+)
 from plugins_examples.data_adapters import VendorTelemetryAdapter
 from plugins_examples.patch_antenna import DirectionalPatchAntennaPlugin, patch_gain_db
 from plugins_examples.scenario_generator import MeshScenarioGenerator
@@ -38,6 +41,7 @@ from wsim.contracts import (
     BuildPlan,
     ChannelAuthorityMode,
     DataAlignmentPolicy,
+    ExecutionIsolation,
     MaterializedIrKind,
     NodeRole,
     PluginBinding,
@@ -438,7 +442,7 @@ def test_the_generator_lays_out_at_least_64_heterogeneous_nodes_and_they_compile
     assert len(spec.nodes) == 64
     roles = {spec.node_profiles[node.profile_id].role.value for node in spec.nodes.values()}
     assert roles == {"terminal", "relay", "gateway", "passive_monitor"}
-    assert len(spec.logical_links) >= len(spec.nodes)  # about two Logical Links per node
+    assert len(spec.logical_links) == 124  # about 2N Logical Links
     bands = {
         interface.band_center_hz
         for profile_ in spec.node_profiles.values()
@@ -598,3 +602,46 @@ def test_every_official_manifest_validates_against_its_kind() -> None:
         "control_policy",
         "analyzer",
     }
+
+
+def run_marl(store: SqliteArtifactStore, isolation: ExecutionIsolation) -> Any:
+    """Run the generated mesh under the MARL policy in the requested isolation."""
+    manifest = per_target_marl_power_manifest(isolation=isolation)
+    plan = compile_scenario(
+        generate(control="marl_power", duration_s=0.3),
+        reference_capability_manifest(),
+        plugins={**manifests_of(GENERATOR), MARL: manifest},
+    )
+    store.save_build_plan(plan)
+    if isolation is ExecutionIsolation.SHARED_GPU_POOL:
+        pool = SharedGpuInferencePool(max_slots=1, policies={MARL: PerTargetMarlPowerPolicy})
+        try:
+            bridge = TickBatchedControlBridge(plan, {MARL: manifest}, gpu_pool=pool)
+            return run_simulation(plan, ReferenceDiscreteEventAdapter(), store, control_hook=bridge)
+        finally:
+            pool.close()
+    plugins = (
+        {MARL: PerTargetMarlPowerPolicy()} if isolation is ExecutionIsolation.IN_PROCESS else {}
+    )
+    bridge = TickBatchedControlBridge(plan, {MARL: manifest}, plugins=plugins)
+    return run_simulation(plan, ReferenceDiscreteEventAdapter(), store, control_hook=bridge)
+
+
+def test_the_marl_power_policy_gives_the_same_run_in_every_isolation(
+    store: SqliteArtifactStore,
+) -> None:
+    """Its actions are quantised and its draws are seeded, so the isolation changes nothing."""
+    runs = {
+        isolation: run_marl(store, isolation)
+        for isolation in (
+            ExecutionIsolation.IN_PROCESS,
+            ExecutionIsolation.SUBPROCESS_IPC,
+            ExecutionIsolation.SHARED_GPU_POOL,
+        )
+    }
+
+    reference = runs[ExecutionIsolation.IN_PROCESS]
+    for isolation, manifest_run in runs.items():
+        assert manifest_run.metrics_summary == reference.metrics_summary, isolation
+        assert manifest_run.artifact_checksums == reference.artifact_checksums, isolation
+    assert reference.metrics_summary.control_fallback_count == 0

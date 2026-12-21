@@ -801,9 +801,9 @@ def worker_main(argv: Sequence[str] | None = None) -> int:
 class SubprocessPluginWorker:
     """One ``ControlPolicyPlugin`` hosted in a separate, isolated Python process.
 
-    The worker is started as ``[sys.executable, "-P", "-c", WORKER_BOOTSTRAP, "--entrypoint",
-    entrypoint]`` — a fixed argument vector, never a shell — with the runner's import path
-    forwarded, and speaks one JSON object per line over the two stdio pipes::
+    The worker is started as ``[sys.executable, "-P", "-X", "utf8", "-c", WORKER_BOOTSTRAP,
+    "--entrypoint", entrypoint]`` — a fixed argument vector, never a shell — with the runner's
+    import path forwarded, and speaks one JSON object per line over the two stdio pipes::
 
         runner -> worker   {"type": "tick", "request": <TickBatchRequest>}
         worker -> runner   {"type": "ready", "protocol": ..., "pid": <os.getpid()>}
@@ -874,7 +874,9 @@ class SubprocessPluginWorker:
             process = subprocess.Popen(
                 [
                     self._python,
-                    "-P",
+                    "-P",  # do not prepend the working directory to the import path
+                    "-X",
+                    "utf8",  # the pipe protocol and the plugin's I/O are UTF-8 whatever the locale
                     "-c",
                     WORKER_BOOTSTRAP,
                     "--entrypoint",

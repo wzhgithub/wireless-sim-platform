@@ -12,10 +12,11 @@ engine runs as it is::
      alpha terminals, 8 on a 60 m ring around their relay
 
 With the defaults that is 4 relays + 32 alpha terminals + 2 gateways + 24 bravo terminals + 2
-passive monitors = 64 nodes of five roles over two Radio Interface bands, joined by about ``2N``
-``Logical Links``. Every position is the deterministic layout plus a small jitter drawn from the
-injected ``DeterministicRng``, node by node in a fixed order — so the same parameters and seed
-give the same ``ScenarioSpec`` on every host, and adding a node never moves another one.
+passive monitors = 64 nodes of five roles over two Radio Interface bands, joined by 124
+``Logical Links`` — about ``2N``. Every position is the deterministic layout plus a small jitter
+drawn from the injected ``DeterministicRng``, node by node in a fixed order — so the same
+parameters and seed give the same ``ScenarioSpec`` on every host, and adding a node never moves
+another one.
 
 Nothing here is specific to the C++ engine: the generator only assembles ``Engine Primitive``
 references and ``Plugin Binding`` instances. ``control="marl_power"`` binds the reference per-target
@@ -277,6 +278,14 @@ class MeshScenarioGenerator:
                 "bravo",
             )
             link(f"{gateway_id}-{terminal}", gateway_id, "rf0", terminal, "rf0", LinkRole.ACCESS)
+            link(
+                f"{terminal}-ring",
+                terminal,
+                "rf0",
+                bravo[_ring_neighbour(index, bravo, gateways)],
+                "rf0",
+                LinkRole.BACKUP,
+            )
 
         # Backhaul: every relay reaches every gateway; the gateways form a backbone.
         for relay_id in relay_ids:
@@ -284,6 +293,7 @@ class MeshScenarioGenerator:
                 link(f"{relay_id}-{gateway_id}", relay_id, "rf1", gateway_id, "rf0", LinkRole.RELAY)
         for lower, upper in zip(gateway_ids, gateway_ids[1:], strict=False):
             link(f"{lower}-{upper}", lower, "rf0", upper, "rf0", LinkRole.BACKBONE)
+            link(f"{upper}-{lower}", upper, "rf0", lower, "rf0", LinkRole.BACKBONE)
 
         # Passive monitors only listen: a few alpha terminals name them as a backup link.
         monitors = [f"m{index}" for index in range(int(settings["monitors"]))]
@@ -365,6 +375,12 @@ class MeshScenarioGenerator:
             plugin_bindings=bindings,
             base_seed=int(settings["base_seed"]),
         )
+
+
+def _ring_neighbour(index: int, bravo: list[str], gateways: int) -> int:
+    """The next bravo terminal served by the same gateway as ``bravo[index]`` (wrapping around)."""
+    ring = [position for position in range(len(bravo)) if position % gateways == index % gateways]
+    return ring[(ring.index(index) + 1) % len(ring)]
 
 
 def _destinations(bravo: list[str], count: int) -> list[str]:

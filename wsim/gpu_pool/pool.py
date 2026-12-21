@@ -129,7 +129,9 @@ class SharedGpuInferencePool(GpuInferencePool):
                 )
         factory = self._factory_for(request)
         budget_s = request.timeout_ms / 1000.0 if timeout_s is None else timeout_s
-        if not self._permits.acquire(timeout=budget_s if budget_s > 0 else None):
+        if not budget_s > 0.0:
+            raise ValueError("timeout_s must be positive: the pool never waits without a bound")
+        if not self._permits.acquire(timeout=budget_s):
             raise ControlTimeoutError(
                 f"inference pool {self.pool_id!r} had no free slot for {request.request_id} within"
                 f" {budget_s * 1000.0:g} ms ({self.max_slots} slot(s) busy)",

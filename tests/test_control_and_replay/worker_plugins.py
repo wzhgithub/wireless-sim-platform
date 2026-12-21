@@ -126,6 +126,38 @@ class SteppedPowerPolicy:
         return {}
 
 
+class RngPowerPolicy(SteppedPowerPolicy):
+    """Writes a power derived from the platform-injected RNG.
+
+    The value ends up in the packet trace (received power follows transmit power), so comparing
+    runs proves whether two isolation modes drew the same random numbers.
+    """
+
+    def on_tick_batch(
+        self,
+        sim_time_s: float,
+        target_views: dict[str, SimViewSnapshot],
+        target_states: dict[str, Any],
+        blackboard_in: ReadOnlyBlackboard,
+        target_rngs: dict[str, DeterministicRng],
+        params: dict[str, Any],
+    ) -> Answer:
+        del sim_time_s, target_states, blackboard_in, params
+        key = next(iter(target_rngs))
+        power_dbm = 15.0 + target_rngs[key].random()
+        return (
+            {
+                target_id: ControlAction(
+                    target_id=target_id, knob_writes={TX_POWER: power_dbm}, reason="rng"
+                )
+                for target_id in target_views
+                if target_id.startswith("iface:")
+            },
+            {},
+            {},
+        )
+
+
 class NoisyPowerPolicy(SteppedPowerPolicy):
     """The same policy gone non-deterministic: it reads the wall clock, which a real policy must
     never do (ADR-0005). It exists to show that replay does not depend on the live plugin."""
