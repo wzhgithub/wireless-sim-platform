@@ -25,7 +25,9 @@ Execution records are upserts
     claims it, and any other job claiming it raises :class:`IdempotencyConflictError`.
 
 The store is safe to share between threads of one process (operations are serialized) and
-between processes (every write runs inside a ``BEGIN IMMEDIATE`` transaction).
+between processes (every write runs inside a ``BEGIN IMMEDIATE`` transaction). Each
+process must open its own store, as an open SQLite connection must not be used by a
+forked child.
 """
 
 from __future__ import annotations
@@ -154,15 +156,20 @@ class SqliteArtifactStore(ArtifactStore):
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
-        """Run one atomic read-modify-write transaction against other writers too."""
+        """Run one atomic read-modify-write transaction against other writers too.
+
+        Other writers are excluded for the whole transaction, so a decision read from the
+        database inside it holds until commit. A failed commit is rolled back as well, to
+        leave no transaction open behind it.
+        """
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             yield self._conn
+            self._conn.commit()
         except BaseException:
             with contextlib.suppress(sqlite3.Error):
                 self._conn.rollback()
             raise
-        self._conn.commit()
 
     # -- content-addressed bytes -------------------------------------------
 
@@ -210,13 +217,8 @@ class SqliteArtifactStore(ArtifactStore):
                     ),
                 )
             except sqlite3.IntegrityError as exc:
-                racy = conn.execute(
-                    "SELECT * FROM assets WHERE asset_id=? AND version=?",
-                    (asset.asset_id, asset.version),
-                ).fetchone()
-                if racy is not None:
-                    _reject_asset_version_conflict(racy, asset)
-                    return
+                # Writers are serialized by BEGIN IMMEDIATE, so the version row cannot have
+                # appeared meanwhile: this is the UNIQUE(sha256) constraint on asset content.
                 raise _content_already_registered(
                     conn, "asset", "assets", "asset_id", "sha256", asset.sha256
                 ) from exc
@@ -603,7 +605,16 @@ class SqliteArtifactStore(ArtifactStore):
             existing = conn.execute("SELECT * FROM jobs WHERE job_id=?", (job.job_id,)).fetchone()
             if existing is not None:
                 if existing["idempotency_key"] != job.idempotency_key:
-                    raise _idempotency_conflict(job.idempotency_key, existing["job_id"], job.job_id)
+                    raise IdempotencyConflictError(
+                        f"job {job.job_id!r} is already bound to idempotency key"
+                        f" {existing['idempotency_key']!r}; it cannot be saved under"
+                        f" {job.idempotency_key!r}",
+                        details={
+                            "job_id": job.job_id,
+                            "bound_idempotency_key": existing["idempotency_key"],
+                            "offered_idempotency_key": job.idempotency_key,
+                        },
+                    )
                 conn.execute(
                     f"""UPDATE jobs SET idempotency_key=?, job_kind=?, target_ref_id=?,
                             submitted_host=?, status=?, error_code=?, result_json=?,

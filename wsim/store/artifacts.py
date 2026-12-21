@@ -105,7 +105,12 @@ class ContentAddressedFiles:
         if absolute is not None:
             return absolute
         relative = PurePosixPath(uri)
-        if not uri or relative.is_absolute() or ".." in relative.parts:
+        if (
+            not uri
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or any(ord(character) < 32 for character in uri)
+        ):
             raise ArtifactIntegrityError(
                 f"unsafe artifact uri {uri!r}: it must stay inside the store",
                 details={"uri": uri, "reason": "unsafe_uri"},

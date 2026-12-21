@@ -1,39 +1,53 @@
 """The four canonical ``Materialized IR`` formats: Arrow schemas, validators, and codecs.
 
-A ``Materialized IR`` file is a Parquet file whose Arrow table follows exactly one of the
-layouts below (``ir_schema_version`` ``"1.0"``) and whose file-level metadata carries
-``wsim.format``, ``wsim.ir_kind``, and ``wsim.ir_schema_version``. Every unit-bearing
-column declares its unit in the Arrow field metadata. Row order is never part of the
-content: :func:`write_ir_parquet` sorts rows into canonical order, so equal content gives
-equal bytes and therefore one ``sha256``.
+A ``Materialized IR`` file is a Parquet file whose Arrow table follows exactly one of
+the layouts below (``ir_schema_version`` ``"1.0"``) and whose file-level metadata carries
+``wsim.format`` (``"wsim-materialized-ir"``), ``wsim.ir_kind``, and
+``wsim.ir_schema_version``. :func:`ir_arrow_schema` returns the canonical Arrow schema of
+a kind; build tables with ``pa.table(columns, schema=ir_arrow_schema(kind))``.
 
-====================================================  =========================================
-``ANTENNA_GAIN_GRID``  (one row per direction; complete grid)
-  ``theta_deg`` float64 [deg], ``phi_deg`` float64 [deg]
-  ``gain_db`` float64 [dB] (absolute gain)
-  ``theta_deg`` in [0, 180], ``phi_deg`` in [0, 360]; both axes strictly increasing.
------------------------------------------------------  -----------------------------------------
-``CHANNEL_TRACE_TENSOR``  (one row per directed link sample)
-  ``src_node_id``, ``src_interface_id``, ``dst_node_id``, ``dst_interface_id`` string
-      (an empty interface id means the source did not identify the interface)
-  ``sim_time_s`` float64 [s]
-  ``path_loss_db`` float64 [dB], ``sinr_db`` float64 [dB],
-  ``ref_signal_power_dbm`` float64 [dBm] (S(t)), ``noise_plus_interference_dbm`` [dBm]
-  ``ref_signal_psd_dbm_per_hz``, ``noise_plus_interference_psd_dbm_per_hz``,
-  ``psd_freq_centers_hz``, ``psd_bin_bandwidth_hz``  list<double>  (full PSD; optional)
-  ``sample_source`` string: ``measured`` | ``model`` | ``hold_last`` |
-      ``unavailable`` | ``fallback_model``
-  Measurement columns are nullable. A sample whose ``sample_source`` is ``unavailable``
-  or ``fallback_model`` has no measurements at all; every other sample has at least one.
------------------------------------------------------  -----------------------------------------
-``PER_LOOKUP_TABLE``  (complete rectangular grid)
-  ``mcs`` int32 (>= 0), ``snr_db`` float64 [dB], ``per`` float64 in [0, 1]
------------------------------------------------------  -----------------------------------------
-``DISCRETE_EVENT_STREAM``  (may be empty)
-  ``event_id`` string (unique), ``event_kind`` string, ``sim_time_s`` float64 [s] (>= 0),
-  ``target_id`` string in canonical target form (``node:<id>``, ``iface:<node>:<iface>``,
-  ``subnet:<id>``, or ``global``), ``payload_json`` string holding a JSON object
-====================================================  =========================================
+Three rules hold for every format:
+
+* Columns are exactly those listed below, with exactly those Arrow types. Extra columns
+  and missing columns are both rejected.
+* Every unit-bearing column declares its unit (shown in brackets) in its Arrow field
+  metadata. A plugin may leave the unit undeclared, but never declares a wrong one;
+  :func:`write_ir_parquet` always stamps the canonical unit.
+* Row order is not part of the content. :func:`write_ir_parquet` sorts rows into the
+  canonical order of each format, so equal content gives equal bytes and one ``sha256``.
+
+``ANTENNA_GAIN_GRID`` -- one row per direction, forming a complete grid
+    ``theta_deg`` float64 [deg], ``phi_deg`` float64 [deg], ``gain_db`` float64 [dB]
+    (absolute gain). ``theta_deg`` lies in [0, 180] and ``phi_deg`` in [0, 360]; each
+    axis takes strictly increasing values and every (theta, phi) cell appears once.
+    Ordered by ``theta_deg``, then ``phi_deg``.
+
+``CHANNEL_TRACE_TENSOR`` -- one row per directed link sample
+    ``src_node_id``, ``src_interface_id``, ``dst_node_id``, ``dst_interface_id`` string
+    (an empty interface id means the source did not identify the interface),
+    ``sim_time_s`` float64 [s] (>= 0), then the nullable measurements ``path_loss_db``
+    float64 [dB], ``sinr_db`` float64 [dB], ``ref_signal_power_dbm`` float64 [dBm]
+    (S(t)), ``noise_plus_interference_dbm`` float64 [dBm], and the optional full PSD as
+    four list<double> columns that are either all null or all present in a row:
+    ``ref_signal_psd_dbm_per_hz`` [dBm/Hz], ``noise_plus_interference_psd_dbm_per_hz``
+    [dBm/Hz], ``psd_freq_centers_hz`` [Hz] (positive, strictly increasing) and
+    ``psd_bin_bandwidth_hz`` [Hz] (positive), one value per bin. The last column,
+    ``sample_source``, is ``measured``, ``model``, ``hold_last``, ``unavailable`` or
+    ``fallback_model``: a sample marked ``unavailable`` or ``fallback_model`` has no
+    measurement at all, and every other sample has at least one. (src, dst, time) is
+    unique. Ordered by the four endpoint columns, then ``sim_time_s``.
+
+``PER_LOOKUP_TABLE`` -- a complete rectangular grid
+    ``mcs`` int32 (>= 0), ``snr_db`` float64 [dB], ``per`` float64 (a probability in
+    [0, 1]). Every (MCS, SNR) cell of the grid appears exactly once. Ordered by ``mcs``,
+    then ``snr_db``.
+
+``DISCRETE_EVENT_STREAM`` -- one row per event (the stream may be empty)
+    ``event_id`` string (unique, non-empty), ``event_kind`` string (non-empty),
+    ``sim_time_s`` float64 [s] (>= 0), ``target_id`` string in canonical target form
+    (``node:<id>``, ``iface:<node>:<iface>``, ``subnet:<id>``, or ``global``), and
+    ``payload_json`` string holding a JSON object. Ordered by ``sim_time_s``, then
+    ``event_id``.
 """
 
 from __future__ import annotations

@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import subprocess
+import sys
 from pathlib import Path
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -16,6 +20,7 @@ from wsim.materializer import (
     validate_ir_table,
     write_ir_parquet,
 )
+from wsim.store import SeededRng
 
 KINDS = [
     MaterializedIrKind.ANTENNA_GAIN_GRID,
@@ -630,6 +635,81 @@ def test_reading_a_file_whose_content_breaks_its_declared_kind_is_rejected(tmp_p
     )
     with pytest.raises(SchemaValidationError):
         read_ir_parquet(path, expected_kind=MaterializedIrKind.ANTENNA_GAIN_GRID)
+
+
+def _probe_table() -> pa.Table:
+    """A 6,000-row gain grid whose values come from a seeded stream."""
+    rng = SeededRng(42, "probe")
+    theta = np.repeat(np.arange(0.0, 180.0, 3.0), 30)
+    phi = np.tile(np.arange(0.0, 360.0, 12.0), theta.size // 30)
+    noise = np.asarray([rng.uniform(-0.1, 0.1) for _ in range(theta.size)])
+    gain = 10.0 + np.sin(np.radians(theta)) * np.cos(np.radians(phi)) + noise
+    return pa.table({"theta_deg": theta, "phi_deg": phi, "gain_db": gain})
+
+
+def _probe_result(path: Path) -> str:
+    digest = write_ir_parquet(MaterializedIrKind.ANTENNA_GAIN_GRID, _probe_table(), path)
+    rng = SeededRng(42, "probe")
+    for _ in range(_probe_table().num_rows):
+        rng.uniform(-0.1, 0.1)
+    return f"{digest} {rng.random()} {rng.integers(0, 1000)}"
+
+
+# The same computation as _probe_table/_probe_result, repeated in a fresh interpreter.
+_DIGEST_PROBE = """
+import sys
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+
+from wsim.contracts import MaterializedIrKind
+from wsim.materializer import write_ir_parquet
+from wsim.store import SeededRng
+
+rng = SeededRng(42, "probe")
+theta = np.repeat(np.arange(0.0, 180.0, 3.0), 30)
+phi = np.tile(np.arange(0.0, 360.0, 12.0), theta.size // 30)
+noise = np.asarray([rng.uniform(-0.1, 0.1) for _ in range(theta.size)])
+gain = 10.0 + np.sin(np.radians(theta)) * np.cos(np.radians(phi)) + noise
+table = pa.table({"theta_deg": theta, "phi_deg": phi, "gain_db": gain})
+digest = write_ir_parquet(MaterializedIrKind.ANTENNA_GAIN_GRID, table, Path(sys.argv[1]))
+print(digest, rng.random(), rng.integers(0, 1000))
+"""
+
+
+def test_digests_and_rng_draws_are_identical_across_processes_and_hash_seeds(
+    tmp_path: Path,
+) -> None:
+    outputs = []
+    for hash_seed in ("0", "1", "777"):
+        completed = subprocess.run(
+            [sys.executable, "-c", _DIGEST_PROBE, str(tmp_path / f"{hash_seed}.parquet")],
+            env={**os.environ, "PYTHONHASHSEED": hash_seed},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        outputs.append(completed.stdout.strip())
+
+    # Reproducibility across runs is what makes cache keys and digests trustworthy.
+    assert len(set(outputs)) == 1
+    assert outputs[0] == _probe_result(tmp_path / "in-process.parquet")
+
+
+def test_a_write_that_fails_midway_leaves_no_partial_file_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_after_starting(table: object, handle: object, **options: object) -> None:
+        handle.write(b"PAR1 this write is cut short")  # type: ignore[attr-defined]
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pq, "write_table", fail_after_starting)
+    target = tmp_path / "ir" / "antenna.parquet"
+    with pytest.raises(OSError, match="disk full"):
+        write_ir_parquet(MaterializedIrKind.ANTENNA_GAIN_GRID, antenna_table(), target)
+
+    assert list(target.parent.iterdir()) == []
 
 
 def test_write_refuses_to_expose_a_file_that_fails_validation(tmp_path: Path) -> None:

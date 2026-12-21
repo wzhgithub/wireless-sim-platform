@@ -472,6 +472,30 @@ def test_a_two_sample_series_has_no_evidence_of_a_gap(raw: RawFiles, tmp_path: P
     ]
 
 
+def test_gap_filling_is_capped_so_a_bad_cadence_cannot_explode_the_asset(
+    raw: RawFiles, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wsim.adapters import alignment
+
+    monkeypatch.setattr(alignment, "MAX_INSERTED_SAMPLES", 3)
+    rows = [
+        {"timestamp": 0.0, "node_id": "DEV-7", "x_m": 1.0, "y_m": 0.0, "z_m": 0.0},
+        {"timestamp": 0.1, "node_id": "DEV-7", "x_m": 2.0, "y_m": 0.0, "z_m": 0.0},
+        {"timestamp": 0.2, "node_id": "DEV-7", "x_m": 3.0, "y_m": 0.0, "z_m": 0.0},
+        {"timestamp": 60.0, "node_id": "DEV-7", "x_m": 4.0, "y_m": 0.0, "z_m": 0.0},
+    ]
+
+    with pytest.raises(DataGapError) as excinfo:
+        _convert(
+            raw.csv("traj", rows),
+            tmp_path / "out",
+            policy=DataAlignmentPolicy(gap_policy=GapPolicy.HOLD_LAST),
+        )
+
+    assert excinfo.value.details["limit"] == 3
+    assert not (tmp_path / "out").exists()
+
+
 def test_a_single_sample_series_has_no_interior_to_be_gapped(raw: RawFiles, tmp_path: Path) -> None:
     rows = [
         {"timestamp": 0, "node_id": "DEV-7", "x_m": 1.0, "y_m": 0.0, "z_m": 0.0},

@@ -147,9 +147,21 @@ def test_verify_file_sha256_rejects_wrong_missing_and_malformed_digests(
         store.verify_file_sha256(uri, "not-a-digest")
 
 
-def test_verify_file_sha256_rejects_URIs_that_escape_the_store(store: SqliteArtifactStore) -> None:
-    with pytest.raises(ArtifactIntegrityError):
-        store.verify_file_sha256("../../../etc/passwd", "0" * 64)
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "../../../etc/passwd",
+        "objects/ir/00/evil\x00.parquet",
+        "",
+    ],
+    ids=["traversal", "nul_byte", "empty"],
+)
+def test_verify_file_sha256_rejects_URIs_that_cannot_name_a_stored_object(
+    store: SqliteArtifactStore, uri: str
+) -> None:
+    with pytest.raises(ArtifactIntegrityError) as excinfo:
+        store.verify_file_sha256(uri, "0" * 64)
+    assert excinfo.value.details["reason"] == "unsafe_uri"
 
 
 def test_verify_file_sha256_also_verifies_files_outside_the_object_store(
