@@ -343,6 +343,61 @@ def test_plugin_round_trip_and_immutable_version(store_root: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_all_eight_tables_survive_a_reconnect_with_exact_round_trips(
+    store_root: Path,
+) -> None:
+    preset = build_preset("full", "1.0.0")
+    manifest = build_plugin_manifest("antenna.full", "1.0.0")
+    plan = build_build_plan(build_scenario("full"))
+    experiment = build_experiment("exp-full")
+    parent = build_run_manifest("run-parent", plan, experiment_id="exp-full")
+    job = build_job(
+        "job-full", "idem-full", status=JobStatus.RUNNING, result={"run_id": "run-parent"}
+    )
+    with SqliteArtifactStore(store_root) as store:
+        store.register_preset(preset)
+        store.register_plugin(manifest)
+        asset = build_asset(store, "asset-full", "7", unit_map={"x_m": "m"}, source_note="full")
+        store.register_asset(asset)
+        artifact = _cache_artifact(store, rows=5)
+        store.put_cached_ir(artifact, "antenna.full", "1.0.0", "cpu-generic")
+        store.save_build_plan(plan)
+        store.save_experiment(experiment, "running")
+        store.save_run_manifest(parent)
+        store.save_job(job)
+
+    with SqliteArtifactStore(store_root) as reopened:
+        assert reopened.get_asset("asset-full", "7") == asset
+        assert reopened.get_preset("full", "1.0.0") == preset
+        assert reopened.get_plugin("antenna.full", "1.0.0") == manifest
+        cached = reopened.get_cached_ir(artifact.cache_key_sha256)
+        assert cached == artifact.model_copy(update={"cache_hit": True})
+        assert reopened.get_build_plan(plan.build_plan_digest) == plan
+        assert reopened.get_experiment("exp-full") == (experiment, "running")
+        assert reopened.get_run_manifest("run-parent") == parent
+        assert reopened.get_job("job-full") == job
+
+
+@pytest.mark.parametrize(
+    ("lookup", "arguments"),
+    [
+        ("get_asset", ("ghost", "1")),
+        ("get_preset", ("ghost", "1")),
+        ("get_plugin", ("ghost", "1")),
+        ("get_build_plan", ("f" * 64,)),
+        ("get_run_manifest", ("ghost",)),
+        ("get_job", ("ghost",)),
+    ],
+)
+def test_looking_up_a_missing_entity_raises_resource_not_found(
+    store: SqliteArtifactStore, lookup: str, arguments: tuple[str, ...]
+) -> None:
+    with pytest.raises(ResourceNotFoundError) as excinfo:
+        getattr(store, lookup)(*arguments)
+    assert excinfo.value.http_status == 404
+    assert excinfo.value.error_code == "RESOURCE_NOT_FOUND"
+
+
 def _cache_artifact(
     store: SqliteArtifactStore, *, rows: int = 4, cache_key: str | None = None
 ) -> MaterializedIrArtifact:

@@ -29,6 +29,12 @@ from wsim.store import SqliteArtifactStore
 
 from .conftest import RawFiles
 
+# Static proof (checked by mypy) that every adapter satisfies the frozen protocol.
+_TRAJECTORY_IS_DATA_ADAPTER: type[DataAdapterPlugin] = TrajectoryAttitudeAdapter
+_LINK_IS_DATA_ADAPTER: type[DataAdapterPlugin] = LinkLossOrSnrAdapter
+_PSD_IS_DATA_ADAPTER: type[DataAdapterPlugin] = InterferencePsdAdapter
+_PER_IS_DATA_ADAPTER: type[DataAdapterPlugin] = PerBlerTableAdapter
+
 NODE_BINDING = BindingMap(raw_to_node_id={"DEV-7": "n7", "DEV-8": "n8", "GNB-1": "n1"})
 HOLD_LAST = DataAlignmentPolicy(gap_policy=GapPolicy.HOLD_LAST)
 
