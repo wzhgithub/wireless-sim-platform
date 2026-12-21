@@ -1,0 +1,3 @@
+# CMake build trees (engine/build, engine/build-*); nothing in them is a source.
+build/
+build-*/
