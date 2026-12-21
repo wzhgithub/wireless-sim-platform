@@ -14,10 +14,12 @@ from typing import Any
 
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
+    BindingMap,
     BuildPlan,
     ChannelAuthorityMode,
     ControlExecutionMode,
     ControlScope,
+    DataBindingEntry,
     DirtyGraphKind,
     EnvironmentSpec,
     ExecutionIsolation,
@@ -148,6 +150,7 @@ class ScenarioBuilder:
         self.links: dict[str, LogicalLinkSpec] = {}
         self.flows: dict[str, TrafficFlowSpec] = {}
         self.jammers: dict[str, JammerSpec] = {}
+        self.data_bindings: list[DataBindingEntry] = []
         self.bindings: dict[str, PluginBinding] = {}
 
     def with_profiles(self, *profiles: NodeProfile) -> ScenarioBuilder:
@@ -198,6 +201,18 @@ class ScenarioBuilder:
         )
         return self
 
+    def with_propagation(self, model_type: str, **params: Any) -> ScenarioBuilder:
+        self.propagation = model(model_type, **params)
+        return self
+
+    def with_data_binding(self, asset: Any, binding_map: BindingMap) -> ScenarioBuilder:
+        self.data_bindings.append(
+            DataBindingEntry(
+                asset_id=asset.asset_id, asset_version=asset.version, binding_map=binding_map
+            )
+        )
+        return self
+
     def with_control(
         self,
         instance_id: str,
@@ -223,6 +238,7 @@ class ScenarioBuilder:
             traffic_flows=self.flows,
             jammers=self.jammers,
             interference_pruning=InterferencePruningPolicy(),
+            data_bindings=tuple(self.data_bindings),
             plugin_bindings=self.bindings,
             base_seed=base_seed,
         )
