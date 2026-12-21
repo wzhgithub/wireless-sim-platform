@@ -7,10 +7,13 @@ ISO-8601 timestamps are absolute instants that need ``BindingMap.raw_time_origin
 Either way ``sim_time_s = raw_time + DataAlignmentPolicy.epoch_offset_s`` and samples
 that fall before the simulation epoch (``sim_time_s < 0``) are dropped.
 
-**Gap handling.**  The expected cadence of a series is the modal cluster of its sampling
-intervals, which neither jitter nor a minority of gaps nor a stray near-duplicate
-disturbs. An interval longer than 1.5 cadences is a gap whose missing-sample count is
-read off the cadence. What happens next is the explicit ``GapPolicy``:
+**Gap handling.**  The expected cadence of each series is estimated from that series
+alone, as the modal cluster of its sampling intervals, which neither jitter nor a
+minority of gaps nor a stray near-duplicate disturbs. Devices may therefore sample at
+different rates without reading each other as gaps; the flip side is that a series
+needs at least two intervals before a gap can show. An interval longer than 1.5
+cadences is a gap whose missing-sample count is read off the cadence. What happens
+next is the explicit ``GapPolicy``:
 
 - ``FAIL_FAST`` (default) raises :class:`DataGapError` and nothing is written;
 - ``HOLD_LAST`` repeats the last measured sample at the missing times;

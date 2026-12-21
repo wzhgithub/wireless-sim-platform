@@ -427,6 +427,51 @@ def test_missing_samples_are_counted_from_the_expected_cadence(
     ]
 
 
+def test_the_expected_cadence_is_estimated_per_series(raw: RawFiles, tmp_path: Path) -> None:
+    # DEV-7 samples at 1 Hz with a gap at t = 2; DEV-9 samples the same span at 0.5 Hz.
+    # DEV-9's slower rate is its own cadence, not a pile of gaps.
+    rows = [
+        {"timestamp": 0.0, "node_id": "DEV-7", "x_m": 1.0, "y_m": 0.0, "z_m": 0.0},
+        {"timestamp": 1.0, "node_id": "DEV-7", "x_m": 2.0, "y_m": 0.0, "z_m": 0.0},
+        {"timestamp": 3.0, "node_id": "DEV-7", "x_m": 4.0, "y_m": 0.0, "z_m": 0.0},
+        {"timestamp": 0.0, "node_id": "DEV-9", "x_m": 9.0, "y_m": 0.0, "z_m": 0.0},
+        {"timestamp": 2.0, "node_id": "DEV-9", "x_m": 9.5, "y_m": 0.0, "z_m": 0.0},
+        {"timestamp": 4.0, "node_id": "DEV-9", "x_m": 9.9, "y_m": 0.0, "z_m": 0.0},
+    ]
+
+    asset = _convert(
+        raw.csv("traj", rows),
+        tmp_path / "out",
+        policy=DataAlignmentPolicy(gap_policy=GapPolicy.MARK_UNAVAILABLE),
+    )
+
+    gaps = _metadata(asset)["gaps"]
+    assert [(gap["series_id"], gap["missing_samples"], gap["cadence_s"]) for gap in gaps] == [
+        ("n7", 1, 1.0)
+    ]
+    dev9 = [row for row in _rows(asset) if row["node_id"] == "n9"]
+    assert [(row["sim_time_s"], row["sample_source"]) for row in dev9] == [
+        (0.0, "measured"),
+        (2.0, "measured"),
+        (4.0, "measured"),
+    ]
+
+
+def test_a_two_sample_series_has_no_evidence_of_a_gap(raw: RawFiles, tmp_path: Path) -> None:
+    # One interval defines the cadence of its own series; nothing marks it as a gap.
+    rows = [
+        {"timestamp": 0.0, "node_id": "DEV-7", "x_m": 1.0, "y_m": 0.0, "z_m": 0.0},
+        {"timestamp": 30.0, "node_id": "DEV-7", "x_m": 2.0, "y_m": 0.0, "z_m": 0.0},
+    ]
+
+    asset = _convert(raw.csv("traj", rows), tmp_path / "out", policy=DataAlignmentPolicy())
+
+    assert [(row["sim_time_s"], row["sample_source"]) for row in _rows(asset)] == [
+        (0.0, "measured"),
+        (30.0, "measured"),
+    ]
+
+
 def test_a_single_sample_series_has_no_interior_to_be_gapped(raw: RawFiles, tmp_path: Path) -> None:
     rows = [
         {"timestamp": 0, "node_id": "DEV-7", "x_m": 1.0, "y_m": 0.0, "z_m": 0.0},
