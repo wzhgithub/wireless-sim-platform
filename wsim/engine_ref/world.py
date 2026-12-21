@@ -1,0 +1,642 @@
+"""The simulation world of the reference engine: a deterministic discrete-event kernel.
+
+One :class:`SimulationWorld` owns the complete, isolated state of one run. It advances virtual
+time through an event heap whose entries are totally ordered by ``(time, priority, sequence)``,
+so the same scenario, seed and control decisions always produce the same events, the same
+packet records and the same RNG draws. Nothing here reads a clock or a global generator.
+
+Event handlers live in focused modules, each taking the world as its first argument:
+:mod:`~wsim.engine_ref.traffic` (flow packets, routing, lineage accounting),
+:mod:`~wsim.engine_ref.mac` (TDMA and CSMA, transmission start and completion),
+:mod:`~wsim.engine_ref.interference` (``Interference Coupling`` bookkeeping),
+:mod:`~wsim.engine_ref.faults` (jammers, faults, ``DISCRETE_EVENT_STREAM`` events) and
+:mod:`~wsim.engine_ref.knob_runtime` (Control Knob commits).
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+
+from wsim.compiler import target_level_of
+from wsim.contracts import (
+    BuildPlan,
+    ChannelAuthorityMode,
+    ControlKnobSpec,
+    DataAlignmentPolicy,
+    EngineExecutionError,
+    FailureReasonCode,
+    KnobTargetLevel,
+    NodeRole,
+    PacketEventRecord,
+    PacketLineage,
+    RadioInterfaceSpec,
+    ResourceNotFoundError,
+    ScenarioSpec,
+    SimulationMetricsSummary,
+    SimulationRunOutput,
+    SimViewSnapshot,
+    TrafficFlowSpec,
+)
+from wsim.engine_ref.adjudication import PhyConfig, UnifiedAdjudicationChain
+from wsim.engine_ref.channel import ChannelAuthority
+from wsim.engine_ref.dual_graph import (
+    CouplingEdge,
+    InterferenceCouplingGraph,
+    LogicalLink,
+    LogicalLinkGraph,
+)
+from wsim.engine_ref.ir_readers import (
+    AntennaGainGrid,
+    ChannelTraceStore,
+    PerLookupTable,
+    StreamEvent,
+)
+from wsim.engine_ref.physics import unit_vectors
+from wsim.engine_ref.primitives import (
+    AntennaModel,
+    BarrageWaveform,
+    CsmaParams,
+    LinearMobility,
+    MobilityModel,
+    PulsedWaveform,
+    TdmaParams,
+    TxOnlyParams,
+    build_antenna,
+    build_mac,
+    build_mobility,
+)
+from wsim.runtime.lineage import PacketLineageTracker
+from wsim.runtime.trace import TraceEvent, packet_record_order
+from wsim.store.rng import SeededRng
+
+NDArrayF = npt.NDArray[np.float64]
+
+#: Node roles that forward a packet between their Radio Interfaces.
+FORWARDING_ROLES = (NodeRole.RELAY, NodeRole.GATEWAY)
+# Event priorities inside one timestamp: state changes, completions, starts, arrivals.
+PRIORITY_STATE = 0
+PRIORITY_COMPLETION = 1
+PRIORITY_START = 2
+PRIORITY_ARRIVAL = 3
+
+
+@dataclass(frozen=True)
+class LoadedIrs:
+    """Every ``Materialized IR`` of a ``BuildPlan``, loaded into its engine reader."""
+
+    antenna_grids: dict[str, AntennaGainGrid] = field(default_factory=dict)
+    per_tables: dict[str, PerLookupTable] = field(default_factory=dict)
+    trace_stores: tuple[ChannelTraceStore, ...] = ()
+    events: tuple[StreamEvent, ...] = ()
+
+
+@dataclass
+class QueuedPacket:
+    """A flow packet waiting at a node, carrying its lineage on the current hop."""
+
+    lineage: PacketLineage
+    dst_node_id: str
+    size_bytes: int
+    mcs: int
+    generated_at_s: float
+    link: LogicalLink | None = None
+
+    def with_lineage(self, lineage: PacketLineage, link: LogicalLink | None = None) -> QueuedPacket:
+        return replace(self, lineage=lineage, link=link)
+
+
+@dataclass(eq=False)
+class Transmission:
+    """One over-the-air emission: a data packet or a jammer waveform."""
+
+    kind: str  # "data" or "jam"
+    src: InterfaceRuntime
+    start_s: float
+    end_s: float
+    dst: InterfaceRuntime | None = None
+    packet: QueuedPacket | None = None
+    mcs: int = 0
+    is_jammer: bool = False
+    reception: Reception | None = None
+
+
+@dataclass(eq=False)
+class Reception:
+    """A receiver's view of one data transmission addressed to it."""
+
+    transmission: Transmission
+    dst: InterfaceRuntime
+    mac_failure: FailureReasonCode | None
+    interferers: dict[Transmission, Any] = field(default_factory=dict)
+
+
+@dataclass
+class JammerRuntime:
+    """A ``JAMMER`` emission on one Radio Interface, inside its ``[start_s, stop_s)`` window."""
+
+    jammer_id: str
+    interface: InterfaceRuntime
+    waveform: BarrageWaveform | PulsedWaveform
+    start_s: float
+    stop_s: float
+    transmission: Transmission | None = None
+    window_open: bool = False
+    forced_enabled: bool | None = None
+
+
+@dataclass
+class FlowRuntime:
+    spec: TrafficFlowSpec
+    model: Any
+    rng: SeededRng
+    emitted: int = 0
+
+
+@dataclass
+class NodeRuntime:
+    node_id: str
+    role: NodeRole
+    origin_m: NDArrayF
+    mobility: MobilityModel
+    interfaces: dict[str, InterfaceRuntime] = field(default_factory=dict)
+    failed: bool = False
+    #: ``routing.next_hop`` overrides: final destination -> next-hop node (``None``: cleared).
+    next_hop_overrides: dict[str, str | None] = field(default_factory=dict)
+
+    @property
+    def forwards(self) -> bool:
+        return self.role in FORWARDING_ROLES
+
+    def position_at(self, sim_time_s: float) -> NDArrayF:
+        return self.mobility.position_m(self.origin_m, sim_time_s)
+
+
+@dataclass
+class InterfaceRuntime:
+    """One mounted ``Radio Interface`` and its run state."""
+
+    node: NodeRuntime
+    interface_id: str
+    spec: RadioInterfaceSpec
+    antenna: AntennaModel
+    mac: TdmaParams | CsmaParams | TxOnlyParams
+    channel_mode: ChannelAuthorityMode
+    center_freq_hz: float
+    tx_power_dbm: float
+    # knob-owned state
+    mcs_override: int | None = None
+    pointing_az_deg: float = 0.0
+    pointing_el_deg: float = 0.0
+    tx_slots: tuple[int, ...] = ()
+    # derived at build
+    may_transmit: bool = False
+    can_receive: bool = False
+    noise_dbm: float = 0.0
+    per_table: PerLookupTable | None = None
+    chain: UnifiedAdjudicationChain | None = None
+    policy: DataAlignmentPolicy = field(default_factory=DataAlignmentPolicy)
+    jammer: JammerRuntime | None = None
+    # run state
+    queue: list[QueuedPacket] = field(default_factory=list)
+    current_tx: Transmission | None = None
+    receptions: int = 0
+    opportunity_pending: bool = False
+    busy_wait_s: float = 0.0
+    rng: SeededRng | None = None
+    # observability of the most recent adjudication
+    last_sinr_db: float | None = None
+    last_interference_dbm: float | None = None
+    last_noise_dbm: float | None = None
+    last_rx_power_dbm: float | None = None
+    last_sinr_time_s: float = -1.0
+    adjudicated: int = 0
+    failed_adjudications: int = 0
+
+    @property
+    def target_id(self) -> str:
+        return f"iface:{self.node.node_id}:{self.interface_id}"
+
+    @property
+    def bandwidth_hz(self) -> float:
+        return self.spec.bandwidth_hz
+
+    @property
+    def busy(self) -> bool:
+        """True while the Radio Interface is transmitting (it can then not receive)."""
+        return self.current_tx is not None
+
+    @property
+    def idle(self) -> bool:
+        """True while the Radio Interface is neither transmitting nor receiving."""
+        return self.current_tx is None and self.receptions == 0
+
+    @property
+    def tx_psd_dbm_hz(self) -> float:
+        return self.tx_power_dbm - 10.0 * math.log10(self.bandwidth_hz)
+
+    @property
+    def max_tx_attempts(self) -> int:
+        if isinstance(self.mac, (TdmaParams, CsmaParams)):
+            return self.mac.max_tx_attempts
+        return 1
+
+
+class SimulationWorld:
+    """The isolated state of one simulation run and the event loop that advances it."""
+
+    def __init__(
+        self,
+        plan: BuildPlan,
+        *,
+        irs: LoadedIrs,
+        seed: int,
+        phy: PhyConfig,
+        knobs: dict[str, ControlKnobSpec],
+        coupling_refresh_interval_s: float,
+    ) -> None:
+        self.plan = plan
+        self.scenario: ScenarioSpec = plan.expanded_scenario
+        self.phy = phy
+        self.seed = seed
+        self.knobs = knobs
+        self.coupling_refresh_interval_s = coupling_refresh_interval_s
+        self.now = 0.0
+        self.tracker = PacketLineageTracker()
+        self.records: list[PacketEventRecord] = []
+        self.events: list[TraceEvent] = []
+        self.nodes: dict[str, NodeRuntime] = {}
+        self.interfaces: list[InterfaceRuntime] = []
+        self.by_target: dict[str, InterfaceRuntime] = {}
+        self.jammers: list[JammerRuntime] = []
+        self.flows: dict[str, FlowRuntime] = {}
+        self.active: list[Transmission] = []
+        self.receptions: list[Reception] = []
+        self.knob_waiters: list[Any] = []
+        self.edges_evaluated = 0
+        self.logical = LogicalLinkGraph([])
+        self.coupling = InterferenceCouplingGraph()
+        self.channel: ChannelAuthority
+        self.irs = irs
+        self._queue: list[tuple[float, int, int, str, Any]] = []
+        self._sequence = 0
+        self._needs_refresh = False
+        self._build()
+
+    # -- build --------------------------------------------------------------
+
+    def _build(self) -> None:
+        from wsim.engine_ref import faults, traffic
+
+        self._build_nodes()
+        self.channel = ChannelAuthority(self)
+        for store in self.irs.trace_stores:
+            self.channel.add_trace_store(store)
+        for interface in self.interfaces:
+            interface.noise_dbm = self.channel.noise_dbm(interface.bandwidth_hz)
+            interface.can_receive = not isinstance(interface.mac, TxOnlyParams)
+            interface.policy = self.channel.policy_for(interface)
+            interface.chain = UnifiedAdjudicationChain(
+                phy=self.phy,
+                per_table=interface.per_table,
+                out_of_range_policy=interface.policy.out_of_range_policy,
+                seed=self.seed,
+            )
+            if isinstance(interface.mac, CsmaParams):
+                interface.rng = SeededRng(
+                    self.seed, f"csma/{interface.node.node_id}/{interface.interface_id}"
+                )
+        self._build_links()
+        self._assign_tdma_slots()
+        faults.build_jammers(self)
+        traffic.build_flows(self)
+        faults.build_faults(self)
+        faults.build_event_stream(self)
+        self._needs_refresh = bool(self.irs.trace_stores) or any(
+            isinstance(node.mobility, LinearMobility) for node in self.nodes.values()
+        )
+        self._validate_channel_authority()
+        from wsim.engine_ref import interference
+
+        interference.refresh_coupling(self, None)
+        if self._needs_refresh:
+            self.schedule(self.coupling_refresh_interval_s, PRIORITY_STATE, "graph_refresh")
+
+    def _build_nodes(self) -> None:
+        spec = self.scenario
+        per_tables = self.irs.per_tables
+        default_per = next(iter(per_tables.values())) if len(per_tables) == 1 else None
+        asset_ids = {asset.asset_id for asset in self.plan.resolved_assets}
+        for node_id in sorted(spec.nodes):
+            node_spec = spec.nodes[node_id]
+            profile = spec.node_profiles[node_spec.profile_id]
+            node = NodeRuntime(
+                node_id=node_id,
+                role=profile.role,
+                origin_m=np.asarray(node_spec.position_m, dtype=np.float64),
+                mobility=build_mobility(profile.mobility),
+            )
+            self.nodes[node_id] = node
+            for interface_spec in sorted(profile.interfaces, key=lambda item: item.interface_id):
+                interface = InterfaceRuntime(
+                    node=node,
+                    interface_id=interface_spec.interface_id,
+                    spec=interface_spec,
+                    antenna=build_antenna(interface_spec.antenna, self.irs.antenna_grids),
+                    mac=build_mac(interface_spec.protocol_stack),
+                    channel_mode=interface_spec.channel_mode,
+                    center_freq_hz=interface_spec.band_center_hz,
+                    tx_power_dbm=interface_spec.tx_power_dbm,
+                    pointing_az_deg=float(
+                        interface_spec.antenna.params.get("pointing_az_deg", 0.0)
+                    ),
+                    pointing_el_deg=float(
+                        interface_spec.antenna.params.get("pointing_el_deg", 0.0)
+                    ),
+                )
+                reference = interface_spec.per_table_ref
+                table = default_per if reference is None else per_tables.get(reference, default_per)
+                if (
+                    reference is not None
+                    and reference not in per_tables
+                    and reference not in asset_ids
+                ):
+                    raise ResourceNotFoundError(
+                        f"per_table_ref '{reference}' of Radio Interface '{interface.target_id}'"
+                        " names neither a PER_LOOKUP_TABLE nor a Collected Data Asset of the"
+                        " BuildPlan",
+                        details={"per_table_ref": reference, "target_id": interface.target_id},
+                    )
+                interface.per_table = table
+                node.interfaces[interface.interface_id] = interface
+        self.interfaces = sorted(
+            (item for node in self.nodes.values() for item in node.interfaces.values()),
+            key=lambda item: item.target_id,
+        )
+        self.by_target = {item.target_id: item for item in self.interfaces}
+
+    def _build_links(self) -> None:
+        self.logical = LogicalLinkGraph(
+            [
+                LogicalLink(
+                    link_id=link.link_id,
+                    src_node_id=link.src_node_id,
+                    src_interface_id=link.src_interface_id,
+                    dst_node_id=link.dst_node_id,
+                    dst_interface_id=link.dst_interface_id,
+                    link_role=link.link_role,
+                )
+                for link in self.scenario.logical_links.values()
+            ]
+        )
+        for link in self.logical.links.values():
+            source = self.interface(link.source)
+            self.interface(link.target)
+            if isinstance(source.mac, TxOnlyParams):
+                raise EngineExecutionError(
+                    f"Logical Link '{link.link_id}' originates on transmit-only Radio Interface"
+                    f" '{source.target_id}'",
+                    details={"link_id": link.link_id},
+                )
+        for interface in self.interfaces:
+            interface.may_transmit = bool(
+                self.logical.outgoing_from((interface.node.node_id, interface.interface_id))
+            )
+
+    def _assign_tdma_slots(self) -> None:
+        """Automatic TX slots: each TDMA Radio Interface takes its rank modulo the frame."""
+        automatic = [
+            interface
+            for interface in self.interfaces
+            if isinstance(interface.mac, TdmaParams) and interface.mac.tx_slots is None
+        ]
+        for rank, interface in enumerate(automatic):
+            params = interface.mac
+            assert isinstance(params, TdmaParams)
+            interface.tx_slots = (rank % params.slots_per_frame,)
+        for interface in self.interfaces:
+            params = interface.mac
+            if isinstance(params, TdmaParams) and params.tx_slots is not None:
+                interface.tx_slots = tuple(params.tx_slots)
+
+    def _validate_channel_authority(self) -> None:
+        from wsim.engine_ref.channel import validate_channel_authority
+
+        validate_channel_authority(self)
+
+    # -- geometry ------------------------------------------------------------
+
+    def interface_positions(self) -> NDArrayF:
+        return np.asarray(
+            [item.node.position_at(self.now) for item in self.interfaces], dtype=np.float64
+        )
+
+    def interface_indices(self, node_id: str, interface_id: str) -> list[InterfaceRuntime]:
+        """Radio Interfaces of ``node_id``; an empty ``interface_id`` selects all of them."""
+        node = self.nodes.get(node_id)
+        if node is None:
+            return []
+        if interface_id:
+            interface = node.interfaces.get(interface_id)
+            return [] if interface is None else [interface]
+        return list(node.interfaces.values())
+
+    def distance_m(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> float:
+        return float(
+            np.linalg.norm(dst.node.position_at(self.now) - src.node.position_at(self.now))
+        )
+
+    def gains(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> tuple[float, float]:
+        """``(transmit gain of src towards dst, receive gain of dst towards src)`` in dB."""
+        forward = unit_vectors(src.node.position_at(self.now), dst.node.position_at(self.now))
+        tx_gain = src.antenna.gain_db(src.pointing_az_deg, src.pointing_el_deg, forward[None, :])
+        rx_gain = dst.antenna.gain_db(dst.pointing_az_deg, dst.pointing_el_deg, -forward[None, :])
+        return float(tx_gain[0]), float(rx_gain[0])
+
+    def interface(self, key: tuple[str, str]) -> InterfaceRuntime:
+        interface = self.by_target.get(f"iface:{key[0]}:{key[1]}")
+        if interface is None:
+            raise ResourceNotFoundError(
+                f"unknown Radio Interface '{key[0]}/{key[1]}'",
+                details={"node_id": key[0], "interface_id": key[1]},
+            )
+        return interface
+
+    def interfaces_under(self, target_id: str) -> list[InterfaceRuntime]:
+        """The Radio Interfaces a canonical target id covers (in target id order)."""
+        level = target_level_of(target_id)
+        if level is KnobTargetLevel.GLOBAL:
+            return list(self.interfaces)
+        if level is KnobTargetLevel.INTERFACE:
+            interface = self.by_target.get(target_id)
+            found = [] if interface is None else [interface]
+        elif level is KnobTargetLevel.NODE:
+            node = self.nodes.get(target_id[len("node:") :])
+            found = [] if node is None else list(node.interfaces.values())
+        elif level is KnobTargetLevel.SUBNET:
+            subnet_id = target_id[len("subnet:") :]
+            found = [
+                item
+                for node_id, node in sorted(self.nodes.items())
+                if subnet_id in self.scenario.nodes[node_id].subnet_ids
+                for item in node.interfaces.values()
+            ]
+        else:
+            found = []
+        if not found:
+            raise ResourceNotFoundError(
+                f"unknown control target '{target_id}'", details={"target_id": target_id}
+            )
+        return sorted(found, key=lambda item: item.target_id)
+
+    # -- event loop ----------------------------------------------------------
+
+    def schedule(self, time_s: float, priority: int, kind: str, payload: Any = None) -> None:
+        """Enqueue an event; scheduling in the past is an engine defect and fails loudly."""
+        if time_s < self.now - 1e-9:
+            raise EngineExecutionError(
+                f"engine defect: event '{kind}' scheduled at {time_s} before the current virtual"
+                f" time {self.now}",
+                details={"event_kind": kind, "time_s": time_s, "current_time_s": self.now},
+            )
+        heapq.heappush(self._queue, (time_s, priority, self._sequence, kind, payload))
+        self._sequence += 1
+
+    def run_until(self, target_time_s: float) -> None:
+        """Advance virtual time to ``target_time_s``, settling every event due by then."""
+        if target_time_s <= self.now:
+            return
+        handlers = _handlers()
+        while self._queue and self._queue[0][0] <= target_time_s:
+            time_s, _, _, kind, payload = heapq.heappop(self._queue)
+            self.now = time_s
+            handlers[kind](self, payload)
+        if self.now < target_time_s:
+            self.now = target_time_s
+
+    def emit(self, event_kind: str, target_id: str, **payload: Any) -> None:
+        self.events.append(TraceEvent(self.now, event_kind, target_id, payload))
+
+    # -- results -------------------------------------------------------------
+
+    def results(self) -> SimulationRunOutput:
+        """The run's output: metrics plus every packet record in canonical order."""
+        records = tuple(sorted(self.records, key=packet_record_order))
+        sent = self.tracker.total_e2e_packets_sent
+        delivered = self.tracker.total_e2e_packets_delivered
+        failures = Counter(
+            record.failure_reason.value for record in records if record.failure_reason is not None
+        )
+        sinrs = [
+            record.effective_sinr_db for record in records if record.effective_sinr_db is not None
+        ]
+        metrics = SimulationMetricsSummary(
+            total_e2e_packets_sent=sent,
+            total_e2e_packets_delivered=delivered,
+            e2e_delivery_ratio=delivered / sent if sent else 0.0,
+            total_hop_transmissions=self.tracker.hop_transmissions,
+            total_hop_successes=self.tracker.total_hop_successes,
+            mean_e2e_delay_ms=self.tracker.mean_e2e_delay_ms(),
+            mean_sinr_db=float(np.mean(sinrs)) if sinrs else None,
+            failure_reason_counts=dict(sorted(failures.items())),
+            interference_edges_evaluated=self.edges_evaluated,
+        )
+        return SimulationRunOutput(
+            metrics_summary=metrics, packet_records=records, termination_reason="completed"
+        )
+
+    def coupling_edges(self) -> tuple[CouplingEdge, ...]:
+        """Every ``Interference Coupling`` edge, ordered by ``(receiver, transmitter)``."""
+        return self.coupling.edges()
+
+    # -- observability -------------------------------------------------------
+
+    def snapshot(self, target_id: str) -> SimViewSnapshot:
+        """A read-only view of one canonical target for a ``Control Policy Plugin``."""
+        interfaces = self.interfaces_under(target_id)
+        latest = max(
+            (item for item in interfaces if item.last_sinr_time_s >= 0.0),
+            key=lambda item: (item.last_sinr_time_s, item.target_id),
+            default=None,
+        )
+        adjudicated = sum(item.adjudicated for item in interfaces)
+        failed = sum(item.failed_adjudications for item in interfaces)
+        metrics: dict[str, float] = {
+            "queue_depth": float(sum(len(item.queue) for item in interfaces)),
+            "logical_neighbors": float(len(self._neighbors_of(interfaces))),
+            "interference_couplings": float(
+                len(
+                    {
+                        edge.src_id
+                        for item in interfaces
+                        for edge in self.coupling.edges_into(item.target_id)
+                    }
+                )
+            ),
+        }
+        if latest is not None:
+            for name, value in (
+                ("sinr_db", latest.last_sinr_db),
+                ("interference_dbm", latest.last_interference_dbm),
+                ("noise_dbm", latest.last_noise_dbm),
+                ("rx_power_dbm", latest.last_rx_power_dbm),
+            ):
+                if value is not None:
+                    metrics[name] = value
+        if adjudicated:
+            metrics["packet_error_ratio"] = failed / adjudicated
+        if len(interfaces) == 1:
+            metrics["center_freq_hz"] = interfaces[0].center_freq_hz
+            metrics["tx_power_dbm"] = interfaces[0].tx_power_dbm
+        owners = {item.node.node_id for item in interfaces}
+        return SimViewSnapshot(
+            sim_time_s=self.now,
+            target_id=target_id,
+            node_metrics={name: float(value) for name, value in sorted(metrics.items())},
+            interface_state={
+                "interfaces": [item.target_id for item in interfaces],
+                "transmitting": [item.target_id for item in interfaces if item.busy],
+                "node_failed": sorted(node_id for node_id in owners if self.nodes[node_id].failed),
+            },
+            queue_depth=sum(len(item.queue) for item in interfaces),
+            recent_sinr_db=None if latest is None else latest.last_sinr_db,
+            recent_interference_dbm=None if latest is None else latest.last_interference_dbm,
+            active_neighbors=self._neighbors_of(interfaces),
+            extra={"roles": sorted({self.nodes[node_id].role.value for node_id in owners})},
+        )
+
+    def _neighbors_of(self, interfaces: list[InterfaceRuntime]) -> tuple[str, ...]:
+        peers: set[str] = set()
+        for item in interfaces:
+            key = (item.node.node_id, item.interface_id)
+            for link in self.logical.outgoing_from(key):
+                peers.add(link.dst_node_id)
+            for link in self.logical.incoming_to(key):
+                peers.add(link.src_node_id)
+        return tuple(sorted(peers))
+
+
+def _handlers() -> dict[str, Callable[[SimulationWorld, Any], None]]:
+    """Event kind -> handler, resolved lazily to keep module imports acyclic."""
+    from wsim.engine_ref import faults, interference, knob_runtime, mac, traffic
+
+    return {
+        "tx_end": mac.on_tx_end,
+        "tx_opportunity": mac.on_tx_opportunity,
+        "csma_attempt": mac.on_csma_attempt,
+        "traffic_arrival": traffic.on_traffic_arrival,
+        "jammer_edge": faults.on_jammer_edge,
+        "fault_start": faults.on_fault_edge,
+        "fault_end": faults.on_fault_edge,
+        "ir_event": faults.on_ir_event,
+        "knob_due": knob_runtime.on_knob_due,
+        "knob_frame": knob_runtime.on_knob_frame,
+        "graph_refresh": interference.on_graph_refresh,
+    }
