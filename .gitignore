@@ -1,0 +1,27 @@
+# 原始真实采集数据（仅本地受控目录保存，不入 Git）
+data/raw/
+data/assets/
+*.pcap
+*.pcapng
+
+# 运行产物与本地元数据
+runs/
+*.sqlite
+*.sqlite3
+*.db
+
+# Python / 环境 / 系统文件
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.DS_Store
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+*.egg-info/
+
+# 开发编排与临时可视化工件
+.scratch/
+.archify/
