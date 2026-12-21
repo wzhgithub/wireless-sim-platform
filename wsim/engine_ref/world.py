@@ -448,14 +448,19 @@ class SimulationWorld:
             return [] if interface is None else [interface]
         return list(node.interfaces.values())
 
-    def distance_m(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> float:
-        return float(
-            np.linalg.norm(dst.node.position_at(self.now) - src.node.position_at(self.now))
-        )
+    def distance_m(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float | None = None
+    ) -> float:
+        """Distance between two Radio Interfaces at ``at_s`` (now when omitted)."""
+        time_s = self.now if at_s is None else at_s
+        return float(np.linalg.norm(dst.node.position_at(time_s) - src.node.position_at(time_s)))
 
-    def gains(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> tuple[float, float]:
+    def gains(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float | None = None
+    ) -> tuple[float, float]:
         """``(transmit gain of src towards dst, receive gain of dst towards src)`` in dB."""
-        forward = unit_vectors(src.node.position_at(self.now), dst.node.position_at(self.now))
+        time_s = self.now if at_s is None else at_s
+        forward = unit_vectors(src.node.position_at(time_s), dst.node.position_at(time_s))
         tx_gain = src.antenna.gain_db(src.pointing_az_deg, src.pointing_el_deg, forward[None, :])
         rx_gain = dst.antenna.gain_db(dst.pointing_az_deg, dst.pointing_el_deg, -forward[None, :])
         return float(tx_gain[0]), float(rx_gain[0])

@@ -161,9 +161,11 @@ class ChannelAuthority:
 
     # -- wanted channels ----------------------------------------------------
 
-    def synthetic_rx_power_dbm(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> float:
+    def synthetic_rx_power_dbm(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float
+    ) -> float:
         """Wanted power at ``dst`` under the environment's synthetic propagation model."""
-        return self._link_power(src, dst, self._synthetic_loss(src, dst))
+        return self._link_power(src, dst, self._synthetic_loss(src, dst, at_s), at_s)
 
     def traced_loss_db(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> float | None:
         """Measured coupling loss ``(src -> dst)`` at the current time, when the trace covers it."""
@@ -183,7 +185,7 @@ class ChannelAuthority:
             return WantedChannel(
                 mode,
                 thermal,
-                rx_power_dbm=self.synthetic_rx_power_dbm(src, dst),
+                rx_power_dbm=self.synthetic_rx_power_dbm(src, dst, sim_time_s),
                 noise_dbm=thermal,
             )
         policy = self.policy_for(dst)
@@ -199,7 +201,7 @@ class ChannelAuthority:
             return WantedChannel(
                 mode,
                 thermal,
-                rx_power_dbm=self.synthetic_rx_power_dbm(src, dst),
+                rx_power_dbm=self.synthetic_rx_power_dbm(src, dst, sim_time_s),
                 noise_dbm=thermal,
             )
         if resolved.sample is None:
@@ -211,7 +213,7 @@ class ChannelAuthority:
             return WantedChannel(
                 mode,
                 thermal,
-                rx_power_dbm=self._link_power(src, dst, measured_loss),
+                rx_power_dbm=self._link_power(src, dst, measured_loss, sim_time_s),
                 noise_dbm=thermal,
             )
         if sample.has_psd:
@@ -385,7 +387,7 @@ class ChannelAuthority:
                 columns = np.asarray([index[item.target_id] for item in targets], dtype=np.intp)
                 loss_db[np.ix_(rows, columns)] = loss
 
-    def _synthetic_loss(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> float:
+    def _synthetic_loss(self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float) -> float:
         """Loss of the environment's synthetic model (``nan`` when there is none)."""
         model = (
             self._propagation.coupling
@@ -396,16 +398,20 @@ class ChannelAuthority:
             return float("nan")
         return float(
             np.asarray(
-                model.path_loss_db(self._world.distance_m(src, dst), src.center_freq_hz),
+                model.path_loss_db(self._world.distance_m(src, dst, at_s), src.center_freq_hz),
                 dtype=np.float64,
             )
         )
 
     def _link_power(
-        self, src: InterfaceRuntime, dst: InterfaceRuntime, path_loss_db: float
+        self,
+        src: InterfaceRuntime,
+        dst: InterfaceRuntime,
+        path_loss_db: float,
+        at_s: float,
     ) -> float:
         """Wanted power at ``dst`` for a transmit power, both antenna gains and a path loss."""
-        tx_gain_db, rx_gain_db = self._world.gains(src, dst)
+        tx_gain_db, rx_gain_db = self._world.gains(src, dst, at_s)
         source_low, source_high = band_of(src.center_freq_hz, src.bandwidth_hz)
         dst_low, dst_high = band_of(dst.center_freq_hz, dst.bandwidth_hz)
         overlap = float(band_overlap_hz(source_low, source_high, dst_low, dst_high))

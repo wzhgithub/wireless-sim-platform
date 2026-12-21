@@ -28,6 +28,7 @@ from wsim.contracts import (
 from wsim.engine_ref.adjudication import ChainVerdict
 from wsim.engine_ref.dual_graph import LogicalLink
 from wsim.engine_ref.primitives import (
+    TRAFFIC_PRIMITIVE_IDS,
     CbrTraffic,
     CsmaParams,
     TdmaParams,
@@ -71,13 +72,15 @@ def build_flows(world: SimulationWorld) -> None:
                 f"traffic flow '{flow_id}' starts at unknown node '{entry.src_node_id}'",
                 details={"flow_id": flow_id, "src_node_id": entry.src_node_id},
             )
+        scheduled = entry.model.type in TRAFFIC_PRIMITIVE_IDS
         flow = FlowRuntime(
             spec=entry,
-            model=build_traffic(entry.model),
+            # A plugin traffic model has no primitive: its event stream supplies the packets.
+            model=build_traffic(entry.model) if scheduled else None,
             rng=SeededRng(world.seed, f"traffic/{flow_id}"),
         )
         world.flows[flow_id] = flow
-        if entry.start_s < entry.stop_s:
+        if scheduled and entry.start_s < entry.stop_s:
             world.schedule(entry.start_s, PRIORITY_ARRIVAL, "traffic_arrival", flow)
 
 

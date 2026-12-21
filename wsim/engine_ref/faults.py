@@ -23,7 +23,14 @@ from wsim.contracts import FailureReasonCode, SemanticValidationError
 from wsim.engine_ref import interference, knob_runtime, traffic
 from wsim.engine_ref.dual_graph import LogicalLink
 from wsim.engine_ref.ir_readers import StreamEvent
-from wsim.engine_ref.primitives import PulsedWaveform, build_outage_rule, build_waveform
+from wsim.engine_ref.primitives import (
+    OUTAGE_PRIMITIVE_IDS,
+    WAVEFORM_PRIMITIVE_IDS,
+    BarrageWaveform,
+    PulsedWaveform,
+    build_outage_rule,
+    build_waveform,
+)
 from wsim.engine_ref.world import (
     PRIORITY_STATE,
     InterfaceRuntime,
@@ -61,18 +68,22 @@ def build_jammers(world: SimulationWorld) -> None:
                 f" '{entry.node_id}/{entry.interface_id}'",
                 details={"jammer_id": jammer_id},
             )
+        scheduled = entry.waveform.type in WAVEFORM_PRIMITIVE_IDS
         runtime = JammerRuntime(
             jammer_id=jammer_id,
             interface=interface,
-            waveform=build_waveform(entry.waveform),
+            # A plugin waveform has no primitive: its event stream opens and closes the emission.
+            waveform=build_waveform(entry.waveform) if scheduled else BarrageWaveform(),
             start_s=entry.start_s,
             stop_s=horizon_s if entry.stop_s is None else min(entry.stop_s, horizon_s),
+            window_open=not scheduled,
+            forced_enabled=False if not scheduled else None,
         )
         interface.jammer = runtime
         interface.may_transmit = True
         world.jammers.append(runtime)
         waveform = runtime.waveform
-        if isinstance(waveform, PulsedWaveform):
+        if isinstance(waveform, PulsedWaveform) and scheduled:
             pulses = int(
                 math.ceil(max(runtime.stop_s - runtime.start_s, 0.0) / waveform.pulse_period_s)
             )
@@ -91,7 +102,7 @@ def build_jammers(world: SimulationWorld) -> None:
                     "jammer_edge",
                     (runtime, False),
                 )
-        else:
+        elif scheduled:
             world.schedule(runtime.start_s, PRIORITY_STATE, "jammer_edge", (runtime, True))
             world.schedule(runtime.stop_s, PRIORITY_STATE, "jammer_edge", (runtime, False))
 
@@ -101,6 +112,8 @@ def build_faults(world: SimulationWorld) -> None:
     spec = world.scenario
     for fault_id in sorted(spec.faults):
         entry = spec.faults[fault_id]
+        if entry.rule.type not in OUTAGE_PRIMITIVE_IDS:
+            continue  # a Materialized Plugin schedules this fault through its event stream
         window = build_outage_rule(entry.rule)
         targets = _fault_targets(world, entry.rule.type, entry.target_scope)
         world.schedule(

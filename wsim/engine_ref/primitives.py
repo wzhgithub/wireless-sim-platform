@@ -263,6 +263,12 @@ class OutageWindow:
 
 # --- factory -------------------------------------------------------------------
 
+#: Model slots the engine resolves itself; any other slot is a Materialized Plugin whose
+#: ``DISCRETE_EVENT_STREAM`` drives it (traffic packets, jammer windows, fault windows).
+OUTAGE_PRIMITIVE_IDS = frozenset({"fault.node_outage.v1", "fault.link_outage.v1"})
+WAVEFORM_PRIMITIVE_IDS = frozenset({"jammer.barrage.v1", "jammer.pulsed.v1"})
+TRAFFIC_PRIMITIVE_IDS = frozenset({"traffic.cbr.v1", "traffic.poisson.v1"})
+
 
 def _number(params: dict[str, Any], name: str, default: float) -> float:
     value = params.get(name, default)
