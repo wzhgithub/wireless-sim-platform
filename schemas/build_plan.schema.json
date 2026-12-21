@@ -1,0 +1,1184 @@
+{
+  "$defs": {
+    "BindingMap": {
+      "additionalProperties": false,
+      "properties": {
+        "raw_time_origin_iso": {
+          "default": "",
+          "title": "Raw Time Origin Iso",
+          "type": "string"
+        },
+        "raw_to_interface_id": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Raw To Interface Id",
+          "type": "object"
+        },
+        "raw_to_node_id": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Raw To Node Id",
+          "type": "object"
+        }
+      },
+      "title": "BindingMap",
+      "type": "object"
+    },
+    "ChannelAuthorityMode": {
+      "enum": [
+        "physical_model",
+        "measured_loss_trace",
+        "measured_sinr_trace"
+      ],
+      "title": "ChannelAuthorityMode",
+      "type": "string"
+    },
+    "CollectedDataAsset": {
+      "additionalProperties": false,
+      "properties": {
+        "asset_id": {
+          "minLength": 1,
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "has_full_psd": {
+          "default": false,
+          "title": "Has Full Psd",
+          "type": "boolean"
+        },
+        "has_noise_plus_interference": {
+          "default": false,
+          "title": "Has Noise Plus Interference",
+          "type": "boolean"
+        },
+        "has_reference_signal_power_s": {
+          "default": false,
+          "title": "Has Reference Signal Power S",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/DataAssetKind"
+        },
+        "schema_version": {
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "sha256": {
+          "maxLength": 64,
+          "minLength": 64,
+          "title": "Sha256",
+          "type": "string"
+        },
+        "source_note": {
+          "default": "",
+          "title": "Source Note",
+          "type": "string"
+        },
+        "unit_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Unit Map",
+          "type": "object"
+        },
+        "uri": {
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "asset_id",
+        "version",
+        "kind",
+        "uri",
+        "sha256"
+      ],
+      "title": "CollectedDataAsset",
+      "type": "object"
+    },
+    "ConfidenceLevel": {
+      "enum": [
+        "measured_replay",
+        "hybrid_calibrated",
+        "model_assumption",
+        "extrapolated_or_fallback"
+      ],
+      "title": "ConfidenceLevel",
+      "type": "string"
+    },
+    "ControlScope": {
+      "additionalProperties": false,
+      "description": "Explicit target scope expanded statically during BuildPlan compilation.",
+      "properties": {
+        "all_nodes": {
+          "default": false,
+          "title": "All Nodes",
+          "type": "boolean"
+        },
+        "interface_refs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/InterfaceTargetRef"
+          },
+          "title": "Interface Refs",
+          "type": "array"
+        },
+        "node_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Node Ids",
+          "type": "array"
+        },
+        "roles": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/NodeRole"
+          },
+          "title": "Roles",
+          "type": "array"
+        },
+        "subnet_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Subnet Ids",
+          "type": "array"
+        }
+      },
+      "title": "ControlScope",
+      "type": "object"
+    },
+    "ControlStageSlot": {
+      "additionalProperties": false,
+      "properties": {
+        "instance_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Instance Ids",
+          "type": "array"
+        },
+        "stage_name": {
+          "minLength": 1,
+          "title": "Stage Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage_name",
+        "instance_ids"
+      ],
+      "title": "ControlStageSlot",
+      "type": "object"
+    },
+    "DataAlignmentPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch_offset_s": {
+          "default": 0.0,
+          "title": "Epoch Offset S",
+          "type": "number"
+        },
+        "gap_policy": {
+          "$ref": "#/$defs/GapPolicy",
+          "default": "fail_fast"
+        },
+        "out_of_range_policy": {
+          "$ref": "#/$defs/OutOfRangePolicy",
+          "default": "fail_fast"
+        },
+        "resample": {
+          "$ref": "#/$defs/ResampleRule",
+          "default": "step_hold"
+        }
+      },
+      "title": "DataAlignmentPolicy",
+      "type": "object"
+    },
+    "DataAssetKind": {
+      "enum": [
+        "trajectory_attitude",
+        "link_loss_or_snr",
+        "interference_psd",
+        "per_bler_table"
+      ],
+      "title": "DataAssetKind",
+      "type": "string"
+    },
+    "DataBindingEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "alignment": {
+          "$ref": "#/$defs/DataAlignmentPolicy"
+        },
+        "asset_id": {
+          "minLength": 1,
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "asset_version": {
+          "minLength": 1,
+          "title": "Asset Version",
+          "type": "string"
+        },
+        "binding_map": {
+          "$ref": "#/$defs/BindingMap"
+        }
+      },
+      "required": [
+        "asset_id",
+        "asset_version"
+      ],
+      "title": "DataBindingEntry",
+      "type": "object"
+    },
+    "EnvironmentSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "ambient_psd_dbm_hz": {
+          "default": -174.0,
+          "title": "Ambient Psd Dbm Hz",
+          "type": "number"
+        },
+        "noise_figure_db": {
+          "default": 5.0,
+          "title": "Noise Figure Db",
+          "type": "number"
+        },
+        "propagation": {
+          "$ref": "#/$defs/ModelSpecRef"
+        }
+      },
+      "required": [
+        "propagation"
+      ],
+      "title": "EnvironmentSpec",
+      "type": "object"
+    },
+    "FaultSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "fault_id": {
+          "minLength": 1,
+          "title": "Fault Id",
+          "type": "string"
+        },
+        "rule": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "target_scope": {
+          "$ref": "#/$defs/ControlScope"
+        }
+      },
+      "required": [
+        "fault_id",
+        "target_scope",
+        "rule"
+      ],
+      "title": "FaultSpec",
+      "type": "object"
+    },
+    "GapPolicy": {
+      "enum": [
+        "fail_fast",
+        "hold_last",
+        "mark_unavailable",
+        "fallback_model"
+      ],
+      "title": "GapPolicy",
+      "type": "string"
+    },
+    "HeterogeneousNodeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Metadata",
+          "type": "object"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "position_m": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position M",
+          "type": "array"
+        },
+        "profile_id": {
+          "minLength": 1,
+          "title": "Profile Id",
+          "type": "string"
+        },
+        "subnet_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Subnet Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "node_id",
+        "profile_id"
+      ],
+      "title": "HeterogeneousNodeSpec",
+      "type": "object"
+    },
+    "InterfaceTargetRef": {
+      "additionalProperties": false,
+      "properties": {
+        "interface_id": {
+          "minLength": 1,
+          "title": "Interface Id",
+          "type": "string"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "interface_id"
+      ],
+      "title": "InterfaceTargetRef",
+      "type": "object"
+    },
+    "InterferencePruningPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "max_distance_m": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Distance M"
+        },
+        "min_i_over_n_db": {
+          "default": -10.0,
+          "title": "Min I Over N Db",
+          "type": "number"
+        },
+        "min_rx_interference_dbm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Rx Interference Dbm"
+        },
+        "require_band_overlap": {
+          "default": true,
+          "title": "Require Band Overlap",
+          "type": "boolean"
+        }
+      },
+      "title": "InterferencePruningPolicy",
+      "type": "object"
+    },
+    "JammerSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "interface_id": {
+          "minLength": 1,
+          "title": "Interface Id",
+          "type": "string"
+        },
+        "jammer_id": {
+          "minLength": 1,
+          "title": "Jammer Id",
+          "type": "string"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "start_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Start S",
+          "type": "number"
+        },
+        "stop_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stop S"
+        },
+        "waveform": {
+          "$ref": "#/$defs/ModelSpecRef"
+        }
+      },
+      "required": [
+        "jammer_id",
+        "node_id",
+        "interface_id",
+        "waveform"
+      ],
+      "title": "JammerSpec",
+      "type": "object"
+    },
+    "LinkRole": {
+      "enum": [
+        "access",
+        "relay",
+        "backup",
+        "backbone"
+      ],
+      "title": "LinkRole",
+      "type": "string"
+    },
+    "LockedPlugin": {
+      "additionalProperties": false,
+      "properties": {
+        "dependencies_lock_hash": {
+          "minLength": 1,
+          "title": "Dependencies Lock Hash",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PluginKind"
+        },
+        "manifest_sha256": {
+          "maxLength": 64,
+          "minLength": 64,
+          "title": "Manifest Sha256",
+          "type": "string"
+        },
+        "plugin_id": {
+          "minLength": 1,
+          "title": "Plugin Id",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "plugin_id",
+        "version",
+        "kind",
+        "manifest_sha256",
+        "dependencies_lock_hash"
+      ],
+      "title": "LockedPlugin",
+      "type": "object"
+    },
+    "LogicalLinkSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "dst_interface_id": {
+          "minLength": 1,
+          "title": "Dst Interface Id",
+          "type": "string"
+        },
+        "dst_node_id": {
+          "minLength": 1,
+          "title": "Dst Node Id",
+          "type": "string"
+        },
+        "link_id": {
+          "minLength": 1,
+          "title": "Link Id",
+          "type": "string"
+        },
+        "link_role": {
+          "$ref": "#/$defs/LinkRole",
+          "default": "access"
+        },
+        "src_interface_id": {
+          "minLength": 1,
+          "title": "Src Interface Id",
+          "type": "string"
+        },
+        "src_node_id": {
+          "minLength": 1,
+          "title": "Src Node Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "link_id",
+        "src_node_id",
+        "src_interface_id",
+        "dst_node_id",
+        "dst_interface_id"
+      ],
+      "title": "LogicalLinkSpec",
+      "type": "object"
+    },
+    "MaterializedIrArtifact": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_sha256": {
+          "maxLength": 64,
+          "minLength": 64,
+          "title": "Artifact Sha256",
+          "type": "string"
+        },
+        "cache_hit": {
+          "default": false,
+          "title": "Cache Hit",
+          "type": "boolean"
+        },
+        "cache_key_sha256": {
+          "maxLength": 64,
+          "minLength": 64,
+          "title": "Cache Key Sha256",
+          "type": "string"
+        },
+        "ir_id": {
+          "minLength": 1,
+          "title": "Ir Id",
+          "type": "string"
+        },
+        "ir_schema_version": {
+          "default": "1.0",
+          "title": "Ir Schema Version",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MaterializedIrKind"
+        },
+        "uri": {
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ir_id",
+        "kind",
+        "cache_key_sha256",
+        "artifact_sha256",
+        "uri"
+      ],
+      "title": "MaterializedIrArtifact",
+      "type": "object"
+    },
+    "MaterializedIrKind": {
+      "enum": [
+        "antenna_gain_grid",
+        "channel_trace_tensor",
+        "per_lookup_table",
+        "discrete_event_stream"
+      ],
+      "title": "MaterializedIrKind",
+      "type": "string"
+    },
+    "ModelSpecRef": {
+      "additionalProperties": false,
+      "description": "Unified model slot pointing to a C++ Engine Primitive or Materialized Plugin.",
+      "properties": {
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "type": {
+          "minLength": 1,
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "version"
+      ],
+      "title": "ModelSpecRef",
+      "type": "object"
+    },
+    "NodeProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "interfaces": {
+          "items": {
+            "$ref": "#/$defs/RadioInterfaceSpec"
+          },
+          "minItems": 1,
+          "title": "Interfaces",
+          "type": "array"
+        },
+        "mobility": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "profile_id": {
+          "minLength": 1,
+          "title": "Profile Id",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/NodeRole"
+        }
+      },
+      "required": [
+        "profile_id",
+        "role",
+        "mobility",
+        "interfaces"
+      ],
+      "title": "NodeProfile",
+      "type": "object"
+    },
+    "NodeRole": {
+      "enum": [
+        "terminal",
+        "relay",
+        "gateway",
+        "passive_monitor",
+        "jammer"
+      ],
+      "title": "NodeRole",
+      "type": "string"
+    },
+    "OutOfRangePolicy": {
+      "enum": [
+        "fail_fast",
+        "clamp_unscaled"
+      ],
+      "title": "OutOfRangePolicy",
+      "type": "string"
+    },
+    "OutputLevel": {
+      "enum": [
+        "summary",
+        "sampled_trace",
+        "diagnostic_full"
+      ],
+      "title": "OutputLevel",
+      "type": "string"
+    },
+    "PluginBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "instance_id": {
+          "minLength": 1,
+          "title": "Instance Id",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "plugin_id": {
+          "minLength": 1,
+          "title": "Plugin Id",
+          "type": "string"
+        },
+        "plugin_version": {
+          "minLength": 1,
+          "title": "Plugin Version",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/ControlScope"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TriggerPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "instance_id",
+        "plugin_id",
+        "plugin_version"
+      ],
+      "title": "PluginBinding",
+      "type": "object"
+    },
+    "PluginKind": {
+      "enum": [
+        "data_adapter",
+        "materialized_model",
+        "scenario_generator",
+        "control_policy",
+        "analyzer"
+      ],
+      "title": "PluginKind",
+      "type": "string"
+    },
+    "PresetRef": {
+      "additionalProperties": false,
+      "properties": {
+        "preset_id": {
+          "minLength": 1,
+          "title": "Preset Id",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "preset_id",
+        "version"
+      ],
+      "title": "PresetRef",
+      "type": "object"
+    },
+    "RadioInterfaceSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "antenna": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "band_center_hz": {
+          "exclusiveMinimum": 0,
+          "title": "Band Center Hz",
+          "type": "number"
+        },
+        "bandwidth_hz": {
+          "exclusiveMinimum": 0,
+          "title": "Bandwidth Hz",
+          "type": "number"
+        },
+        "channel_mode": {
+          "$ref": "#/$defs/ChannelAuthorityMode",
+          "default": "physical_model"
+        },
+        "extra_protocol_stacks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ModelSpecRef"
+          },
+          "title": "Extra Protocol Stacks",
+          "type": "array"
+        },
+        "interface_id": {
+          "minLength": 1,
+          "title": "Interface Id",
+          "type": "string"
+        },
+        "per_table_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Per Table Ref"
+        },
+        "protocol_stack": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "tx_power_dbm": {
+          "title": "Tx Power Dbm",
+          "type": "number"
+        }
+      },
+      "required": [
+        "interface_id",
+        "band_center_hz",
+        "bandwidth_hz",
+        "tx_power_dbm",
+        "antenna",
+        "protocol_stack"
+      ],
+      "title": "RadioInterfaceSpec",
+      "type": "object"
+    },
+    "ResampleRule": {
+      "enum": [
+        "step_hold",
+        "linear",
+        "nearest"
+      ],
+      "title": "ResampleRule",
+      "type": "string"
+    },
+    "ScenarioSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "base_seed": {
+          "default": 42,
+          "title": "Base Seed",
+          "type": "integer"
+        },
+        "data_bindings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DataBindingEntry"
+          },
+          "title": "Data Bindings",
+          "type": "array"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "environment": {
+          "$ref": "#/$defs/EnvironmentSpec"
+        },
+        "faults": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FaultSpec"
+          },
+          "title": "Faults",
+          "type": "object"
+        },
+        "interference_pruning": {
+          "$ref": "#/$defs/InterferencePruningPolicy"
+        },
+        "jammers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JammerSpec"
+          },
+          "title": "Jammers",
+          "type": "object"
+        },
+        "logical_links": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LogicalLinkSpec"
+          },
+          "title": "Logical Links",
+          "type": "object"
+        },
+        "node_profiles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NodeProfile"
+          },
+          "title": "Node Profiles",
+          "type": "object"
+        },
+        "nodes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HeterogeneousNodeSpec"
+          },
+          "title": "Nodes",
+          "type": "object"
+        },
+        "output_level": {
+          "$ref": "#/$defs/OutputLevel",
+          "default": "sampled_trace"
+        },
+        "plugin_bindings": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PluginBinding"
+          },
+          "title": "Plugin Bindings",
+          "type": "object"
+        },
+        "preset_refs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PresetRef"
+          },
+          "title": "Preset Refs",
+          "type": "array"
+        },
+        "remove_ids": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Remove Ids",
+          "type": "object"
+        },
+        "scenario_id": {
+          "minLength": 1,
+          "title": "Scenario Id",
+          "type": "string"
+        },
+        "traffic_flows": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TrafficFlowSpec"
+          },
+          "title": "Traffic Flows",
+          "type": "object"
+        },
+        "version": {
+          "default": "1.0.0",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scenario_id",
+        "duration_s",
+        "environment"
+      ],
+      "title": "ScenarioSpec",
+      "type": "object"
+    },
+    "TrafficFlowSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "dst_node_id": {
+          "minLength": 1,
+          "title": "Dst Node Id",
+          "type": "string"
+        },
+        "flow_id": {
+          "minLength": 1,
+          "title": "Flow Id",
+          "type": "string"
+        },
+        "mcs": {
+          "default": 2,
+          "minimum": 0,
+          "title": "Mcs",
+          "type": "integer"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "packet_size_bytes": {
+          "default": 512,
+          "exclusiveMinimum": 0,
+          "title": "Packet Size Bytes",
+          "type": "integer"
+        },
+        "src_node_id": {
+          "minLength": 1,
+          "title": "Src Node Id",
+          "type": "string"
+        },
+        "start_s": {
+          "minimum": 0.0,
+          "title": "Start S",
+          "type": "number"
+        },
+        "stop_s": {
+          "exclusiveMinimum": 0.0,
+          "title": "Stop S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "flow_id",
+        "src_node_id",
+        "dst_node_id",
+        "model",
+        "start_s",
+        "stop_s"
+      ],
+      "title": "TrafficFlowSpec",
+      "type": "object"
+    },
+    "TriggerKind": {
+      "enum": [
+        "periodic",
+        "frame_boundary",
+        "windowed_event"
+      ],
+      "title": "TriggerKind",
+      "type": "string"
+    },
+    "TriggerPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "event_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Kind"
+        },
+        "interval_ms": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interval Ms"
+        },
+        "kind": {
+          "$ref": "#/$defs/TriggerKind"
+        },
+        "min_cooldown_ms": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Cooldown Ms"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "TriggerPolicy",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Deterministic execution blueprint compiled from ScenarioSpec + EngineCapabilityManifest.",
+  "properties": {
+    "build_plan_digest": {
+      "maxLength": 64,
+      "minLength": 64,
+      "title": "Build Plan Digest",
+      "type": "string"
+    },
+    "confidence_level": {
+      "$ref": "#/$defs/ConfidenceLevel",
+      "default": "model_assumption"
+    },
+    "control_dag": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ControlStageSlot"
+      },
+      "title": "Control Dag",
+      "type": "array"
+    },
+    "creation_order": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Creation Order",
+      "type": "array"
+    },
+    "engine_capability_api": {
+      "minLength": 1,
+      "title": "Engine Capability Api",
+      "type": "string"
+    },
+    "expanded_scenario": {
+      "$ref": "#/$defs/ScenarioSpec"
+    },
+    "materialized_irs": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MaterializedIrArtifact"
+      },
+      "title": "Materialized Irs",
+      "type": "array"
+    },
+    "resolved_assets": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/CollectedDataAsset"
+      },
+      "title": "Resolved Assets",
+      "type": "array"
+    },
+    "resolved_plugins": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/LockedPlugin"
+      },
+      "title": "Resolved Plugins",
+      "type": "array"
+    },
+    "scenario_canonical_digest": {
+      "maxLength": 64,
+      "minLength": 64,
+      "title": "Scenario Canonical Digest",
+      "type": "string"
+    },
+    "scoped_blackboard_owners": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Scoped Blackboard Owners",
+      "type": "object"
+    },
+    "scoped_knob_owners": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Scoped Knob Owners",
+      "type": "object"
+    }
+  },
+  "required": [
+    "build_plan_digest",
+    "scenario_canonical_digest",
+    "engine_capability_api",
+    "expanded_scenario",
+    "creation_order"
+  ],
+  "title": "BuildPlan",
+  "type": "object"
+}

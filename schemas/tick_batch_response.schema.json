@@ -1,0 +1,71 @@
+{
+  "$defs": {
+    "ControlAction": {
+      "additionalProperties": false,
+      "properties": {
+        "knob_writes": {
+          "additionalProperties": true,
+          "title": "Knob Writes",
+          "type": "object"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "target_id": {
+          "minLength": 1,
+          "title": "Target Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_id"
+      ],
+      "title": "ControlAction",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Batched control actions, updated states, and ControlBlackboard writes.",
+  "properties": {
+    "actions_by_target": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ControlAction"
+      },
+      "title": "Actions By Target",
+      "type": "object"
+    },
+    "blackboard_writes": {
+      "additionalProperties": true,
+      "title": "Blackboard Writes",
+      "type": "object"
+    },
+    "elapsed_ms": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Elapsed Ms",
+      "type": "number"
+    },
+    "request_id": {
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+    },
+    "updated_states_by_target": {
+      "additionalProperties": true,
+      "title": "Updated States By Target",
+      "type": "object"
+    },
+    "worker_slot_id": {
+      "default": "",
+      "title": "Worker Slot Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id"
+  ],
+  "title": "TickBatchResponse",
+  "type": "object"
+}

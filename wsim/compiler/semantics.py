@@ -1,0 +1,439 @@
+"""Physics / topology semantics checked before any simulation compute starts.
+
+* structural invariants of nodes, interfaces, links, flows, jammers and faults;
+* the mutually exclusive ``ChannelAuthorityMode`` contract and the ``ΔPSD`` math guard;
+* the low-frequency ``TriggerPolicy`` whitelist;
+* minimum ``confidence_level`` grading across all inputs.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from wsim.compiler._naming import (
+    is_passthrough_propagation_model,
+    is_raw_per_packet_trigger,
+    is_rx_capable_mac,
+)
+from wsim.compiler._topology import (
+    MountedInterface,
+    ScenarioTopology,
+    require_interface,
+    require_node,
+)
+from wsim.contracts.enums import (
+    ChannelAuthorityMode,
+    ConfidenceLevel,
+    DataAssetKind,
+    GapPolicy,
+    NodeRole,
+    OutOfRangePolicy,
+    PrimitiveCategory,
+    TriggerKind,
+)
+from wsim.contracts.errors import (
+    ChannelAuthorityConflictError,
+    SemanticValidationError,
+    TriggerPolicyViolationError,
+)
+from wsim.contracts.models import (
+    CollectedDataAsset,
+    DataBindingEntry,
+    ModelSpecRef,
+    NodeProfile,
+    ScenarioSpec,
+    TriggerPolicy,
+)
+
+# Alignment policies that invent a value instead of failing: they cap confidence at the floor.
+_FALLBACK_GAP_POLICIES = (GapPolicy.FALLBACK_MODEL, GapPolicy.HOLD_LAST)
+# A node that forwards between several subnets needs one Radio Interface per subnet.
+_MULTI_SUBNET_FORWARDING_ROLES = (NodeRole.GATEWAY, NodeRole.RELAY)
+
+
+@dataclass(frozen=True)
+class BoundAsset:
+    """A scenario data binding together with its resolved ``CollectedDataAsset`` record."""
+
+    binding: DataBindingEntry
+    asset: CollectedDataAsset
+
+
+@dataclass(frozen=True)
+class ChannelEvidence:
+    """How many receiving Radio Interfaces adjudicate via measured traces vs. a physical model."""
+
+    measured_receivers: int
+    physical_receivers: int
+
+
+def binding_covers(binding: DataBindingEntry, node_id: str, interface_id: str) -> bool:
+    """True when a binding map addresses the Radio Interface ``(node_id, interface_id)``.
+
+    Each mapped axis of the ``Binding Map`` is a filter and an unmapped axis is a wildcard: an
+    asset bound with node mappings only covers every Radio Interface of those nodes.
+    """
+    binding_map = binding.binding_map
+    mapped_nodes = set(binding_map.raw_to_node_id.values())
+    mapped_interfaces = set(binding_map.raw_to_interface_id.values())
+    return (not mapped_nodes or node_id in mapped_nodes) and (
+        not mapped_interfaces or interface_id in mapped_interfaces
+    )
+
+
+def check_keyed_sections(spec: ScenarioSpec) -> None:
+    """Every ID-keyed section of the expanded scenario must be keyed by its entry's stable ID."""
+    sections: tuple[tuple[str, Mapping[str, Any], str], ...] = (
+        ("faults", spec.faults, "fault_id"),
+        ("jammers", spec.jammers, "jammer_id"),
+        ("logical_links", spec.logical_links, "link_id"),
+        ("node_profiles", spec.node_profiles, "profile_id"),
+        ("nodes", spec.nodes, "node_id"),
+        ("plugin_bindings", spec.plugin_bindings, "instance_id"),
+        ("traffic_flows", spec.traffic_flows, "flow_id"),
+    )
+    for section, entries, id_field in sections:
+        for key, entry in entries.items():
+            entry_id: str = getattr(entry, id_field)
+            if entry_id != key:
+                raise SemanticValidationError(
+                    f"{section} is not ID-keyed: key '{key}' holds an entry whose {id_field} "
+                    f"is '{entry_id}'",
+                    details={"section": section, "key": key, "entry_id": entry_id},
+                )
+
+
+def check_structure(topology: ScenarioTopology) -> None:
+    """Enforce node / interface / link / flow / jammer structural invariants."""
+    spec = topology.spec
+    for profile_id, profile in sorted(spec.node_profiles.items()):
+        _check_profile_interfaces(profile_id, profile)
+
+    for node_id, node in sorted(spec.nodes.items()):
+        node_profile = spec.node_profiles.get(node.profile_id)
+        if node_profile is None:
+            raise SemanticValidationError(
+                f"node '{node_id}' references unknown Node Profile '{node.profile_id}'",
+                details={"node_id": node_id, "profile_id": node.profile_id},
+            )
+        subnet_count = len(set(node.subnet_ids))
+        under_equipped = (
+            node_profile.role in _MULTI_SUBNET_FORWARDING_ROLES
+            and subnet_count >= 2
+            and len(node_profile.interfaces) < 2
+        )
+        if under_equipped:
+            raise SemanticValidationError(
+                f"node '{node_id}' is a multi-subnet {node_profile.role.value} spanning "
+                f"{subnet_count} subnets, but Node Profile '{node.profile_id}' mounts only "
+                f"{len(node_profile.interfaces)} Radio Interface(s); at least 2 are required",
+                details={
+                    "node_id": node_id,
+                    "profile_id": node.profile_id,
+                    "subnet_count": subnet_count,
+                },
+            )
+
+    for link_id, link in sorted(spec.logical_links.items()):
+        label = f"logical link '{link_id}'"
+        require_interface(topology, link.src_node_id, link.src_interface_id, f"{label} source")
+        require_interface(topology, link.dst_node_id, link.dst_interface_id, f"{label} destination")
+        if (link.src_node_id, link.src_interface_id) == (link.dst_node_id, link.dst_interface_id):
+            raise SemanticValidationError(
+                f"{label} connects Radio Interface '{link.src_node_id}/{link.src_interface_id}' "
+                "to itself",
+                details={"link_id": link_id},
+            )
+
+    for flow_id, flow in sorted(spec.traffic_flows.items()):
+        label = f"traffic flow '{flow_id}'"
+        require_node(topology, flow.src_node_id, f"{label} source")
+        require_node(topology, flow.dst_node_id, f"{label} destination")
+        if flow.src_node_id == flow.dst_node_id:
+            raise SemanticValidationError(
+                f"{label} starts and ends at the same node '{flow.src_node_id}'",
+                details={"flow_id": flow_id, "node_id": flow.src_node_id},
+            )
+
+    for jammer_id, jammer in sorted(spec.jammers.items()):
+        require_interface(topology, jammer.node_id, jammer.interface_id, f"jammer '{jammer_id}'")
+
+
+def _check_profile_interfaces(profile_id: str, profile: NodeProfile) -> None:
+    counts = Counter(interface.interface_id for interface in profile.interfaces)
+    duplicated = sorted(interface_id for interface_id, count in counts.items() if count > 1)
+    if duplicated:
+        raise SemanticValidationError(
+            f"Node Profile '{profile_id}' declares Radio Interface id(s) more than once: "
+            + ", ".join(f"'{interface_id}'" for interface_id in duplicated),
+            details={"profile_id": profile_id, "interface_ids": duplicated},
+        )
+
+
+def check_protocol_stacks(
+    profiles: Sequence[tuple[str, NodeProfile]],
+    category_of: Callable[[ModelSpecRef], PrimitiveCategory | None],
+) -> None:
+    """At most one MAC per Radio Interface; a ``JAMMER`` never mounts a receive-capable MAC."""
+    for profile_id, profile in sorted(profiles):
+        for interface in profile.interfaces:
+            stacks = (interface.protocol_stack, *interface.extra_protocol_stacks)
+            macs = [ref for ref in stacks if category_of(ref) is PrimitiveCategory.MAC]
+            location = f"Radio Interface '{profile_id}/{interface.interface_id}'"
+            if len(macs) > 1:
+                raise SemanticValidationError(
+                    f"{location} mounts conflicting MAC primitives: "
+                    + ", ".join(sorted(ref.type for ref in macs))
+                    + "; at most one MAC may be mounted on a Radio Interface",
+                    details={
+                        "profile_id": profile_id,
+                        "interface_id": interface.interface_id,
+                        "mac_primitives": sorted(ref.type for ref in macs),
+                    },
+                )
+            if profile.role is NodeRole.JAMMER:
+                receiving = sorted(ref.type for ref in macs if is_rx_capable_mac(ref.type))
+                if receiving:
+                    raise SemanticValidationError(
+                        f"JAMMER Node Profile '{profile_id}' mounts receive-capable MAC "
+                        + ", ".join(f"'{mac}'" for mac in receiving)
+                        + f" on {location}; a jammer may only mount transmit-only MAC primitives",
+                        details={
+                            "profile_id": profile_id,
+                            "interface_id": interface.interface_id,
+                            "mac_primitives": receiving,
+                        },
+                    )
+
+
+def co_channel_interferers(
+    topology: ScenarioTopology, receiver: MountedInterface
+) -> tuple[str, ...]:
+    """Label every transmission that can inject interference into ``receiver``.
+
+    A transmission couples when it is not addressed to the receiver, originates on another node,
+    and — unless band-overlap pruning is switched off — shares spectrum with the receiver. The
+    wanted transmitter of a link into the receiver is therefore never an interferer for that
+    link, but the same transmitter becomes one if it also transmits anywhere else.
+    """
+    spec = topology.spec
+    require_band_overlap = spec.interference_pruning.require_band_overlap
+
+    def couples(source: MountedInterface) -> bool:
+        return not require_band_overlap or source.band.overlaps(receiver.band)
+
+    sources: set[str] = set()
+    for link_id, link in spec.logical_links.items():
+        if (link.dst_node_id, link.dst_interface_id) == (receiver.node_id, receiver.interface_id):
+            continue
+        source = topology.mount(link.src_node_id, link.src_interface_id)
+        if source is not None and source.node_id != receiver.node_id and couples(source):
+            sources.add(f"logical link '{link_id}' ({source.node_id}/{source.interface_id})")
+    for jammer_id, jammer in spec.jammers.items():
+        source = topology.mount(jammer.node_id, jammer.interface_id)
+        if source is not None and source.node_id != receiver.node_id and couples(source):
+            sources.add(f"jammer '{jammer_id}' ({source.node_id}/{source.interface_id})")
+    return tuple(sorted(sources))
+
+
+def check_channel_authority(
+    topology: ScenarioTopology,
+    assets: Sequence[BoundAsset],
+    *,
+    propagation: ModelSpecRef,
+) -> ChannelEvidence:
+    """Enforce the mutually exclusive ``ChannelAuthorityMode`` contract on every mounted interface.
+
+    * ``MEASURED_LOSS_TRACE``: the trace is the only loss authority, so the environment
+      propagation model must be passthrough (no synthetic path loss or fading on the link).
+    * ``MEASURED_SINR_TRACE``: when co-channel interference has to be injected, the bound asset
+      must carry the ``ΔPSD`` inputs — reference signal power ``S(t)`` and either the
+      noise-plus-interference floor or the full PSD (ADR-0006).
+
+    Returns how many *receiving* interfaces adjudicate through measured traces versus a physical
+    model, which is the channel evidence used to grade ``confidence_level``.
+    """
+
+    def covering(mount: MountedInterface, kind: DataAssetKind) -> list[BoundAsset]:
+        return [
+            bound
+            for bound in assets
+            if bound.asset.kind is kind
+            and binding_covers(bound.binding, mount.node_id, mount.interface_id)
+        ]
+
+    def labels(mounts: Sequence[MountedInterface]) -> str:
+        return ", ".join(f"'{mount.node_id}/{mount.interface_id}'" for mount in mounts)
+
+    measured_mounts = [
+        mount
+        for mount in topology.all_mounts()
+        if mount.spec.channel_mode is not ChannelAuthorityMode.PHYSICAL_MODEL
+    ]
+    unbacked = [
+        mount for mount in measured_mounts if not covering(mount, DataAssetKind.LINK_LOSS_OR_SNR)
+    ]
+    if unbacked:
+        raise ChannelAuthorityConflictError(
+            f"Radio Interface(s) {labels(unbacked)} use a measured ChannelAuthorityMode but no "
+            "bound LINK_LOSS_OR_SNR Collected Data Asset covers them",
+            details={"interfaces": [f"{m.node_id}/{m.interface_id}" for m in unbacked]},
+        )
+
+    loss_traces = [
+        mount
+        for mount in measured_mounts
+        if mount.spec.channel_mode is ChannelAuthorityMode.MEASURED_LOSS_TRACE
+    ]
+    if loss_traces and not is_passthrough_propagation_model(propagation.type):
+        raise ChannelAuthorityConflictError(
+            f"Radio Interface(s) {labels(loss_traces)} use ChannelAuthorityMode "
+            "MEASURED_LOSS_TRACE together with the synthetic propagation model "
+            f"'{propagation.type}'; the measured trace must be the only loss authority on the "
+            "link, so the environment propagation model must be passthrough",
+            details={
+                "channel_mode": ChannelAuthorityMode.MEASURED_LOSS_TRACE.value,
+                "interfaces": [f"{m.node_id}/{m.interface_id}" for m in loss_traces],
+                "propagation_model": propagation.type,
+            },
+        )
+
+    for mount in measured_mounts:
+        if mount.spec.channel_mode is not ChannelAuthorityMode.MEASURED_SINR_TRACE:
+            continue
+        sources = co_channel_interferers(topology, mount)
+        if not sources:
+            continue
+        backing = [
+            *covering(mount, DataAssetKind.LINK_LOSS_OR_SNR),
+            *covering(mount, DataAssetKind.INTERFERENCE_PSD),
+        ]
+        has_reference = any(bound.asset.has_reference_signal_power_s for bound in backing)
+        has_noise = any(bound.asset.has_noise_plus_interference for bound in backing)
+        has_psd = any(bound.asset.has_full_psd for bound in backing)
+        if not (has_reference and (has_noise or has_psd)):
+            missing = [] if has_reference else ["has_reference_signal_power_s"]
+            if not (has_noise or has_psd):
+                missing.append("(has_noise_plus_interference or has_full_psd)")
+            raise ChannelAuthorityConflictError(
+                f"Radio Interface '{mount.node_id}/{mount.interface_id}' uses ChannelAuthorityMode "
+                "MEASURED_SINR_TRACE under co-channel interference, but its bound asset lacks "
+                + " and ".join(missing)
+                + "; superposing ΔPSD on a measured trace (1/SINR_new = 1/SINR_old + ΔI/S) "
+                "is undefined without them. Co-channel sources: " + ", ".join(sources),
+                details={
+                    "channel_mode": ChannelAuthorityMode.MEASURED_SINR_TRACE.value,
+                    "interface": f"{mount.node_id}/{mount.interface_id}",
+                    "co_channel_sources": list(sources),
+                    "has_reference_signal_power_s": has_reference,
+                    "has_noise_plus_interference": has_noise,
+                    "has_full_psd": has_psd,
+                },
+            )
+
+    receivers = [mount for mount in topology.all_mounts() if topology.is_receiver(mount)]
+    return ChannelEvidence(
+        measured_receivers=sum(
+            mount.spec.channel_mode is not ChannelAuthorityMode.PHYSICAL_MODEL
+            for mount in receivers
+        ),
+        physical_receivers=sum(
+            mount.spec.channel_mode is ChannelAuthorityMode.PHYSICAL_MODEL for mount in receivers
+        ),
+    )
+
+
+def check_trigger_policy(instance_id: str, trigger: TriggerPolicy | None) -> None:
+    """Enforce the low-frequency whitelist on one ``CONTROL_POLICY`` binding's trigger.
+
+    * ``periodic`` needs an ``interval_ms`` (the contract already bounds it to ``> 0``);
+    * ``frame_boundary`` needs nothing further;
+    * ``windowed_event`` needs a non-empty ``event_kind`` and a ``min_cooldown_ms`` — the cooldown
+      is what bounds the trigger's rate, so an event trigger without one is a raw callback;
+    * a ``CONTROL_POLICY`` binding must always state a trigger: no trigger means no declared
+      decision point and must never degrade into an implicit per-tick callback;
+    * an ``event_kind`` naming a raw per-packet callback is rejected whatever the trigger kind.
+
+    Every violated rule is reported in one error.
+    """
+    if trigger is None:
+        raise TriggerPolicyViolationError(
+            f"control policy binding '{instance_id}' declares no TriggerPolicy; a "
+            "CONTROL_POLICY binding must state an explicit low-frequency trigger (periodic, "
+            "frame_boundary, or cooldown-guarded windowed_event)",
+            details={"instance_id": instance_id, "trigger_kind": None},
+        )
+
+    kind = trigger.kind.value
+    details: dict[str, Any] = {"instance_id": instance_id, "trigger_kind": kind}
+    reasons: list[str] = []
+    event_kind = (trigger.event_kind or "").strip()
+    if event_kind:
+        details["event_kind"] = trigger.event_kind
+
+    if event_kind and is_raw_per_packet_trigger(event_kind):
+        reasons.append(
+            f"uses the raw per-packet trigger event '{trigger.event_kind}' (per-packet Python "
+            "callbacks are forbidden on the control path; name a windowed event such as "
+            "'jamming_detected' or 'sinr_window_below_threshold')"
+        )
+    if trigger.kind is TriggerKind.PERIODIC and trigger.interval_ms is None:
+        reasons.append(
+            "uses a periodic trigger without interval_ms (a positive interval is required)"
+        )
+    if trigger.kind is TriggerKind.WINDOWED_EVENT:
+        if not event_kind:
+            reasons.append("uses a windowed_event trigger without a non-empty event_kind")
+        if trigger.min_cooldown_ms is None:
+            reasons.append(
+                "uses a windowed_event trigger without min_cooldown_ms (a positive cooldown is "
+                "required to bound its rate)"
+            )
+    if reasons:
+        raise TriggerPolicyViolationError(
+            f"control policy binding '{instance_id} " + "; ".join(reasons), details=details
+        )
+
+
+def fallback_policies(spec: ScenarioSpec) -> tuple[str, ...]:
+    """Label every data binding whose alignment policy fabricates or extrapolates values."""
+    policies: list[str] = []
+    for binding in spec.data_bindings:
+        label = f"asset '{binding.asset_id}@{binding.asset_version}'"
+        if binding.alignment.gap_policy in _FALLBACK_GAP_POLICIES:
+            policies.append(f"{label} gap_policy={binding.alignment.gap_policy.value}")
+        if binding.alignment.out_of_range_policy is OutOfRangePolicy.CLAMP_UNSCALED:
+            policies.append(
+                f"{label} out_of_range_policy={binding.alignment.out_of_range_policy.value}"
+            )
+    return tuple(sorted(policies))
+
+
+def grade_confidence(
+    evidence: ChannelEvidence,
+    *,
+    calibrated_irs: int,
+    model_irs: int,
+    fallback_policies: tuple[str, ...],
+) -> ConfidenceLevel:
+    """Return the minimum ``confidence_level`` across all inputs: the weakest link sets the grade.
+
+    * ``EXTRAPOLATED_OR_FALLBACK`` — any binding may hold, model or clamp its way past a gap;
+    * ``HYBRID_CALIBRATED`` — measured evidence is mixed with modelled evidence (a physical
+      propagation receiver, a model-only Materialized IR) or comes through a plugin calibrated
+      from measured assets;
+    * ``MEASURED_REPLAY`` — every receiving interface adjudicates from a measured trace;
+    * ``MODEL_ASSUMPTION`` — nothing measured contributes to the physics.
+    """
+    if fallback_policies:
+        return ConfidenceLevel.EXTRAPOLATED_OR_FALLBACK
+    if calibrated_irs > 0:
+        return ConfidenceLevel.HYBRID_CALIBRATED
+    measured = evidence.measured_receivers > 0
+    modelled = evidence.physical_receivers > 0 or model_irs > 0
+    if measured:
+        return ConfidenceLevel.HYBRID_CALIBRATED if modelled else ConfidenceLevel.MEASURED_REPLAY
+    return ConfidenceLevel.MODEL_ASSUMPTION

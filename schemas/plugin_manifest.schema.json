@@ -1,0 +1,225 @@
+{
+  "$defs": {
+    "ControlExecutionMode": {
+      "enum": [
+        "centralized",
+        "per_target"
+      ],
+      "title": "ControlExecutionMode",
+      "type": "string"
+    },
+    "ExecutionIsolation": {
+      "enum": [
+        "in_process",
+        "subprocess_ipc",
+        "shared_gpu_pool"
+      ],
+      "title": "ExecutionIsolation",
+      "type": "string"
+    },
+    "MaterializedIrKind": {
+      "enum": [
+        "antenna_gain_grid",
+        "channel_trace_tensor",
+        "per_lookup_table",
+        "discrete_event_stream"
+      ],
+      "title": "MaterializedIrKind",
+      "type": "string"
+    },
+    "PluginKind": {
+      "enum": [
+        "data_adapter",
+        "materialized_model",
+        "scenario_generator",
+        "control_policy",
+        "analyzer"
+      ],
+      "title": "PluginKind",
+      "type": "string"
+    },
+    "StagePlacement": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "before": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Before",
+          "type": "array"
+        },
+        "stage_name": {
+          "minLength": 1,
+          "title": "Stage Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage_name"
+      ],
+      "title": "StagePlacement",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "config_schema": {
+      "additionalProperties": true,
+      "title": "Config Schema",
+      "type": "object"
+    },
+    "decision_delay_s": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Decision Delay S",
+      "type": "number"
+    },
+    "dependencies_lock_hash": {
+      "minLength": 1,
+      "title": "Dependencies Lock Hash",
+      "type": "string"
+    },
+    "engine_capability_api": {
+      "default": ">=1.0.0,<2.0.0",
+      "title": "Engine Capability Api",
+      "type": "string"
+    },
+    "entrypoint": {
+      "minLength": 1,
+      "title": "Entrypoint",
+      "type": "string"
+    },
+    "execution_mode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ControlExecutionMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "isolation": {
+      "$ref": "#/$defs/ExecutionIsolation",
+      "default": "in_process"
+    },
+    "kind": {
+      "$ref": "#/$defs/PluginKind"
+    },
+    "plugin_id": {
+      "minLength": 1,
+      "title": "Plugin Id",
+      "type": "string"
+    },
+    "produces_ir_kind": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MaterializedIrKind"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "reads_blackboard_topics": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Reads Blackboard Topics",
+      "type": "array"
+    },
+    "requires_gpu": {
+      "default": false,
+      "title": "Requires Gpu",
+      "type": "boolean"
+    },
+    "requires_knobs": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Requires Knobs",
+      "type": "array"
+    },
+    "requires_observables": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Requires Observables",
+      "type": "array"
+    },
+    "requires_primitives": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Requires Primitives",
+      "type": "array"
+    },
+    "sdk_api": {
+      "default": "1.0.0",
+      "title": "Sdk Api",
+      "type": "string"
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StagePlacement"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "timeout_ms": {
+      "default": 500,
+      "exclusiveMinimum": 0,
+      "title": "Timeout Ms",
+      "type": "integer"
+    },
+    "version": {
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    },
+    "writes_blackboard_topics": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Writes Blackboard Topics",
+      "type": "array"
+    },
+    "writes_knobs": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Writes Knobs",
+      "type": "array"
+    }
+  },
+  "required": [
+    "plugin_id",
+    "version",
+    "kind",
+    "entrypoint",
+    "dependencies_lock_hash"
+  ],
+  "title": "PluginManifest",
+  "type": "object"
+}

@@ -1,0 +1,87 @@
+"""Scenario Compiler (Seam S1) — ``compile_scenario`` and its supporting public seams.
+
+Public seams
+------------
+* :func:`compile_scenario` — ``ScenarioSpec`` + ``EngineCapabilityManifest`` → ``BuildPlan``.
+* :func:`expand_presets` — strict ID-keyed ``ScenarioPreset`` composition.
+* :func:`expand_control_scope` — ``ControlScope`` → sorted canonical target ids.
+* :func:`resolve_control_dag` — backbone + custom ``ControlStage`` topological order.
+* :func:`load_preset_file` — load a YAML/JSON Scenario Preset bundle.
+
+Conventions shared with the runtime bridge and the engine
+---------------------------------------------------------
+* Target ids: ``node:{node_id}``, ``iface:{node_id}:{interface_id}``, ``subnet:{subnet_id}``,
+  ``global``. A scope expands to the *closure* of what it selects (a node covers its Radio
+  Interfaces, a subnet covers its member nodes). Owner maps are keyed
+  ``f"{target_id}::{knob_id}"`` and ``f"{target_id}::{topic}"``.
+* A propagation model is *passthrough* (no synthetic path loss / fading) when its type id carries
+  a passthrough token such as ``prop.passthrough.v1``; ``MEASURED_LOSS_TRACE`` requires one.
+* A MAC primitive is transmit-only when its id says so (``mac.tx_only.v1``); every other MAC
+  primitive is assumed to run a receiver and is rejected on ``JAMMER`` nodes.
+* A ``windowed_event`` trigger whose ``event_kind`` names a raw per-packet callback
+  (``on_packet_rx``, ``per_packet``, ...) is rejected regardless of its cooldown.
+* A preset's ``default_analyzers`` join ``BuildPlan.expanded_scenario.plugin_bindings``; the
+  runtime must schedule only instances whose locked plugin kind is ``CONTROL_POLICY``.
+* ``control_dag`` always lists the four backbone stages, as empty slots when nothing is bound
+  to them, followed by every custom stage some bound plugin declares.
+
+Rules that fail closed
+----------------------
+* Every ``CONTROL_POLICY`` binding must declare an explicit ``TriggerPolicy``, its manifest must
+  declare a ``ControlStage`` placement, and its ``ControlScope`` must resolve to at least one
+  target.
+* A model slot names an engine primitive (exact ``type`` and ``version``) or a registered
+  ``MATERIALIZED_MODEL`` plugin. Materializing either kind of reference needs an injected
+  ``Materializer`` *and* an implementation in ``materialized_plugins``.
+* A Materialized Plugin invocation receives, as ``upstream_assets`` (keyed by ``asset_id``),
+  exactly the bound assets its params name.
+* An injected lookup mapping is authoritative; the ``ArtifactStore`` is consulted only for
+  mappings that were omitted. Assets fetched from the store have their content digest
+  re-verified.
+* ``build_plan_digest`` (see :func:`build_plan_digest_payload`) covers every field of the plan
+  except a Materialized IR's ``uri`` and ``cache_hit``, so cache hits never change it.
+"""
+
+from wsim.compiler._naming import (
+    is_passthrough_propagation_model,
+    is_raw_per_packet_trigger,
+    is_rx_capable_mac,
+)
+from wsim.compiler._target_ids import (
+    GLOBAL_TARGET_ID,
+    interface_target_id,
+    node_target_id,
+    subnet_target_id,
+    target_level_of,
+)
+from wsim.compiler.capability import EngineCapability, validate_against_schema
+from wsim.compiler.control_dag import DEFAULT_CONTROL_BACKBONE, resolve_control_dag
+from wsim.compiler.control_scope import (
+    blackboard_owner_key,
+    expand_control_scope,
+    knob_owner_key,
+)
+from wsim.compiler.facade import build_plan_digest_payload, compile_scenario
+from wsim.compiler.presets import expand_presets, load_preset_file
+
+__all__ = [
+    "DEFAULT_CONTROL_BACKBONE",
+    "EngineCapability",
+    "GLOBAL_TARGET_ID",
+    "blackboard_owner_key",
+    "build_plan_digest_payload",
+    "compile_scenario",
+    "expand_control_scope",
+    "expand_presets",
+    "interface_target_id",
+    "is_passthrough_propagation_model",
+    "is_raw_per_packet_trigger",
+    "is_rx_capable_mac",
+    "knob_owner_key",
+    "load_preset_file",
+    "node_target_id",
+    "resolve_control_dag",
+    "subnet_target_id",
+    "target_level_of",
+    "validate_against_schema",
+]

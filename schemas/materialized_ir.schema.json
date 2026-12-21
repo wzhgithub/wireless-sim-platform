@@ -1,0 +1,61 @@
+{
+  "$defs": {
+    "MaterializedIrKind": {
+      "enum": [
+        "antenna_gain_grid",
+        "channel_trace_tensor",
+        "per_lookup_table",
+        "discrete_event_stream"
+      ],
+      "title": "MaterializedIrKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "artifact_sha256": {
+      "maxLength": 64,
+      "minLength": 64,
+      "title": "Artifact Sha256",
+      "type": "string"
+    },
+    "cache_hit": {
+      "default": false,
+      "title": "Cache Hit",
+      "type": "boolean"
+    },
+    "cache_key_sha256": {
+      "maxLength": 64,
+      "minLength": 64,
+      "title": "Cache Key Sha256",
+      "type": "string"
+    },
+    "ir_id": {
+      "minLength": 1,
+      "title": "Ir Id",
+      "type": "string"
+    },
+    "ir_schema_version": {
+      "default": "1.0",
+      "title": "Ir Schema Version",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/MaterializedIrKind"
+    },
+    "uri": {
+      "minLength": 1,
+      "title": "Uri",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ir_id",
+    "kind",
+    "cache_key_sha256",
+    "artifact_sha256",
+    "uri"
+  ],
+  "title": "MaterializedIrArtifact",
+  "type": "object"
+}

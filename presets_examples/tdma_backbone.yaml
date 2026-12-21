@@ -1,0 +1,102 @@
+# Official Scenario Preset bundle: wsim.tdma-backbone@1.0.0
+#
+# A reusable TDMA backbone built on the PHYSICAL_MODEL Channel Authority Mode: access terminals,
+# a two-interface relay, and a gateway, together with a two-stage control loop in which a sensing
+# policy publishes "spectrum_occupancy" to the Control Blackboard for a terminal power controller.
+#
+# A ScenarioSpec references this bundle through `preset_refs`. Composition is strictly ID-keyed:
+# a profile or binding defined by the scenario with the same ID replaces the one here as a whole,
+# and `remove_ids` drops an inherited entry explicitly. Lists are never concatenated.
+#
+# Engine primitives referenced (must exist in the target EngineCapabilityManifest):
+#   mob.static.v1, ant.isotropic.v1, mac.tdma.v1
+# Plugins referenced (must be registered under the same id and version):
+#   spectrum.sensing@1.0.0, spectrum.power_control@1.0.0, analyzer.delivery_stats@1.0.0
+preset_id: wsim.tdma-backbone
+version: 1.0.0
+
+node_profiles:
+  terminal:
+    profile_id: terminal
+    role: terminal
+    mobility: {type: mob.static.v1, version: 1.0.0}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 2400000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 18.0
+        antenna: {type: ant.isotropic.v1, version: 1.0.0}
+        protocol_stack: {type: mac.tdma.v1, version: 1.0.0}
+        channel_mode: physical_model
+
+  relay:
+    profile_id: relay
+    role: relay
+    mobility: {type: mob.static.v1, version: 1.0.0}
+    interfaces:
+      - interface_id: rf0 # access side, shared with the terminals
+        band_center_hz: 2400000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 20.0
+        antenna: {type: ant.isotropic.v1, version: 1.0.0}
+        protocol_stack: {type: mac.tdma.v1, version: 1.0.0}
+        channel_mode: physical_model
+      - interface_id: rf1 # backhaul side
+        band_center_hz: 5800000000.0
+        bandwidth_hz: 40000000.0
+        tx_power_dbm: 23.0
+        antenna: {type: ant.isotropic.v1, version: 1.0.0}
+        protocol_stack: {type: mac.tdma.v1, version: 1.0.0}
+        channel_mode: physical_model
+
+  gateway:
+    profile_id: gateway
+    role: gateway
+    mobility: {type: mob.static.v1, version: 1.0.0}
+    interfaces:
+      - interface_id: rf0 # faces the relays
+        band_center_hz: 5800000000.0
+        bandwidth_hz: 40000000.0
+        tx_power_dbm: 23.0
+        antenna: {type: ant.isotropic.v1, version: 1.0.0}
+        protocol_stack: {type: mac.tdma.v1, version: 1.0.0}
+        channel_mode: physical_model
+      - interface_id: rf1 # gateway-to-gateway backbone
+        band_center_hz: 5800000000.0
+        bandwidth_hz: 40000000.0
+        tx_power_dbm: 23.0
+        antenna: {type: ant.isotropic.v1, version: 1.0.0}
+        protocol_stack: {type: mac.tdma.v1, version: 1.0.0}
+        channel_mode: physical_model
+
+# Control loop: sensing runs in the "sensing" stage and is the single writer of its topic over
+# the whole scenario; the power controller runs in "spectrum_control", reads that topic, and owns
+# radio.tx_power_dbm on terminal Radio Interfaces only. The scopes overlap, the writes do not.
+plugin_bindings:
+  spectrum-sensing:
+    instance_id: spectrum-sensing
+    plugin_id: spectrum.sensing
+    plugin_version: 1.0.0
+    scope: {all_nodes: true}
+    trigger: {kind: periodic, interval_ms: 100.0}
+    params: {}
+
+  tx-power-control:
+    instance_id: tx-power-control
+    plugin_id: spectrum.power_control
+    plugin_version: 1.0.0
+    scope: {roles: [terminal]}
+    trigger: {kind: periodic, interval_ms: 100.0}
+    params: {}
+
+# Default analyzers are PluginBindings too; they join the expanded `plugin_bindings` namespace.
+default_analyzers:
+  delivery-report:
+    instance_id: delivery-report
+    plugin_id: analyzer.delivery_stats
+    plugin_version: 1.0.0
+    scope: {}
+    trigger: null
+    params: {}
+
+remove_ids: {}

@@ -1,0 +1,82 @@
+{
+  "$defs": {
+    "DataAssetKind": {
+      "enum": [
+        "trajectory_attitude",
+        "link_loss_or_snr",
+        "interference_psd",
+        "per_bler_table"
+      ],
+      "title": "DataAssetKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "asset_id": {
+      "minLength": 1,
+      "title": "Asset Id",
+      "type": "string"
+    },
+    "has_full_psd": {
+      "default": false,
+      "title": "Has Full Psd",
+      "type": "boolean"
+    },
+    "has_noise_plus_interference": {
+      "default": false,
+      "title": "Has Noise Plus Interference",
+      "type": "boolean"
+    },
+    "has_reference_signal_power_s": {
+      "default": false,
+      "title": "Has Reference Signal Power S",
+      "type": "boolean"
+    },
+    "kind": {
+      "$ref": "#/$defs/DataAssetKind"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sha256": {
+      "maxLength": 64,
+      "minLength": 64,
+      "title": "Sha256",
+      "type": "string"
+    },
+    "source_note": {
+      "default": "",
+      "title": "Source Note",
+      "type": "string"
+    },
+    "unit_map": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Unit Map",
+      "type": "object"
+    },
+    "uri": {
+      "minLength": 1,
+      "title": "Uri",
+      "type": "string"
+    },
+    "version": {
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "asset_id",
+    "version",
+    "kind",
+    "uri",
+    "sha256"
+  ],
+  "title": "CollectedDataAsset",
+  "type": "object"
+}

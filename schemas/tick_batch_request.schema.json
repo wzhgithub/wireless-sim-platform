@@ -1,0 +1,177 @@
+{
+  "$defs": {
+    "ControlExecutionMode": {
+      "enum": [
+        "centralized",
+        "per_target"
+      ],
+      "title": "ControlExecutionMode",
+      "type": "string"
+    },
+    "SimViewSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "active_neighbors": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Active Neighbors",
+          "type": "array"
+        },
+        "extra": {
+          "additionalProperties": true,
+          "title": "Extra",
+          "type": "object"
+        },
+        "interface_state": {
+          "additionalProperties": true,
+          "title": "Interface State",
+          "type": "object"
+        },
+        "node_metrics": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Node Metrics",
+          "type": "object"
+        },
+        "queue_depth": {
+          "default": 0,
+          "title": "Queue Depth",
+          "type": "integer"
+        },
+        "recent_interference_dbm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recent Interference Dbm"
+        },
+        "recent_sinr_db": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recent Sinr Db"
+        },
+        "sim_time_s": {
+          "minimum": 0.0,
+          "title": "Sim Time S",
+          "type": "number"
+        },
+        "target_id": {
+          "minLength": 1,
+          "title": "Target Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sim_time_s",
+        "target_id"
+      ],
+      "title": "SimViewSnapshot",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Single batched control invocation for all active targets at (sim_time_s, stage).",
+  "properties": {
+    "blackboard_snapshot": {
+      "additionalProperties": true,
+      "title": "Blackboard Snapshot",
+      "type": "object"
+    },
+    "execution_mode": {
+      "$ref": "#/$defs/ControlExecutionMode"
+    },
+    "instance_id": {
+      "minLength": 1,
+      "title": "Instance Id",
+      "type": "string"
+    },
+    "params": {
+      "additionalProperties": true,
+      "title": "Params",
+      "type": "object"
+    },
+    "plugin_id": {
+      "minLength": 1,
+      "title": "Plugin Id",
+      "type": "string"
+    },
+    "plugin_version": {
+      "minLength": 1,
+      "title": "Plugin Version",
+      "type": "string"
+    },
+    "request_id": {
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "sim_time_s": {
+      "minimum": 0.0,
+      "title": "Sim Time S",
+      "type": "number"
+    },
+    "stage_name": {
+      "minLength": 1,
+      "title": "Stage Name",
+      "type": "string"
+    },
+    "target_rng_seeds": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Target Rng Seeds",
+      "type": "object"
+    },
+    "target_states": {
+      "additionalProperties": true,
+      "title": "Target States",
+      "type": "object"
+    },
+    "target_views": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SimViewSnapshot"
+      },
+      "title": "Target Views",
+      "type": "object"
+    },
+    "timeout_ms": {
+      "default": 500,
+      "exclusiveMinimum": 0,
+      "title": "Timeout Ms",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "request_id",
+    "run_id",
+    "instance_id",
+    "plugin_id",
+    "plugin_version",
+    "stage_name",
+    "execution_mode",
+    "sim_time_s",
+    "target_views"
+  ],
+  "title": "TickBatchRequest",
+  "type": "object"
+}

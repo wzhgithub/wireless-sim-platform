@@ -1,0 +1,854 @@
+"""The authoritative store: frozen 8-table SQLite plus content-addressed object files.
+
+One directory holds everything the platform treats as authoritative::
+
+    <root>/authority.sqlite3        metadata: the 8 tables of ``wsim/contracts/db_schema.sql``
+    <root>/objects/<category>/…     immutable bytes addressed by their sha256
+
+Semantics relied upon by the compiler, runner, scheduler, and gateway
+---------------------------------------------------------------------
+Catalog entities are immutable versions
+    ``assets``, ``presets``, and ``plugins`` are keyed by ``(id, version)``. Registering a
+    version again with identical content is an idempotent no-op; registering the same
+    version with different content raises :class:`ArtifactIntegrityError` (409). A
+    ``BuildPlan`` is likewise immutable per ``build_plan_digest``.
+Integrity is checked on both write and read
+    An artifact record is only accepted, and only handed out, after the bytes it points to
+    have been verified against its ``sha256``.
+Cache entries are replaceable, verified data
+    ``materialization_cache`` holds derived results. Re-putting a cache key refreshes its
+    row (for example after a ``no_cache`` recomputation), and every entry must reference a
+    plugin version that is registered, through a live foreign key.
+Execution records are upserts
+    ``experiments``, ``runs``, and ``jobs`` have lifecycles, so saving them again updates
+    the row. A job's ``idempotency_key`` is the exception: it is bound to the first job that
+    claims it, and any other job claiming it raises :class:`IdempotencyConflictError`.
+
+The store is safe to share between threads of one process (operations are serialized) and
+between processes (every write runs inside a ``BEGIN IMMEDIATE`` transaction). Each
+process must open its own store, as an open SQLite connection must not be used by a
+forked child.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+import threading
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from functools import wraps
+from pathlib import Path
+from typing import Any, Concatenate
+
+from pydantic import BaseModel, ValidationError
+
+from wsim.contracts import (
+    DB_SCHEMA_PATH,
+    ArtifactIntegrityError,
+    BuildPlan,
+    CollectedDataAsset,
+    DataAssetKind,
+    ExperimentSpec,
+    IdempotencyConflictError,
+    JobKind,
+    JobRecord,
+    JobStatus,
+    MaterializedIrArtifact,
+    MaterializedIrKind,
+    PluginManifest,
+    ResourceNotFoundError,
+    RunManifest,
+    ScenarioPreset,
+    WsimError,
+    canonical_json_bytes,
+    sha256_canonical,
+)
+from wsim.contracts.protocols import ArtifactStore
+from wsim.store.artifacts import ContentAddressedFiles
+
+DB_FILENAME = "authority.sqlite3"
+_BUSY_TIMEOUT_S = 30.0
+_NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+
+
+def _json_text(value: BaseModel | Mapping[str, Any]) -> str:
+    """Canonical JSON for storage: key order can never leak into stored content."""
+    return canonical_json_bytes(value).decode("utf-8")
+
+
+def _guarded[**P, R](
+    func: Callable[Concatenate[SqliteArtifactStore, P], R],
+) -> Callable[Concatenate[SqliteArtifactStore, P], R]:
+    """Serialize access and surface SQLite failures as platform errors."""
+
+    @wraps(func)
+    def wrapper(self: SqliteArtifactStore, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self._lock:
+            try:
+                return func(self, *args, **kwargs)
+            except sqlite3.Error as exc:
+                raise WsimError(
+                    f"store failure in {func.__name__}: {exc}",
+                    details={"sqlite_error": type(exc).__name__},
+                ) from exc
+
+    return wrapper
+
+
+class SqliteArtifactStore(ArtifactStore):
+    """Authoritative SQLite metadata store with content-addressed artifact files.
+
+    URIs handed out by :meth:`put_bytes` are store-relative POSIX paths, so records stay
+    valid when the whole store directory is moved or copied between hosts.
+    """
+
+    def __init__(self, root: Path | str) -> None:
+        self._root = Path(root).expanduser().resolve()
+        self._root.mkdir(parents=True, exist_ok=True)
+        self._objects = ContentAddressedFiles(self._root)
+        self._lock = threading.RLock()
+        self._conn = self._open(self.db_path)
+
+    # -- lifecycle ---------------------------------------------------------
+
+    @property
+    def root(self) -> Path:
+        """The resolved directory holding the database and all objects."""
+        return self._root
+
+    @property
+    def db_path(self) -> Path:
+        """Path of the authoritative SQLite database file."""
+        return self._root / DB_FILENAME
+
+    def __enter__(self) -> SqliteArtifactStore:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({str(self._root)!r})"
+
+    def close(self) -> None:
+        """Close the database connection. The store must not be used afterwards."""
+        with self._lock:
+            self._conn.close()
+
+    @staticmethod
+    def _open(db_path: Path) -> sqlite3.Connection:
+        # isolation_level=None: transactions are opened explicitly (see _write), never implicitly.
+        conn = sqlite3.connect(
+            db_path, isolation_level=None, check_same_thread=False, timeout=_BUSY_TIMEOUT_S
+        )
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.executescript(DB_SCHEMA_PATH.read_text(encoding="utf-8"))
+            if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+                raise WsimError("SQLite refused to enable foreign key enforcement")
+        except BaseException:
+            conn.close()
+            raise
+        return conn
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        """Run one atomic read-modify-write transaction against other writers too.
+
+        Other writers are excluded for the whole transaction, so a decision read from the
+        database inside it holds until commit. A failed commit is rolled back as well, to
+        leave no transaction open behind it.
+        """
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._conn
+            self._conn.commit()
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                self._conn.rollback()
+            raise
+
+    # -- content-addressed bytes -------------------------------------------
+
+    @_guarded
+    def put_bytes(self, category: str, data: bytes, suffix: str = ".bin") -> tuple[str, str]:
+        """Write immutable bytes under ``category``; return ``(uri, sha256)``."""
+        return self._objects.put(category, data, suffix)
+
+    @_guarded
+    def verify_file_sha256(self, uri: str, expected_sha256: str) -> Path:
+        """Return the local path of ``uri`` once its content matches ``expected_sha256``."""
+        return self._objects.verify(uri, expected_sha256)
+
+    # -- assets ------------------------------------------------------------
+
+    @_guarded
+    def register_asset(self, asset: CollectedDataAsset) -> None:
+        """Register an immutable asset version (idempotent for identical records)."""
+        self._objects.verify(asset.uri, asset.sha256)
+        with self._write() as conn:
+            existing = conn.execute(
+                "SELECT * FROM assets WHERE asset_id=? AND version=?",
+                (asset.asset_id, asset.version),
+            ).fetchone()
+            if existing is not None:
+                _reject_asset_version_conflict(existing, asset)
+                return
+            try:
+                conn.execute(
+                    """INSERT INTO assets (asset_id, version, kind, sha256, uri,
+                           schema_version, has_ref_signal_s, has_noise_plus_interference,
+                           has_full_psd, metadata_json)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        asset.asset_id,
+                        asset.version,
+                        asset.kind.value,
+                        asset.sha256,
+                        asset.uri,
+                        asset.schema_version,
+                        int(asset.has_reference_signal_power_s),
+                        int(asset.has_noise_plus_interference),
+                        int(asset.has_full_psd),
+                        _json_text({"source_note": asset.source_note, "unit_map": asset.unit_map}),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                # Writers are serialized by BEGIN IMMEDIATE, so the version row cannot have
+                # appeared meanwhile: this is the UNIQUE(sha256) constraint on asset content.
+                raise _content_already_registered(
+                    conn, "asset", "assets", "asset_id", "sha256", asset.sha256
+                ) from exc
+
+    @_guarded
+    def get_asset(self, asset_id: str, version: str) -> CollectedDataAsset:
+        """Return a registered asset after verifying its bytes (404 when unknown)."""
+        row = self._conn.execute(
+            "SELECT * FROM assets WHERE asset_id=? AND version=?", (asset_id, version)
+        ).fetchone()
+        if row is None:
+            raise _not_found("asset", asset_id=asset_id, version=version)
+        asset = CollectedDataAsset(
+            asset_id=row["asset_id"],
+            version=row["version"],
+            kind=DataAssetKind(row["kind"]),
+            uri=row["uri"],
+            sha256=row["sha256"],
+            schema_version=row["schema_version"],
+            unit_map=_metadata_field(row["metadata_json"], "unit_map"),
+            has_reference_signal_power_s=bool(row["has_ref_signal_s"]),
+            has_noise_plus_interference=bool(row["has_noise_plus_interference"]),
+            has_full_psd=bool(row["has_full_psd"]),
+            source_note=_metadata_field(row["metadata_json"], "source_note"),
+        )
+        self._objects.verify(asset.uri, asset.sha256)
+        return asset
+
+    # -- presets & plugins -------------------------------------------------
+
+    @_guarded
+    def register_preset(self, preset: ScenarioPreset) -> str:
+        """Register an immutable preset version; return its canonical ``sha256``."""
+        digest = sha256_canonical(preset)
+        with self._write() as conn:
+
+            def insert() -> None:
+                conn.execute(
+                    """INSERT INTO presets (preset_id, version, sha256, spec_json)
+                       VALUES (?, ?, ?, ?)""",
+                    (preset.preset_id, preset.version, digest, _json_text(preset)),
+                )
+
+            self._register_immutable_version(
+                conn,
+                "preset",
+                "presets",
+                "preset_id",
+                preset.preset_id,
+                preset.version,
+                digest,
+                insert,
+            )
+        return digest
+
+    @_guarded
+    def get_preset(self, preset_id: str, version: str) -> ScenarioPreset:
+        row = self._conn.execute(
+            "SELECT spec_json FROM presets WHERE preset_id=? AND version=?", (preset_id, version)
+        ).fetchone()
+        if row is None:
+            raise _not_found("preset", preset_id=preset_id, version=version)
+        return ScenarioPreset.model_validate_json(row["spec_json"])
+
+    @_guarded
+    def list_presets(self) -> list[tuple[str, str, str]]:
+        """Return ``(preset_id, version, sha256)`` in deterministic order."""
+        rows = self._conn.execute(
+            "SELECT preset_id, version, sha256 FROM presets ORDER BY preset_id, version"
+        ).fetchall()
+        return [(row["preset_id"], row["version"], row["sha256"]) for row in rows]
+
+    @_guarded
+    def register_plugin(self, manifest: PluginManifest) -> str:
+        """Register an immutable plugin version; return its canonical manifest ``sha256``."""
+        digest = sha256_canonical(manifest)
+        with self._write() as conn:
+
+            def insert() -> None:
+                conn.execute(
+                    """INSERT INTO plugins (plugin_id, version, kind, engine_cap_api,
+                           deps_lock_hash, manifest_sha256, manifest_json)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        manifest.plugin_id,
+                        manifest.version,
+                        manifest.kind.value,
+                        manifest.engine_capability_api,
+                        manifest.dependencies_lock_hash,
+                        digest,
+                        _json_text(manifest),
+                    ),
+                )
+
+            self._register_immutable_version(
+                conn,
+                "plugin",
+                "plugins",
+                "plugin_id",
+                manifest.plugin_id,
+                manifest.version,
+                digest,
+                insert,
+                digest_column="manifest_sha256",
+                table_id_column="plugin_id",
+            )
+        return digest
+
+    @_guarded
+    def get_plugin(self, plugin_id: str, version: str) -> PluginManifest:
+        row = self._conn.execute(
+            "SELECT manifest_json FROM plugins WHERE plugin_id=? AND version=?",
+            (plugin_id, version),
+        ).fetchone()
+        if row is None:
+            raise _not_found("plugin", plugin_id=plugin_id, version=version)
+        return PluginManifest.model_validate_json(row["manifest_json"])
+
+    # -- materialization cache ---------------------------------------------
+
+    @_guarded
+    def get_cached_ir(self, cache_key_sha256: str) -> MaterializedIrArtifact | None:
+        """Return the cached IR for a key (``cache_hit=True``) after verifying its bytes."""
+        row = self._conn.execute(
+            "SELECT * FROM materialization_cache WHERE cache_key_sha256=?", (cache_key_sha256,)
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            artifact = MaterializedIrArtifact(
+                ir_id=row["ir_id"],
+                kind=MaterializedIrKind(row["ir_kind"]),
+                ir_schema_version=row["ir_schema_version"],
+                cache_key_sha256=row["cache_key_sha256"],
+                artifact_sha256=row["artifact_sha256"],
+                uri=row["uri"],
+                cache_hit=True,
+            )
+        except (ValidationError, ValueError) as exc:
+            raise ArtifactIntegrityError(
+                f"cached IR record for cache key {cache_key_sha256} is malformed",
+                details={"cache_key_sha256": cache_key_sha256, "reason": "malformed_record"},
+            ) from exc
+        self._objects.verify(artifact.uri, artifact.artifact_sha256)
+        return artifact
+
+    @_guarded
+    def put_cached_ir(
+        self,
+        artifact: MaterializedIrArtifact,
+        plugin_id: str,
+        plugin_version: str,
+        hardware_profile_tag: str,
+    ) -> None:
+        """Record a materialization result for its cache key (refreshes an existing entry).
+
+        The plugin version must already be registered; otherwise the live foreign key on
+        ``materialization_cache`` would dangle and :class:`ResourceNotFoundError` is raised.
+        """
+        self._objects.verify(artifact.uri, artifact.artifact_sha256)
+        with self._write() as conn:
+            try:
+                conn.execute(
+                    """INSERT INTO materialization_cache (cache_key_sha256, plugin_id,
+                           plugin_version, ir_id, ir_kind, ir_schema_version, artifact_sha256,
+                           uri, hardware_profile)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(cache_key_sha256) DO UPDATE SET
+                           plugin_id=excluded.plugin_id,
+                           plugin_version=excluded.plugin_version,
+                           ir_id=excluded.ir_id,
+                           ir_kind=excluded.ir_kind,
+                           ir_schema_version=excluded.ir_schema_version,
+                           artifact_sha256=excluded.artifact_sha256,
+                           uri=excluded.uri,
+                           hardware_profile=excluded.hardware_profile,
+                           created_at="""
+                    + _NOW_SQL,
+                    (
+                        artifact.cache_key_sha256,
+                        plugin_id,
+                        plugin_version,
+                        artifact.ir_id,
+                        artifact.kind.value,
+                        artifact.ir_schema_version,
+                        artifact.artifact_sha256,
+                        artifact.uri,
+                        hardware_profile_tag,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise _not_found(
+                    "plugin",
+                    hint="register the plugin manifest before caching its output",
+                    plugin_id=plugin_id,
+                    version=plugin_version,
+                ) from exc
+
+    # -- build plans -------------------------------------------------------
+
+    @_guarded
+    def save_build_plan(self, plan: BuildPlan) -> None:
+        """Persist a build plan (idempotent for an identical plan under the same digest)."""
+        plan_json = _json_text(plan)
+        with self._write() as conn:
+            existing = conn.execute(
+                "SELECT plan_json FROM build_plans WHERE build_plan_digest=?",
+                (plan.build_plan_digest,),
+            ).fetchone()
+            if existing is not None:
+                if existing["plan_json"] != plan_json:
+                    raise ArtifactIntegrityError(
+                        f"build plan {plan.build_plan_digest} is already stored with different"
+                        " content; a digest must always denote the same plan",
+                        details={
+                            "build_plan_digest": plan.build_plan_digest,
+                            "reason": "immutable_digest_conflict",
+                        },
+                    )
+                return
+            conn.execute(
+                """INSERT INTO build_plans (build_plan_digest, scenario_id, scenario_digest,
+                       engine_cap_api, confidence_level, plan_json)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    plan.build_plan_digest,
+                    plan.expanded_scenario.scenario_id,
+                    plan.scenario_canonical_digest,
+                    plan.engine_capability_api,
+                    plan.confidence_level.value,
+                    plan_json,
+                ),
+            )
+
+    @_guarded
+    def get_build_plan(self, build_plan_digest: str) -> BuildPlan:
+        row = self._conn.execute(
+            "SELECT plan_json FROM build_plans WHERE build_plan_digest=?", (build_plan_digest,)
+        ).fetchone()
+        if row is None:
+            raise _not_found("build plan", build_plan_digest=build_plan_digest)
+        return BuildPlan.model_validate_json(row["plan_json"])
+
+    # -- experiments -------------------------------------------------------
+
+    @_guarded
+    def save_experiment(self, spec: ExperimentSpec, status: str) -> None:
+        """Create or update an experiment record together with its lifecycle ``status``."""
+        scenario_ref = f"{spec.scenario.scenario_id}@{spec.scenario.version}"
+        with self._write() as conn:
+            conn.execute(
+                f"""INSERT INTO experiments (experiment_id, scenario_ref, status, baseline_run_id,
+                           spec_json)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(experiment_id) DO UPDATE SET
+                           scenario_ref=excluded.scenario_ref,
+                           status=excluded.status,
+                           baseline_run_id=excluded.baseline_run_id,
+                           spec_json=excluded.spec_json,
+                           updated_at={_NOW_SQL}""",
+                (
+                    spec.experiment_id,
+                    scenario_ref,
+                    status,
+                    spec.baseline_run_id,
+                    _json_text(spec),
+                ),
+            )
+
+    @_guarded
+    def update_experiment_status(self, experiment_id: str, status: str) -> None:
+        with self._write() as conn:
+            changed = conn.execute(
+                f"UPDATE experiments SET status=?, updated_at={_NOW_SQL} WHERE experiment_id=?",
+                (status, experiment_id),
+            )
+            if changed.rowcount == 0:
+                raise _not_found("experiment", experiment_id=experiment_id)
+
+    @_guarded
+    def get_experiment(self, experiment_id: str) -> tuple[ExperimentSpec, str]:
+        """Return ``(spec, status)`` of an experiment (404 when unknown)."""
+        row = self._conn.execute(
+            "SELECT spec_json, status FROM experiments WHERE experiment_id=?", (experiment_id,)
+        ).fetchone()
+        if row is None:
+            raise _not_found("experiment", experiment_id=experiment_id)
+        return ExperimentSpec.model_validate_json(row["spec_json"]), row["status"]
+
+    @_guarded
+    def list_experiments(self) -> list[tuple[str, str]]:
+        """Return ``(experiment_id, status)`` for every experiment, ordered by id."""
+        rows = self._conn.execute(
+            "SELECT experiment_id, status FROM experiments ORDER BY experiment_id"
+        ).fetchall()
+        return [(row["experiment_id"], row["status"]) for row in rows]
+
+    # -- runs --------------------------------------------------------------
+
+    @_guarded
+    def save_run_manifest(self, manifest: RunManifest) -> None:
+        """Create or update the manifest of one run.
+
+        The referenced build plan, experiment, and parent run must already be stored;
+        dangling references raise :class:`ResourceNotFoundError` through the schema's
+        foreign keys.
+        """
+        with self._write() as conn:
+            try:
+                conn.execute(
+                    """INSERT INTO runs (run_id, build_plan_digest, experiment_id, parent_run_id,
+                           cpu_arch, gpu_model, cuda_version, replay_mode, status,
+                           termination_reason, confidence_level, manifest_json)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(run_id) DO UPDATE SET
+                           build_plan_digest=excluded.build_plan_digest,
+                           experiment_id=excluded.experiment_id,
+                           parent_run_id=excluded.parent_run_id,
+                           cpu_arch=excluded.cpu_arch,
+                           gpu_model=excluded.gpu_model,
+                           cuda_version=excluded.cuda_version,
+                           replay_mode=excluded.replay_mode,
+                           status=excluded.status,
+                           termination_reason=excluded.termination_reason,
+                           confidence_level=excluded.confidence_level,
+                           manifest_json=excluded.manifest_json""",
+                    (
+                        manifest.run_id,
+                        manifest.build_plan_digest,
+                        manifest.experiment_id,
+                        manifest.parent_run_id,
+                        manifest.cpu_arch.value,
+                        manifest.gpu_model,
+                        manifest.cuda_version,
+                        manifest.replay_mode.value,
+                        manifest.runner_state.value,
+                        manifest.termination_reason,
+                        manifest.confidence_level.value,
+                        _json_text(manifest),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise _missing_run_reference(
+                    conn,
+                    manifest.build_plan_digest,
+                    manifest.experiment_id,
+                    manifest.parent_run_id,
+                ) from exc
+
+    @_guarded
+    def get_run_manifest(self, run_id: str) -> RunManifest:
+        row = self._conn.execute(
+            "SELECT manifest_json FROM runs WHERE run_id=?", (run_id,)
+        ).fetchone()
+        if row is None:
+            raise _not_found("run", run_id=run_id)
+        return RunManifest.model_validate_json(row["manifest_json"])
+
+    @_guarded
+    def list_runs(self, experiment_id: str | None = None) -> list[RunManifest]:
+        """Return run manifests in submission order, optionally filtered by experiment."""
+        if experiment_id is None:
+            rows = self._conn.execute(
+                "SELECT manifest_json FROM runs ORDER BY created_at, run_id"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT manifest_json FROM runs WHERE experiment_id=? ORDER BY created_at, run_id",
+                (experiment_id,),
+            ).fetchall()
+        return [RunManifest.model_validate_json(row["manifest_json"]) for row in rows]
+
+    # -- jobs --------------------------------------------------------------
+
+    @_guarded
+    def save_job(self, job: JobRecord) -> None:
+        """Create a job, or update it when its ``job_id`` and ``idempotency_key`` match.
+
+        An idempotency key is claimed by exactly one job. A different job presenting an
+        already-claimed key, or an existing job presenting a different key, raises
+        :class:`IdempotencyConflictError` (409) and changes nothing.
+        """
+        with self._write() as conn:
+            existing = conn.execute("SELECT * FROM jobs WHERE job_id=?", (job.job_id,)).fetchone()
+            if existing is not None:
+                if existing["idempotency_key"] != job.idempotency_key:
+                    raise IdempotencyConflictError(
+                        f"job {job.job_id!r} is already bound to idempotency key"
+                        f" {existing['idempotency_key']!r}; it cannot be saved under"
+                        f" {job.idempotency_key!r}",
+                        details={
+                            "job_id": job.job_id,
+                            "bound_idempotency_key": existing["idempotency_key"],
+                            "offered_idempotency_key": job.idempotency_key,
+                        },
+                    )
+                conn.execute(
+                    f"""UPDATE jobs SET idempotency_key=?, job_kind=?, target_ref_id=?,
+                            submitted_host=?, status=?, error_code=?, result_json=?,
+                            updated_at={_NOW_SQL}
+                        WHERE job_id=?""",
+                    _job_values(job),
+                )
+                return
+            claimant = conn.execute(
+                "SELECT job_id FROM jobs WHERE idempotency_key=?", (job.idempotency_key,)
+            ).fetchone()
+            if claimant is not None:
+                raise _idempotency_conflict(job.idempotency_key, claimant["job_id"], job.job_id)
+            conn.execute(
+                """INSERT INTO jobs (idempotency_key, job_kind, target_ref_id, submitted_host,
+                       status, error_code, result_json, job_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                _job_values(job),
+            )
+
+    @_guarded
+    def get_job(self, job_id: str) -> JobRecord:
+        row = self._conn.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+        if row is None:
+            raise _not_found("job", job_id=job_id)
+        return _job_from_row(row)
+
+    @_guarded
+    def get_job_by_idempotency_key(self, idempotency_key: str) -> JobRecord | None:
+        row = self._conn.execute(
+            "SELECT * FROM jobs WHERE idempotency_key=?", (idempotency_key,)
+        ).fetchone()
+        return None if row is None else _job_from_row(row)
+
+    # -- shared registration logic ----------------------------------------
+
+    @staticmethod
+    def _register_immutable_version(
+        conn: sqlite3.Connection,
+        entity: str,
+        table: str,
+        id_column: str,
+        entity_id: str,
+        version: str,
+        digest: str,
+        insert: Callable[[], None],
+        *,
+        digest_column: str = "sha256",
+        table_id_column: str = "preset_id",
+    ) -> None:
+        existing = conn.execute(
+            f"SELECT {digest_column} AS digest FROM {table} WHERE {id_column}=? AND version=?",
+            (entity_id, version),
+        ).fetchone()
+        if existing is not None:
+            if existing["digest"] != digest:
+                raise ArtifactIntegrityError(
+                    f"{entity} ({entity_id}, {version}) is an immutable version already registered"
+                    f" with sha256 {existing['digest']}; refusing to overwrite it with {digest}",
+                    details={
+                        "entity": entity,
+                        "id": entity_id,
+                        "version": version,
+                        "registered_sha256": existing["digest"],
+                        "sha256": digest,
+                        "reason": "immutable_version_conflict",
+                    },
+                )
+            return
+        try:
+            insert()
+        except sqlite3.IntegrityError as exc:
+            raise _content_already_registered(
+                conn, entity, table, table_id_column, digest_column, digest
+            ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Row helpers and error constructors
+# ---------------------------------------------------------------------------
+
+
+def _not_found(entity: str, *, hint: str = "", **keys: Any) -> ResourceNotFoundError:
+    described = ", ".join(f"{key}={value!r}" for key, value in keys.items())
+    message = f"{entity} {described} is not registered"
+    return ResourceNotFoundError(f"{message}; {hint}" if hint else message, details=keys)
+
+
+def _content_already_registered(
+    conn: sqlite3.Connection,
+    entity: str,
+    table: str,
+    id_column: str,
+    digest_column: str,
+    digest: str,
+) -> ArtifactIntegrityError:
+    """Explain a UNIQUE(digest) violation: identical content belongs to one identity."""
+    owner = conn.execute(
+        f"SELECT {id_column}, version FROM {table} WHERE {digest_column}=?", (digest,)
+    ).fetchone()
+    identity = ""
+    details: dict[str, Any] = {"sha256": digest, "reason": "duplicate_content"}
+    if owner is not None:
+        identity = f" as ({owner[id_column]}, {owner['version']})"
+        details.update({"registered_id": owner[id_column], "registered_version": owner["version"]})
+    return ArtifactIntegrityError(
+        f"{entity} content with sha256 {digest} is already registered{identity};"
+        " identical content is one entity, reuse it instead of registering it again",
+        details=details,
+    )
+
+
+def _reject_asset_version_conflict(existing: sqlite3.Row, asset: CollectedDataAsset) -> None:
+    """Allow an identical re-registration; refuse any change to an immutable asset version."""
+    differing = [name for name, same in _asset_differences(existing, asset).items() if not same]
+    if differing:
+        raise ArtifactIntegrityError(
+            f"asset ({asset.asset_id}, {asset.version}) is an immutable version already registered"
+            f" with a different {', '.join(differing)}; register new content under a new version",
+            details={
+                "asset_id": asset.asset_id,
+                "version": asset.version,
+                "conflicting_fields": differing,
+                "sha256": asset.sha256,
+                "reason": "immutable_version_conflict",
+            },
+        )
+
+
+def _asset_differences(existing: sqlite3.Row, asset: CollectedDataAsset) -> dict[str, bool]:
+    """Compare the descriptive content of an asset with its stored version (not its locator)."""
+    return {
+        "sha256": existing["sha256"] == asset.sha256,
+        "kind": existing["kind"] == asset.kind.value,
+        "schema_version": existing["schema_version"] == asset.schema_version,
+        "has_reference_signal_power_s": bool(existing["has_ref_signal_s"])
+        == asset.has_reference_signal_power_s,
+        "has_noise_plus_interference": bool(existing["has_noise_plus_interference"])
+        == asset.has_noise_plus_interference,
+        "has_full_psd": bool(existing["has_full_psd"]) == asset.has_full_psd,
+        "unit_map": _metadata_field(existing["metadata_json"], "unit_map") == asset.unit_map,
+        "source_note": _metadata_field(existing["metadata_json"], "source_note")
+        == asset.source_note,
+    }
+
+
+def _metadata_field(metadata_json: str, key: str) -> Any:
+    return json.loads(metadata_json)[key]
+
+
+def _missing_run_reference(
+    conn: sqlite3.Connection,
+    build_plan_digest: str,
+    experiment_id: str | None,
+    parent_run_id: str | None,
+) -> ResourceNotFoundError:
+    """Name the first dangling reference of a run manifest (the cause of an FK failure)."""
+    if (
+        conn.execute(
+            "SELECT 1 FROM build_plans WHERE build_plan_digest=?", (build_plan_digest,)
+        ).fetchone()
+        is None
+    ):
+        return _not_found(
+            "build plan",
+            hint="save it before the run that references it",
+            build_plan_digest=build_plan_digest,
+        )
+    if (
+        experiment_id is not None
+        and conn.execute(
+            "SELECT 1 FROM experiments WHERE experiment_id=?", (experiment_id,)
+        ).fetchone()
+        is None
+    ):
+        return _not_found(
+            "experiment",
+            hint="save it before the run that references it",
+            experiment_id=experiment_id,
+        )
+    if (
+        parent_run_id is not None
+        and conn.execute("SELECT 1 FROM runs WHERE run_id=?", (parent_run_id,)).fetchone() is None
+    ):
+        return _not_found(
+            "run",
+            hint="save it before the run that names it as its parent",
+            run_id=parent_run_id,
+        )
+    return ResourceNotFoundError(
+        "run manifest references an entity that is not registered",
+        details={
+            "build_plan_digest": build_plan_digest,
+            "experiment_id": experiment_id,
+            "parent_run_id": parent_run_id,
+        },
+    )
+
+
+def _idempotency_conflict(
+    idempotency_key: str, claimed_by: str, offered_job_id: str
+) -> IdempotencyConflictError:
+    return IdempotencyConflictError(
+        f"idempotency key {idempotency_key!r} is already claimed by job {claimed_by!r};"
+        f" job {offered_job_id!r} must use a different key",
+        details={
+            "idempotency_key": idempotency_key,
+            "claimed_by_job_id": claimed_by,
+            "offered_job_id": offered_job_id,
+        },
+    )
+
+
+def _job_values(job: JobRecord) -> tuple[Any, ...]:
+    return (
+        job.idempotency_key,
+        job.job_kind.value,
+        job.target_ref_id,
+        job.submitted_host,
+        job.status.value,
+        job.error_code,
+        canonical_json_bytes(job.result).decode("utf-8"),
+        job.job_id,
+    )
+
+
+def _job_from_row(row: sqlite3.Row) -> JobRecord:
+    return JobRecord(
+        job_id=row["job_id"],
+        idempotency_key=row["idempotency_key"],
+        job_kind=JobKind(row["job_kind"]),
+        target_ref_id=row["target_ref_id"],
+        submitted_host=row["submitted_host"],
+        status=JobStatus(row["status"]),
+        error_code=row["error_code"],
+        result=json.loads(row["result_json"]),
+    )
