@@ -606,7 +606,9 @@ def test_every_official_manifest_validates_against_its_kind() -> None:
 
 def run_marl(store: SqliteArtifactStore, isolation: ExecutionIsolation) -> Any:
     """Run the generated mesh under the MARL policy in the requested isolation."""
-    manifest = per_target_marl_power_manifest(isolation=isolation)
+    manifest = per_target_marl_power_manifest(isolation=isolation).model_copy(
+        update={"timeout_ms": 5000}
+    )
     plan = compile_scenario(
         generate(control="marl_power", duration_s=0.3),
         reference_capability_manifest(),

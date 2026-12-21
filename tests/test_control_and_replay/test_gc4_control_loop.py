@@ -54,10 +54,12 @@ EVERY_100_MS = TriggerPolicy(kind=TriggerKind.PERIODIC, interval_ms=100.0)
 def manifests_for(
     *, delay_s: float = DELAY_S, isolation: ExecutionIsolation = ExecutionIsolation.IN_PROCESS
 ) -> tuple[PluginManifest, PluginManifest]:
-    """The manifests of the two stages of the loop."""
+    """The two stage manifests, with a request budget a loaded host cannot miss."""
     return (
-        spectrum_sensing_manifest(),
-        anti_jamming_hop_manifest(decision_delay_s=delay_s, isolation=isolation),
+        spectrum_sensing_manifest().model_copy(update={"timeout_ms": 5000}),
+        anti_jamming_hop_manifest(decision_delay_s=delay_s, isolation=isolation).model_copy(
+            update={"timeout_ms": 5000}
+        ),
     )
 
 

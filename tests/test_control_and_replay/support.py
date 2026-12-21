@@ -312,7 +312,9 @@ def control_manifest(
     isolation: ExecutionIsolation = ExecutionIsolation.IN_PROCESS,
     execution_mode: ControlExecutionMode = ControlExecutionMode.CENTRALIZED,
     decision_delay_s: float = 0.0,
-    timeout_ms: int = 500,
+    # Generous on purpose: only the fallback tests lower it, so a loaded shared host cannot make a
+    # healthy plugin miss a budget that is not what those tests are about.
+    timeout_ms: int = 5000,
     entrypoint: str | None = None,
     config_schema: dict[str, Any] | None = None,
 ) -> PluginManifest:

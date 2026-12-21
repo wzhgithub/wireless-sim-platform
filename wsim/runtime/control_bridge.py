@@ -142,10 +142,11 @@ WORKER_PROTOCOL = "wsim-control-worker/1"
 WORKER_BOOTSTRAP = (
     "from wsim.runtime.control_bridge import worker_main; raise SystemExit(worker_main())"
 )
-#: Wall-clock budget for launching a worker and loading its plugin. It is deliberately generous
-#: and separate from ``timeout_ms``: a budget meant for a plugin's decision must never be spent on
-#: starting a process.
-DEFAULT_WORKER_STARTUP_TIMEOUT_S = 30.0
+#: Wall-clock budget for launching a worker and loading its plugin. It is deliberately generous —
+#: a heavy ML plugin may legitimately spend tens of seconds importing its framework and initialising
+#: its accelerator — and it is separate from ``timeout_ms``: a budget meant for a plugin's decision
+#: must never be spent on starting a process (which on a loaded host can itself take a while).
+DEFAULT_WORKER_STARTUP_TIMEOUT_S = 120.0
 #: Grace periods of ``close()``: let a worker exit on its own, then terminate, then kill.
 WORKER_SHUTDOWN_GRACE_S = 2.0
 WORKER_KILL_GRACE_S = 2.0
