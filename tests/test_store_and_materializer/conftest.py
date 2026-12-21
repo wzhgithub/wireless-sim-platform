@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.csv
 import pyarrow.parquet as pq
 import pytest
 
@@ -175,3 +177,35 @@ def build_asset(
     }
     fields.update(overrides)
     return CollectedDataAsset(**fields)
+
+
+class RawFiles:
+    """Write the same records as CSV, JSON, or Parquet raw input for adapter tests."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    def _path(self, name: str, suffix: str) -> Path:
+        path = self._root / f"{name}{suffix}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def csv(self, name: str, rows: list[dict[str, Any]]) -> str:
+        path = self._path(name, ".csv")
+        pa.csv.write_csv(pa.Table.from_pylist(rows), path)
+        return str(path)
+
+    def json(self, name: str, rows: list[dict[str, Any]]) -> str:
+        path = self._path(name, ".json")
+        path.write_text(json.dumps(rows), encoding="utf-8")
+        return str(path)
+
+    def parquet(self, name: str, rows: list[dict[str, Any]]) -> str:
+        path = self._path(name, ".parquet")
+        pq.write_table(pa.Table.from_pylist(rows), path)
+        return str(path)
+
+
+@pytest.fixture
+def raw(tmp_path: Path) -> RawFiles:
+    return RawFiles(tmp_path / "raw")
