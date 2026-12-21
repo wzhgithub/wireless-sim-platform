@@ -121,7 +121,6 @@ def start_data_tx(
     )
     interface.current_tx = tx
     world.active.append(tx)
-    world.tracker.note_transmission()
     # A half-duplex Radio Interface that is transmitting cannot receive at the same time.
     busy_receiver = FailureReasonCode.HALF_DUPLEX_BLOCKED if destination.busy else None
     reception = Reception(tx, destination, busy_receiver)
@@ -150,6 +149,8 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
     packet, reception = tx.packet, tx.reception
     assert packet is not None and reception is not None
     interface, destination = tx.src, reception.dst
+    # Counted here, not at start: a transmission the end of the scenario cuts short is no attempt.
+    world.tracker.note_transmission()
     source = (interface.node.node_id, interface.interface_id)
     target = (destination.node.node_id, destination.interface_id)
     if reception.mac_failure is not None:

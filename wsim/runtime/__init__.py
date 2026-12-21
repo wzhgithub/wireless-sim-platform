@@ -12,6 +12,8 @@ Public seams
   Parquet packet trace.
 * :func:`write_event_trace_parquet` / :func:`read_event_trace_parquet` — the canonical Parquet
   engine event trace.
+* :func:`write_control_replay_parquet` / :func:`read_control_replay_parquet` — the
+  canonical Parquet log of the control decisions of a run.
 """
 
 from wsim.runtime.lineage import PacketLineageTracker
@@ -19,9 +21,11 @@ from wsim.runtime.runner import SimulationRunner, run_simulation
 from wsim.runtime.trace import (
     TraceEvent,
     packet_trace_uri,
+    read_control_replay_parquet,
     read_event_trace_parquet,
     read_packet_trace_parquet,
     trace_uri,
+    write_control_replay_parquet,
     write_event_trace_parquet,
     write_packet_trace_parquet,
 )
@@ -31,10 +35,12 @@ __all__ = [
     "SimulationRunner",
     "TraceEvent",
     "packet_trace_uri",
+    "read_control_replay_parquet",
     "read_event_trace_parquet",
     "read_packet_trace_parquet",
     "run_simulation",
     "trace_uri",
+    "write_control_replay_parquet",
     "write_event_trace_parquet",
     "write_packet_trace_parquet",
 ]

@@ -323,41 +323,42 @@ def _keep_mask(
     ``False`` — an incremental refresh of the pairs a Control Knob can have changed.
     """
     size = len(snapshot.ids)
+    everything = np.arange(size, dtype=np.intp)
     keep = np.zeros((size, size), dtype=np.bool_)
     if rows is None and columns is None:
-        keep[:] = _passes(snapshot, policy, slice(None), slice(None))
+        keep[:] = _passes(snapshot, policy, everything, everything)
         return keep
     if rows is not None:
-        keep[rows[:, None], slice(None)] = _passes(snapshot, policy, rows[:, None], slice(None))
+        keep[rows, :] = _passes(snapshot, policy, rows, everything)
     if columns is not None:
-        keep[slice(None), columns[None, :]] = _passes(
-            snapshot, policy, slice(None), columns[None, :]
-        )
+        keep[:, columns] = _passes(snapshot, policy, everything, columns)
     return keep
 
 
 def _passes(
     snapshot: CouplingSnapshot,
     policy: InterferencePruningPolicy,
-    transmitters: Any,
-    receivers: Any,
-) -> Any:
+    transmitters: npt.NDArray[np.intp],
+    receivers: npt.NDArray[np.intp],
+) -> NDArrayB:
     """Evaluate the pruning rules on the cross product ``transmitters x receivers``."""
-    overlap = snapshot.overlap_hz[transmitters, receivers]
+    tx_rows = transmitters[:, None]
+    rx_columns = receivers[None, :]
+    overlap = snapshot.overlap_hz[tx_rows, rx_columns]
     with np.errstate(divide="ignore", invalid="ignore"):
         in_band_dbm = (
-            snapshot.tx_psd_dbm_hz[transmitters, None]
-            + snapshot.coupling_db[transmitters, receivers]
-            + snapshot.rx_gain_db[transmitters, receivers]
+            snapshot.tx_psd_dbm_hz[tx_rows]
+            + snapshot.coupling_db[tx_rows, rx_columns]
+            + snapshot.rx_gain_db[tx_rows, rx_columns]
             + 10.0 * np.log10(np.where(overlap > 0.0, overlap, np.nan))
         )
-    keep = snapshot.candidate[transmitters, receivers] & (overlap > 0.0)
-    keep &= in_band_dbm - snapshot.noise_dbm[None, receivers] >= policy.min_i_over_n_db
+    keep = snapshot.candidate[tx_rows, rx_columns] & (overlap > 0.0)
+    keep &= in_band_dbm - snapshot.noise_dbm[rx_columns] >= policy.min_i_over_n_db
     if policy.min_rx_interference_dbm is not None:
         keep &= in_band_dbm >= policy.min_rx_interference_dbm
     if policy.max_distance_m is not None:
-        keep &= snapshot.distance_m[transmitters, receivers] <= policy.max_distance_m
-    return keep
+        keep &= snapshot.distance_m[tx_rows, rx_columns] <= policy.max_distance_m
+    return np.asarray(keep, dtype=np.bool_)
 
 
 def _edge_at(snapshot: CouplingSnapshot, src: int, dst: int) -> CouplingEdge:

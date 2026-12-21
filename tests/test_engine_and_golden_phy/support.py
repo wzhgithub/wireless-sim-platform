@@ -518,6 +518,7 @@ def with_materialized_irs(plan: BuildPlan, *artifacts: MaterializedIrArtifact) -
 def single_link_scenario(
     *,
     duration_s: float = 2.0,
+    base_seed: int = 42,
     rate_pps: float = 10.0,
     distance_m: float = 100.0,
     stack: str = "mac.tdma.v1",
@@ -531,7 +532,7 @@ def single_link_scenario(
     builder.with_node("b", "terminal", position=(distance_m, 0.0, 1.5))
     builder.with_link("a", "rf0", "b", "rf0")
     builder.with_flow("f", "a", "b", rate_pps=rate_pps, mcs=flow_mcs)
-    return builder.build()
+    return builder.build(base_seed=base_seed)
 
 
 def exercising_primitive(primitive_id: str) -> Callable[[], ScenarioSpec]:
@@ -910,6 +911,7 @@ class RecordingEngine:
     """A ``SimulationEngineAdapter`` double for runner-only tests: records calls, no physics."""
 
     fail_in: str | None = None
+    manifest: EngineCapabilityManifest = field(default_factory=reference_capability_manifest)
     calls: list[str] = field(default_factory=list)
     commits: list[ScheduledKnobCommit] = field(default_factory=list)
     output: SimulationRunOutput = field(
@@ -917,7 +919,7 @@ class RecordingEngine:
     )
 
     def capability_manifest(self) -> EngineCapabilityManifest:
-        return reference_capability_manifest()
+        return self.manifest
 
     def engine_image_digest(self) -> str:
         return "sha256:" + sha256_canonical({"engine": "RecordingEngine"})

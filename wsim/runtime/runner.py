@@ -162,6 +162,7 @@ class SimulationRunner(RunSimulator):
         self.run_id: str | None = None
         self.manifest: RunManifest | None = None
         self.error: BaseException | None = None
+        self._raised: BaseException | None = None
 
     # -- observability -----------------------------------------------------------
 
@@ -259,10 +260,11 @@ class SimulationRunner(RunSimulator):
                 parent_run_id,
                 experiment_id,
             )
-            raise EngineExecutionError(
+            self._raised = EngineExecutionError(
                 f"simulation exceeded its wall-clock budget of {self._timeout_s:g} s",
                 details={"timeout_s": self._timeout_s},
-            ) from error
+            )
+            raise self._raised from error
         except _Cancelled as error:
             self._fail(
                 RunnerState.CANCELLED,
@@ -274,10 +276,11 @@ class SimulationRunner(RunSimulator):
                 parent_run_id,
                 experiment_id,
             )
-            raise WsimError(
+            self._raised = WsimError(
                 "simulation run was cancelled",
                 details={"run_id": self.run_id, "reason": "cancelled"},
-            ) from error
+            )
+            raise self._raised from error
         except KeyboardInterrupt as error:
             self._fail(
                 RunnerState.CANCELLED,
@@ -289,6 +292,7 @@ class SimulationRunner(RunSimulator):
                 parent_run_id,
                 experiment_id,
             )
+            self._raised = error
             raise
         except Exception as error:
             self._fail(
@@ -301,13 +305,14 @@ class SimulationRunner(RunSimulator):
                 parent_run_id,
                 experiment_id,
             )
-            raise self._as_domain_error(error) from error
+            self._raised = self._as_domain_error(error)
+            raise self._raised from error
         finally:
             close_failures.extend(_close(engine_adapter))
             if control_hook is not None:
                 close_failures.extend(_close(control_hook))
             if close_failures:
-                _report_close_failures(close_failures, succeeded, self.error)
+                _report_close_failures(close_failures, succeeded, self._raised)
 
     # -- stages ----------------------------------------------------------------------
 

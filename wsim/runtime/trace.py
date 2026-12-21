@@ -270,13 +270,17 @@ def read_event_trace_parquet(path: Path | str) -> tuple[TraceEvent, ...]:
 # ---------------------------------------------------------------------------
 
 
+#: Parquet names the child of a list "element"; declaring it so keeps the schema stable.
+_TARGET_IDS_TYPE = pa.list_(pa.field("element", pa.string()))
+
+
 def _control_log_schema() -> pa.Schema:
     return pa.schema(
         [
             pa.field("sim_time_s", pa.float64(), nullable=False, metadata={"unit": b"s"}),
             pa.field("stage_name", pa.string(), nullable=False),
             pa.field("instance_id", pa.string(), nullable=False),
-            pa.field("target_ids", pa.list_(pa.string()), nullable=False),
+            pa.field("target_ids", _TARGET_IDS_TYPE, nullable=False),
             pa.field("actions_json", pa.string(), nullable=False),
             pa.field("blackboard_writes_json", pa.string(), nullable=False),
             pa.field("fallback_triggered", pa.bool_(), nullable=False),
@@ -296,7 +300,7 @@ def write_control_replay_parquet(entries: Iterable[ControlReplayEntry], path: Pa
             "stage_name": pa.array([entry.stage_name for entry in ordered], type=pa.string()),
             "instance_id": pa.array([entry.instance_id for entry in ordered], type=pa.string()),
             "target_ids": pa.array(
-                [list(entry.target_ids) for entry in ordered], type=pa.list_(pa.string())
+                [list(entry.target_ids) for entry in ordered], type=_TARGET_IDS_TYPE
             ),
             "actions_json": pa.array(
                 [
