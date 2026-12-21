@@ -480,15 +480,18 @@ def _cell_or_nan(table: pa.Table, name: str, index: int) -> float:
 def _governing_index(times: NDArrayF, sim_time_s: float, resample: ResampleRule) -> int:
     """Index of the sample that governs ``sim_time_s`` under a resample rule.
 
-    ``STEP_HOLD`` takes the last sample at or before the time, ``NEAREST`` the closest one (the
-    earlier of two equally distant), and ``LINEAR`` the sample that opens the bracket.
+    ``STEP_HOLD`` takes the last sample at or before the time (a sample exactly at the time
+    included), ``NEAREST`` the closest one (the earlier of two equally distant), and ``LINEAR``
+    the sample that opens the bracket around the time.
     """
+    if resample is ResampleRule.STEP_HOLD:
+        return max(int(np.searchsorted(times, sim_time_s, side="right")) - 1, 0)
     right = int(np.searchsorted(times, sim_time_s, side="left"))
     if right == 0:
         return 0
+    if right >= times.size:
+        return times.size - 1
     left = right - 1
-    if resample is ResampleRule.STEP_HOLD or right >= times.size:
-        return left
     if resample is ResampleRule.LINEAR:
         return left
     before = sim_time_s - float(times[left])

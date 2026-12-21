@@ -45,8 +45,21 @@ from wsim.engine_ref.world import (
 )
 from wsim.store.rng import SeededRng
 
+
+def grid_instant(time_s: float) -> float:
+    """Snap a grid instant to nanosecond resolution.
+
+    Slot and frame boundaries are products of scenario parameters; in binary floating point
+    ``100 * 0.005`` is ``0.49999999999999994``, not ``0.5``. Snapping keeps every instant that is
+    meant to coincide on a grid (a TDMA slot, a trace sample, a knob commit) exactly equal.
+    """
+    return round(time_s, 9)
+
+
 _NO_ROUTE = object()
 _UNREGISTERED = object()
+_NODE_FAILED = object()
+_LINK_OUTAGE = object()
 
 
 def build_flows(world: SimulationWorld) -> None:
@@ -74,7 +87,7 @@ def on_traffic_arrival(world: SimulationWorld, flow: FlowRuntime) -> None:
     entry = flow.spec
     if isinstance(flow.model, CbrTraffic):
         # Constant bit rate is anchored to the flow start, so slots never accumulate drift.
-        next_s = entry.start_s + flow.emitted / flow.model.rate_pps
+        next_s = grid_instant(entry.start_s + flow.emitted / flow.model.rate_pps)
     else:
         next_s = world.now + flow.model.next_interval_s(flow.rng.random)
     if next_s < entry.stop_s:
@@ -110,6 +123,12 @@ def enqueue(world: SimulationWorld, node: NodeRuntime, packet: QueuedPacket) -> 
     if next_link is _UNREGISTERED:
         record(world, packet, origin, destination, FailureReasonCode.UNREGISTERED, None)
         return
+    if next_link is _NODE_FAILED:
+        record(world, packet, origin, destination, FailureReasonCode.NODE_FAILED, None)
+        return
+    if next_link is _LINK_OUTAGE:
+        record(world, packet, origin, destination, FailureReasonCode.LINK_OUTAGE, None)
+        return
     assert isinstance(next_link, LogicalLink)
     source = node.interfaces[next_link.src_interface_id]
     if isinstance(source.mac, TxOnlyParams):
@@ -131,21 +150,37 @@ def enqueue(world: SimulationWorld, node: NodeRuntime, packet: QueuedPacket) -> 
 
 
 def route(world: SimulationWorld, node: NodeRuntime, dst_node_id: str) -> Any:
-    """The ``Logical Link`` that forwards packets for ``dst_node_id`` from ``node``.
+    """Decide how ``node`` forwards packets for ``dst_node_id``.
 
-    Returns the link, or the sentinel ``_NO_ROUTE`` / ``_UNREGISTERED``.
+    Returns the ``Logical Link`` to use, or a sentinel naming what blocks the packet:
+
+    * ``_NODE_FAILED`` — the destination node is out of service;
+    * ``_LINK_OUTAGE`` — a path exists but one of its ``Logical Links`` is in outage;
+    * ``_NO_ROUTE`` — no path over the scenario's ``Logical Links`` exists;
+    * ``_UNREGISTERED`` — a ``routing.next_hop`` override names an unlinked neighbour.
     """
-    override: Any = node.next_hop_overrides.get(dst_node_id, _NO_ROUTE)
-    if override is not _NO_ROUTE and override is not None:
-        links = world.logical.links_to(node.node_id, override)
-        return links[0] if links else _UNREGISTERED
-    routes = world.logical.routes(
-        can_forward=lambda node_id: (
-            world.nodes[node_id].forwards and not world.nodes[node_id].failed
-        ),
-        is_active=lambda node_id: not world.nodes[node_id].failed,
-    )
-    return routes.get((node.node_id, dst_node_id), _NO_ROUTE)
+    if dst_node_id in node.next_hop_overrides:
+        next_hop = node.next_hop_overrides[dst_node_id]
+        if next_hop is not None:
+            links = world.logical.links_to(node.node_id, next_hop)
+            return links[0] if links else _UNREGISTERED
+
+    def can_forward(node_id: str) -> bool:
+        return world.nodes[node_id].forwards and not world.nodes[node_id].failed
+
+    def is_active(node_id: str) -> bool:
+        return not world.nodes[node_id].failed
+
+    key = (node.node_id, dst_node_id)
+    active = world.logical.routes(can_forward=can_forward, is_active=is_active).get(key)
+    if active is not None:
+        return active
+    if world.nodes[dst_node_id].failed:
+        return _NODE_FAILED
+    unblocked = world.logical.routes(
+        can_forward=can_forward, is_active=is_active, respect_outages=False
+    ).get(key)
+    return _LINK_OUTAGE if unblocked is not None else _NO_ROUTE
 
 
 def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
@@ -193,7 +228,7 @@ def next_slot_start(world: SimulationWorld, interface: InterfaceRuntime) -> floa
         start = (cell + (slot - cell) % count) * slot_s
         if start < world.now - 1e-12:
             start += count * slot_s  # this frame's occurrence has passed: take the next frame's
-        starts.append(start)
+        starts.append(grid_instant(start))
     return min(starts) if starts else world.now + slot_s
 
 

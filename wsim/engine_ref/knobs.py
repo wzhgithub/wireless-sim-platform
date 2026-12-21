@@ -127,7 +127,7 @@ def validate_knob_commit(
 def next_frame_boundary(after_s: float, frame_duration_s: float) -> float:
     """The first multiple of ``frame_duration_s`` at or after ``after_s``."""
     index = max(math.ceil(after_s / frame_duration_s - _TIME_TOLERANCE_S), 0)
-    return float(index * frame_duration_s)
+    return round(float(index * frame_duration_s), 9)  # nanosecond grid, see traffic.grid_instant
 
 
 def dirty_graphs_of(commit: ScheduledKnobCommit, spec: ControlKnobSpec) -> tuple[Any, ...]:

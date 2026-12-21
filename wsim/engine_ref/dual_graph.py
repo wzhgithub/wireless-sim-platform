@@ -76,7 +76,7 @@ class LogicalLinkGraph:
             self._outgoing.setdefault(link.src_node_id, []).append(link)
             self._by_source.setdefault(link.source, []).append(link)
             self._by_target.setdefault(link.target, []).append(link)
-        self._routes: dict[RouteKey, LogicalLink] = {}
+        self._routes: dict[bool, dict[RouteKey, LogicalLink]] = {}
         self._dirty = True
         self.recomputations = 0
 
@@ -107,16 +107,29 @@ class LogicalLinkGraph:
         *,
         can_forward: Callable[[str], bool],
         is_active: Callable[[str], bool],
+        respect_outages: bool = True,
     ) -> dict[RouteKey, LogicalLink]:
-        """First ``Logical Link`` of every shortest path, by ``(source node, destination)``."""
+        """First ``Logical Link`` of every shortest path, by ``(source node, destination)``.
+
+        With ``respect_outages`` (the default) links in outage are left out. Without it they
+        count as usable, which tells a caller whether a blocked destination would be reachable
+        once its links are back in service.
+        """
         if self._dirty:
-            self._routes = self._compute_routes(can_forward, is_active)
+            self._routes.clear()
             self._dirty = False
             self.recomputations += 1
-        return self._routes
+        if respect_outages not in self._routes:
+            self._routes[respect_outages] = self._compute_routes(
+                can_forward, is_active, respect_outages
+            )
+        return self._routes[respect_outages]
 
     def _compute_routes(
-        self, can_forward: Callable[[str], bool], is_active: Callable[[str], bool]
+        self,
+        can_forward: Callable[[str], bool],
+        is_active: Callable[[str], bool],
+        respect_outages: bool,
     ) -> dict[RouteKey, LogicalLink]:
         routes: dict[RouteKey, LogicalLink] = {}
         for source in sorted(self._outgoing):
@@ -129,7 +142,7 @@ class LogicalLinkGraph:
                     continue
                 for link in self._outgoing[node_id]:
                     peer = link.dst_node_id
-                    if link.outage or peer in hops or not is_active(peer):
+                    if (respect_outages and link.outage) or peer in hops or not is_active(peer):
                         continue
                     hops[peer] = hops[node_id] + 1
                     first_hop[peer] = link if node_id == source else first_hop[node_id]
