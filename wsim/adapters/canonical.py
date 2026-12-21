@@ -196,6 +196,7 @@ class TimeSeriesAdapter(DataAdapterPlugin):
         raw.require(*self.required_columns)
         samples = self.extract_samples(raw, binding, policy)
         table, audit = self._assemble(samples, policy)
+        self.validate_output(table)
         return write_asset(
             kind=self.kind,
             table=table,
@@ -205,6 +206,7 @@ class TimeSeriesAdapter(DataAdapterPlugin):
             policy=policy,
             audit=audit,
             out_dir=out_dir,
+            flags=self.flags(table),
             source_note=(
                 f"{self.kind.value} asset schema {ASSET_SCHEMA_VERSION};"
                 f" gap_policy={policy.gap_policy.value}; resample={policy.resample.value};"
@@ -221,6 +223,17 @@ class TimeSeriesAdapter(DataAdapterPlugin):
     ) -> list[Sample]:
         """Turn raw rows into canonical samples (validated, not yet ordered or aligned)."""
         raise NotImplementedError
+
+    def series_id(self, series: tuple[str, ...]) -> str:
+        """Human-readable name of a series, used in audit records and errors."""
+        return "/".join(series)
+
+    def flags(self, table: pa.Table) -> tuple[bool, bool, bool]:
+        """The S(t) / N+I / PSD capability flags of the assembled table."""
+        return (False, False, False)
+
+    def validate_output(self, table: pa.Table) -> None:
+        """Check the assembled table against invariants of the asset kind."""
 
     def _assemble(
         self, samples: list[Sample], policy: DataAlignmentPolicy
@@ -243,7 +256,7 @@ class TimeSeriesAdapter(DataAdapterPlugin):
             aligned = align_series(
                 np.asarray([sample.sim_time_s for sample in group], dtype=np.float64),
                 policy,
-                series_id="/".join(series),
+                series_id=self.series_id(series),
             )
             gaps.extend(gap.to_dict() for gap in aligned.gaps)
             for source_row, source, sim_time_s in zip(
