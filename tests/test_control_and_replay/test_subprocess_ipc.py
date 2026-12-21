@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -335,6 +336,21 @@ def test_a_request_that_exceeds_its_budget_times_out_and_its_worker_is_killed() 
         first_pid = worker.pid
         worker.start()
         assert worker.alive and worker.pid not in (None, first_pid)
+    finally:
+        worker.close()
+
+
+def test_a_program_that_exits_before_the_handshake_is_a_start_failure(tmp_path: Path) -> None:
+    impostor = tmp_path / "not-a-worker.sh"
+    impostor.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+    impostor.chmod(0o755)
+    worker = SubprocessPluginWorker(f"{PLUGINS}:WorkerInfoPolicy", python_executable=str(impostor))
+    try:
+        with pytest.raises(PluginWorkerError) as exc_info:
+            worker.start()
+        assert exc_info.value.details["reason"] == "start_failed"
+        assert exc_info.value.details["exit_code"] == 7
+        assert not worker.alive and worker.pid is None
     finally:
         worker.close()
 
