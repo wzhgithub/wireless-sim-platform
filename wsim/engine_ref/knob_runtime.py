@@ -17,6 +17,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from wsim.compiler import target_level_of
 from wsim.contracts import (
     ApplyBoundary,
     DirtyGraphKind,
@@ -49,8 +50,6 @@ from wsim.engine_ref.world import PRIORITY_STATE, InterfaceRuntime, SimulationWo
 
 def schedule_knob_commit(world: SimulationWorld, commit: ScheduledKnobCommit) -> None:
     """Validate a ``ScheduledKnobCommit`` and start its lifecycle at ``apply_at_s``."""
-    from wsim.compiler import target_level_of
-
     world.interfaces_under(commit.target_id)  # the target must exist
     spec = validate_knob_commit(
         commit,
@@ -101,6 +100,8 @@ def on_interface_idle(world: SimulationWorld, interface: InterfaceRuntime | None
         return
     still_waiting: list[PendingKnobCommit] = []
     for pending in world.knob_waiters:
+        if pending.state is KnobCommitState.APPLIED:
+            continue  # applied by a re-entrant idle notification meanwhile
         targets = world.interfaces_under(pending.commit.target_id)
         if all(item.idle for item in targets):
             apply_commit(world, pending)
@@ -112,8 +113,16 @@ def on_interface_idle(world: SimulationWorld, interface: InterfaceRuntime | None
 def apply_commit(world: SimulationWorld, pending: PendingKnobCommit) -> None:
     """Write the knob value on its target and recompute the graphs it makes dirty."""
     commit = pending.commit
+    if pending.state is KnobCommitState.APPLIED:
+        return  # never applied twice, whatever re-entrant path reaches it
+    pending.state = KnobCommitState.APPLIED
     targets = world.interfaces_under(commit.target_id)
     spec = world.knobs[commit.knob_id]
+    if commit.knob_id == JAMMER_ENABLED_KNOB and any(item.jammer is None for item in targets):
+        raise ResourceNotFoundError(
+            f"jammer.enabled targets '{commit.target_id}', which hosts no jammer",
+            details={"target_id": commit.target_id},
+        )
     if commit.knob_id == SLOT_TABLE_KNOB:
         for interface in targets:
             _check_slot_table(interface, commit.value)
@@ -129,7 +138,6 @@ def apply_commit(world: SimulationWorld, pending: PendingKnobCommit) -> None:
         interference.resync_receptions(world)
     if DirtyGraphKind.LOGICAL_GRAPH in dirty:
         world.logical.mark_dirty()
-    pending.state = KnobCommitState.APPLIED
     pending.applied_at_s = world.now
     world.emit(
         "knob_commit_applied",
@@ -181,6 +189,7 @@ def _write_knob(
             slots_per_frame=int(value["slots_per_frame"]),
         )
         interface.tx_slots = tuple(sorted(int(slot) for slot in value["tx_slots"]))
+        interface.slot_table_epoch += 1
     elif knob_id == JAMMER_ENABLED_KNOB:
         if interface.jammer is None:
             raise ResourceNotFoundError(

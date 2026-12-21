@@ -59,7 +59,7 @@ from wsim.engine_ref.ir_readers import (
     PerLookupTable,
     StreamEvent,
 )
-from wsim.engine_ref.physics import unit_vectors
+from wsim.engine_ref.physics import InterfererInterval, unit_vectors
 from wsim.engine_ref.primitives import (
     AntennaModel,
     BarrageWaveform,
@@ -68,6 +68,7 @@ from wsim.engine_ref.primitives import (
     MobilityModel,
     PulsedWaveform,
     TdmaParams,
+    TrafficModel,
     TxOnlyParams,
     build_antenna,
     build_mac,
@@ -134,8 +135,11 @@ class Reception:
 
     transmission: Transmission
     dst: InterfaceRuntime
+    #: The MAC/topology condition that made reception impossible, if any.
     mac_failure: FailureReasonCode | None
-    interferers: dict[Transmission, Any] = field(default_factory=dict)
+    #: Whether the reception counts towards its receiver being busy.
+    receives: bool = False
+    interferers: dict[Transmission, InterfererInterval] = field(default_factory=dict)
 
 
 @dataclass
@@ -154,8 +158,10 @@ class JammerRuntime:
 
 @dataclass
 class FlowRuntime:
+    """A traffic flow; ``model`` is ``None`` when a Materialized Plugin supplies its packets."""
+
     spec: TrafficFlowSpec
-    model: Any
+    model: TrafficModel | None
     rng: SeededRng
     emitted: int = 0
 
@@ -209,6 +215,9 @@ class InterfaceRuntime:
     current_tx: Transmission | None = None
     receptions: int = 0
     opportunity_pending: bool = False
+    #: Bumped whenever the TDMA slot table changes, to disarm opportunities armed on the
+    #: previous grid.
+    slot_table_epoch: int = 0
     busy_wait_s: float = 0.0
     rng: SeededRng | None = None
     # observability of the most recent adjudication

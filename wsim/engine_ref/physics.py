@@ -35,11 +35,6 @@ def linear_to_db(linear: float) -> float:
     return float("-inf") if linear <= 0.0 else float(10.0 * math.log10(linear))
 
 
-def sum_power_dbm(powers_dbm: Iterable[float]) -> float:
-    """Superpose powers given in dBm (linear addition); ``-inf`` entries contribute nothing."""
-    return linear_to_db(sum_power_linear(powers_dbm))
-
-
 def sum_power_linear(powers_dbm: Iterable[float]) -> float:
     """Linear sum of powers given in dBm; ``-inf`` entries contribute nothing."""
     return float(sum(db_to_linear(float(power)) for power in powers_dbm if math.isfinite(power)))
@@ -199,15 +194,6 @@ class TimeChunk:
             for item in self.interferers
             if not jammers_only or item.is_jammer
         )
-
-    def density_linear_per_hz(self, freq_hz: npt.ArrayLike) -> NDArrayF:
-        """Interference density (linear, per Hz) at each frequency in ``freq_hz``."""
-        frequencies = np.asarray(freq_hz, dtype=np.float64)
-        total = np.zeros_like(frequencies)
-        for item in self.interferers:
-            inside = (frequencies >= item.low_hz) & (frequencies < item.high_hz)
-            total[inside] += db_to_linear(item.psd_dbm_hz + item.rx_gain_db)
-        return total
 
 
 def split_time_chunks(

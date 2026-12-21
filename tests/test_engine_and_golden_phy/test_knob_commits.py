@@ -469,3 +469,31 @@ def test_a_commit_dated_in_the_past_is_rejected(store: SqliteArtifactStore) -> N
 
     with pytest.raises(SemanticValidationError, match="before the current virtual time"):
         run(plan, store, control_hook=LateHook(plan={0.1: []}))
+
+
+def test_a_slot_table_change_disarms_opportunities_armed_on_the_previous_grid(
+    store: SqliteArtifactStore,
+) -> None:
+    """A backlogged interface must not transmit once more on the slot it just lost."""
+    builder = ScenarioBuilder("slot-rearm", duration_s=0.4).with_profiles(
+        terminal_profile("node-a", stack_params={**SLOT, "tx_slots": [0]}),
+        terminal_profile("node-b", stack_params={**SLOT, "tx_slots": [5]}),
+    )
+    builder.with_node("a", "node-a", position=(0.0, 0.0, 1.5))
+    builder.with_node("b", "node-b", position=(60.0, 0.0, 1.5))
+    builder.with_link("a", "rf0", "b", "rf0")
+    builder.with_flow("f", "a", "b", rate_pps=200.0)  # far more than one packet per frame
+    plan = store_plan(compile_plan(builder.build()), store)
+    table = {"frame_duration_s": 0.02, "slots_per_frame": 4, "tx_slots": [1]}
+    hook = ScriptedHook(
+        plan={0.12: [knob_commit(interface_target("a"), "tdma.slot_table", table, apply_at_s=0.12)]}
+    )
+
+    manifest = run(plan, store, control_hook=hook)
+    records = link_records(manifest, store)
+
+    starts = [round(record.sim_time_s - AIRTIME_S, 9) for record in records]
+    # Before the change: every 50 ms. After it (from 0.15 s): only the new 5 ms cells with
+    # index 1 modulo 4, i.e. 0.165 s, 0.185 s, 0.205 s, ... and never the lost 0.15 s slot.
+    assert [s for s in starts if s < 0.15] == [round(0.05 * k, 9) for k in range(3)]
+    assert [s for s in starts if s > 0.12] == [round(0.165 + 0.02 * k, 9) for k in range(12)]

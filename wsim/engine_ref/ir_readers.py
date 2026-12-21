@@ -283,10 +283,6 @@ def _number(array: NDArrayF, index: int) -> float | None:
     return None if math.isnan(value) else value
 
 
-def _vector(values: Any) -> NDArrayF | None:
-    return None if values is None else np.asarray(values, dtype=np.float64)
-
-
 def _interpolate(first: float | None, second: float | None, fraction: float) -> float | None:
     if first is None or second is None:
         return None
@@ -296,9 +292,10 @@ def _interpolate(first: float | None, second: float | None, fraction: float) -> 
 def _interpolate_vectors(
     first: NDArrayF | None, second: NDArrayF | None, fraction: float
 ) -> NDArrayF | None:
+    """Interpolate two PSD vectors; bins that do not line up keep the earlier vector."""
     if first is None or second is None or first.shape != second.shape:
         return first
-    return first + fraction * (second - first)
+    return np.asarray(first + fraction * (second - first), dtype=np.float64)
 
 
 @dataclass(frozen=True)

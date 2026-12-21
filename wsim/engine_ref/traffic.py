@@ -86,6 +86,7 @@ def build_flows(world: SimulationWorld) -> None:
 
 def on_traffic_arrival(world: SimulationWorld, flow: FlowRuntime) -> None:
     """Generate one packet and schedule the next arrival of the flow."""
+    assert flow.model is not None  # only primitive traffic models schedule arrivals
     generate_packet(world, flow)
     entry = flow.spec
     if isinstance(flow.model, CbrTraffic):
@@ -206,7 +207,9 @@ def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
                 )
             return
         when = next_slot_start(world, interface)
-        world.schedule(when, PRIORITY_START, "tx_opportunity", interface)
+        world.schedule(
+            when, PRIORITY_START, "tx_opportunity", (interface, interface.slot_table_epoch)
+        )
     elif isinstance(interface.mac, CsmaParams):
         assert interface.rng is not None
         slots = interface.rng.integers(0, interface.mac.contention_window_slots + 1)

@@ -247,6 +247,9 @@ def set_node_failed(world: SimulationWorld, node_id: str, failed: bool) -> None:
             if tx.src.node is node:
                 interference.end_transmission(world, tx)
                 tx.src.current_tx = None
+                if tx.reception is not None:
+                    # Cut short on the air: it is recorded as lost with the node, never delivered.
+                    tx.reception.mac_failure = FailureReasonCode.NODE_FAILED
         for reception in world.receptions:
             if reception.dst.node is node:
                 reception.mac_failure = FailureReasonCode.NODE_FAILED

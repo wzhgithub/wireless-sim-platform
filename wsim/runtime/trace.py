@@ -21,7 +21,6 @@ its category name (``packet_trace``, ``event_trace``, ``control_replay_log``):
 from __future__ import annotations
 
 import json
-import tempfile
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -362,18 +361,6 @@ def _metadata(kind: str) -> dict[str, str]:
 def _write(table: pa.Table, path: Path, kind: str) -> str:
     write_canonical_parquet(table, path, metadata=_metadata(kind))
     return sha256_of_file(path)
-
-
-def serialize_trace_bytes(table: pa.Table, kind: str) -> tuple[bytes, str]:
-    """Canonical Parquet bytes of ``table`` and their ``sha256``.
-
-    The table goes through the same canonical writer as the named-file helpers, so the bytes
-    are exactly those :func:`write_packet_trace_parquet` would have produced.
-    """
-    with tempfile.TemporaryDirectory(prefix="wsim-trace-") as work:
-        path = Path(work) / f"{kind}{TRACE_SUFFIX}"
-        digest = _write(table, path, kind)
-        return path.read_bytes(), digest
 
 
 def _read(path: Path | str, kind: str, schema: pa.Schema) -> pa.Table:

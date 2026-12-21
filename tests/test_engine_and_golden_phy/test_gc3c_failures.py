@@ -450,3 +450,32 @@ def test_clamping_cannot_invent_a_curve_for_an_untabulated_mcs(
 
     with pytest.raises(OutOfRangeError, match="MCS 5"):
         run(plan, store)
+
+
+def test_a_packet_cut_short_by_a_node_outage_is_never_delivered(
+    store: SqliteArtifactStore,
+) -> None:
+    """The source fails while its first packet is on the air (0 to 1.216 ms)."""
+    spec = pair_scenario(
+        distance_m=60.0,
+        duration_s=0.5,
+        fault=(
+            "fault.node_outage.v1",
+            ControlScope(node_ids=("a",)),
+            {"start_s": 0.0006, "end_s": 0.3},
+        ),
+    )
+    plan = store_plan(compile_plan(spec), store)
+
+    manifest = run(plan, store)
+    records = [record for record in read_trace(manifest, store) if record.src_node_id == "a"]
+
+    cut_short = [record for record in records if abs(record.sim_time_s - 0.001216) < 1e-9]
+    assert len(cut_short) == 1 and cut_short[0].failure_reason is FailureReasonCode.NODE_FAILED
+    during = [record for record in records if 0.001216 < record.sim_time_s < 0.3]
+    assert during and all(
+        record.failure_reason is FailureReasonCode.NODE_FAILED for record in during
+    )
+    after = [record for record in records if record.sim_time_s >= 0.3]
+    assert after and all(record.delivered_hop for record in after)
+    assert manifest.metrics_summary.total_e2e_packets_delivered == len(after)

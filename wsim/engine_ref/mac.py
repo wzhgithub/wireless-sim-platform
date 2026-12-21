@@ -31,9 +31,14 @@ from wsim.engine_ref.world import (
 )
 
 
-def on_tx_opportunity(world: SimulationWorld, interface: InterfaceRuntime) -> None:
+def on_tx_opportunity(world: SimulationWorld, payload: tuple[InterfaceRuntime, int]) -> None:
     """A TDMA TX slot of ``interface`` opened: transmit, then arm the next slot."""
+    interface, epoch = payload
     interface.opportunity_pending = False
+    if epoch != interface.slot_table_epoch:
+        # Armed on a slot table that has since been replaced: re-arm on the current one.
+        traffic.schedule_next(world, interface)
+        return
     if interface.busy:
         traffic.schedule_next(world, interface)
         return
@@ -123,8 +128,8 @@ def start_data_tx(
     world.active.append(tx)
     # A half-duplex Radio Interface that is transmitting cannot receive at the same time.
     busy_receiver = FailureReasonCode.HALF_DUPLEX_BLOCKED if destination.busy else None
-    reception = Reception(tx, destination, busy_receiver)
-    if reception.mac_failure is None:
+    reception = Reception(tx, destination, busy_receiver, receives=busy_receiver is None)
+    if reception.receives:
         destination.receptions += 1
     tx.reception = reception
     world.receptions.append(reception)
@@ -152,6 +157,8 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
     packet, reception = tx.packet, tx.reception
     assert packet is not None and reception is not None
     interface, destination = tx.src, reception.dst
+    if reception.receives:
+        destination.receptions -= 1
     # Counted here, not at start: a transmission the end of the scenario cuts short is no attempt.
     world.tracker.note_transmission()
     source = (interface.node.node_id, interface.interface_id)
@@ -176,7 +183,6 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
     )
     _observe(world, destination, verdict)
     world.edges_evaluated += verdict.interferer_count
-    destination.receptions -= 1
     delivered_e2e = verdict.delivered and traffic.deliver(world, packet, destination.node)
     traffic.record(
         world, packet, source, target, verdict.failure_reason, verdict, delivered_e2e=delivered_e2e

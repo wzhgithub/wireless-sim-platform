@@ -107,9 +107,6 @@ class PacketLineageTracker:
             return True
         return False
 
-    def is_hop_delivered(self, lineage: PacketLineage) -> bool:
-        return (lineage.flow_packet_id, lineage.hop_id) in self._hops_delivered
-
     def mean_e2e_delay_ms(self) -> float:
         """Mean delay from generation to first end-to-end delivery, in milliseconds."""
         if not self._delivered_at:
