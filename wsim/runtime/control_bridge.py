@@ -1242,7 +1242,7 @@ class _InProcessExecutor(_Executor):
         if error is None:
             response: TickBatchResponse = result
             return response
-        timed_out = isinstance(error, _TimedOut)
+        timed_out = isinstance(error, (_TimedOut, ControlTimeoutError))
         raise _BatchFailure(
             FallbackKind.TIMEOUT if timed_out else FallbackKind.PLUGIN_ERROR,
             str(error) if timed_out else _describe(error),
@@ -1316,7 +1316,7 @@ class _PooledExecutor(_Executor):
         if error is None:
             response: TickBatchResponse = result
             return response
-        timed_out = isinstance(error, _TimedOut)
+        timed_out = isinstance(error, (_TimedOut, ControlTimeoutError))
         raise _BatchFailure(
             FallbackKind.TIMEOUT if timed_out else FallbackKind.PLUGIN_ERROR,
             str(error) if timed_out else _describe(error),
@@ -1844,5 +1844,7 @@ def scope_targets_of(plan: BuildPlan, instance_id: str) -> tuple[str, ...]:
     return tuple(sorted(_scope_targets(binding, plan)))
 
 
-if __name__ == "__main__":  # ``python -m wsim.runtime.control_bridge --entrypoint <module:attribute>``
+if (
+    __name__ == "__main__"
+):  # ``python -m wsim.runtime.control_bridge --entrypoint <module:attribute>``
     raise SystemExit(worker_main())

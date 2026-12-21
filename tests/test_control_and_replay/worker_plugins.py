@@ -93,6 +93,62 @@ class PerTargetCounterPolicy:
         return {}
 
 
+class SteppedPowerPolicy:
+    """Writes a fixed transmit power on every Radio Interface; the reference policy of GC-5."""
+
+    power_dbm = 26.0
+
+    def on_tick_batch(
+        self,
+        sim_time_s: float,
+        target_views: dict[str, SimViewSnapshot],
+        target_states: dict[str, Any],
+        blackboard_in: ReadOnlyBlackboard,
+        target_rngs: dict[str, DeterministicRng],
+        params: dict[str, Any],
+    ) -> Answer:
+        del sim_time_s, target_states, blackboard_in, target_rngs, params
+        return (
+            {
+                target_id: ControlAction(
+                    target_id=target_id, knob_writes={TX_POWER: self.power_dbm}, reason="step"
+                )
+                for target_id in target_views
+                if target_id.startswith("iface:")
+            },
+            {},
+            {},
+        )
+
+    def fallback_batch(
+        self, sim_time_s: float, target_ids: tuple[str, ...], reason: str
+    ) -> dict[str, ControlAction]:
+        return {}
+
+
+class NoisyPowerPolicy(SteppedPowerPolicy):
+    """The same policy gone non-deterministic: it reads the wall clock, which a real policy must
+    never do (ADR-0005). It exists to show that replay does not depend on the live plugin."""
+
+    def on_tick_batch(
+        self,
+        sim_time_s: float,
+        target_views: dict[str, SimViewSnapshot],
+        target_states: dict[str, Any],
+        blackboard_in: ReadOnlyBlackboard,
+        target_rngs: dict[str, DeterministicRng],
+        params: dict[str, Any],
+    ) -> Answer:
+        actions, states, writes = super().on_tick_batch(
+            sim_time_s, target_views, target_states, blackboard_in, target_rngs, params
+        )
+        noise = time.time() % 1.0
+        for action in actions.values():
+            action = action.model_copy(update={"knob_writes": {TX_POWER: 20.0 + noise}})
+            actions[action.target_id] = action
+        return actions, states, writes
+
+
 class DyingPolicy(WorkerInfoPolicy):
     """Ends its own process with ``os._exit`` on every tick: a crash, not a Python exception."""
 

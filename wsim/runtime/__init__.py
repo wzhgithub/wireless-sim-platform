@@ -33,6 +33,7 @@ from wsim.runtime.control_bridge import (
     load_entrypoint,
 )
 from wsim.runtime.lineage import PacketLineageTracker
+from wsim.runtime.replay import ActionLogReplayHook, locked_manifests, reproduce_run
 from wsim.runtime.runner import RunnerLifecycle, SimulationRunner, run_simulation
 from wsim.runtime.trace import (
     TraceEvent,
@@ -47,6 +48,7 @@ from wsim.runtime.trace import (
 )
 
 __all__ = [
+    "ActionLogReplayHook",
     "CENTRALIZED_STATE_KEY",
     "FALLBACK_REASON",
     "ControlCalendar",
@@ -63,6 +65,8 @@ __all__ = [
     "WindowedEventDetector",
     "invoke_tick_batch",
     "load_entrypoint",
+    "locked_manifests",
+    "reproduce_run",
     "TraceEvent",
     "packet_trace_uri",
     "read_control_replay_parquet",

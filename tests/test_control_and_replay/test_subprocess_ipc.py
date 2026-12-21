@@ -25,6 +25,7 @@ from wsim.runtime import PluginWorkerError, SubprocessPluginWorker, TickBatchedC
 from wsim.store import SqliteArtifactStore
 
 from .support import (
+    PLUGINS,
     compile_plan,
     control_manifest,
     events_of,
@@ -36,9 +37,6 @@ from .support import (
 )
 from .test_bridge_in_process import periodic
 from .worker_plugins import TX_POWER
-
-#: Importable by a worker process: the runner forwards its import path.
-PLUGINS = "tests.test_control_and_replay.worker_plugins"
 
 
 def isolated(cls: str, **manifest_kwargs: Any) -> PluginManifest:

@@ -48,6 +48,8 @@ from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_
 from wsim.store import SqliteArtifactStore
 
 PRIMITIVE_VERSION = "1.0.0"
+#: Importable by a worker process under the same dotted name this test package uses.
+PLUGINS = f"{__package__}.worker_plugins"
 #: ``(center_hz, bandwidth_hz)``: the access band the victims and the jammer share.
 ACCESS_BAND = (2.4e9, 20e6)
 #: A victim band clear of the jammer's ``[2.39, 2.41] GHz``.
