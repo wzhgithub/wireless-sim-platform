@@ -1,0 +1,428 @@
+"""The ``Engine Primitive`` implementations of the reference engine.
+
+Every primitive is an immutable value built from one ``ModelSpecRef`` by :func:`build_model`.
+Primitives hold parameters only; mutable runtime state (frequency, power, pointing, slot table)
+lives on the Radio Interface of the simulation world and is changed exclusively through
+``Control Knob`` commits.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import numpy as np
+import numpy.typing as npt
+
+from wsim.contracts import CapabilityMismatchError, ModelSpecRef, PrimitiveCategory
+from wsim.engine_ref import physics
+from wsim.engine_ref.ir_readers import AntennaGainGrid
+
+NDArrayF = npt.NDArray[np.float64]
+
+#: The only primitive version this engine build implements.
+PRIMITIVE_VERSION = "1.0.0"
+
+# --- MAC ----------------------------------------------------------------------
+
+TDMA_FRAME_S = 0.05
+TDMA_SLOTS_PER_FRAME = 10
+MAX_TX_ATTEMPTS = 4
+CSMA_SLOT_S = 50e-6
+CSMA_CONTENTION_WINDOW_SLOTS = 15
+CSMA_CCA_I_OVER_N_DB = 0.0
+#: Longest a CSMA interface waits before sensing the channel again while it stays busy.
+CSMA_MAX_BACKOFF_S = 0.01
+
+
+@dataclass(frozen=True)
+class TdmaParams:
+    """``mac.tdma.v1``: a slotted frame; the interface transmits inside its TX slots only."""
+
+    frame_duration_s: float = TDMA_FRAME_S
+    slots_per_frame: int = TDMA_SLOTS_PER_FRAME
+    tx_slots: tuple[int, ...] | None = None  # None: assigned automatically at build time
+    max_tx_attempts: int = MAX_TX_ATTEMPTS
+
+    @property
+    def slot_duration_s(self) -> float:
+        return self.frame_duration_s / self.slots_per_frame
+
+
+@dataclass(frozen=True)
+class CsmaParams:
+    """``mac.csma.v1``: carrier sense with a random backoff, then transmit."""
+
+    slot_s: float = CSMA_SLOT_S
+    contention_window_slots: int = CSMA_CONTENTION_WINDOW_SLOTS
+    cca_threshold_i_over_n_db: float = CSMA_CCA_I_OVER_N_DB
+    max_tx_attempts: int = MAX_TX_ATTEMPTS
+    max_backoff_s: float = CSMA_MAX_BACKOFF_S
+
+
+@dataclass(frozen=True)
+class TxOnlyParams:
+    """``mac.tx_only.v1``: the interface transmits and never receives (a JAMMER's MAC)."""
+
+
+# --- Propagation ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FreeSpacePropagation:
+    """``prop.free_space.v1``: Friis loss, no parameters."""
+
+    def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
+        return physics.free_space_path_loss_db(distance_m, frequency_hz)
+
+
+@dataclass(frozen=True)
+class LogDistancePropagation:
+    """``prop.log_distance.v1``: ``PL(d0) + 10·n·log10(d/d0)``."""
+
+    exponent: float = 3.0
+    reference_distance_m: float = 1.0
+    reference_loss_db: float | None = None
+
+    def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
+        return physics.log_distance_path_loss_db(
+            distance_m,
+            frequency_hz,
+            exponent=self.exponent,
+            reference_distance_m=self.reference_distance_m,
+            reference_loss_db=self.reference_loss_db,
+        )
+
+
+@dataclass(frozen=True)
+class PassthroughPropagation:
+    """``prop.passthrough.v1``: no synthetic loss on a wanted link.
+
+    ``coupling`` is the log-distance model used for interference coupling between pairs the
+    channel trace does not cover. It is ``None`` unless the scenario declares
+    ``interference_coupling_exponent``, in which case such pairs have no loss authority.
+    """
+
+    coupling: LogDistancePropagation | None = None
+
+    def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
+        shape = np.broadcast_shapes(np.shape(distance_m), np.shape(frequency_hz))
+        return np.zeros(shape, dtype=np.float64)
+
+
+PropagationModel = FreeSpacePropagation | LogDistancePropagation | PassthroughPropagation
+
+
+# --- Antenna -------------------------------------------------------------------
+
+
+class AntennaModel(Protocol):
+    """Gain pattern of one antenna; pointing is supplied by the Radio Interface at call time."""
+
+    def gain_db(
+        self, pointing_az_deg: float, pointing_el_deg: float, directions: npt.ArrayLike
+    ) -> NDArrayF: ...
+
+
+@dataclass(frozen=True)
+class IsotropicAntenna(AntennaModel):
+    """``ant.isotropic.v1``: 0 dB in every direction."""
+
+    def gain_db(
+        self, pointing_az_deg: float, pointing_el_deg: float, directions: npt.ArrayLike
+    ) -> NDArrayF:
+        vectors = np.asarray(directions, dtype=np.float64)
+        return np.zeros(vectors.shape[:-1], dtype=np.float64)
+
+
+@dataclass(frozen=True)
+class ParabolicAntenna(AntennaModel):
+    """``ant.directional.v1`` with its built-in pattern (no gain grid bound)."""
+
+    max_gain_db: float = 18.0
+    beamwidth_3db_deg: float = 65.0
+    front_to_back_db: float = 20.0
+
+    def gain_db(
+        self, pointing_az_deg: float, pointing_el_deg: float, directions: npt.ArrayLike
+    ) -> NDArrayF:
+        theta, _ = physics.local_angles(directions, pointing_az_deg, pointing_el_deg)
+        return np.asarray(
+            physics.parabolic_gain_db(
+                theta,
+                max_gain_db=self.max_gain_db,
+                beamwidth_3db_deg=self.beamwidth_3db_deg,
+                front_to_back_db=self.front_to_back_db,
+            ),
+            dtype=np.float64,
+        )
+
+
+@dataclass(frozen=True)
+class GridAntenna(AntennaModel):
+    """``ant.directional.v1`` reading an ``ANTENNA_GAIN_GRID`` Materialized IR."""
+
+    grid: AntennaGainGrid
+    ir_id: str
+
+    def gain_db(
+        self, pointing_az_deg: float, pointing_el_deg: float, directions: npt.ArrayLike
+    ) -> NDArrayF:
+        theta, phi = physics.local_angles(directions, pointing_az_deg, pointing_el_deg)
+        return self.grid.gain(theta, phi)
+
+
+# --- Mobility ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StaticMobility:
+    """``mob.static.v1``."""
+
+    def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        return origin_m
+
+
+@dataclass(frozen=True)
+class LinearMobility:
+    """``mob.linear.v1``: uniform rectilinear motion from the node's position."""
+
+    velocity_mps: NDArrayF
+
+    def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        return origin_m + self.velocity_mps * sim_time_s
+
+
+MobilityModel = StaticMobility | LinearMobility
+
+
+# --- Traffic -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CbrTraffic:
+    """``traffic.cbr.v1``: one packet every ``1/rate`` seconds from the flow start."""
+
+    rate_pps: float
+
+    def next_interval_s(self, draw: Callable[[], float]) -> float:
+        return 1.0 / self.rate_pps
+
+
+@dataclass(frozen=True)
+class PoissonTraffic:
+    """``traffic.poisson.v1``: exponentially distributed inter-arrival times."""
+
+    rate_pps: float
+
+    def next_interval_s(self, draw: Callable[[], float]) -> float:
+        # Inverse-transform sampling of Exp(rate) from a uniform draw in (0, 1].
+        return float(-np.log(1.0 - draw()) / self.rate_pps)
+
+
+TrafficModel = CbrTraffic | PoissonTraffic
+
+
+# --- Jammer waveforms ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BarrageWaveform:
+    """``jammer.barrage.v1``: continuous emission over the jammer's whole band."""
+
+
+@dataclass(frozen=True)
+class PulsedWaveform:
+    """``jammer.pulsed.v1``: on for ``duty_cycle`` of every ``pulse_period_s``."""
+
+    pulse_period_s: float
+    duty_cycle: float
+
+    @property
+    def on_duration_s(self) -> float:
+        return self.pulse_period_s * self.duty_cycle
+
+
+JammerWaveform = BarrageWaveform | PulsedWaveform
+
+
+# --- Faults --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class OutageWindow:
+    """Window ``[start_s, end_s)`` of a ``fault.node_outage.v1`` / ``fault.link_outage.v1`` rule."""
+
+    start_s: float = 0.0
+    end_s: float | None = None
+
+    def contains(self, sim_time_s: float) -> bool:
+        return self.start_s <= sim_time_s and (self.end_s is None or sim_time_s < self.end_s)
+
+
+# --- factory -------------------------------------------------------------------
+
+#: Model slots the engine resolves itself; any other slot is a Materialized Plugin whose
+#: ``DISCRETE_EVENT_STREAM`` drives it (traffic packets, jammer windows, fault windows).
+OUTAGE_PRIMITIVE_IDS = frozenset({"fault.node_outage.v1", "fault.link_outage.v1"})
+WAVEFORM_PRIMITIVE_IDS = frozenset({"jammer.barrage.v1", "jammer.pulsed.v1"})
+TRAFFIC_PRIMITIVE_IDS = frozenset({"traffic.cbr.v1", "traffic.poisson.v1"})
+
+
+def _number(params: dict[str, Any], name: str, default: float) -> float:
+    value = params.get(name, default)
+    return float(value)
+
+
+def _optional_number(params: dict[str, Any], name: str) -> float | None:
+    value = params.get(name)
+    return None if value is None else float(value)
+
+
+def _integer(params: dict[str, Any], name: str, default: int) -> int:
+    return int(params.get(name, default))
+
+
+def build_propagation(ref: ModelSpecRef) -> PropagationModel:
+    """Build the environment propagation primitive named by ``ref``."""
+    _require(ref, PrimitiveCategory.CHANNEL)
+    params = ref.params
+    if ref.type == "prop.free_space.v1":
+        return FreeSpacePropagation()
+    if ref.type == "prop.log_distance.v1":
+        return LogDistancePropagation(
+            exponent=_number(params, "exponent", 3.0),
+            reference_distance_m=_number(params, "reference_distance_m", 1.0),
+            reference_loss_db=_optional_number(params, "reference_loss_db"),
+        )
+    if ref.type == "prop.passthrough.v1":
+        exponent = _optional_number(params, "interference_coupling_exponent")
+        coupling = None
+        if exponent is not None:
+            coupling = LogDistancePropagation(
+                exponent=exponent,
+                reference_distance_m=_number(
+                    params, "interference_coupling_reference_distance_m", 1.0
+                ),
+                reference_loss_db=_optional_number(
+                    params, "interference_coupling_reference_loss_db"
+                ),
+            )
+        return PassthroughPropagation(coupling=coupling)
+    raise _unknown(ref, PrimitiveCategory.CHANNEL)
+
+
+def build_antenna(ref: ModelSpecRef, grids: dict[str, AntennaGainGrid]) -> AntennaModel:
+    """Build an antenna primitive; ``grids`` holds the antenna grids of the plan by ``ir_id``."""
+    _require(ref, PrimitiveCategory.ANTENNA)
+    params = ref.params
+    if ref.type == "ant.isotropic.v1":
+        return IsotropicAntenna()
+    if ref.type == "ant.directional.v1":
+        grid_id = params.get("gain_grid_ir_id")
+        if grid_id is not None:
+            grid = grids.get(str(grid_id))
+            if grid is None:
+                raise CapabilityMismatchError(
+                    f"antenna '{ref.type}' references gain grid ir_id '{grid_id}', which the"
+                    " BuildPlan does not hold",
+                    details={"gain_grid_ir_id": str(grid_id), "known_ir_ids": sorted(grids)},
+                )
+            return GridAntenna(grid, str(grid_id))
+        if len(grids) == 1:
+            ((ir_id, grid),) = grids.items()
+            return GridAntenna(grid, ir_id)
+        return ParabolicAntenna(
+            max_gain_db=_number(params, "max_gain_db", 18.0),
+            beamwidth_3db_deg=_number(params, "beamwidth_3db_deg", 65.0),
+            front_to_back_db=_number(params, "front_to_back_db", 20.0),
+        )
+    raise _unknown(ref, PrimitiveCategory.ANTENNA)
+
+
+def build_mobility(ref: ModelSpecRef) -> MobilityModel:
+    _require(ref, PrimitiveCategory.MOBILITY)
+    if ref.type == "mob.static.v1":
+        return StaticMobility()
+    if ref.type == "mob.linear.v1":
+        return LinearMobility(np.asarray(ref.params["velocity_mps"], dtype=np.float64))
+    raise _unknown(ref, PrimitiveCategory.MOBILITY)
+
+
+def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams:
+    """Build the MAC primitive of a Radio Interface's ``protocol_stack``."""
+    _require(ref, PrimitiveCategory.MAC)
+    params = ref.params
+    if ref.type == "mac.tdma.v1":
+        tx_slots = params.get("tx_slots")
+        return TdmaParams(
+            frame_duration_s=_number(params, "frame_duration_s", TDMA_FRAME_S),
+            slots_per_frame=_integer(params, "slots_per_frame", TDMA_SLOTS_PER_FRAME),
+            tx_slots=None if tx_slots is None else tuple(sorted(int(slot) for slot in tx_slots)),
+            max_tx_attempts=_integer(params, "max_tx_attempts", MAX_TX_ATTEMPTS),
+        )
+    if ref.type == "mac.csma.v1":
+        return CsmaParams(
+            slot_s=_number(params, "slot_s", CSMA_SLOT_S),
+            contention_window_slots=_integer(
+                params, "contention_window_slots", CSMA_CONTENTION_WINDOW_SLOTS
+            ),
+            cca_threshold_i_over_n_db=_number(
+                params, "cca_threshold_i_over_n_db", CSMA_CCA_I_OVER_N_DB
+            ),
+            max_tx_attempts=_integer(params, "max_tx_attempts", MAX_TX_ATTEMPTS),
+        )
+    if ref.type == "mac.tx_only.v1":
+        return TxOnlyParams()
+    raise _unknown(ref, PrimitiveCategory.MAC)
+
+
+def build_traffic(ref: ModelSpecRef) -> TrafficModel:
+    _require(ref, PrimitiveCategory.TRAFFIC)
+    rate = float(ref.params["rate_pps"])
+    if ref.type == "traffic.cbr.v1":
+        return CbrTraffic(rate)
+    if ref.type == "traffic.poisson.v1":
+        return PoissonTraffic(rate)
+    raise _unknown(ref, PrimitiveCategory.TRAFFIC)
+
+
+def build_waveform(ref: ModelSpecRef) -> JammerWaveform:
+    _require(ref, PrimitiveCategory.JAMMER)
+    if ref.type == "jammer.barrage.v1":
+        return BarrageWaveform()
+    if ref.type == "jammer.pulsed.v1":
+        return PulsedWaveform(
+            pulse_period_s=float(ref.params["pulse_period_s"]),
+            duty_cycle=float(ref.params["duty_cycle"]),
+        )
+    raise _unknown(ref, PrimitiveCategory.JAMMER)
+
+
+def build_outage_rule(ref: ModelSpecRef) -> OutageWindow:
+    _require(ref, PrimitiveCategory.FAULT)
+    if ref.type in {"fault.node_outage.v1", "fault.link_outage.v1"}:
+        end_s = ref.params.get("end_s")
+        return OutageWindow(
+            start_s=_number(ref.params, "start_s", 0.0),
+            end_s=None if end_s is None else float(end_s),
+        )
+    raise _unknown(ref, PrimitiveCategory.FAULT)
+
+
+def _require(ref: ModelSpecRef, category: PrimitiveCategory) -> None:
+    if ref.version != PRIMITIVE_VERSION:
+        raise CapabilityMismatchError(
+            f"model '{ref.type}@{ref.version}' is not implemented by the reference engine,"
+            f" which provides '{ref.type}@{PRIMITIVE_VERSION}'",
+            details={"model_type": ref.type, "model_version": ref.version},
+        )
+
+
+def _unknown(ref: ModelSpecRef, category: PrimitiveCategory) -> CapabilityMismatchError:
+    return CapabilityMismatchError(
+        f"model '{ref.type}@{ref.version}' is not a {category.value} Engine Primitive of the"
+        " reference engine",
+        details={"model_type": ref.type, "model_version": ref.version, "category": category.value},
+    )

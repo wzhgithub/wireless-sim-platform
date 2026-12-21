@@ -1,0 +1,49 @@
+"""Simulation Runner (Seam S2): ``run_simulation`` and its supporting public seams.
+
+Public seams
+------------
+* :func:`run_simulation` — ``BuildPlan`` + ``SimulationEngineAdapter`` + ``ArtifactStore`` →
+  ``RunManifest`` (conforms to ``RunSimulator``).
+* :class:`SimulationRunner` — the object behind it: one run per instance, with the lifecycle
+  state machine, a wall-clock timeout and cooperative cancellation.
+* :class:`RunnerLifecycle` — the runner state machine itself: every move is checked against
+  the transition graph ``CREATED → … → SUCCEEDED`` and its explicit failure states.
+* :class:`PacketLineageTracker` — assigns ``PacketLineage`` across hops and ARQ attempts and
+  counts end-to-end deliveries exactly once per flow packet.
+* :func:`write_packet_trace_parquet` / :func:`read_packet_trace_parquet` — the canonical
+  Parquet packet trace.
+* :func:`write_event_trace_parquet` / :func:`read_event_trace_parquet` — the canonical Parquet
+  engine event trace.
+* :func:`write_control_replay_parquet` / :func:`read_control_replay_parquet` — the
+  canonical Parquet log of the control decisions of a run.
+"""
+
+from wsim.runtime.lineage import PacketLineageTracker
+from wsim.runtime.runner import RunnerLifecycle, SimulationRunner, run_simulation
+from wsim.runtime.trace import (
+    TraceEvent,
+    packet_trace_uri,
+    read_control_replay_parquet,
+    read_event_trace_parquet,
+    read_packet_trace_parquet,
+    trace_uri,
+    write_control_replay_parquet,
+    write_event_trace_parquet,
+    write_packet_trace_parquet,
+)
+
+__all__ = [
+    "PacketLineageTracker",
+    "RunnerLifecycle",
+    "SimulationRunner",
+    "TraceEvent",
+    "packet_trace_uri",
+    "read_control_replay_parquet",
+    "read_event_trace_parquet",
+    "read_packet_trace_parquet",
+    "run_simulation",
+    "trace_uri",
+    "write_control_replay_parquet",
+    "write_event_trace_parquet",
+    "write_packet_trace_parquet",
+]
