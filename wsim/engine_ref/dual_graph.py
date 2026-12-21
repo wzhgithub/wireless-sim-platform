@@ -274,31 +274,33 @@ class InterferenceCouplingGraph:
         rows = [snapshot.index_of(item) for item in interfaces if item in snapshot.ids]
         if not rows:
             return GraphDelta(edge_count=self.edge_count)
-        before = {
-            key
-            for interface_id in (snapshot.ids[row] for row in rows)
-            for key in (
-                *((interface_id, peer) for peer in self._out_of.get(interface_id, {})),
-                *((peer, interface_id) for peer in self._into.get(interface_id, {})),
-            )
-        }
+        before: set[tuple[str, str]] = set()
+        for interface_id in (snapshot.ids[row] for row in rows):
+            before.update((interface_id, peer) for peer in self._out_of.get(interface_id, {}))
+            before.update((peer, interface_id) for peer in self._into.get(interface_id, {}))
         selection = np.asarray(rows, dtype=np.intp)
         keep = _keep_mask(snapshot, policy, rows=selection)
         keep |= _keep_mask(snapshot, policy, columns=selection)
-        after: dict[tuple[str, str], CouplingEdge] = {}
+        kept: dict[tuple[str, str], CouplingEdge] = {}
         for src_index, dst_index in ((int(s), int(d)) for s, d in np.argwhere(keep)):
-            after[(snapshot.ids[src_index], snapshot.ids[dst_index])] = _edge_at(
+            kept[(snapshot.ids[src_index], snapshot.ids[dst_index])] = _edge_at(
                 snapshot, src_index, dst_index
             )
-        for key in before - after.keys():
+        for key in before - kept.keys():
             self._remove(*key)
-        for key, edge in after.items():
+        for key, edge in kept.items():
             if key not in before or self.edge(*key) != edge:
                 self._insert(edge)
         size = len(snapshot.ids)
-        evaluated = 2 * len(rows) * size - len(rows)
+        evaluated = 2 * len(rows) * size - len(rows) ** 2  # their rows and columns, once
         self.evaluations += evaluated
-        return self._delta(before, pairs_evaluated=evaluated)
+        # Only the touched pairs are reported: untouched edges did not change.
+        return GraphDelta(
+            added=tuple(sorted(kept.keys() - before)),
+            removed=tuple(sorted(before - kept.keys())),
+            edge_count=self.edge_count,
+            pairs_evaluated=evaluated,
+        )
 
     def _insert(self, edge: CouplingEdge) -> None:
         self._into.setdefault(edge.dst_id, {})[edge.src_id] = edge

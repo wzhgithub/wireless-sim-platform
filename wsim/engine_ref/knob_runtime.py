@@ -138,6 +138,7 @@ def apply_commit(world: SimulationWorld, pending: PendingKnobCommit) -> None:
         source_instance_id=commit.source_instance_id,
         apply_at_s=commit.apply_at_s,
         applied_at_s=world.now,
+        waited_for_boundary=world.now > commit.apply_at_s + 1e-9,
         value=commit.value,
     )
 

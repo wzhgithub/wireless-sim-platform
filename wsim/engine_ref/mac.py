@@ -138,9 +138,12 @@ def on_tx_end(world: SimulationWorld, tx: Transmission) -> None:
     interface = tx.src
     interference.end_transmission(world, tx)
     interface.current_tx = None
-    knob_runtime.on_interface_idle(world, interface)
     if tx.kind == "data":
+        # Adjudicate with the state that applied while the packet was on the air: a Control Knob
+        # commit waiting for this TX boundary is applied only afterwards, so the packet that
+        # ended here is never evaluated with a value it was not sent with.
         complete_data_tx(world, tx)
+    knob_runtime.on_interface_idle(world, interface)
     traffic.schedule_next(world, interface)
 
 
