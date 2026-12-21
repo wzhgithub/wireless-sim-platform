@@ -1312,6 +1312,7 @@ def measured_link_scenario(
     interferer_distance_m: float = 100.0,
     with_jammer: bool = False,
     per_table_ref: str | None = None,
+    talker_measured: bool = False,
     gap_policy: GapPolicy = GapPolicy.FAIL_FAST,
     out_of_range_policy: OutOfRangePolicy = OutOfRangePolicy.FAIL_FAST,
     duration_s: float = 1.0,
@@ -1320,8 +1321,12 @@ def measured_link_scenario(
 
     ``propagation`` is the environment model: a synthetic one supplies the coupling loss of the
     interferers; ``prop.passthrough.v1`` must then declare ``interference_coupling_exponent``.
+    With ``talker_measured`` the co-channel talker's own link ``x -> y`` is measured as well,
+    which a passthrough environment requires of every receiver.
     """
     slot = {"frame_duration_s": 0.05, "slots_per_frame": 10}
+    # Under a passthrough environment every receiver needs a traced loss, the talker's included.
+    talker_mode = mode if talker_measured else ChannelAuthorityMode.PHYSICAL_MODEL
     builder = ScenarioBuilder("measured-link", duration_s=duration_s).with_profiles(
         terminal_profile(
             "measured-a",
@@ -1335,8 +1340,18 @@ def measured_link_scenario(
             channel_mode=mode,
             per_table_ref=per_table_ref,
         ),
-        terminal_profile("talker", band=interferer_band, stack_params={**slot, "tx_slots": [0]}),
-        terminal_profile("listener", band=interferer_band, stack_params={**slot, "tx_slots": [6]}),
+        terminal_profile(
+            "talker",
+            band=interferer_band,
+            stack_params={**slot, "tx_slots": [0]},
+            channel_mode=talker_mode,
+        ),
+        terminal_profile(
+            "listener",
+            band=interferer_band,
+            stack_params={**slot, "tx_slots": [6]},
+            channel_mode=talker_mode,
+        ),
     )
     if propagation == "prop.passthrough.v1":
         builder.with_propagation(propagation, interference_coupling_exponent=3.0)
@@ -1358,8 +1373,9 @@ def measured_link_scenario(
     if with_jammer:
         builder.with_node("j", "jammer", "red", position=(distance_m, 80.0, 10.0))
         builder.with_jammer("barrage", "j")
+    covered = ("a", "b", "x", "y") if with_interferer and talker_measured else ("a", "b")
     builder.with_trace_binding(
-        asset, ("a", "b"), gap_policy=gap_policy, out_of_range_policy=out_of_range_policy
+        asset, covered, gap_policy=gap_policy, out_of_range_policy=out_of_range_policy
     )
     return builder.build()
 
@@ -1379,9 +1395,12 @@ def measured_asset(
     )
 
 
-def constant_loss_rows(loss_db: float, *, until_s: float = 1.0) -> list[dict[str, Any]]:
-    """One path-loss sample at the start and one at the end of ``[0, until_s]``."""
+def constant_loss_rows(
+    loss_db: float, *, until_s: float = 1.0, links: Sequence[tuple[str, str]] = (("a", "b"),)
+) -> list[dict[str, Any]]:
+    """One path-loss sample per link at the start and one at the end of ``[0, until_s]``."""
     return [
-        trace_row("a", "b", 0.0, path_loss_db=loss_db),
-        trace_row("a", "b", until_s, path_loss_db=loss_db),
+        trace_row(src, dst, time_s, path_loss_db=loss_db)
+        for src, dst in links
+        for time_s in (0.0, until_s)
     ]
