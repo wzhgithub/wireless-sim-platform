@@ -1,0 +1,105 @@
+"""Compute-device detection for the inference pool: PyTorch / CUDA are detected, never required.
+
+The pool dispatches batches deterministically on a CPU/NumPy backend whatever host it runs on.
+Heavy GPU frameworks stay optional: this module reports whether PyTorch, CUDA (or Apple MPS) and
+CuPy are importable so a caller can record them as provenance — ``RunManifest.gpu_model``,
+``RunManifest.cuda_version`` — without the runner environment depending on any of them.
+
+Detection is read-only: it imports a framework when it is installed and asks it what hardware it
+sees. It never allocates on a device, never raises, and never influences a decision.
+"""
+
+from __future__ import annotations
+
+import importlib
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from types import ModuleType
+
+import numpy as np
+
+#: Backends :func:`detect_compute_device` may report.
+NUMPY_BACKEND = "numpy"
+TORCH_CPU_BACKEND = "torch-cpu"
+TORCH_CUDA_BACKEND = "torch-cuda"
+TORCH_MPS_BACKEND = "torch-mps"
+
+
+@dataclass(frozen=True)
+class ComputeDevice:
+    """What acceleration this host offers to batched inference, as far as it can be detected."""
+
+    backend: str
+    device: str
+    gpu_model: str | None = None
+    torch_version: str | None = None
+    cuda_version: str | None = None
+    cupy_version: str | None = None
+    numpy_version: str = ""
+
+
+def _text(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
+def _answers(module: ModuleType, *path: str) -> Callable[..., object] | None:
+    """``module.path.to.method`` when it is a callable, else ``None``."""
+    target: object = module
+    for name in path:
+        target = getattr(target, name, None)
+        if target is None:
+            return None
+    return target if callable(target) else None
+
+
+def _try(call: Callable[[], object], default: object = None) -> object:
+    try:
+        return call()
+    except Exception:
+        return default
+
+
+def _optional_module(name: str) -> ModuleType | None:
+    """Import an optional framework; a missing or broken one counts as absent."""
+    try:
+        return importlib.import_module(name)
+    except Exception:
+        return None
+
+
+def detect_compute_device() -> ComputeDevice:
+    """Describe the compute device a ``SharedGpuInferencePool`` runs on.
+
+    The result is ``numpy`` unless PyTorch is installed, in which case it names the accelerator
+    PyTorch reports (``cuda`` first, then Apple ``mps``, otherwise the CPU). Nothing here fails
+    when a framework is missing or broken: an unusable optional framework is simply not reported.
+    """
+    detected = ComputeDevice(backend=NUMPY_BACKEND, device="cpu", numpy_version=np.__version__)
+    torch = _optional_module("torch")
+    if torch is not None:
+        detected = _describe_torch(detected, torch)
+    cupy = _optional_module("cupy")
+    if cupy is not None:
+        detected = replace(detected, cupy_version=_text(getattr(cupy, "__version__", None)))
+    return detected
+
+
+def _describe_torch(detected: ComputeDevice, torch: ModuleType) -> ComputeDevice:
+    version = _text(getattr(torch, "__version__", None))
+    cuda_version = _text(getattr(getattr(torch, "version", None), "cuda", None))
+    cuda_available = _answers(torch, "cuda", "is_available")
+    if cuda_available is not None and bool(_try(cuda_available, False)):
+        device_name = _answers(torch, "cuda", "get_device_name")
+        name = _try(lambda: str(device_name(0))) if device_name is not None else None
+        return ComputeDevice(
+            backend=TORCH_CUDA_BACKEND,
+            device="cuda:0",
+            gpu_model=_text(name),
+            torch_version=version,
+            cuda_version=cuda_version,
+            numpy_version=detected.numpy_version,
+        )
+    mps_available = _answers(torch, "backends", "mps", "is_available")
+    if mps_available is not None and bool(_try(mps_available, False)):
+        return replace(detected, backend=TORCH_MPS_BACKEND, device="mps", torch_version=version)
+    return replace(detected, backend=TORCH_CPU_BACKEND, torch_version=version)

@@ -16,9 +16,36 @@ Public seams
   engine event trace.
 * :func:`write_control_replay_parquet` / :func:`read_control_replay_parquet` — the
   canonical Parquet log of the control decisions of a run.
+
+Control and reproduction
+------------------------
+* :class:`TickBatchedControlBridge` — the ``ControlStepHook`` that runs a plan's
+  ``Control Policy Plugin`` instances tick by tick: one batched call per ``(sim_time_s, stage)``
+  in ``in_process``, ``subprocess_ipc`` or ``shared_gpu_pool`` isolation.
+* :class:`SubprocessPluginWorker` — a real plugin worker process behind a JSON-line pipe protocol.
+* :class:`ScopedControlBlackboard` — the single-writer ``Control Blackboard`` of a run.
+* :func:`reproduce_run` / :class:`ActionLogReplayHook` — dual-track reproduction
+  (``LIVE_REEXEC`` and ``ACTION_LOG_REPLAY``) from a parent run's archived decisions.
+* :class:`ControlCalendar` — the trigger grids of a plan's control bindings.
+* :func:`invoke_tick_batch` — the one mapping of a ``TickBatchRequest`` onto the plugin contract.
 """
 
+from wsim.runtime.blackboard import FrozenBlackboard, ScopedControlBlackboard
+from wsim.runtime.control_bridge import (
+    CENTRALIZED_STATE_KEY,
+    FALLBACK_REASON,
+    ControlCalendar,
+    ControlFallback,
+    FallbackKind,
+    PluginWorkerError,
+    SubprocessPluginWorker,
+    TickBatchedControlBridge,
+    WindowedEventDetector,
+    invoke_tick_batch,
+    load_entrypoint,
+)
 from wsim.runtime.lineage import PacketLineageTracker
+from wsim.runtime.replay import ActionLogReplayHook, locked_manifests, reproduce_run
 from wsim.runtime.runner import RunnerLifecycle, SimulationRunner, run_simulation
 from wsim.runtime.trace import (
     TraceEvent,
@@ -33,9 +60,25 @@ from wsim.runtime.trace import (
 )
 
 __all__ = [
+    "ActionLogReplayHook",
+    "CENTRALIZED_STATE_KEY",
+    "FALLBACK_REASON",
+    "ControlCalendar",
+    "ControlFallback",
+    "FallbackKind",
+    "PluginWorkerError",
+    "FrozenBlackboard",
     "PacketLineageTracker",
     "RunnerLifecycle",
+    "ScopedControlBlackboard",
     "SimulationRunner",
+    "SubprocessPluginWorker",
+    "TickBatchedControlBridge",
+    "WindowedEventDetector",
+    "invoke_tick_batch",
+    "load_entrypoint",
+    "locked_manifests",
+    "reproduce_run",
     "TraceEvent",
     "packet_trace_uri",
     "read_control_replay_parquet",
