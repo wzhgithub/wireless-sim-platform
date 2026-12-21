@@ -1,0 +1,104 @@
+{
+  "preset_id": "wsim.red-blue-jamming",
+  "version": "1.0.0",
+  "node_profiles": {
+    "blue-terminal": {
+      "profile_id": "blue-terminal",
+      "role": "terminal",
+      "mobility": {
+        "type": "mob.static.v1",
+        "version": "1.0.0"
+      },
+      "interfaces": [
+        {
+          "interface_id": "rf0",
+          "band_center_hz": 2400000000.0,
+          "bandwidth_hz": 20000000.0,
+          "tx_power_dbm": 18.0,
+          "antenna": {
+            "type": "ant.isotropic.v1",
+            "version": "1.0.0"
+          },
+          "protocol_stack": {
+            "type": "mac.tdma.v1",
+            "version": "1.0.0"
+          },
+          "channel_mode": "physical_model"
+        }
+      ]
+    },
+    "red-jammer": {
+      "profile_id": "red-jammer",
+      "role": "jammer",
+      "mobility": {
+        "type": "mob.static.v1",
+        "version": "1.0.0"
+      },
+      "interfaces": [
+        {
+          "interface_id": "rf0",
+          "band_center_hz": 2400000000.0,
+          "bandwidth_hz": 60000000.0,
+          "tx_power_dbm": 30.0,
+          "antenna": {
+            "type": "ant.isotropic.v1",
+            "version": "1.0.0"
+          },
+          "protocol_stack": {
+            "type": "mac.tx_only.v1",
+            "version": "1.0.0"
+          },
+          "channel_mode": "physical_model"
+        }
+      ]
+    }
+  },
+  "plugin_bindings": {
+    "spectrum-sensing": {
+      "instance_id": "spectrum-sensing",
+      "plugin_id": "spectrum.sensing",
+      "plugin_version": "1.0.0",
+      "scope": {
+        "all_nodes": true
+      },
+      "trigger": {
+        "kind": "periodic",
+        "interval_ms": 100.0
+      },
+      "params": {}
+    },
+    "blue-power-control": {
+      "instance_id": "blue-power-control",
+      "plugin_id": "spectrum.power_control",
+      "plugin_version": "1.0.0",
+      "scope": {
+        "roles": [
+          "terminal"
+        ]
+      },
+      "trigger": {
+        "kind": "periodic",
+        "interval_ms": 100.0
+      },
+      "params": {}
+    },
+    "red-reactive-jam": {
+      "instance_id": "red-reactive-jam",
+      "plugin_id": "jam.reactive",
+      "plugin_version": "1.0.0",
+      "scope": {
+        "roles": [
+          "jammer"
+        ]
+      },
+      "trigger": {
+        "kind": "windowed_event",
+        "event_kind": "jamming_decision",
+        "min_cooldown_ms": 250.0
+      },
+      "params": {}
+    }
+  },
+  "default_analyzers": {},
+  "remove_ids": {}
+}

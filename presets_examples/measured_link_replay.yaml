@@ -1,0 +1,49 @@
+# Official Scenario Preset bundle: wsim.measured-link-replay@1.0.0
+#
+# Replays a point-to-point link from a measured loss trace (ChannelAuthorityMode
+# MEASURED_LOSS_TRACE): the trace is the only loss authority on the link.
+#
+# A Scenario Preset carries Node Profiles, Plugin Bindings and default analyzers only. The
+# scenario that references this bundle must therefore supply the three things a measured replay
+# also needs:
+#   * `environment.propagation` set to a passthrough model such as prop.passthrough.v1. The
+#     compiler rejects MEASURED_LOSS_TRACE paired with a synthetic propagation or fading model,
+#     because that would attenuate the link twice.
+#   * a `data_bindings` entry that binds a LINK_LOSS_OR_SNR Collected Data Asset to both
+#     endpoints of the link, so the trace actually covers the measured Radio Interfaces.
+#   * FAIL_FAST gap and out-of-range policies. HOLD_LAST, FALLBACK_MODEL or CLAMP_UNSCALED are
+#     accepted but downgrade the run to EXTRAPOLATED_OR_FALLBACK.
+#
+# Engine primitives referenced (must exist in the target EngineCapabilityManifest):
+#   mob.static.v1, ant.isotropic.v1, mac.tdma.v1
+# Plugins referenced (must be registered under the same id and version):
+#   analyzer.delivery_stats@1.0.0
+preset_id: wsim.measured-link-replay
+version: 1.0.0
+
+node_profiles:
+  measured-terminal:
+    profile_id: measured-terminal
+    role: terminal
+    mobility: {type: mob.static.v1, version: 1.0.0}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 2400000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 18.0
+        antenna: {type: ant.isotropic.v1, version: 1.0.0}
+        protocol_stack: {type: mac.tdma.v1, version: 1.0.0}
+        channel_mode: measured_loss_trace
+
+plugin_bindings: {}
+
+default_analyzers:
+  trace-coverage-report:
+    instance_id: trace-coverage-report
+    plugin_id: analyzer.delivery_stats
+    plugin_version: 1.0.0
+    scope: {}
+    trigger: null
+    params: {}
+
+remove_ids: {}
