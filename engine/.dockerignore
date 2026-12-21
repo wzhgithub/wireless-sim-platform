@@ -1,0 +1,7 @@
+# Build context of engine/Dockerfile (build from this directory: `docker build engine/`):
+# only the engine's own sources enter the context.
+build/
+build-*/
+**/*.o
+**/__pycache__/
+.gitignore
