@@ -7,6 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from wsim.contracts import (
+    MaterializedIrArtifact,
     MaterializedIrKind,
     NodeRole,
     PacketEventRecord,
@@ -33,13 +34,19 @@ LOSSY_PER = {2: [(-30.0, 0.5), (60.0, 0.5)]}
 
 
 def run_gc1(
-    store: SqliteArtifactStore, work_dir: Path
+    store: SqliteArtifactStore, work_dir: Path, *, lossy: bool = False
 ) -> tuple[ScenarioSpec, RunManifest, tuple[PacketEventRecord, ...], float]:
-    per_table = store_ir(
-        store, MaterializedIrKind.PER_LOOKUP_TABLE, per_table_table(LOSSY_PER), work_dir
-    )
-    spec = heterogeneous_64_scenario(gateway_per_table_ref=per_table.ir_id)
-    plan = store_plan(compile_plan(spec, per_table), store)
+    """Run GC-1 on the built-in PHY; with ``lossy`` the gateways read a PER table that
+    loses every other packet, which forces ARQ retransmissions on the backhaul hop."""
+    artifacts: tuple[MaterializedIrArtifact, ...] = ()
+    reference: str | None = None
+    if lossy:
+        per_table = store_ir(
+            store, MaterializedIrKind.PER_LOOKUP_TABLE, per_table_table(LOSSY_PER), work_dir
+        )
+        artifacts, reference = (per_table,), per_table.ir_id
+    spec = heterogeneous_64_scenario(gateway_per_table_ref=reference)
+    plan = store_plan(compile_plan(spec, *artifacts), store)
     started = time.perf_counter()
     runner = SimulationRunner()
     manifest = runner(plan, ReferenceDiscreteEventAdapter(), store)
@@ -116,7 +123,7 @@ def test_gc1_cross_hop_forwarding_preserves_lineage_across_the_relay(
 def test_gc1_arq_retransmission_increments_attempt_id_on_the_same_transmission(
     store: SqliteArtifactStore, work_dir: Path
 ) -> None:
-    _, manifest, records, _ = run_gc1(store, work_dir)
+    _, manifest, records, _ = run_gc1(store, work_dir, lossy=True)
     attempts: dict[tuple[str, int], list[PacketEventRecord]] = defaultdict(list)
     for record in records:
         attempts[(record.lineage.flow_packet_id, record.lineage.hop_id)].append(record)
@@ -184,3 +191,20 @@ def test_lineage_tracker_deduplicates_end_to_end_deliveries() -> None:
     assert tracker.total_hop_successes == 3  # hop 1 and hop 2 of the first, hop 0 of the second
     assert tracker.mean_e2e_delay_ms() == 300.0
     assert second.flow_packet_id == "f#000002"
+
+
+def test_gc1_delivers_end_to_end_on_the_built_in_phy_without_any_per_table(
+    store: SqliteArtifactStore, work_dir: Path
+) -> None:
+    """Three hops — TDMA access, CSMA backhaul, CSMA access — clear the built-in PER curve."""
+    _, manifest, records, _ = run_gc1(store, work_dir)
+    metrics = manifest.metrics_summary
+
+    assert metrics.total_e2e_packets_delivered == metrics.total_e2e_packets_sent == 120
+    assert manifest.materialized_ir_digests == {}
+    assert metrics.failure_reason_counts == {}  # no MAC failure, no PHY failure, no retransmission
+    assert metrics.total_hop_transmissions == metrics.total_hop_successes == 360
+    # Every delivered flow packet crossed exactly three hops.
+    delivered = [record for record in records if record.delivered_e2e]
+    assert delivered and all(record.lineage.hop_id == 2 for record in delivered)
+    assert metrics.total_hop_successes >= 3 * len(delivered)

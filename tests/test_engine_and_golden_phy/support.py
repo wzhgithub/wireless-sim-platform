@@ -177,6 +177,7 @@ def relay_profile(
     backhaul_band: tuple[float, float] = ACCESS_BAND,
     access_params: Mapping[str, Any] | None = None,
     backhaul_params: Mapping[str, Any] | None = None,
+    backhaul_tx_power_dbm: float = 22.0,
     role: NodeRole = NodeRole.RELAY,
 ) -> NodeProfile:
     """A dual-interface relay: ``rf0`` on the access side, ``rf1`` on the backhaul side."""
@@ -189,7 +190,7 @@ def relay_profile(
         interface(
             "rf1",
             backhaul_band,
-            tx_power_dbm=22.0,
+            tx_power_dbm=backhaul_tx_power_dbm,
             stack=backhaul_stack,
             stack_params=backhaul_params,
         ),
@@ -1053,13 +1054,14 @@ def read_events(manifest: RunManifest, store: ArtifactStore) -> tuple[Any, ...]:
 
 ALPHA_TERMINALS = [f"a{cluster}{index}" for cluster in range(4) for index in range(8)]
 BRAVO_TERMINALS = [f"b{index:02d}" for index in range(24)]
+#: Four access clusters around a short backhaul: every hop clears the built-in PHY.
 RELAY_POSITIONS = {
-    "r0": (0.0, 0.0),
-    "r1": (400.0, 0.0),
-    "r2": (0.0, 400.0),
-    "r3": (400.0, 400.0),
+    "r0": (-45.0, -45.0),
+    "r1": (45.0, -45.0),
+    "r2": (-45.0, 45.0),
+    "r3": (45.0, 45.0),
 }
-GATEWAY_POSITIONS = {"g0": (200.0, 220.0), "g1": (200.0, 300.0)}
+GATEWAY_POSITIONS = {"g0": (0.0, -8.0), "g1": (0.0, 8.0)}
 #: TDMA frame of GC-1: one TX slot per TDMA Radio Interface, so the access side is collision-free.
 GC1_TDMA = {"frame_duration_s": 0.05, "slots_per_frame": 40}
 GC1_CSMA = {"contention_window_slots": 31}
@@ -1072,7 +1074,8 @@ def heterogeneous_64_scenario(
 
     Subnet ``alpha`` is a TDMA access network: 32 terminals reach 4 dual-interface relays over
     ``rf0``. Each relay bridges onto its CSMA ``rf1`` in the ``core`` backhaul band towards two
-    gateways, which serve 24 CSMA terminals of subnet ``bravo``. Two passive monitors only
+    gateways, which serve 24 CSMA terminals of subnet ``bravo``. Every hop clears the built-in
+    PHY without any PER table. Two passive monitors only
     listen. A flow from alpha to bravo therefore crosses three hops and two interfaces of one
     relay.
     """
@@ -1088,12 +1091,13 @@ def heterogeneous_64_scenario(
             backhaul_band=BACKHAUL_BAND,
             access_params=GC1_TDMA,
             backhaul_params=GC1_CSMA,
+            backhaul_tx_power_dbm=30.0,
         ),
         terminal_profile(
             "gateway",
             stack="mac.csma.v1",
             band=BACKHAUL_BAND,
-            tx_power_dbm=23.0,
+            tx_power_dbm=30.0,
             role=NodeRole.GATEWAY,
             per_table_ref=gateway_per_table_ref,
             stack_params=GC1_CSMA,
@@ -1149,8 +1153,8 @@ def heterogeneous_64_scenario(
         builder.with_link(gateway_id, "rf0", terminal, "rf0")
         neighbour = BRAVO_TERMINALS[(index + 1) % 12 if index < 12 else 12 + (index + 1) % 12]
         builder.with_link(terminal, "rf0", neighbour, "rf0", role=LinkRole.BACKUP)
-    builder.with_node("m0", "monitor", "alpha", position=(30.0, 30.0, 10.0))
-    builder.with_node("m1", "monitor", "alpha", position=(430.0, 430.0, 10.0))
+    builder.with_node("m0", "monitor", "alpha", position=(-75.0, -45.0, 10.0))
+    builder.with_node("m1", "monitor", "alpha", position=(75.0, 45.0, 10.0))
     for terminal, monitor in (("a01", "m0"), ("a03", "m0"), ("a21", "m1"), ("a23", "m1")):
         builder.with_link(terminal, "rf0", monitor, "rf0", role=LinkRole.BACKUP)
     for index, (source, destination) in enumerate(
