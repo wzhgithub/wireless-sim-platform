@@ -208,3 +208,13 @@ def test_the_build_stage_installs_a_cxx20_toolchain() -> None:
     build = " ".join(instructions("build"))
     for package in ("g++", "cmake", "ninja-build", "curl", "ca-certificates"):
         assert re.search(rf"apt-get install.*\b{package}\b", build), package
+
+
+def test_the_build_stage_installs_python_for_the_ns3_configure_step() -> None:
+    """ns-3's CMake scripts need a Python 3 interpreter even with the bindings turned off.
+
+    Without one the configure of the ns-3 baseline stops with "Python3 was not found", so no image
+    with ns-3 linked can be built.
+    """
+    build = " ".join(instructions("build"))
+    assert re.search(r"apt-get install.*\bpython3\b", build)

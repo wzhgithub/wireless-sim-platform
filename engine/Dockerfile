@@ -7,11 +7,15 @@
 #     --build-arg BUILDARCH="$(docker info --format '{{.Architecture}}')" \
 #     --platform linux/amd64 -t wsim-engine:ns-3.43-amd64 --load
 #
+# Without the buildx component, the legacy builder needs both architectures named:
+#   docker build --build-arg TARGETARCH=amd64 --build-arg BUILDARCH=amd64 \
+#     -t wsim-engine:ns-3.43-amd64 engine/
+#
 # Build arguments
 #   WSIM_WITH_NS3       ON (default): build the pinned ns-3 baseline and link it — the engine's
 #                       event clock, mobility, antenna models and propagation loss come from ns-3.
-#                       OFF: the dependency-free scaffold runtime alone; the build takes a couple
-#                       of minutes instead of about half an hour.
+#                       OFF: the dependency-free scaffold runtime alone, which skips compiling
+#                       ns-3 (about ten minutes on a four-CPU builder, toolchain download included).
 #   WSIM_WITH_PARQUET   OFF (default): read Materialized IR through the JSON-lines mirror the
 #                       adapter writes. ON: link Apache Arrow/Parquet and read the canonical
 #                       Parquet files natively (linux/amd64 only; see README.md).
@@ -37,8 +41,9 @@ ARG ARROW_VERSION=16.1.0
 ARG TARGETARCH
 
 ENV DEBIAN_FRONTEND=noninteractive
+# python3: the CMake scripts of the ns-3 baseline need a Python 3 interpreter, bindings or not.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl g++ cmake ninja-build \
+ && apt-get install -y --no-install-recommends ca-certificates curl g++ cmake ninja-build python3 \
  && rm -rf /var/lib/apt/lists/*
 
 # Optional: Apache Arrow / Parquet C++ for reading canonical Materialized IR Parquet files.

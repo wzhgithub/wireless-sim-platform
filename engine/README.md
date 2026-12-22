@@ -40,8 +40,10 @@ cmake -S engine -B engine/build-asan -DWSIM_SANITIZE=ON
 ### The container image
 
 `Dockerfile` builds one multi-arch image for `linux/arm64` (NVIDIA DGX Spark) and `linux/amd64`
-(the x64 compute server), with ns-3 linked by default. Building it compiles ns-3, which takes
-about half an hour, so it belongs on a build host:
+(the x64 compute server), with ns-3 linked by default. Building it compiles ns-3, so it belongs on
+a build host. On a builder with four CPUs it took about ten minutes; the build first downloads its
+toolchain from the Debian mirrors, which takes longer when they are slow, and fails when they
+cannot be reached (retry it):
 
 ```sh
 docker buildx build engine/ \
@@ -49,12 +51,22 @@ docker buildx build engine/ \
   --platform linux/amd64 -t wsim-engine:ns-3.43-amd64 --load
 ```
 
+On a host whose Docker has no `buildx` component (`docker buildx version` fails), use the legacy
+builder and name both architectures yourself: BuildKit supplies them, the legacy builder does not.
+Without `TARGETARCH` the build compiles everything and then fails when it exports the capability
+manifest:
+
+```sh
+docker build --build-arg TARGETARCH=amd64 --build-arg BUILDARCH=amd64 \
+  -t wsim-engine:ns-3.43-amd64 engine/
+```
+
 Build arguments:
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `WSIM_WITH_NS3` | `ON` | `OFF` builds the dependency-free runtime alone, in a couple of minutes. |
-| `WSIM_WITH_PARQUET` | `OFF` | `ON` adds native Parquet reading (Apache Arrow's own repository serves `linux/amd64` only). |
+| `WSIM_WITH_NS3` | `ON` | `OFF` skips the ns-3 baseline and builds the dependency-free runtime alone: minutes instead of about ten, on the same builder. |
+| `WSIM_WITH_PARQUET` | `OFF` | `ON` adds native Parquet reading (Apache Arrow's own repository serves `linux/amd64` only), and with it the adapter needs no JSON-lines mirror. |
 | `BUILDARCH` | — | Architecture of the building host; recorded as the label `io.wsim.buildarch`. |
 | `TARGETARCH` | (BuildKit) | `linux/arm64` or `linux/amd64`; recorded as `io.wsim.targetarch` and reported by the engine's manifest. With the legacy builder pass it explicitly. |
 | `NS3_VERSION`, `NS3_SHA256`, `NS3_SOURCE_URL` | `ns-3.43`, its checksum, its release archive | The ns-3 baseline. The archive is checked against the checksum before anything is built from it. |

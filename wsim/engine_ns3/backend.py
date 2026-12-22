@@ -37,10 +37,15 @@ IR_MAP_FILE_NAME = "ir_map.json"
 #: architectures the multi-arch engine image is built for.
 SUPPORTED_PLATFORMS: frozenset[str] = frozenset({"linux/arm64", "linux/amd64"})
 
-# A Docker reference pinned by digest: a repository, an optional tag, and the sha256 of the
-# image. Only the digest makes a run reproducible (ADR-0009); a tag alone can be moved.
+# A Docker reference pinned by digest: a repository — a registry host, with its port when it
+# listens on one, and a path — an optional tag, and the sha256 of the image. Only the digest
+# makes a run reproducible (ADR-0009); a tag alone can be moved.
+# As in Docker, a port belongs to the registry host only when a repository path follows it:
+# "localhost:5000/engine@sha256:…" names the registry localhost:5000, whereas
+# "localhost:5000@sha256:…" is the repository "localhost" with the tag "5000" on the default
+# registry — a valid reference to another image than it appears to name.
 _IMAGE_REFERENCE = re.compile(
-    r"^(?P<name>[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*"
+    r"^(?P<name>[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*(?::[0-9]+)?"
     r"(?:/[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*)*)"
     r"(?::(?P<tag>[\w][\w.-]{0,127}))?"
     r"@sha256:(?P<digest>[0-9a-f]{64})$"

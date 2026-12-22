@@ -70,6 +70,21 @@ def test_a_binary_backend_and_a_docker_backend_are_the_two_modes(tmp_path: Path)
 
 
 @pytest.mark.parametrize(
+    "reference",
+    [
+        "registry.example.com:5000/wsim-engine@sha256:" + DIGEST_HEX,
+        "registry.example.com:5000/wsim-engine:ns-3.43@sha256:" + DIGEST_HEX,
+        "localhost:5000/wsim/engine@sha256:" + DIGEST_HEX,
+    ],
+    ids=["registry on a port", "registry on a port, with a tag", "localhost on a port"],
+)
+def test_a_digest_pinned_reference_may_name_a_registry_on_a_port(reference: str) -> None:
+    """A private registry usually listens on a port of its own; Docker addresses its images like
+    any others, so the reference must carry the port."""
+    assert Ns3BackendConfig.docker(reference).image_ref == reference
+
+
+@pytest.mark.parametrize(
     ("overrides", "field"),
     [
         ({}, "binary_path"),
@@ -80,6 +95,12 @@ def test_a_binary_backend_and_a_docker_backend_are_the_two_modes(tmp_path: Path)
         ({"image_ref": "Registry/Wsim-Engine@sha256:" + "ab" * 32}, "image_ref"),
         ({"image_ref": "wsim-engine@sha256:" + "AB" * 32}, "image_ref"),
         ({"image_ref": f"wsim-engine@sha256:{DIGEST_HEX[:-1]}"}, "image_ref"),
+        ({"image_ref": f"registry.example.com:/wsim-engine@sha256:{DIGEST_HEX}"}, "image_ref"),
+        ({"image_ref": f"registry.example.com:port/wsim-engine@sha256:{DIGEST_HEX}"}, "image_ref"),
+        (
+            {"image_ref": "registry.example.com:5000:1/wsim-engine@sha256:" + DIGEST_HEX},
+            "image_ref",
+        ),
     ],
     ids=[
         "nothing",
@@ -90,6 +111,9 @@ def test_a_binary_backend_and_a_docker_backend_are_the_two_modes(tmp_path: Path)
         "uppercase repository",
         "uppercase digest",
         "short digest",
+        "empty port",
+        "port that is not a number",
+        "a second port",
     ],
 )
 def test_exactly_one_reachable_engine_must_be_named(

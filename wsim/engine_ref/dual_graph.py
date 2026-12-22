@@ -140,7 +140,9 @@ class LogicalLinkGraph:
                 node_id = queue.popleft()
                 if node_id != source and not can_forward(node_id):
                     continue
-                for link in self._outgoing[node_id]:
+                # A node that forwards may still have no link of its own: the last hop of every
+                # route that reaches it.
+                for link in self._outgoing.get(node_id, ()):
                     peer = link.dst_node_id
                     if (respect_outages and link.outage) or peer in hops or not is_active(peer):
                         continue
