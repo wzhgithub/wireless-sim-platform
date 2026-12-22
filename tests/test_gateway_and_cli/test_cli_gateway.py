@@ -1,7 +1,8 @@
 """Seam S5 — ``wsim gateway`` and ``--gateway-url``: the authoring host's side of the flow.
 
 ``wsim gateway serve`` is started here as the real console script in a child process, and every
-remote command is then driven against it over HTTP — as a DGX Spark workstation would.
+remote command is then driven against it over HTTPS — as a DGX Spark workstation would, trusting
+the self-signed certificate the gateway printed the path of.
 """
 
 from __future__ import annotations
@@ -25,24 +26,30 @@ from wsim.contracts import (
     RunManifest,
     RunMetricsResponse,
 )
-from wsim.gateway import GatewayClient
+from wsim.gateway import GATEWAY_CA_FILE_ENV, GatewayClient
 from wsim.scheduler import RunExecutor
 from wsim.store import SqliteArtifactStore
 
 from .support import EngineProbe, console_script, live_gateway, make_service, plain_link, write_yaml
 
 READY = "Uvicorn running on "
+CERTIFICATE = "TLS certificate: "
 #: Startup of a Python server process; generous, as a loaded shared host starts slowly.
 STARTUP_TIMEOUT_S = 120.0
 
 
 class ServedGateway:
-    """``wsim gateway serve`` running as a child process, exactly as a user starts it."""
+    """``wsim gateway serve`` running as a child process, exactly as a user starts it.
+
+    The gateway generates its own self-signed certificate; ``cert_path`` is the path it printed,
+    the one a client trusts it by.
+    """
 
     def __init__(self, store_root: Path) -> None:
         self.store_root = store_root
         self._process: subprocess.Popen[str] | None = None
         self.url = ""
+        self.cert_path: Path | None = None
         self.log: list[str] = []
 
     def __enter__(self) -> ServedGateway:
@@ -76,6 +83,8 @@ class ServedGateway:
             except queue.Empty as error:
                 raise AssertionError("the gateway did not start") from error
             self.log.append(line)
+            if line.startswith(CERTIFICATE):
+                self.cert_path = Path(line.split(CERTIFICATE, 1)[1].strip())
             if READY in line:
                 self.url = line.split(READY, 1)[1].split(" ", 1)[0].strip()
                 return self
@@ -90,8 +99,11 @@ class ServedGateway:
 
 
 @pytest.fixture
-def served(tmp_path: Path) -> Iterator[ServedGateway]:
+def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ServedGateway]:
     with ServedGateway(tmp_path / "authority") as gateway:
+        cert_path = gateway.cert_path
+        assert cert_path is not None  # the gateway prints its certificate before it starts serving
+        monkeypatch.setenv(GATEWAY_CA_FILE_ENV, str(cert_path))
         yield gateway
 
 
@@ -118,8 +130,8 @@ def printed_json(result: Any) -> Any:
 def test_serve_runs_a_real_gateway_and_every_remote_command_talks_to_it(
     runner: CliRunner, served: ServedGateway, files: dict[str, Path]
 ) -> None:
-    assert served.url.startswith("http://127.0.0.1:")
-    with GatewayClient(served.url, timeout_s=60.0) as direct:
+    assert served.url.startswith("https://127.0.0.1:")
+    with GatewayClient(served.url, verify=served.cert_path, timeout_s=60.0) as direct:
         health = direct.health()
     assert (health.status, health.gpu_worker_slots) == ("ok", 1)
 
@@ -256,13 +268,16 @@ def test_the_status_of_an_unknown_job_is_reported_and_exits_1(
 
 
 def test_a_failed_job_makes_submit_exit_1_and_say_what_went_wrong(
-    runner: CliRunner, store: SqliteArtifactStore
+    runner: CliRunner, store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     probe = EngineProbe()
     probe.fail = True
     service = make_service(store, executor=RunExecutor(engine_factory=probe))
     scenario = write_yaml(store.root.parent, "failing.yaml", plain_link().model_dump(mode="json"))
     with live_gateway(service) as live:
+        cert_path = live.cert_path
+        assert cert_path is not None  # the live gateway generates its certificate before serving
+        monkeypatch.setenv(GATEWAY_CA_FILE_ENV, str(cert_path))
         result = remote(
             runner, live.url, "gateway", "submit", "--scenario", str(scenario), "--json"
         )

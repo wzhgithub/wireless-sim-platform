@@ -1,8 +1,8 @@
-"""The authoritative store: frozen 8-table SQLite plus content-addressed object files.
+"""The authoritative store: frozen SQLite schema plus content-addressed object files.
 
 One directory holds everything the platform treats as authoritative::
 
-    <root>/authority.sqlite3        metadata: the 8 tables of ``wsim/contracts/db_schema.sql``
+    <root>/authority.sqlite3        metadata: the tables of ``wsim/contracts/db_schema.sql``
     <root>/objects/<category>/…     immutable bytes addressed by their sha256
 
 Semantics relied upon by the compiler, runner, scheduler, and gateway
@@ -38,6 +38,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from datetime import datetime
 from functools import wraps
 from pathlib import Path
 from typing import Any, Concatenate
@@ -66,11 +67,18 @@ from wsim.contracts import (
     sha256_canonical,
 )
 from wsim.contracts.protocols import ArtifactStore
+from wsim.store import identity
 from wsim.store.artifacts import ContentAddressedFiles
+from wsim.store.identity import (
+    NOW_SQL,
+    AccessTokenRecord,
+    AuditRecord,
+    SessionRecord,
+    UserRecord,
+)
 
 DB_FILENAME = "authority.sqlite3"
 _BUSY_TIMEOUT_S = 30.0
-_NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 
 
 def _json_text(value: BaseModel | Mapping[str, Any]) -> str:
@@ -147,6 +155,7 @@ class SqliteArtifactStore(ArtifactStore):
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             conn.executescript(DB_SCHEMA_PATH.read_text(encoding="utf-8"))
+            identity.upgrade_schema(conn)
             if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
                 raise WsimError("SQLite refused to enable foreign key enforcement")
         except BaseException:
@@ -396,7 +405,7 @@ class SqliteArtifactStore(ArtifactStore):
                            uri=excluded.uri,
                            hardware_profile=excluded.hardware_profile,
                            created_at="""
-                    + _NOW_SQL,
+                    + NOW_SQL,
                     (
                         artifact.cache_key_sha256,
                         plugin_id,
@@ -478,7 +487,7 @@ class SqliteArtifactStore(ArtifactStore):
                            status=excluded.status,
                            baseline_run_id=excluded.baseline_run_id,
                            spec_json=excluded.spec_json,
-                           updated_at={_NOW_SQL}""",
+                           updated_at={NOW_SQL}""",
                 (
                     spec.experiment_id,
                     scenario_ref,
@@ -492,7 +501,7 @@ class SqliteArtifactStore(ArtifactStore):
     def update_experiment_status(self, experiment_id: str, status: str) -> None:
         with self._write() as conn:
             changed = conn.execute(
-                f"UPDATE experiments SET status=?, updated_at={_NOW_SQL} WHERE experiment_id=?",
+                f"UPDATE experiments SET status=?, updated_at={NOW_SQL} WHERE experiment_id=?",
                 (status, experiment_id),
             )
             if changed.rowcount == 0:
@@ -599,7 +608,8 @@ class SqliteArtifactStore(ArtifactStore):
 
         An idempotency key is claimed by exactly one job. A different job presenting an
         already-claimed key, or an existing job presenting a different key, raises
-        :class:`IdempotencyConflictError` (409) and changes nothing.
+        :class:`IdempotencyConflictError` (409) and changes nothing. A job naming a
+        submitting user that is not registered raises :class:`ResourceNotFoundError`.
         """
         with self._write() as conn:
             existing = conn.execute("SELECT * FROM jobs WHERE job_id=?", (job.job_id,)).fetchone()
@@ -615,25 +625,32 @@ class SqliteArtifactStore(ArtifactStore):
                             "offered_idempotency_key": job.idempotency_key,
                         },
                     )
-                conn.execute(
-                    f"""UPDATE jobs SET idempotency_key=?, job_kind=?, target_ref_id=?,
-                            submitted_host=?, status=?, error_code=?, result_json=?,
-                            updated_at={_NOW_SQL}
-                        WHERE job_id=?""",
-                    _job_values(job),
-                )
+                try:
+                    conn.execute(
+                        f"""UPDATE jobs SET idempotency_key=?, job_kind=?, target_ref_id=?,
+                                submitted_host=?, status=?, error_code=?, result_json=?,
+                                submitted_by_user_id=?, updated_at={NOW_SQL}
+                            WHERE job_id=?""",
+                        _job_values(job),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise _unknown_job_user(job) from exc
                 return
             claimant = conn.execute(
                 "SELECT job_id FROM jobs WHERE idempotency_key=?", (job.idempotency_key,)
             ).fetchone()
             if claimant is not None:
                 raise _idempotency_conflict(job.idempotency_key, claimant["job_id"], job.job_id)
-            conn.execute(
-                """INSERT INTO jobs (idempotency_key, job_kind, target_ref_id, submitted_host,
-                       status, error_code, result_json, job_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                _job_values(job),
-            )
+            try:
+                conn.execute(
+                    """INSERT INTO jobs (idempotency_key, job_kind, target_ref_id,
+                           submitted_host, status, error_code, result_json,
+                           submitted_by_user_id, job_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    _job_values(job),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise _unknown_job_user(job) from exc
 
     @_guarded
     def get_job(self, job_id: str) -> JobRecord:
@@ -648,6 +665,186 @@ class SqliteArtifactStore(ArtifactStore):
             "SELECT * FROM jobs WHERE idempotency_key=?", (idempotency_key,)
         ).fetchone()
         return None if row is None else _job_from_row(row)
+
+    @_guarded
+    def list_jobs(
+        self,
+        user_id: str,
+        *,
+        status: JobStatus | None = None,
+        limit: int,
+        before: str | None = None,
+    ) -> list[JobRecord]:
+        """Return one user's jobs, newest first, optionally filtered by ``status``.
+
+        ``before`` is the ``job_id`` of the last job of the previous page; only jobs
+        older than it come back (404 when it names no job). A user never sees another
+        user's jobs, and jobs with no submitting user belong to nobody until the first
+        administrator claims them.
+        """
+        return [
+            _job_from_row(row)
+            for row in identity.list_jobs(
+                self._conn, user_id, status=status, limit=limit, before=before
+            )
+        ]
+
+    @_guarded
+    def count_jobs(self, *, status: JobStatus | None = None, user_id: str | None = None) -> int:
+        """Count jobs host-wide or of one user, optionally restricted to one status.
+
+        The host status page counts pending and running jobs host-wide; a user's own
+        views count their jobs the same way.
+        """
+        return identity.count_jobs(self._conn, status=status, user_id=user_id)
+
+    @_guarded
+    def assign_unowned_jobs_to_user(self, user_id: str) -> int:
+        """Give every job with no submitting user to ``user_id``; return how many.
+
+        Called once when the first administrator is created, so jobs that predate any
+        user belong to that administrator; a second call finds none left to claim.
+        """
+        with self._write() as conn:
+            return identity.assign_unowned_jobs_to_user(conn, user_id)
+
+    # -- users, access tokens, sessions, audit records ---------------------
+
+    @_guarded
+    def create_user(self, username: str, password_hash: str, *, is_admin: bool) -> UserRecord:
+        """Create one account (422 when the username is taken, case-insensitively)."""
+        with self._write() as conn:
+            return identity.create_user(conn, username, password_hash, is_admin=is_admin)
+
+    @_guarded
+    def get_user(self, user_id: str) -> UserRecord:
+        """Return one account (404 when unknown)."""
+        return identity.get_user(self._conn, user_id)
+
+    @_guarded
+    def get_user_by_username(self, username: str) -> UserRecord | None:
+        """Return the account with this username, matched without regard to case."""
+        return identity.get_user_by_username(self._conn, username)
+
+    @_guarded
+    def set_user_password(self, user_id: str, password_hash: str) -> None:
+        """Replace one account's password hash (404 when unknown)."""
+        with self._write() as conn:
+            identity.set_user_password(conn, user_id, password_hash)
+
+    @_guarded
+    def set_user_active(self, user_id: str, is_active: bool) -> None:
+        """Activate or deactivate one account (404 when unknown)."""
+        with self._write() as conn:
+            identity.set_user_active(conn, user_id, is_active)
+
+    @_guarded
+    def set_user_admin(self, user_id: str, is_admin: bool) -> None:
+        """Grant or withdraw the administrator role (404 when unknown)."""
+        with self._write() as conn:
+            identity.set_user_admin(conn, user_id, is_admin)
+
+    @_guarded
+    def list_users(self) -> list[UserRecord]:
+        """Return every account, ordered by username without regard to case."""
+        return identity.list_users(self._conn)
+
+    @_guarded
+    def count_users(self) -> int:
+        """Return how many accounts exist."""
+        return identity.count_users(self._conn)
+
+    @_guarded
+    def create_access_token(self, user_id: str, token_hash: str, name: str) -> AccessTokenRecord:
+        """Record one access token by its ``sha256`` (404 when the user is unknown).
+
+        The caller generates the token value, hashes it, and shows the value once; only
+        the hash is stored. Re-registering a hash already on file raises
+        :class:`ArtifactIntegrityError` (409).
+        """
+        with self._write() as conn:
+            return identity.create_access_token(conn, user_id, token_hash, name)
+
+    @_guarded
+    def find_access_token(self, token_hash: str) -> AccessTokenRecord | None:
+        """Return the unrevoked token with this hash, else ``None``."""
+        return identity.find_access_token(self._conn, token_hash)
+
+    @_guarded
+    def touch_access_token(self, token_id: str) -> None:
+        """Stamp the token's ``last_used_at`` with the current time (404 when unknown)."""
+        with self._write() as conn:
+            identity.touch_access_token(conn, token_id)
+
+    @_guarded
+    def revoke_access_token(self, token_id: str) -> None:
+        """Revoke one token (idempotent for an already-revoked one, 404 when unknown)."""
+        with self._write() as conn:
+            identity.revoke_access_token(conn, token_id)
+
+    @_guarded
+    def list_access_tokens(self, user_id: str) -> list[AccessTokenRecord]:
+        """Return all of a user's tokens, revoked ones included, newest first."""
+        return identity.list_access_tokens(self._conn, user_id)
+
+    @_guarded
+    def revoke_access_tokens_of_user(self, user_id: str) -> None:
+        """Revoke every unrevoked token of a user (404 when the user is unknown)."""
+        with self._write() as conn:
+            identity.revoke_access_tokens_of_user(conn, user_id)
+
+    @_guarded
+    def create_session(self, session_id: str, user_id: str, expires_at: datetime) -> None:
+        """Record one signed-in session expiring at ``expires_at`` (404 when user unknown).
+
+        A naive ``expires_at`` is taken as UTC.
+        """
+        with self._write() as conn:
+            identity.create_session(conn, session_id, user_id, expires_at)
+
+    @_guarded
+    def get_session(self, session_id: str) -> SessionRecord | None:
+        """Return the session only while it is neither revoked nor expired."""
+        return identity.get_session(self._conn, session_id)
+
+    @_guarded
+    def revoke_session(self, session_id: str) -> None:
+        """Revoke one session (idempotent for an already-revoked one, 404 when unknown)."""
+        with self._write() as conn:
+            identity.revoke_session(conn, session_id)
+
+    @_guarded
+    def revoke_sessions_of_user(self, user_id: str) -> None:
+        """Revoke every unrevoked session of a user (404 when the user is unknown)."""
+        with self._write() as conn:
+            identity.revoke_sessions_of_user(conn, user_id)
+
+    @_guarded
+    def record_audit(
+        self, user_id: str | None, action: str, outcome: str, detail: Mapping[str, Any]
+    ) -> None:
+        """Append one audit record (see ``wsim.store.identity`` for the guarantees)."""
+        with self._write() as conn:
+            identity.record_audit(conn, user_id, action, outcome, detail)
+
+    @_guarded
+    def list_audit(
+        self,
+        *,
+        user_id: str | None = None,
+        action: str | None = None,
+        limit: int,
+        before: int | None = None,
+    ) -> list[AuditRecord]:
+        """Return audit records newest first, filtered, up to ``limit`` of them.
+
+        ``before`` is the ``record_id`` of the last record of the previous page (404
+        when it names no record). Reading audit records needs no filter: an
+        administrator may page through all of them.
+        """
+        return identity.list_audit(
+            self._conn, user_id=user_id, action=action, limit=limit, before=before
+        )
 
     # -- shared registration logic ----------------------------------------
 
@@ -837,6 +1034,7 @@ def _job_values(job: JobRecord) -> tuple[Any, ...]:
         job.status.value,
         job.error_code,
         canonical_json_bytes(job.result).decode("utf-8"),
+        job.submitted_by_user_id,
         job.job_id,
     )
 
@@ -851,4 +1049,13 @@ def _job_from_row(row: sqlite3.Row) -> JobRecord:
         status=JobStatus(row["status"]),
         error_code=row["error_code"],
         result=json.loads(row["result_json"]),
+        submitted_by_user_id=row["submitted_by_user_id"],
+    )
+
+
+def _unknown_job_user(job: JobRecord) -> ResourceNotFoundError:
+    return ResourceNotFoundError(
+        f"user {job.submitted_by_user_id!r}, the submitting user of job"
+        f" {job.job_id!r}, is not registered",
+        details={"job_id": job.job_id, "user_id": job.submitted_by_user_id},
     )

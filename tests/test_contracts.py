@@ -128,7 +128,15 @@ def test_sqlite_ddl_enforces_foreign_keys_and_unique_constraints() -> None:
         "experiments",
         "runs",
         "jobs",
+        "users",
+        "access_tokens",
+        "sessions",
+        "audit_records",
     }.issubset(tables)
+
+    # The jobs table carries the submitting user, nullable for pre-console jobs.
+    job_columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+    assert "submitted_by_user_id" in job_columns
 
     # Foreign key enforcement: inserting a run referencing a missing build_plan must fail
     with pytest.raises(sqlite3.IntegrityError):
@@ -139,6 +147,16 @@ def test_sqlite_ddl_enforces_foreign_keys_and_unique_constraints() -> None:
                 status, termination_reason, confidence_level, manifest_json
             ) VALUES ('r1', 'missing_digest', 'linux/amd64', 'live_reexec',
                       'succeeded', 'completed', 'model_assumption', '{}')
+            """
+        )
+
+    # Foreign key enforcement: a job's submitting user must exist
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            """
+            INSERT INTO jobs (
+                job_id, idempotency_key, job_kind, status, submitted_by_user_id
+            ) VALUES ('j0', 'idem-0', 'single_run', 'pending', 'missing-user')
             """
         )
 
@@ -156,4 +174,33 @@ def test_sqlite_ddl_enforces_foreign_keys_and_unique_constraints() -> None:
             VALUES ('j2', 'idem-1', 'single_run', 'pending')
             """
         )
+
+    # Usernames are unique without regard to case
+    conn.execute("INSERT INTO users (user_id, username, password_hash) VALUES ('u1', 'Alice', 'h')")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO users (user_id, username, password_hash) VALUES ('u2', 'ALICE', 'h')"
+        )
+
+    # Access tokens belong to an existing user and are uniquely named by their hash
+    conn.execute(
+        "INSERT INTO access_tokens (token_id, user_id, token_hash, name)"
+        " VALUES ('t1', 'u1', ?, 'cli')",
+        ("a" * 64,),
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO access_tokens (token_id, user_id, token_hash, name)"
+            " VALUES ('t2', 'missing-user', ?, 'cli')",
+            ("b" * 64,),
+        )
+
+    # Audit records are append-only at the database level: no UPDATE, no DELETE
+    conn.execute("INSERT INTO audit_records (action, outcome) VALUES ('sign_in', 'failure')")
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        conn.execute("UPDATE audit_records SET outcome='success'")
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        conn.execute("DELETE FROM audit_records")
+    assert conn.execute("SELECT outcome FROM audit_records").fetchone()[0] == "failure"
+
     conn.close()

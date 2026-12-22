@@ -310,7 +310,8 @@ def handles_errors[**P, R](command: Callable[P, R]) -> Callable[P, R]:
 
 
 def open_gateway(url: str) -> GatewayClient:
-    """A client of the Remote Job Gateway at ``url``."""
+    """A client of the Remote Job Gateway at ``url``, trusting the deployment as the client does:
+    with the certificate-authority file ``WSIM_GATEWAY_CA_FILE`` names, when it is set."""
     return GatewayClient(url)
 
 

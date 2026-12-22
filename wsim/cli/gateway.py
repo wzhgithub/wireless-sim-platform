@@ -4,6 +4,10 @@ On the compute host (the x64 + RTX 5090 server holding the authoritative store):
 
     wsim gateway serve --host 0.0.0.0 --port 8000 --gpu-worker-slots 4
 
+The gateway serves HTTPS only, with an administrator-configured certificate
+(``--tls-certfile``/``--tls-keyfile``) or, when none is configured, a self-signed one the platform
+generates under ``--tls-dir`` — its path is printed at start-up, so a client can trust it.
+
 On the authoring host (a DGX Spark workstation, where scenarios are written and agents work)::
 
     wsim gateway capabilities
@@ -50,6 +54,7 @@ from wsim.gateway import (
     GatewayClient,
     create_gateway_app,
     serve_gateway,
+    serving_material,
 )
 from wsim.scheduler.store_root import default_store_root
 
@@ -72,6 +77,20 @@ MAX_JOB_WORKERS: int = typer.Option(
     2, "--max-job-workers", min=1, help="Jobs this host executes at the same time."
 )
 LOG_LEVEL: str = typer.Option("info", "--log-level", help="Uvicorn log level.")
+TLS_CERTFILE: Path | None = typer.Option(
+    None, "--tls-certfile", help="TLS certificate file (PEM) to serve HTTPS with."
+)
+TLS_KEYFILE: Path | None = typer.Option(
+    None, "--tls-keyfile", help="TLS private key file (PEM) of the certificate."
+)
+TLS_DIR: Path | None = typer.Option(
+    None,
+    "--tls-dir",
+    help=(
+        "Directory of the generated self-signed certificate"
+        " (default: a 'tls' directory under the store root)."
+    ),
+)
 SCENARIO_OPTION: Path | None = typer.Option(
     None, "--scenario", help="ScenarioSpec file (YAML or JSON) for a single-run job."
 )
@@ -84,21 +103,50 @@ WAIT: bool = typer.Option(False, "--wait", help="Wait until the job ends.")
 
 
 @gateway_app.command("serve")
+@handles_errors
 def serve(
     host: str = HOST,
     port: int = PORT,
     store_root: Path | None = STORE_ROOT,
+    tls_certfile: Path | None = TLS_CERTFILE,
+    tls_keyfile: Path | None = TLS_KEYFILE,
+    tls_dir: Path | None = TLS_DIR,
     gpu_worker_slots: int = GPU_WORKER_SLOTS,
     max_job_workers: int = MAX_JOB_WORKERS,
     log_level: str = LOG_LEVEL,
 ) -> None:
-    """Run the Remote Job Gateway on this host (the authoritative compute host) until Ctrl-C."""
+    """Run the Remote Job Gateway on this host (the authoritative compute host) until Ctrl-C.
+
+    HTTPS only: with ``--tls-certfile`` and ``--tls-keyfile`` the configured pair is served;
+    without them a self-signed certificate is generated under ``--tls-dir`` and its path printed.
+    """
+    root = store_root if store_root is not None else default_store_root()
+    ssl_certfile, ssl_keyfile = serving_material(
+        tls_certfile,
+        tls_keyfile,
+        generated_dir=tls_dir if tls_dir is not None else root / "tls",
+        names=generated_names(),
+    )
     application = create_gateway_app(
-        store_root if store_root is not None else default_store_root(),
+        root,
         gpu_worker_slots=gpu_worker_slots,
         max_job_workers=max_job_workers,
     )
-    serve_gateway(application, host=host, port=port, log_level=log_level)
+    serve_gateway(
+        application,
+        host=host,
+        port=port,
+        log_level=log_level,
+        ssl_certfile=ssl_certfile,
+        ssl_keyfile=ssl_keyfile,
+    )
+
+
+def generated_names() -> tuple[str, ...]:
+    """The names a generated certificate also covers beyond the defaults: this machine's name,
+    when it is one a DNS name can carry."""
+    host = socket.gethostname()
+    return (host,) if host and host.isascii() else ()
 
 
 @gateway_app.command("capabilities")

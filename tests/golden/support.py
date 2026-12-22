@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import socket
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -71,7 +72,7 @@ from wsim.contracts import (
 from wsim.contracts.enums import CpuArch, GapPolicy
 from wsim.contracts.protocols import ReadOnlyBlackboard
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
-from wsim.gateway import GatewayService, create_gateway_app
+from wsim.gateway import GatewayService, create_gateway_app, ensure_certificate
 from wsim.gpu_pool import PolicyFactory
 from wsim.materializer import MaterializationRunner
 from wsim.materializer.ir_formats import ir_arrow_schema, write_ir_parquet
@@ -1001,24 +1002,48 @@ def make_service(
 
 
 class LiveGateway:
-    """A real uvicorn server running the gateway in a thread of this process, on a free port."""
+    """A real uvicorn server running the gateway in a thread of this process, on a free port, over
+    HTTPS with a self-signed certificate of its own.
 
-    def __init__(self, service: GatewayService) -> None:
+    ``cert_path`` is the certificate the server presents; passed to a client as
+    ``verify=cert_path`` (or as ``WSIM_GATEWAY_CA_FILE``) it is the deployment's trust anchor.
+    """
+
+    cert_path: Path
+    """The certificate the gateway serves with; set once the server has started."""
+
+    key_path: Path
+    """The matching private key; set once the server has started."""
+
+    def __init__(self, service: GatewayService, *, tls_dir: Path | None = None) -> None:
         self._service = service
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
+        self._tls_dir = tls_dir
+        self._scratch: tempfile.TemporaryDirectory[str] | None = None
         self.port = 0
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}"
+        return f"https://127.0.0.1:{self.port}"
 
     def __enter__(self) -> LiveGateway:
+        directory = self._tls_dir
+        if directory is None:
+            self._scratch = tempfile.TemporaryDirectory(
+                prefix="wsim-live-gateway-tls-", ignore_cleanup_errors=True
+            )
+            directory = Path(self._scratch.name)
+        self.cert_path, self.key_path = ensure_certificate(directory, names=())
         reservation = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         reservation.bind(("127.0.0.1", 0))
         self.port = reservation.getsockname()[1]
         config = uvicorn.Config(
-            create_gateway_app(service=self._service), log_level="warning", access_log=False
+            create_gateway_app(service=self._service),
+            log_level="warning",
+            access_log=False,
+            ssl_certfile=str(self.cert_path),
+            ssl_keyfile=str(self.key_path),
         )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(
@@ -1037,6 +1062,9 @@ class LiveGateway:
             self._server.should_exit = True
         if self._thread is not None:
             self._thread.join(timeout=60.0)
+        if self._scratch is not None:
+            self._scratch.cleanup()
+            self._scratch = None
 
 
 @contextmanager

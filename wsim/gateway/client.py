@@ -5,16 +5,26 @@ dual-host flow needs: ask what the compute host is and can do, register presets,
 scenario, submit jobs, follow them to the end, and read back runs, metrics and reproductions — in
 the frozen gateway models, with no HTTP to deal with::
 
-    with GatewayClient("http://compute-host:8000") as gateway:
+    with GatewayClient("https://compute-host:8000") as gateway:
         gateway.capabilities()
         job = gateway.submit_experiment(spec, idempotency_key="sweep-42")
         finished = gateway.wait_for_job(job.job_id)
 
-One client, two ways to reach the gateway. ``base_url`` talks to a live server over HTTP — one
+One client, two ways to reach the gateway. ``base_url`` talks to a live server over HTTPS — one
 started with ``wsim gateway serve``. ``client`` takes any ``httpx.Client`` instead, and
 :meth:`GatewayClient.over_asgi` builds one that is served by the application in the same process
-(through :class:`~wsim.gateway.ASGITransport`): no socket, no port to race for,
-which is how the gateway is exercised without flakiness.
+(through :class:`~wsim.gateway.ASGITransport`): no socket, no port to race for, which is how the
+gateway is exercised without flakiness.
+
+Trust
+-----
+The gateway speaks HTTPS only, with a certificate an administrator configured or a self-signed one
+the platform generated — ``wsim gateway serve`` prints the certificate's path at start-up. A
+client verifies the gateway the way a browser would trust the same deployment: point it at a
+certificate-authority file, with ``verify=<path>`` or by setting ``WSIM_GATEWAY_CA_FILE`` to the
+path the gateway printed (the ``wsim`` commands pick the variable up). Without either, the client
+verifies against the system's certificate store — which does not know a self-signed certificate,
+so a self-signed deployment is reached by passing its certificate as the authority.
 
 Errors
 ------
@@ -27,7 +37,10 @@ handles a remote failure exactly as a local one. A gateway that cannot be reache
 
 from __future__ import annotations
 
+import os
+import ssl
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -57,6 +70,7 @@ from wsim.scheduler import error_from_envelope
 
 __all__ = [
     "DEFAULT_GATEWAY_URL",
+    "GATEWAY_CA_FILE_ENV",
     "TERMINAL_JOB_STATUSES",
     "GatewayClient",
     "GatewayUnreachableError",
@@ -64,7 +78,11 @@ __all__ = [
 ]
 
 #: Gateway the client talks to unless told otherwise: one started by ``wsim gateway serve``.
-DEFAULT_GATEWAY_URL = "http://127.0.0.1:8000"
+DEFAULT_GATEWAY_URL = "https://127.0.0.1:8000"
+
+#: Environment variable naming a certificate-authority file the client verifies the gateway
+#: against, when set — how the ``wsim`` commands trust a self-signed deployment.
+GATEWAY_CA_FILE_ENV = "WSIM_GATEWAY_CA_FILE"
 
 #: A job in one of these states will not change again.
 TERMINAL_JOB_STATUSES = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED})
@@ -96,17 +114,26 @@ class GatewayClient:
         transport: httpx.BaseTransport | None = None,
         timeout_s: float = 30.0,
         client: httpx.Client | None = None,
+        verify: str | Path | None = None,
     ) -> None:
         """
         ``client`` is an ``httpx.Client`` to send every request with; otherwise one is built for
-        otherwise one is built for ``base_url`` — over ``transport`` when given, else over HTTP —
-        with ``timeout_s`` per request.
+        ``base_url`` — over ``transport`` when given, else over HTTPS — with ``timeout_s`` per
+        request. ``verify`` is a certificate-authority file (PEM) the gateway's certificate is
+        verified against; when it is not given, ``WSIM_GATEWAY_CA_FILE`` names one if it is set,
+        and otherwise the client verifies against the system's certificate store, as a browser
+        does.
         """
         self._owned = client is None
         self._client = (
             client
             if client is not None
-            else httpx.Client(base_url=base_url.rstrip("/"), transport=transport, timeout=timeout_s)
+            else httpx.Client(
+                base_url=base_url.rstrip("/"),
+                transport=transport,
+                timeout=timeout_s,
+                verify=_verification(verify),
+            )
         )
 
     @classmethod
@@ -266,6 +293,15 @@ class GatewayClient:
                 f" {type(error).__name__}: {error}",
                 details={"base_url": str(self._client.base_url), "method": method, "path": path},
             ) from error
+
+
+def _verification(verify: str | Path | None) -> ssl.SSLContext:
+    """The TLS verification the client runs with: the CA file it was given, else the one
+    ``WSIM_GATEWAY_CA_FILE`` names, else the system's certificate store."""
+    named = verify if verify is not None else os.environ.get(GATEWAY_CA_FILE_ENV) or None
+    if named is None:
+        return ssl.create_default_context()
+    return ssl.create_default_context(cafile=str(named))
 
 
 def _body(response: httpx.Response) -> Any:

@@ -1,6 +1,6 @@
 """Seam S5 — ``GatewayClient``: the authoring host's typed access to a live Remote Job Gateway.
 
-The client is exercised against a real uvicorn server over HTTP here — the other gateway tests
+The client is exercised against a real uvicorn server over HTTPS here — the other gateway tests
 serve it in-process — and against everything that can go wrong on the way: a gateway that cannot
 be reached, one that answers something else, a job that does not finish, and a refusal.
 """
@@ -8,6 +8,7 @@ be reached, one that answers something else, a job that does not finish, and a r
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 import urllib.request
 from collections.abc import Callable
@@ -58,17 +59,21 @@ Action = Callable[[GatewayClient, SqliteArtifactStore], Any]
 # --------------------------------------------------------------------------
 
 
-def test_over_a_live_server_the_client_is_plain_http_and_talks_to_the_real_gateway(
+def test_over_a_live_server_the_client_talks_https_to_the_real_gateway(
     store: SqliteArtifactStore, executor: RunExecutor
 ) -> None:
     service = make_service(store, executor=executor)
     with live_gateway(service) as live:
-        # Not httpx and not this client: anyone who can make an HTTP request can use the gateway.
-        with urllib.request.urlopen(f"{live.url}/api/v1/health", timeout=60) as response:
+        # Not httpx and not this client: anyone who can make an HTTPS request can use the gateway.
+        with urllib.request.urlopen(
+            f"{live.url}/api/v1/health",
+            timeout=60,
+            context=ssl.create_default_context(cafile=str(live.cert_path)),
+        ) as response:
             assert response.status == 200
             assert json.loads(response.read())["gpu_model"] == "NVIDIA GeForce RTX 5090"
 
-        with GatewayClient(live.url, timeout_s=120.0) as gateway:
+        with GatewayClient(live.url, verify=live.cert_path, timeout_s=120.0) as gateway:
             assert gateway.health().status == "ok"
             job = gateway.wait_for_job(
                 gateway.submit_scenario(patch_link(), idempotency_key="live-1").job_id

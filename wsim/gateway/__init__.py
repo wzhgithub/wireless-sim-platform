@@ -8,9 +8,12 @@ Public seams
 * :class:`GatewayService` — the behaviour behind those routes as plain method calls over the
   single authoritative ``SqliteArtifactStore``.
 * :class:`GatewayClient` — the typed client of that API for the authoring host (DGX Spark), over
-  HTTP or an injected ``httpx`` transport, raising the gateway's typed errors locally.
+  HTTPS or an injected ``httpx`` transport, raising the gateway's typed errors locally.
 * :class:`ASGITransport` — a synchronous ``httpx`` transport served by the application in-process.
-* :func:`serve_gateway` — run the application with uvicorn.
+* :func:`serve_gateway` — run the application with uvicorn, HTTPS only.
+* :mod:`wsim.gateway.tls` — the gateway's HTTPS certificate: generate a self-signed one
+  (:func:`ensure_certificate`) or resolve what the serve command runs with
+  (:func:`serving_material`).
 * :class:`HostGpuSlots` — the host's GPU inference slots, shared by every job's pool.
 
 Errors cross the boundary intact: a route answers every failure with the frozen
@@ -22,6 +25,7 @@ from wsim.gateway.app import API_PREFIX, create_gateway_app
 from wsim.gateway.asgi import ASGITransport
 from wsim.gateway.client import (
     DEFAULT_GATEWAY_URL,
+    GATEWAY_CA_FILE_ENV,
     TERMINAL_JOB_STATUSES,
     GatewayClient,
     GatewayUnreachableError,
@@ -30,6 +34,12 @@ from wsim.gateway.client import (
 from wsim.gateway.compute import HostGpuSlots, HostMultiplexedPool
 from wsim.gateway.server import DEFAULT_HOST, DEFAULT_PORT, serve_gateway
 from wsim.gateway.service import GatewayService
+from wsim.gateway.tls import (
+    CertificateError,
+    ensure_certificate,
+    generate_self_signed_cert,
+    serving_material,
+)
 
 __all__ = [
     "API_PREFIX",
@@ -37,7 +47,9 @@ __all__ = [
     "DEFAULT_GATEWAY_URL",
     "DEFAULT_HOST",
     "DEFAULT_PORT",
+    "GATEWAY_CA_FILE_ENV",
     "TERMINAL_JOB_STATUSES",
+    "CertificateError",
     "GatewayClient",
     "GatewayService",
     "GatewayUnreachableError",
@@ -45,5 +57,8 @@ __all__ = [
     "HostGpuSlots",
     "HostMultiplexedPool",
     "create_gateway_app",
+    "ensure_certificate",
+    "generate_self_signed_cert",
     "serve_gateway",
+    "serving_material",
 ]

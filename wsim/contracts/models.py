@@ -529,3 +529,6 @@ class JobRecord(FrozenModel):
     status: JobStatus = JobStatus.PENDING
     error_code: str | None = None
     result: dict[str, Any] = Field(default_factory=dict)
+    # The user who submitted the job. None only for jobs created before the platform
+    # had users; they belong to the first administrator once one exists.
+    submitted_by_user_id: str | None = Field(default=None, min_length=1)

@@ -1,10 +1,11 @@
-"""GC-7 — the dual-host flow over live HTTP: remote submit / status / reproduce, concurrent
+"""GC-7 — the dual-host flow over live HTTPS: remote submit / status / reproduce, concurrent
 multi-Runner execution multiplexed over bounded ``gpu_worker_slots``, and ``ACTION_LOG_REPLAY``.
 
 A gateway served by uvicorn is the compute host (x86_64 + RTX 5090, two GPU inference slots). An
-authoring client — and the ``wsim`` CLI — drive it from the other side of the socket: two sweeps of
-GPU-pooled controllers and several single runs execute at once, and nothing exceeds the host's
-slots or loses a decision to the contention.
+authoring client — and the ``wsim`` CLI, trusting the self-signed certificate the gateway
+presents — drive it from the other side of the socket: two sweeps of GPU-pooled controllers and
+several single runs execute at once, and nothing exceeds the host's slots or loses a decision to
+the contention.
 """
 
 from __future__ import annotations
@@ -13,11 +14,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from wsim.cli.main import app
 from wsim.contracts import ExperimentSpec, JobResponse, JobStatus, ReplayMode
-from wsim.gateway import GatewayClient
+from wsim.gateway import GATEWAY_CA_FILE_ENV, GatewayClient
 from wsim.scheduler import RunExecutor
 from wsim.store import SqliteArtifactStore
 
@@ -60,7 +62,10 @@ def test_gc7a_concurrent_runners_multiplex_the_hosts_gpu_slots_without_contentio
         gpu_worker_slots=HOST_SLOTS,
         max_job_workers=4,
     )
-    with live_gateway(service) as live, GatewayClient(live.url, timeout_s=120.0) as dgx:
+    with (
+        live_gateway(service) as live,
+        GatewayClient(live.url, verify=live.cert_path, timeout_s=120.0) as dgx,
+    ):
         health = dgx.health()
         assert (health.status, health.host_arch.value) == ("ok", "linux/amd64")
         assert (health.gpu_model, health.gpu_worker_slots) == (
@@ -127,7 +132,10 @@ def test_gc7a_concurrent_runners_multiplex_the_hosts_gpu_slots_without_contentio
 
 
 def test_gc7b_the_authoring_host_drives_the_live_gateway_with_the_wsim_cli(
-    runner: CliRunner, store: SqliteArtifactStore, tmp_path: Path
+    runner: CliRunner,
+    store: SqliteArtifactStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = make_service(store, executor=RunExecutor(plugins=golden_plugins(store)))
     experiment = {
@@ -140,6 +148,9 @@ def test_gc7b_the_authoring_host_drives_the_live_gateway_with_the_wsim_cli(
     scenario_file = write_yaml(tmp_path, "mesh.yaml", small_marl_mesh().model_dump(mode="json"))
     experiment_file = write_yaml(tmp_path, "sweep.yaml", experiment)
     with live_gateway(service) as live:
+        cert_path = live.cert_path
+        assert cert_path is not None  # the live gateway generates its certificate before serving
+        monkeypatch.setenv(GATEWAY_CA_FILE_ENV, str(cert_path))
         url = ["--gateway-url", live.url]
 
         def wsim(*args: str) -> dict[str, Any]:
