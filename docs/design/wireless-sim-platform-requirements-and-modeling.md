@@ -36,6 +36,7 @@
 - 离线版本化导入 4 类真实采集数据：**轨迹/姿态、链路 SNR/衰落序列、干扰 PSD/时频瀑布、PER/BLER 标定表**，并与 4 类标准 `Materialized IR` 统一由 C++ 底座消费。
 - 轻量单机/双机本地优先闭环：**100+ 核 x64 + RTX 5090 32 GB** 主力机承载唯一权威 SQLite + 内容寻址本地受控目录 + Parquet + `RunManifest` + 轻量作业网关；**NVIDIA DGX Spark（20 核 ARM64 + Blackwell 128 GB 统一内存）**承载本地 70B 级大模型想定生成、校验调试与超大内存预处理；固化 ns-3 底座提供双架构容器（`linux/arm64` + `linux/amd64`）。
 - 入口优先级：**Python SDK + CLI + 受控大模型工具接口优先**，轻量只读 Web 报告/拓扑回放可选。
+  - 更新（2026-12-22）：Web 入口的范围已扩展为可提交仿真、管理用户的网页控制台，不再是只读报告，见 [ADR-0010](../adr/0010-authenticated-web-console-on-the-job-gateway.md)；Python SDK、CLI 与受控工具接口的优先级不变。
 
 **非目标（Out of Scope for Phase 1）**
 - 不支持在 Python 中覆写逐包 PHY/CRC 数学公式或从零编写全新高频 C++ MAC 状态机（需通过内部 `ModelFactory` 走版本化引擎基线升级）。

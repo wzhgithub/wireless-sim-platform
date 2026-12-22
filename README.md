@@ -35,4 +35,5 @@ uv run wsim experiment scenarios_examples/plain_link_sweep.json     # 运行一�
   - [0007 — 可扩展控制阶段 DAG、作用域化单写入者与控制黑板](./docs/adr/0007-stage-dag-and-single-writer-control-arbitration.md)
   - [0008 — 三层 Python 扩展面、引擎能力清单与 4 类标准物化中间表](./docs/adr/0008-three-tier-python-extensibility-and-capability-manifest.md)
   - [0009 — 同刻批量控制执行与双机异构 CPU/GPU 协同算力拓扑](./docs/adr/0009-tick-batched-control-and-dual-host-gpu-compute.md)
+  - [0010 — 由远程作业网关提供的、需要登录的网页控制台](./docs/adr/0010-authenticated-web-console-on-the-job-gateway.md)
 - 参考输入：[docs/reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx](./docs/reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx)

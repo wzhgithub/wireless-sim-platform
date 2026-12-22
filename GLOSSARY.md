@@ -113,3 +113,37 @@ _Avoid_: Runtime state, execution graph
 **RunManifest (运行清单)**:
 The immutable provenance record of a single simulation run capturing engine and hardware digests, locked Python plugins, data and `Materialized IR` digests, RNG streams, configuration hash, replay mode, termination reason, and artifact checksums.
 _Avoid_: Log summary, metadata blob
+
+### Control Plane
+
+**Remote Job Gateway (远程作业网关)**:
+The single authority of a compute host through which scenarios are submitted and their results are read; no other component opens the host's authoritative store.
+_Avoid_: API server, backend, web server
+
+**Run (运行)**:
+One execution of a `ScenarioSpec`, producing one `RunManifest`.
+_Avoid_: Task, simulation instance
+
+**Experiment (试验)**:
+One execution of an `ExperimentSpec`, comprising every `Run` its parameter sweep and seed list call for.
+_Avoid_: Campaign, batch, sweep job
+
+**Job (作业)**:
+A unit of work accepted by the `Remote Job Gateway` and performed on the compute host: one `Run`, one `Experiment`, or the reproduction of a `Run`.
+_Avoid_: Request, submission, task
+
+**User (用户)**:
+An identified person who submits `Jobs` through the `Remote Job Gateway` and sees only the `Experiments`, `Runs` and `Jobs` they submitted themselves.
+_Avoid_: Account, login, operator
+
+**Administrator (管理员)**:
+A `User` who may also create and disable `User`s, grant the administrator role and read every `Audit Record`; records of `Experiments`, `Runs` and `Jobs` are never deleted by anyone.
+_Avoid_: Superuser, root, owner
+
+**Audit Record (审计记录)**:
+An append-only record of who performed which security-relevant action, and when: signing in, submitting a `Job`, changing a `User`, importing a `Collected Data Asset`. No one, including an `Administrator`, may alter or remove one.
+_Avoid_: Log, history, activity stream
+
+**Web Console (网页控制台)**:
+The browser interface through which a `User` authors scenarios, submits `Jobs` and inspects their results, served by the `Remote Job Gateway`.
+_Avoid_: Dashboard, portal, front end, web UI
