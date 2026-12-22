@@ -1,0 +1,8 @@
+# Binding Map of the measured loss trace: the field tool's raw ids onto the scenario's ids.
+# Both endpoints measure with one radio each (port-0), which the scenario mounts as rf0.
+raw_to_node_id:
+  node-a: a
+  node-b: b
+raw_to_interface_id:
+  port-0: rf0
+  port-1: rf0

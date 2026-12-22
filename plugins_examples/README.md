@@ -10,14 +10,22 @@ in `wsim.contracts.protocols`, the canonical `Materialized IR` codecs and the
 | `DataAdapterPlugin` | `VendorTelemetryAdapter` | `plugins_examples.vendor_telemetry` | `ingest_asset` (Seam S3) |
 | `MaterializedPlugin` | `DirectionalPatchAntennaPlugin` | `plugins_examples.patch_antenna` | `ANTENNA_GAIN_GRID` IR |
 | `MaterializedPlugin` | `RayTracedChannelPlugin` | `plugins_examples.ray_traced_channel` | `CHANNEL_TRACE_TENSOR` IR (Sionna-RT / CuPy shim) |
+| `MaterializedPlugin` | `MeasuredReplayPlugin` | `plugins_examples.measured_replay` | A `Collected Data Asset` replayed as `CHANNEL_TRACE_TENSOR` or `PER_LOOKUP_TABLE` IR |
 | `ScenarioGeneratorPlugin` | `MeshScenarioGenerator` | `plugins_examples.mesh_scenario_generator` | `generate(params, rng) -> ScenarioSpec` |
-| `ControlPolicyPlugin` | `SpectrumSensingPolicy` | `plugins_examples.spectrum_sensing` | `sensing` stage, writes the `Control Blackboard` |
+| `ControlPolicyPlugin` | `SpectrumSensingPolicy` | `plugins_examples.spectrum_sensing` and `spectrum.sensing` | `sensing` stage, writes the `Control Blackboard` |
 | `ControlPolicyPlugin` | `AntiJammingHopPolicy` | `plugins_examples.anti_jamming_hop` | `spectrum_control` stage, writes `radio.center_freq_hz` |
+| `ControlPolicyPlugin` | `TxPowerControlPolicy` | `spectrum.power_control` | `spectrum_control` stage, writes `radio.tx_power_dbm` on terminals |
+| `ControlPolicyPlugin` | `ReactiveJammingPolicy` | `jam.reactive` | `spectrum_control` stage, writes `radio.tx_power_dbm` on jammers |
 | `ControlPolicyPlugin` | `PerTargetMarlPowerPolicy` | `plugins_examples.per_target_marl_power` | `per_target` power / MCS control on a `shared_gpu_pool` |
 | `AnalyzerPlugin` | `ComparisonAnalyzerPlugin` | `plugins_examples.comparison_analyzer` | `analyze(manifest, parquet_dir) -> dict` |
+| `AnalyzerPlugin` | `DeliveryStatsAnalyzer` | `analyzer.delivery_stats` | `analyze(manifest, parquet_dir) -> dict` |
 
 Every module has a `<name>_manifest()` builder returning its `PluginManifest`, and
-`plugins_examples.official_manifests()` returns them all keyed by `(plugin_id, version)`.
+`plugins_examples.official_manifests()` returns them all keyed by `(plugin_id, version)`. The ids
+the official `Scenario Preset` bundles in `presets_examples/` name — `spectrum.sensing`,
+`spectrum.power_control`, `jam.reactive`, `analyzer.delivery_stats` — are all registered here, so
+any scenario referencing a bundle compiles against `wsim.scheduler.official_plugins()`, the registry
+the command line and the gateway serve by default.
 
 ```python
 from plugins_examples import official_manifests
@@ -54,8 +62,9 @@ asset = ingest_asset(
 
 ## Materialized plugins
 
-Both are pure functions of `(params, seed)`, so `MaterializationRunner` computes each invocation
-once and serves it from the content-addressed `MaterializationCache` afterwards.
+All three are pure functions of `(params, seed)` — the replay plugin of `params` alone — so
+`MaterializationRunner` computes each invocation once and serves it from the content-addressed
+`MaterializationCache` afterwards.
 
 **Patch antenna.** `A(θ) = peak + 10·log10(max(cos^q(θ), 10^(−front_to_back/10)))`, with `q` chosen
 so the main lobe is 3 dB down at `beamwidth_3db_deg`. Bind the plugin and give the Radio Interfaces
@@ -114,6 +123,36 @@ params = {
 }
 ```
 
+**Measured replay.** `MeasuredReplayPlugin` turns a `Collected Data Asset` that `wsim ingest`
+registered into the `Materialized IR` the engine reads: a `LINK_LOSS_OR_SNR` asset becomes a
+`CHANNEL_TRACE_TENSOR`, a `PER_BLER_TABLE` asset a `PER_LOOKUP_TABLE`. There is nothing to compute —
+the adapter already wrote the asset in the canonical layout — so the plugin draws no random number.
+It reads the asset through the store's `verify_file_sha256`, which refuses a file that was damaged
+after it was ingested. The plugin is built before any store exists, so `MaterializationRunner` hands
+it the store right before each `materialize` call, through the optional `bind_store(store)` hook.
+
+A scenario replays an asset by binding it in `data_bindings` and naming it in one plugin binding:
+
+```yaml
+data_bindings:
+  - asset_id: measured-link-loss
+    asset_version: 1.0.0
+    binding_map:
+      raw_to_node_id: {node-a: a, node-b: b}
+      raw_to_interface_id: {port-0: rf0, port-1: rf0}
+plugin_bindings:
+  replay-measured-loss:
+    instance_id: replay-measured-loss
+    plugin_id: plugins_examples.measured_replay
+    plugin_version: 1.0.0
+    params: {asset_id: measured-link-loss}
+```
+
+Radio Interfaces with `channel_mode: measured_loss_trace` then take their loss from that trace and
+from nothing else: the environment's propagation model must be `prop.passthrough.v1`, and the run's
+`Confidence Level` is `hybrid_calibrated`. `scenarios_examples/measured_link_replay.yaml` is a
+complete example, from the raw export to the run.
+
 ## Scenario generator
 
 `MeshScenarioGenerator` lays out 64 heterogeneous nodes by default — 4 dual-interface relays, 32
@@ -132,7 +171,7 @@ spec = MeshScenarioGenerator().generate(
 
 ## Control policies
 
-All three are tick-batched: one call per `(sim_time_s, stage)` for every target of the instance's
+All five are tick-batched: one call per `(sim_time_s, stage)` for every target of the instance's
 `Control Scope`. They read no clock and no unseeded generator; the only random numbers come from
 the per-target sub-RNGs the platform injects.
 
@@ -140,6 +179,8 @@ the per-target sub-RNGs the platform injects.
 | --- | --- | --- | --- | --- |
 | `SpectrumSensingPolicy` | `sensing` | `centralized` | `interference_dbm`, `noise_dbm`, `sinr_db`, `center_freq_hz` | blackboard topic `spectrum_occupancy` |
 | `AntiJammingHopPolicy` | `spectrum_control` | `centralized` | `spectrum_occupancy`, `center_freq_hz` | `radio.center_freq_hz` |
+| `TxPowerControlPolicy` | `spectrum_control` | `centralized` | `spectrum_occupancy`, `sinr_db`, `tx_power_dbm` | `radio.tx_power_dbm` |
+| `ReactiveJammingPolicy` | `spectrum_control` | `centralized` | `spectrum_occupancy`, `center_freq_hz`, `tx_power_dbm` | `radio.tx_power_dbm` |
 | `PerTargetMarlPowerPolicy` | `spectrum_control` | `per_target` | `sinr_db`, `interference_dbm`, `packet_error_ratio`, `queue_depth` | `radio.tx_power_dbm`, `radio.mcs` |
 
 The sensing and hop policies form a two-stage loop. For every Radio Interface in its scope the
@@ -154,7 +195,32 @@ Scope both policies to the **victims** (for example `ControlScope(subnet_ids=("a
 interface is hopped when it operates inside a reported jammed band, and a jammer's own interface
 would be moved too if it were in scope.
 
+**Terminal power control (`spectrum.power_control`).** The controller the `wsim.tdma-backbone`
+bundle binds, scoped to terminals. For every Radio Interface of its batch it compares the SINR of
+the most recent adjudicated reception with `target_sinr_db` (12 dB) and moves the transmit power
+that error is worth, in whole steps of `power_step_db` (1 dB), at most three steps per decision,
+kept inside `[min_tx_power_dbm, max_tx_power_dbm]`. It starts from the power the view reports
+(`initial_tx_power_dbm` when the engine reports none). While the sensing stage's estimate for the
+interface reports a jammed, fresh band, it never raises the power — a jammed band is not won by
+transmitting louder. An interface with no SINR yet, or already at the commanded power, is left
+alone, and its fallback changes nothing.
+
+**Reactive jamming (`jam.reactive`).** The jammer controller the `wsim.red-blue-jamming` bundle
+binds, scoped to jammer Radio Interfaces on a `Control Scope` disjoint from the blue terminals'.
+The bundle triggers it with the built-in `jamming_decision` windowed event (a decision is called
+for in every window — whether anything changes is the policy's decision, made from the `Control
+Blackboard` — and `min_cooldown_ms` bounds how often it runs). The policy stands by at
+`standby_tx_power_dbm` (0 dBm) until some *other* Radio Interface — any blackboard target that is
+not one of its own — publishes a fresh `spectrum_occupancy` estimate naming a centre frequency
+inside the jammer's band and reporting a SINR (a reception was adjudicated there, so a victim link
+is active); then it transmits at its active power (`active_tx_power_dbm` when given, else the
+power the view reports, else `initial_tx_power_dbm`, 30 dBm). The level is remembered in the state
+the policy returns, so standing by never loses it. Its fallback keeps whatever the interface is
+doing.
+
 ```python
+from plugins_examples.control_policies import PerTargetMarlPowerPolicy
+from wsim.gpu_pool import SharedGpuInferencePool
 from wsim.runtime import TickBatchedControlBridge
 
 # in_process
@@ -170,7 +236,7 @@ bridge = TickBatchedControlBridge(plan, manifests, gpu_pool=pool)
 pass. Each agent keeps its own state and draws from its own sub-RNG; its actions are quantised (an
 integer MCS, power on a dB grid), so they are identical on a CPU and on an accelerator.
 
-## Analyzer
+## Analyzers
 
 `ComparisonAnalyzerPlugin` reads the packet trace a run archived and returns delivery ratio, mean
 SINR, failure-reason breakdown and — with a baseline run — the diff and a verdict. `parquet_dir` is
@@ -181,6 +247,19 @@ from plugins_examples.analyzers import ComparisonAnalyzerPlugin
 
 report = ComparisonAnalyzerPlugin(baseline=baseline_manifest).analyze(manifest, store.root)
 assert report["comparison"]["verdict"] in {"improved", "unchanged", "regressed"}
+```
+
+`DeliveryStatsAnalyzer` (`analyzer.delivery_stats`, the report the preset bundles name as their
+default analyzer) reads the same trace and stands alone: totals (packets sent and delivered end to
+end, the delivery ratio, the mean end-to-end delay in milliseconds), one entry per flow sorted by
+flow id, and the failure-reason counts. No baseline run is needed, so the report carries neither
+one nor a comparison.
+
+```python
+from plugins_examples.analyzers import DeliveryStatsAnalyzer
+
+report = DeliveryStatsAnalyzer().analyze(manifest, store.root)
+assert report["totals"]["packets_delivered"] <= report["totals"]["packets_sent"]
 ```
 
 ## Rules for plugin authors
@@ -200,8 +279,12 @@ assert report["comparison"]["verdict"] in {"improved", "unchanged", "regressed"}
 ## Tests
 
 The boundary tests of these plugins live in `tests/test_control_and_replay/`
-(`test_reference_plugins.py` for GC-6, `test_gc4_control_loop.py` for GC-4):
+(`test_reference_plugins.py` for GC-6, `test_gc4_control_loop.py` for GC-4,
+`test_official_preset_plugins.py` for the two preset controllers and the delivery report), those of
+the measured-replay plugin in `tests/test_store_and_materializer/test_measured_replay.py`, and the
+bundles they serve in `tests/test_compiler/test_official_presets.py` and
+`tests/test_gateway_and_cli/test_examples.py`:
 
 ```sh
-uv run pytest tests/test_control_and_replay/
+uv run pytest tests/test_control_and_replay/ tests/test_store_and_materializer/test_measured_replay.py
 ```

@@ -1,19 +1,31 @@
-"""``ControlPolicyPlugin`` examples: sensing, anti-jamming hopping, per-target MARL power.
+"""``ControlPolicyPlugin`` examples: sensing, hopping, power control, reactive jamming, MARL.
 
-Three reference policies show the three shapes a tick-batched control policy takes. All of them
-are pure functions of the batch they are given — the views, the state the platform holds for them,
-the ``Control Blackboard`` snapshot, their RNGs and their parameters — and keep nothing between
-batches outside the state they return.
+Five reference policies show the shapes a tick-batched control policy takes. All of them are pure
+functions of the batch they are given — the views, the state the platform holds for them, the
+``Control Blackboard`` snapshot, their RNGs and their parameters — and keep nothing between batches
+outside the state they return.
 
 ``SpectrumSensingPolicy`` — stage ``sensing``, ``centralized``
     Estimates, for every Radio Interface in its ``Control Scope``, whether the channel it listens
     on is jammed, and publishes the estimate to the ``Control Blackboard``. It writes no knob: it
-    is the upstream half of a two-stage loop.
+    is the upstream half of a two-stage loop. Registered under ``plugins_examples.spectrum_sensing``
+    and — as the preset bundles name it — under ``spectrum.sensing``.
 
 ``AntiJammingHopPolicy`` — stage ``spectrum_control``, ``centralized``
     Reads those estimates *at the same virtual timestamp* and moves every co-channel Radio
     Interface in its scope onto a clear frequency — both ends of a link together, so the link
     survives. Its decisions take effect ``decision_delay_s`` (``Δt``) later.
+
+``TxPowerControlPolicy`` — stage ``spectrum_control``, ``centralized``
+    The terminal power controller the ``wsim.tdma-backbone`` bundle binds
+    (``spectrum.power_control``).
+    Steps every Radio Interface's transmit power towards ``target_sinr_db`` in whole steps, and
+    never raises it into a band the sensing stage reports as jammed.
+
+``ReactiveJammingPolicy`` — stage ``spectrum_control``, ``centralized``
+    The jammer controller the ``wsim.red-blue-jamming`` bundle binds (``jam.reactive``). Stands by
+    until some victim Radio Interface on the jammer's own band has adjudicated a reception, then
+    transmits at its active power.
 
 ``PerTargetMarlPowerPolicy`` — ``per_target``
     One power / MCS controller per Radio Interface, evaluated for the whole batch in a single
@@ -51,6 +63,11 @@ from wsim.runtime import CENTRALIZED_STATE_KEY
 SPECTRUM_SENSING = "plugins_examples.spectrum_sensing"
 ANTI_JAMMING_HOP = "plugins_examples.anti_jamming_hop"
 PER_TARGET_MARL_POWER = "plugins_examples.per_target_marl_power"
+#: The preset ids the official ``Scenario Preset`` bundles name. ``spectrum.sensing`` is the same
+#: sensing policy under the id the bundles use; the other two are policies of their own.
+SPECTRUM_SENSING_PRESET = "spectrum.sensing"
+SPECTRUM_POWER_CONTROL = "spectrum.power_control"
+REACTIVE_JAMMING = "jam.reactive"
 PLUGIN_VERSION = "1.0.0"
 #: The ``Control Blackboard`` topic the sensing stage writes and the hop stage reads.
 OCCUPANCY_TOPIC = "spectrum_occupancy"
@@ -236,6 +253,202 @@ def _overlaps(first: tuple[float, float], second: tuple[float, float]) -> bool:
     return first[0] < second[1] and second[0] < first[1]
 
 
+#: Whole steps of ``power_step_db`` a power controller may command in one decision.
+MAX_POWER_STEPS_PER_DECISION = 3
+
+
+class TxPowerControlPolicy:
+    """``spectrum_control`` stage: steps every Radio Interface's power towards its SINR target.
+
+    For each Radio Interface of its batch the controller compares the SINR of the interface's
+    most recent adjudicated reception with ``target_sinr_db`` and moves the transmit power that
+    error is worth, in whole steps of ``power_step_db``, at most
+    :data:`MAX_POWER_STEPS_PER_DECISION` steps per decision, kept inside ``[min_tx_power_dbm,
+    max_tx_power_dbm]``. The power it starts from is the interface's current transmit power when
+    its view reports ``tx_power_dbm``, else ``initial_tx_power_dbm``.
+
+    While the sensing stage's estimate for the interface — the ``spectrum_occupancy`` entry on
+    the ``Control Blackboard`` — reports a band that is jammed and not stale, the controller
+    never raises the power: a jammed band is not won by transmitting louder. Lowering is left to
+    the controller, so a terminal whose SINR overshoots under jamming still gives the band back.
+
+    An interface with no SINR observed yet is left alone, and so is one already sitting at the
+    commanded power: the controller writes a knob only when the command moves.
+    """
+
+    def on_tick_batch(
+        self,
+        sim_time_s: float,
+        target_views: dict[str, SimViewSnapshot],
+        target_states: dict[str, Any],
+        blackboard_in: ReadOnlyBlackboard,
+        target_rngs: dict[str, DeterministicRng],
+        params: dict[str, Any],
+    ) -> tuple[dict[str, ControlAction], dict[str, Any], dict[str, Any]]:
+        del target_rngs
+        target_sinr_db = _number(params, "target_sinr_db", 12.0)
+        step_db = _number(params, "power_step_db", 1.0)
+        minimum_dbm = _number(params, "min_tx_power_dbm", 0.0)
+        maximum_dbm = _number(params, "max_tx_power_dbm", 30.0)
+        initial_dbm = _number(params, "initial_tx_power_dbm", 20.0)
+        actions: dict[str, ControlAction] = {}
+        for target_id, view in _interface_views(target_views):
+            sinr_db = view.node_metrics.get("sinr_db")
+            if sinr_db is None:
+                continue  # no reception adjudicated here yet: there is nothing to steer on
+            previous_dbm = view.node_metrics.get("tx_power_dbm")
+            previous = initial_dbm if previous_dbm is None else float(previous_dbm)
+            error_steps = round((target_sinr_db - float(sinr_db)) / step_db)
+            steps = int(
+                np.clip(error_steps, -MAX_POWER_STEPS_PER_DECISION, MAX_POWER_STEPS_PER_DECISION)
+            )
+            delta_db = step_db * steps
+            if self._jammed(blackboard_in, target_id) and delta_db > 0.0:
+                delta_db = 0.0  # never raise the power into a jammed band
+            power_dbm = min(max(previous + delta_db, minimum_dbm), maximum_dbm)
+            if abs(power_dbm - previous) <= 1e-9:
+                continue  # already at the commanded power: writing it back would only churn
+            actions[target_id] = ControlAction(
+                target_id=target_id,
+                knob_writes={TX_POWER_KNOB: power_dbm},
+                reason=(
+                    f"sinr_db={float(sinr_db):g} target_db={target_sinr_db:g}"
+                    f" steps={steps:+d} from {previous:g} dBm"
+                ),
+            )
+        state = _central_state(target_states)
+        state["decisions"] = state.get("decisions", 0) + len(actions)
+        state["last_decision_at_s"] = sim_time_s
+        return actions, {CENTRALIZED_STATE_KEY: state}, {}
+
+    def fallback_batch(
+        self, sim_time_s: float, target_ids: tuple[str, ...], reason: str
+    ) -> dict[str, ControlAction]:
+        """A missed power decision keeps every interface on its current power: change nothing."""
+        del sim_time_s, target_ids, reason
+        return {}
+
+    @staticmethod
+    def _jammed(blackboard_in: ReadOnlyBlackboard, target_id: str) -> bool:
+        """Whether the sensing stage currently reports ``target_id`` on a jammed, fresh band."""
+        estimate = blackboard_in.get(target_id, OCCUPANCY_TOPIC)
+        return (
+            isinstance(estimate, Mapping)
+            and bool(estimate.get("jammed"))
+            and not bool(estimate.get("stale"))
+        )
+
+
+class ReactiveJammingPolicy:
+    """``spectrum_control`` stage: stands by until a victim link is active, then transmits.
+
+    The jammer controller of the ``wsim.red-blue-jamming`` bundle, scoped to jammer Radio
+    Interfaces on a ``Control Scope`` disjoint from the blue terminals' power controller. For
+    each of its interfaces the policy asks the ``Control Blackboard`` whether some *other* Radio
+    Interface — any target of the snapshot that is not one of its own — currently publishes a
+    ``spectrum_occupancy`` estimate that is fresh (not ``stale``), names a centre frequency
+    inside the jammer's own band, and reports a SINR: a reception was adjudicated there recently,
+    so a victim link is active. While one is, the jammer transmits at its *active* power;
+    otherwise it stands by at ``standby_tx_power_dbm``.
+
+    The active power is ``active_tx_power_dbm`` when given, else the interface's power when its
+    view reports ``tx_power_dbm``, else ``initial_tx_power_dbm``. The level is remembered in the
+    state the policy returns, so standing by never loses it: after standing down to 0 dBm the
+    interface goes back to the power it jammed with, not to the power it stood by at.
+
+    The ``windowed_event`` trigger the bundle names (``jamming_decision``) is polled on its
+    cooldown grid; whether anything changes here is still the policy's decision, made from the
+    blackboard. The fallback keeps whatever the interface is doing: a missed decision changes
+    nothing.
+    """
+
+    def on_tick_batch(
+        self,
+        sim_time_s: float,
+        target_views: dict[str, SimViewSnapshot],
+        target_states: dict[str, Any],
+        blackboard_in: ReadOnlyBlackboard,
+        target_rngs: dict[str, DeterministicRng],
+        params: dict[str, Any],
+    ) -> tuple[dict[str, ControlAction], dict[str, Any], dict[str, Any]]:
+        del target_rngs
+        standby_dbm = _number(params, "standby_tx_power_dbm", 0.0)
+        initial_dbm = _number(params, "initial_tx_power_dbm", 30.0)
+        bandwidth_hz = _number(params, "bandwidth_hz", 20e6)
+        given_active = params.get("active_tx_power_dbm")
+        if given_active is not None:
+            given_active = _number(params, "active_tx_power_dbm", initial_dbm)
+        state = _central_state(target_states)
+        remembered: dict[str, Any] = dict(state.get("active_power_dbm", {}))
+        own_targets = set(target_views)
+        actions: dict[str, ControlAction] = {}
+        for target_id, view in _interface_views(target_views):
+            center_hz = view.node_metrics.get("center_freq_hz")
+            if center_hz is None:
+                continue
+            band = (
+                float(center_hz) - bandwidth_hz / 2.0,
+                float(center_hz) + bandwidth_hz / 2.0,
+            )
+            active_dbm = given_active
+            if active_dbm is None:
+                remembered_dbm = remembered.get(target_id)
+                reported_dbm = view.node_metrics.get("tx_power_dbm")
+                if remembered_dbm is not None:
+                    active_dbm = float(remembered_dbm)
+                elif reported_dbm is not None:
+                    active_dbm = float(reported_dbm)
+                else:
+                    active_dbm = initial_dbm
+            victim_active = self._victim_is_active(blackboard_in, own_targets, band)
+            desired_dbm = active_dbm if victim_active else standby_dbm
+            remembered[target_id] = active_dbm
+            current_dbm = view.node_metrics.get("tx_power_dbm")
+            if current_dbm is not None and abs(float(current_dbm) - desired_dbm) <= 1e-9:
+                continue  # already transmitting exactly the command: writing it back is churn
+            actions[target_id] = ControlAction(
+                target_id=target_id,
+                knob_writes={TX_POWER_KNOB: desired_dbm},
+                reason=(
+                    f"{'victim on band' if victim_active else 'standby'}"
+                    f" {band[0]:g}-{band[1]:g} Hz at {desired_dbm:g} dBm"
+                ),
+            )
+        state["active_power_dbm"] = remembered
+        state["last_decision_at_s"] = sim_time_s
+        return actions, {CENTRALIZED_STATE_KEY: state}, {}
+
+    def fallback_batch(
+        self, sim_time_s: float, target_ids: tuple[str, ...], reason: str
+    ) -> dict[str, ControlAction]:
+        """A missed jamming decision keeps every interface at whatever it is doing."""
+        del sim_time_s, target_ids, reason
+        return {}
+
+    @staticmethod
+    def _victim_is_active(
+        blackboard_in: ReadOnlyBlackboard,
+        own_targets: set[str],
+        band: tuple[float, float],
+    ) -> bool:
+        """Whether some other Radio Interface's fresh estimate reports a SINR inside ``band``."""
+        for target_id, topics in blackboard_in.snapshot().items():
+            if target_id in own_targets:
+                continue  # the jammer's own interfaces never count as victims of themselves
+            estimate = topics.get(OCCUPANCY_TOPIC)
+            if not isinstance(estimate, Mapping) or estimate.get("stale"):
+                continue
+            center_hz = estimate.get("center_freq_hz")
+            if isinstance(center_hz, bool) or not isinstance(center_hz, (int, float)):
+                continue
+            if not band[0] <= float(center_hz) <= band[1]:
+                continue
+            if estimate.get("sinr_db") is None:
+                continue  # nothing was adjudicated there recently: the link is not active
+            return True
+        return False
+
+
 class PerTargetMarlPowerPolicy:
     """``per_target``: a power / MCS agent per Radio Interface, evaluated as one vectorised batch.
 
@@ -357,6 +570,29 @@ _MARL_CONFIG: dict[str, Any] = {
     },
 }
 
+_POWER_CONTROL_CONFIG: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "target_sinr_db": {"type": "number"},
+        "power_step_db": {"type": "number", "exclusiveMinimum": 0},
+        "min_tx_power_dbm": {"type": "number"},
+        "max_tx_power_dbm": {"type": "number"},
+        "initial_tx_power_dbm": {"type": "number"},
+    },
+}
+
+_REACTIVE_JAM_CONFIG: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "active_tx_power_dbm": {"type": "number"},
+        "standby_tx_power_dbm": {"type": "number"},
+        "initial_tx_power_dbm": {"type": "number"},
+        "bandwidth_hz": {"type": "number", "exclusiveMinimum": 0},
+    },
+}
+
 
 def _lock_hash() -> str:
     return sha256_canonical(DEPENDENCIES)
@@ -423,9 +659,79 @@ def per_target_marl_power_manifest(
     )
 
 
+def spectrum_sensing_preset_manifest() -> PluginManifest:
+    """The sensing policy under the id the preset bundles name it by: ``spectrum.sensing``.
+
+    Exactly :func:`spectrum_sensing_manifest` with that one id: the same class, the same stage,
+    the same topic, the same requirements.
+    """
+    return spectrum_sensing_manifest().model_copy(update={"plugin_id": SPECTRUM_SENSING_PRESET})
+
+
+def power_control_manifest(
+    *,
+    decision_delay_s: float = 0.05,
+    isolation: ExecutionIsolation = ExecutionIsolation.IN_PROCESS,
+) -> PluginManifest:
+    """The terminal transmit-power controller the ``wsim.tdma-backbone`` bundle binds.
+
+    Runs in the ``spectrum_control`` stage after the sensing stage, reads its
+    ``spectrum_occupancy`` estimates and owns ``radio.tx_power_dbm`` on the Radio Interfaces of
+    its ``Control Scope``. Its decisions take effect ``decision_delay_s`` (``Δt``) later, like the
+    hop policy's. ``in_process`` by default, so a scenario runs it from the command line with no
+    GPU pool.
+    """
+    return PluginManifest(
+        plugin_id=SPECTRUM_POWER_CONTROL,
+        version=PLUGIN_VERSION,
+        kind=PluginKind.CONTROL_POLICY,
+        entrypoint="plugins_examples.control_policies:TxPowerControlPolicy",
+        dependencies_lock_hash=_lock_hash(),
+        config_schema=_POWER_CONTROL_CONFIG,
+        requires_observables=("sinr_db",),
+        requires_knobs=(TX_POWER_KNOB,),
+        isolation=isolation,
+        execution_mode=ControlExecutionMode.CENTRALIZED,
+        stage=StagePlacement(stage_name="spectrum_control"),
+        reads_blackboard_topics=(OCCUPANCY_TOPIC,),
+        writes_knobs=(TX_POWER_KNOB,),
+        decision_delay_s=decision_delay_s,
+    )
+
+
+def reactive_jamming_manifest(
+    *, isolation: ExecutionIsolation = ExecutionIsolation.IN_PROCESS
+) -> PluginManifest:
+    """The jammer controller the ``wsim.red-blue-jamming`` bundle binds.
+
+    Same stage and knob as the power controller, on a jammer-scoped ``Control Scope`` disjoint
+    from the blue terminals': it reads the sensing stage's ``spectrum_occupancy`` estimates and
+    owns ``radio.tx_power_dbm`` on jammer Radio Interfaces. It is bound with the built-in
+    ``jamming_decision`` windowed event, whose cooldown bounds how often it runs.
+    """
+    return PluginManifest(
+        plugin_id=REACTIVE_JAMMING,
+        version=PLUGIN_VERSION,
+        kind=PluginKind.CONTROL_POLICY,
+        entrypoint="plugins_examples.control_policies:ReactiveJammingPolicy",
+        dependencies_lock_hash=_lock_hash(),
+        config_schema=_REACTIVE_JAM_CONFIG,
+        # The channel of each interface's view is where its band comes from; without it the
+        # controller could never decide. The transmit power it may also read is optional.
+        requires_observables=("center_freq_hz",),
+        requires_knobs=(TX_POWER_KNOB,),
+        isolation=isolation,
+        execution_mode=ControlExecutionMode.CENTRALIZED,
+        stage=StagePlacement(stage_name="spectrum_control"),
+        reads_blackboard_topics=(OCCUPANCY_TOPIC,),
+        writes_knobs=(TX_POWER_KNOB,),
+    )
+
+
 __all__ = [
     "ANTI_JAMMING_HOP",
     "CENTER_FREQ_KNOB",
+    "MAX_POWER_STEPS_PER_DECISION",
     "MCS_CHOICES",
     "MCS_KNOB",
     "NETWORK_SEED",
@@ -433,12 +739,20 @@ __all__ = [
     "OBSERVABLES",
     "PER_TARGET_MARL_POWER",
     "PLUGIN_VERSION",
+    "REACTIVE_JAMMING",
+    "SPECTRUM_POWER_CONTROL",
     "SPECTRUM_SENSING",
+    "SPECTRUM_SENSING_PRESET",
     "TX_POWER_KNOB",
     "AntiJammingHopPolicy",
     "PerTargetMarlPowerPolicy",
+    "ReactiveJammingPolicy",
     "SpectrumSensingPolicy",
+    "TxPowerControlPolicy",
     "anti_jamming_hop_manifest",
     "per_target_marl_power_manifest",
+    "power_control_manifest",
+    "reactive_jamming_manifest",
     "spectrum_sensing_manifest",
+    "spectrum_sensing_preset_manifest",
 ]

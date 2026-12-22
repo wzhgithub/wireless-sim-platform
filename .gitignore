@@ -6,6 +6,7 @@ data/assets/
 
 # 运行产物与本地元数据
 runs/
+wsim-store/
 *.sqlite
 *.sqlite3
 *.db

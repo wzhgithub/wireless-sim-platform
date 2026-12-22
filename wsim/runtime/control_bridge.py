@@ -662,10 +662,25 @@ def _observable_below(views: Mapping[str, SimViewSnapshot], params: Mapping[str,
     )
 
 
+def _jamming_decision(views: Mapping[str, SimViewSnapshot], params: Mapping[str, Any]) -> bool:
+    """A jamming decision is called for in every window of the instance.
+
+    Whether anything actually changes is the policy's own decision, made from the ``Control
+    Blackboard`` — the estimates a sensing stage publishes — which a detector cannot see: the
+    detectors are handed the engine's views and the binding's parameters only. So this event holds
+    whenever the instance has at least one target view, and the trigger's ``min_cooldown_ms`` is
+    what bounds how often the policy runs. It is the event the ``wsim.red-blue-jamming`` preset
+    binds its ``jam.reactive`` controller with.
+    """
+    del params
+    return bool(views)
+
+
 #: Events a ``windowed_event`` trigger may name without further declaration. Thresholds come from
 #: the binding's ``params`` (so a plugin using one must declare them in its ``config_schema``).
 WINDOWED_EVENTS: dict[str, WindowedEventDetector] = {
     "jamming_detected": _jamming_detected,
+    "jamming_decision": _jamming_decision,
     "sinr_window_below_threshold": _sinr_below,
     "packet_error_ratio_above_threshold": _error_ratio_above,
     "observable_above_threshold": _observable_above,

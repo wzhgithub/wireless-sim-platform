@@ -2,6 +2,24 @@
 
 Python-first 无线通信仿真平台设计仓库（基于模块化固化 ns-3 底座 + 三层配置化 Python 插件 + 离线实测/物化资产 + 双机异构 CPU/GPU 协同）。
 
+## 运行
+
+需要 Python 3.12+ 和 [uv](https://docs.astral.sh/uv/)。以下命令都在仓库根目录执行。
+
+```sh
+make sync        # 安装依赖（uv sync --all-groups）
+make check       # 质量门禁：lint、类型检查、契约 schema 检查、全量测试
+
+export WSIM_STORE_ROOT="$HOME/wsim-store"   # 仿真结果的存放目录，建议放在仓库之外
+uv run wsim run scenarios_examples/plain_link.yaml                  # 运行一个示例场景
+uv run wsim experiment scenarios_examples/plain_link_sweep.json     # 运行一组参数扫描
+```
+
+- `wsim` 的子命令：`validate`（只编译不运行）、`compile`（输出 BuildPlan）、`run`（运行一次）、`reproduce`（复现一次运行）、`experiment`（批量实验）、`ingest`（导入实测数据）、`gateway`（Remote Job Gateway）。各命令都支持 `--json`，参数见 `uv run wsim <子命令> --help`。
+- 示例场景（含实测数据回放和预设包的用法）与结果读取方法：[scenarios_examples/README.md](./scenarios_examples/README.md)
+- 双机模式：计算主机上运行 `uv run wsim gateway serve`（需要被其他机器访问时加 `--host 0.0.0.0`）。编写端用 `uv run wsim gateway submit` 提交作业；`validate`、`compile`、`reproduce`、`experiment` 加上 `--gateway-url <地址>` 也会把工作交给 Gateway。`run` 和 `ingest` 只在本机执行。
+- C++ 仿真引擎（`wsim_engine`）的构建与运行见 [engine/README.md](./engine/README.md)。`wsim` 命令行默认使用 Python 参考引擎。
+
 ## 文档导航
 
 - 领域词汇表：[GLOSSARY.md](./GLOSSARY.md)

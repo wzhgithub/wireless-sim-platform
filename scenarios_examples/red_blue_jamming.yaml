@@ -1,0 +1,83 @@
+# Blue against Red under the PHYSICAL_MODEL Channel Authority Mode, built on the official
+# `wsim.red-blue-jamming` preset bundle: two blue terminals with a flow between them, and a red
+# pulsed jammer. The bundle carries the profiles and the control loop; the scenario supplies the
+# topology, the traffic and the jammer:
+#
+#   * `spectrum.sensing` publishes a `spectrum_occupancy` estimate for every Radio Interface;
+#   * `spectrum.power_control` owns `radio.tx_power_dbm` on the blue terminals' interfaces — and
+#     never raises it while their band is reported jammed;
+#   * `jam.reactive` owns the same knob on the red jammer's interface, on a disjoint scope, and is
+#     bound with the `jamming_decision` windowed event (250 ms cooldown): it stands by until some
+#     blue interface on its band has adjudicated a reception, then transmits at its active power.
+#
+# A jammer node profile has role `jammer` and a transmit-only MAC (`mac.tx_only.v1`). The red
+# jammer here is pulsed (`jammer.pulsed.v1`), and that is what lets its controller act: a
+# transmit-power decision takes effect at the jammer's next transmit boundary, which a pulsed
+# jammer reaches at the end of every pulse. A barrage jammer (`jammer.barrage.v1`) transmits
+# without pause and never reaches one, so its controller's decisions would wait forever. The blue
+# flow is the victim: its first packets get through while the jammer stands by, and once a blue
+# reception has been adjudicated the jammer's pulses keep the rest from arriving.
+#
+# Run it from the repository root (the store is where runs are archived):
+#   uv run wsim run scenarios_examples/red_blue_jamming.yaml \
+#       --preset presets_examples/red_blue_jamming.json --store-root <a directory outside the repo>
+#
+# Field reference: schemas/scenario_spec.schema.json
+scenario_id: red-blue-jamming
+version: 1.0.0
+duration_s: 0.5
+preset_refs:
+  - preset_id: wsim.red-blue-jamming
+    version: 1.0.0
+environment:
+  propagation:
+    type: prop.log_distance.v1
+    version: "1.0.0"
+    params:
+      exponent: 3.0
+nodes:
+  b0:
+    node_id: b0
+    profile_id: blue-terminal
+    position_m: [0.0, 0.0, 1.5]
+  b1:
+    node_id: b1
+    profile_id: blue-terminal
+    position_m: [60.0, 0.0, 1.5]
+  red:
+    node_id: red
+    profile_id: red-jammer
+    position_m: [60.0, 80.0, 10.0]
+logical_links:
+  b0>b1:
+    link_id: b0>b1
+    src_node_id: b0
+    src_interface_id: rf0
+    dst_node_id: b1
+    dst_interface_id: rf0
+    link_role: access
+traffic_flows:
+  blue:
+    flow_id: blue
+    src_node_id: b0
+    dst_node_id: b1
+    model:
+      type: traffic.cbr.v1
+      version: "1.0.0"
+      params:
+        rate_pps: 10.0
+    start_s: 0.0
+    stop_s: 0.5
+    mcs: 2
+jammers:
+  red-pulsed:
+    jammer_id: red-pulsed
+    node_id: red
+    interface_id: rf0
+    waveform:
+      type: jammer.pulsed.v1
+      version: "1.0.0"
+      params:
+        pulse_period_s: 0.05
+        duty_cycle: 0.2
+base_seed: 42

@@ -1,7 +1,9 @@
-"""``AnalyzerPlugin`` example: ``ComparisonAnalyzerPlugin``.
+"""``AnalyzerPlugin`` examples: ``ComparisonAnalyzerPlugin`` and ``DeliveryStatsAnalyzer``.
 
-The analyzer reads what a run archived — its ``RunManifest`` and its canonical Parquet packet
-trace — and returns one structured report::
+Each analyzer reads what a run archived — its ``RunManifest`` and its canonical Parquet packet
+trace — and returns one structured report.
+
+``ComparisonAnalyzerPlugin`` returns::
 
     {"schema": "wsim.analysis.comparison/1", "run_id": ..., "metrics": {...},
      "control": {...}, "baseline": {...} | None, "comparison": {...} | None}
@@ -14,6 +16,10 @@ With a baseline run — the unmitigated run an experiment names in
 ``ExperimentSpec.baseline_run_id`` — the report also carries ``comparison``: the change in delivery
 ratio, delivered packets and mean SINR, and a verdict.
 
+``DeliveryStatsAnalyzer`` (``analyzer.delivery_stats``, the report the preset bundles name) is the
+same reading, standing alone: totals, one entry per flow and the failure-reason counts. It needs
+no baseline run.
+
 ``parquet_dir`` is where the run's traces are. It is either the root of the artifact store that
 archived the run (traces then sit at their store-relative URIs, which the analyzer derives from the
 checksums in the manifest) or a flat directory holding ``packet_trace.parquet``.
@@ -21,6 +27,7 @@ checksums in the manifest) or a flat directory holding ``packet_trace.parquet``.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -148,13 +155,104 @@ def comparison_analyzer_manifest() -> PluginManifest:
     )
 
 
+#: ``plugin_id`` and version of the delivery-stats report the preset bundles name.
+DELIVERY_STATS = "analyzer.delivery_stats"
+DELIVERY_STATS_VERSION = "1.0.0"
+#: ``schema`` tag of every delivery report, so a consumer can tell reports apart.
+DELIVERY_REPORT_SCHEMA = "wsim.analysis.delivery_stats/1"
+
+
+class DeliveryStatsAnalyzer:
+    """``analyze(manifest, parquet_dir)``: one run's delivery accounting, standing alone.
+
+    Computed from the packet trace itself, like every analyzer metric: how many flow packets were
+    sent end to end (each is one distinct ``flow_packet_id`` at its source), how many were
+    delivered, the ratio between them, the mean end-to-end delay of the delivered packets in
+    milliseconds — from a packet's first over-the-air transmission (the earliest trace row it
+    appears in) to its first end-to-end delivery —, the same three numbers per flow, sorted by
+    flow id, and the breakdown of unified failure reason codes. No baseline run is needed, so the
+    report carries neither one nor a comparison.
+    """
+
+    def analyze(self, run_manifest: RunManifest, parquet_dir: Path) -> dict[str, Any]:
+        records = read_packet_trace_parquet(trace_path(run_manifest, parquet_dir))
+        sent: dict[str, set[str]] = {}
+        delivered: dict[str, set[str]] = {}
+        first_seen_s: dict[str, float] = {}
+        delivered_at_s: dict[str, float] = {}
+        failures: Counter[str] = Counter()
+        for record_ in records:
+            packet_id = record_.lineage.flow_packet_id
+            flow_id = record_.lineage.flow_id
+            sent.setdefault(flow_id, set()).add(packet_id)
+            first_seen_s[packet_id] = min(first_seen_s.get(packet_id, math.inf), record_.sim_time_s)
+            if record_.delivered_e2e:
+                delivered.setdefault(flow_id, set()).add(packet_id)
+                delivered_at_s[packet_id] = min(
+                    delivered_at_s.get(packet_id, math.inf), record_.sim_time_s
+                )
+            if record_.failure_reason is not None:
+                failures[record_.failure_reason.value] += 1
+
+        packets_sent = sum(len(ids) for ids in sent.values())
+        packets_delivered = len(delivered_at_s)
+        delays_ms = [
+            1000.0 * (delivered_at_s[packet_id] - first_seen_s[packet_id])
+            for packet_id in delivered_at_s
+        ]
+        return {
+            "schema": DELIVERY_REPORT_SCHEMA,
+            "plugin_id": DELIVERY_STATS,
+            "plugin_version": DELIVERY_STATS_VERSION,
+            "run_id": run_manifest.run_id,
+            "totals": {
+                "packets_sent": packets_sent,
+                "packets_delivered": packets_delivered,
+                "delivery_ratio": packets_delivered / packets_sent if packets_sent else 0.0,
+                "mean_e2e_delay_ms": (
+                    sum(delays_ms) / len(delays_ms) if packets_delivered else 0.0
+                ),
+            },
+            "flows": [
+                {
+                    "flow_id": flow_id,
+                    "packets_sent": len(sent[flow_id]),
+                    "packets_delivered": len(delivered.get(flow_id, ())),
+                    "delivery_ratio": (
+                        len(delivered.get(flow_id, ())) / len(sent[flow_id])
+                        if sent[flow_id]
+                        else 0.0
+                    ),
+                }
+                for flow_id in sorted(sent)
+            ],
+            "failure_reasons": dict(sorted(failures.items())),
+        }
+
+
+def delivery_stats_manifest() -> PluginManifest:
+    """The ``PluginManifest`` the delivery report is registered and named by a preset under."""
+    return PluginManifest(
+        plugin_id=DELIVERY_STATS,
+        version=DELIVERY_STATS_VERSION,
+        kind=PluginKind.ANALYZER,
+        entrypoint="plugins_examples.analyzers:DeliveryStatsAnalyzer",
+        dependencies_lock_hash=sha256_canonical({"requirements": ["pyarrow>=18.0"]}),
+    )
+
+
 __all__ = [
     "COMPARISON_ANALYZER",
+    "DELIVERY_REPORT_SCHEMA",
+    "DELIVERY_STATS",
+    "DELIVERY_STATS_VERSION",
     "FLAT_TRACE_FILENAME",
     "REPORT_SCHEMA",
     "ComparisonAnalyzerPlugin",
+    "DeliveryStatsAnalyzer",
     "compare",
     "comparison_analyzer_manifest",
+    "delivery_stats_manifest",
     "summarize",
     "trace_path",
 ]

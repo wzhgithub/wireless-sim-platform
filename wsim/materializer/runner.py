@@ -12,6 +12,14 @@ The runner turns that into a content-addressed cache:
    validate what it produced as a canonical ``Materialized IR``, store the bytes in the
    content-addressed object store, and record the cache entry.
 
+Before the plugin runs (step 3 only — never on a cache hit, where the plugin does not run
+at all), the runner offers the plugin the store through the optional ``bind_store(store)``
+hook. A registry is built before any store exists, so a plugin that must read its upstream
+assets' bytes — a replay of a registered asset, say — cannot receive a store at construction
+time; it binds the runner's store there and then reads every asset through the store's public
+seam (``ArtifactStore.verify_file_sha256``), which refuses damaged bytes at the read. A plugin
+without the hook is unaffected.
+
 Nothing is cached for a plugin whose output fails validation, so a bad plugin can never
 poison the cache.
 """
@@ -141,6 +149,7 @@ class MaterializationRunner(Materializer):
         with tempfile.TemporaryDirectory(prefix="wsim-materialize-", dir=self._work_root) as work:
             out_dir = Path(work) / "out"
             out_dir.mkdir()
+            _offer_store(plugin, self._store)
             returned_kind, artifact_path, declared_version = plugin.materialize(
                 params, upstream_assets, rng, out_dir
             )
@@ -169,6 +178,19 @@ class MaterializationRunner(Materializer):
             uri=uri,
             cache_hit=False,
         )
+
+
+def _offer_store(plugin: MaterializedPlugin, store: ArtifactStore) -> None:
+    """Call ``plugin.bind_store(store)`` when the plugin offers that optional hook.
+
+    See the module docstring: the binding covers exactly the ``materialize`` call that
+    follows, so a plugin reads its upstream assets through the store that owns them instead
+    of guessing at filesystem paths. Plugins without the hook — the pure compute kind — are
+    never touched.
+    """
+    binder = getattr(plugin, "bind_store", None)
+    if callable(binder):
+        binder(store)
 
 
 def _as_ir_kind(

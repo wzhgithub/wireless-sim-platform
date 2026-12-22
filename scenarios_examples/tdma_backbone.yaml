@@ -1,0 +1,111 @@
+# A TDMA backbone under the PHYSICAL_MODEL Channel Authority Mode, built on the official
+# `wsim.tdma-backbone` preset bundle: two access terminals, a dual-interface relay and a gateway,
+# with the bundle's two-stage control loop — a sensing policy publishing "spectrum_occupancy" for
+# the terminal transmit-power controller (`spectrum.power_control`) — and the bundle's default
+# analyzer (`analyzer.delivery_stats`).
+#
+# The terminals, the relay and the gateway come from the bundle's node profiles; the scenario
+# supplies the topology (nodes, links), the traffic and the environment, as a preset never carries
+# them. The two flows cross the relay in opposite directions, so each terminal both sends and
+# receives and the power controller has a SINR to steer on. They use the robust MCS 0 and stop at
+# 0.5 s of the 1.0 s run: the controller then walks each terminal down towards its 12 dB target in
+# 3 dB steps, and the example shows deliveries, not the walk's end.
+#
+# Run it from the repository root (the store is where runs are archived):
+#   uv run wsim run scenarios_examples/tdma_backbone.yaml \
+#       --preset presets_examples/tdma_backbone.yaml --store-root <a directory outside the repo>
+#
+# Field reference: schemas/scenario_spec.schema.json
+scenario_id: tdma-backbone
+version: 1.0.0
+duration_s: 1.0
+preset_refs:
+  - preset_id: wsim.tdma-backbone
+    version: 1.0.0
+environment:
+  propagation:
+    type: prop.log_distance.v1
+    version: "1.0.0"
+    params:
+      exponent: 3.0
+nodes:
+  t0:
+    node_id: t0
+    profile_id: terminal
+    position_m: [0.0, 0.0, 1.5]
+  t1:
+    node_id: t1
+    profile_id: terminal
+    position_m: [120.0, 0.0, 1.5]
+  r0:
+    node_id: r0
+    profile_id: relay
+    subnet_ids: [alpha, core]
+    position_m: [60.0, 0.0, 10.0]
+  g0:
+    node_id: g0
+    profile_id: gateway
+    subnet_ids: [core]
+    position_m: [60.0, 40.0, 25.0]
+logical_links:
+  t0>r0:
+    link_id: t0>r0
+    src_node_id: t0
+    src_interface_id: rf0
+    dst_node_id: r0
+    dst_interface_id: rf0
+    link_role: access
+  r0>t0:
+    link_id: r0>t0
+    src_node_id: r0
+    src_interface_id: rf0
+    dst_node_id: t0
+    dst_interface_id: rf0
+    link_role: access
+  t1>r0:
+    link_id: t1>r0
+    src_node_id: t1
+    src_interface_id: rf0
+    dst_node_id: r0
+    dst_interface_id: rf0
+    link_role: access
+  r0>t1:
+    link_id: r0>t1
+    src_node_id: r0
+    src_interface_id: rf0
+    dst_node_id: t1
+    dst_interface_id: rf0
+    link_role: access
+  r0>g0:
+    link_id: r0>g0
+    src_node_id: r0
+    src_interface_id: rf1
+    dst_node_id: g0
+    dst_interface_id: rf0
+    link_role: relay
+traffic_flows:
+  access-0:
+    flow_id: access-0
+    src_node_id: t0
+    dst_node_id: t1
+    model:
+      type: traffic.cbr.v1
+      version: "1.0.0"
+      params:
+        rate_pps: 10.0
+    start_s: 0.0
+    stop_s: 0.5
+    mcs: 0
+  access-1:
+    flow_id: access-1
+    src_node_id: t1
+    dst_node_id: t0
+    model:
+      type: traffic.cbr.v1
+      version: "1.0.0"
+      params:
+        rate_pps: 10.0
+    start_s: 0.0
+    stop_s: 0.5
+    mcs: 0
+base_seed: 42

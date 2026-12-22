@@ -1,0 +1,7 @@
+timestamp,src_node_id,dst_node_id,src_interface_id,dst_interface_id,path_loss_db
+0.0,node-a,node-b,port-0,port-1,90.0
+0.1,node-a,node-b,port-0,port-1,90.0
+0.2,node-a,node-b,port-0,port-1,90.0
+0.3,node-a,node-b,port-0,port-1,90.0
+0.4,node-a,node-b,port-0,port-1,90.0
+0.5,node-a,node-b,port-0,port-1,90.0

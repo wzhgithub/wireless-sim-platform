@@ -1,0 +1,96 @@
+# A point-to-point TDMA link under the PHYSICAL_MODEL Channel Authority Mode: node a sends a
+# constant-bit-rate flow to node b, 60 m away, and the engine's physics decides what arrives.
+#
+# Run it from the repository root (the store is where runs are archived):
+#   uv run wsim run scenarios_examples/plain_link.yaml --store-root <a directory outside the repo>
+#
+# Field reference: schemas/scenario_spec.schema.json
+scenario_id: plain-link
+version: 1.0.0
+duration_s: 0.5
+environment:
+  propagation:
+    type: prop.log_distance.v1
+    version: "1.0.0"
+    params:
+      exponent: 3.0
+node_profiles:
+  node-a:
+    profile_id: node-a
+    role: terminal
+    mobility:
+      type: mob.static.v1
+      version: "1.0.0"
+      params: {}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 2400000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 20.0
+        antenna:
+          type: ant.isotropic.v1
+          version: "1.0.0"
+          params: {}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.05
+            slots_per_frame: 10
+            tx_slots: [0]
+        channel_mode: physical_model
+  node-b:
+    profile_id: node-b
+    role: terminal
+    mobility:
+      type: mob.static.v1
+      version: "1.0.0"
+      params: {}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 2400000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 20.0
+        antenna:
+          type: ant.isotropic.v1
+          version: "1.0.0"
+          params: {}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.05
+            slots_per_frame: 10
+            tx_slots: [5]
+        channel_mode: physical_model
+nodes:
+  a:
+    node_id: a
+    profile_id: node-a
+    position_m: [0.0, 0.0, 1.5]
+  b:
+    node_id: b
+    profile_id: node-b
+    position_m: [60.0, 0.0, 1.5]
+logical_links:
+  a>b:
+    link_id: a>b
+    src_node_id: a
+    src_interface_id: rf0
+    dst_node_id: b
+    dst_interface_id: rf0
+    link_role: access
+traffic_flows:
+  victim:
+    flow_id: victim
+    src_node_id: a
+    dst_node_id: b
+    model:
+      type: traffic.cbr.v1
+      version: "1.0.0"
+      params:
+        rate_pps: 10.0
+    start_s: 0.0
+    stop_s: 0.5
+    mcs: 2
+base_seed: 42

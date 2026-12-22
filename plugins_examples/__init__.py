@@ -8,20 +8,37 @@ Engine``. See ``README.md`` for the map of plugins to seams.
 Manifest builders
 -----------------
 Each module exposes ``<name>_manifest()`` builders returning the ``PluginManifest`` a scenario
-compiler or a ``TickBatchedControlBridge`` needs, and :func:`official_manifests` returns them all.
+compiler or a ``TickBatchedControlBridge`` needs, and :func:`official_manifests` returns them all —
+each plugin under its example id and, where the official ``Scenario Preset`` bundles name it by a
+platform id (``spectrum.sensing``, ``spectrum.power_control``, ``jam.reactive``,
+``analyzer.delivery_stats``), under that id too.
 """
 
-from plugins_examples.analyzers import COMPARISON_ANALYZER, comparison_analyzer_manifest
+from functools import partial
+
+from plugins_examples.analyzers import (
+    COMPARISON_ANALYZER,
+    DELIVERY_STATS,
+    comparison_analyzer_manifest,
+    delivery_stats_manifest,
+)
 from plugins_examples.channel_trace import RAY_TRACED_CHANNEL, ray_traced_channel_manifest
 from plugins_examples.control_policies import (
     ANTI_JAMMING_HOP,
     PER_TARGET_MARL_POWER,
+    REACTIVE_JAMMING,
+    SPECTRUM_POWER_CONTROL,
     SPECTRUM_SENSING,
+    SPECTRUM_SENSING_PRESET,
     anti_jamming_hop_manifest,
     per_target_marl_power_manifest,
+    power_control_manifest,
+    reactive_jamming_manifest,
     spectrum_sensing_manifest,
+    spectrum_sensing_preset_manifest,
 )
 from plugins_examples.data_adapters import VENDOR_TELEMETRY, vendor_telemetry_manifest
+from plugins_examples.measured_replay import MEASURED_REPLAY, measured_replay_manifest
 from plugins_examples.patch_antenna import PATCH_ANTENNA, patch_antenna_manifest
 from plugins_examples.scenario_generator import MESH_GENERATOR, mesh_generator_manifest
 from wsim.contracts import PluginManifest
@@ -35,13 +52,20 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
     manifests: dict[tuple[str, str], PluginManifest] = {}
     for builder in (
         vendor_telemetry_manifest,
+        # A replayed asset is written as the Materialized IR kind its binding names — a loss trace
+        # as a channel trace, a PER table as a lookup table — so no single kind is declared.
+        partial(measured_replay_manifest, produces_ir_kind=None),
         patch_antenna_manifest,
         ray_traced_channel_manifest,
         mesh_generator_manifest,
         spectrum_sensing_manifest,
+        spectrum_sensing_preset_manifest,
         anti_jamming_hop_manifest,
+        power_control_manifest,
+        reactive_jamming_manifest,
         per_target_marl_power_manifest,
         comparison_analyzer_manifest,
+        delivery_stats_manifest,
     ):
         manifest = builder()
         manifests[(manifest.plugin_id, manifest.version)] = manifest
@@ -51,20 +75,30 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
 __all__ = [
     "ANTI_JAMMING_HOP",
     "COMPARISON_ANALYZER",
+    "DELIVERY_STATS",
     "MESH_GENERATOR",
+    "MEASURED_REPLAY",
     "PATCH_ANTENNA",
     "PER_TARGET_MARL_POWER",
     "PLUGIN_VERSION",
     "RAY_TRACED_CHANNEL",
+    "REACTIVE_JAMMING",
+    "SPECTRUM_POWER_CONTROL",
     "SPECTRUM_SENSING",
+    "SPECTRUM_SENSING_PRESET",
     "VENDOR_TELEMETRY",
     "anti_jamming_hop_manifest",
     "comparison_analyzer_manifest",
+    "delivery_stats_manifest",
     "mesh_generator_manifest",
+    "measured_replay_manifest",
     "official_manifests",
     "patch_antenna_manifest",
     "per_target_marl_power_manifest",
+    "power_control_manifest",
     "ray_traced_channel_manifest",
+    "reactive_jamming_manifest",
     "spectrum_sensing_manifest",
+    "spectrum_sensing_preset_manifest",
     "vendor_telemetry_manifest",
 ]

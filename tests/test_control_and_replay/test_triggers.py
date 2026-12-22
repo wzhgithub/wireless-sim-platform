@@ -207,6 +207,47 @@ def test_a_windowed_event_polled_often_still_waits_out_its_cooldown(
     assert list(bridge.decision_times) == [0.0, 0.05, 0.3, 0.55]
 
 
+# --------------------------------------------------------------------------
+# the built-in "jamming_decision" event: the red force's periodic window
+# --------------------------------------------------------------------------
+
+
+def jam_decision(*, cooldown_ms: float) -> TriggerPolicy:
+    return TriggerPolicy(kind=WINDOWED, event_kind="jamming_decision", min_cooldown_ms=cooldown_ms)
+
+
+def test_the_jamming_decision_event_holds_whenever_the_instance_has_targets(
+    store: SqliteArtifactStore,
+) -> None:
+    """A jamming decision is called for in every window of the instance: whether anything
+    changes is the policy's own decision, made from the Control Blackboard, which the detector
+    cannot see. So the event holds wherever the instance has target views — even here, where
+    nothing is jammed and no victim ever transmits — and ``min_cooldown_ms`` bounds how often
+    the policy runs."""
+    manifest = control_manifest(REACT, stage="spectrum_control")
+    builder = plain_link(duration_s=0.6).with_control(
+        "react",
+        manifest,
+        scope=ControlScope(node_ids=("b",)),
+        trigger=jam_decision(cooldown_ms=250.0),
+    )
+    plan = store_plan(compile_plan(builder.build(), registry(manifest)), store)
+
+    bridge, _, policy = driven(store, plan, registry(manifest))
+
+    assert [batch.sim_time_s for batch in policy.calls] == [0.0, 0.25, 0.5]
+    assert list(bridge.decision_times) == [0.0, 0.25, 0.5]
+
+
+def test_the_jamming_decision_event_is_built_in_and_evaluated_by_the_bridge(
+    store: SqliteArtifactStore,
+) -> None:
+    """The bridge knows the event without a registered detector, like the threshold events."""
+    from wsim.runtime.control_bridge import WINDOWED_EVENTS
+
+    assert "jamming_decision" in WINDOWED_EVENTS
+
+
 def test_a_windowed_event_that_never_holds_never_runs_the_plugin(
     store: SqliteArtifactStore,
 ) -> None:

@@ -1,0 +1,134 @@
+# A point-to-point link replayed from a measured loss trace (ChannelAuthorityMode
+# measured_loss_trace): node a sends a constant-bit-rate flow to node b, 60 m away, and the
+# ingested trace — not a propagation model — is the only loss authority on the link. The
+# environment is passthrough: pairing a measured authority with a synthetic propagation model
+# would attenuate the link twice, and the compiler refuses that.
+#
+# The trace reaches the engine as a Materialized IR: the plugin binding below names the
+# plugins_examples.measured_replay Materialized Plugin with the asset to replay. The run's
+# Confidence Level is hybrid_calibrated (the trace is measured, but it reaches the engine
+# through a plugin), and every packet arrives with the measured loss applied: the received
+# power is the transmit power (20 dBm) minus the traced 90 dB, i.e. -70 dBm.
+#
+# Prepare the store, then run it from the repository root (the store lives outside the repo):
+#   uv run wsim ingest scenarios_examples/data/measured_loss_trace.csv \
+#       --adapter link_loss_or_snr --asset-id measured-link-loss \
+#       --binding scenarios_examples/data/measured_loss_trace_binding.yaml \
+#       --store-root "$WSIM_STORE_ROOT"
+#   uv run wsim run scenarios_examples/measured_link_replay.yaml --store-root "$WSIM_STORE_ROOT"
+#
+# The trace samples every 0.1 s across the simulated half second; its gap and out-of-range
+# policies are FAIL_FAST, so a sample the trace does not carry fails the run instead of being
+# papered over. The same document and the same seed always give the same run id.
+#
+# Field reference: schemas/scenario_spec.schema.json
+scenario_id: measured-link-replay
+version: 1.0.0
+duration_s: 0.5
+environment:
+  propagation:
+    type: prop.passthrough.v1
+    version: "1.0.0"
+    params:
+      interference_coupling_exponent: 3.0
+node_profiles:
+  node-a:
+    profile_id: node-a
+    role: terminal
+    mobility:
+      type: mob.static.v1
+      version: "1.0.0"
+      params: {}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 2400000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 20.0
+        antenna:
+          type: ant.isotropic.v1
+          version: "1.0.0"
+          params: {}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.05
+            slots_per_frame: 10
+            tx_slots: [0]
+        channel_mode: measured_loss_trace
+  node-b:
+    profile_id: node-b
+    role: terminal
+    mobility:
+      type: mob.static.v1
+      version: "1.0.0"
+      params: {}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 2400000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 20.0
+        antenna:
+          type: ant.isotropic.v1
+          version: "1.0.0"
+          params: {}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.05
+            slots_per_frame: 10
+            tx_slots: [5]
+        channel_mode: measured_loss_trace
+nodes:
+  a:
+    node_id: a
+    profile_id: node-a
+    position_m: [0.0, 0.0, 1.5]
+  b:
+    node_id: b
+    profile_id: node-b
+    position_m: [60.0, 0.0, 1.5]
+logical_links:
+  a>b:
+    link_id: a>b
+    src_node_id: a
+    src_interface_id: rf0
+    dst_node_id: b
+    dst_interface_id: rf0
+    link_role: access
+traffic_flows:
+  victim:
+    flow_id: victim
+    src_node_id: a
+    dst_node_id: b
+    model:
+      type: traffic.cbr.v1
+      version: "1.0.0"
+      params:
+        rate_pps: 10.0
+    start_s: 0.0
+    stop_s: 0.5
+    mcs: 2
+data_bindings:
+  - asset_id: measured-link-loss
+    asset_version: 1.0.0
+    binding_map:
+      raw_to_node_id:
+        node-a: a
+        node-b: b
+      raw_to_interface_id:
+        port-0: rf0
+        port-1: rf0
+    alignment:
+      gap_policy: fail_fast
+      out_of_range_policy: fail_fast
+plugin_bindings:
+  replay-measured-loss:
+    instance_id: replay-measured-loss
+    plugin_id: plugins_examples.measured_replay
+    plugin_version: 1.0.0
+    params:
+      asset_id: measured-link-loss
+      ir_kind: channel_trace_tensor
+base_seed: 42

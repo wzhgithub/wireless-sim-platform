@@ -1,13 +1,14 @@
 # Official Scenario Preset bundles
 
-Reusable, versioned `ScenarioPreset` bundles. Each file is one bundle; load it with
-`wsim.compiler.load_preset_file` and reference it from a `ScenarioSpec` through `preset_refs`.
+Reusable, versioned `ScenarioPreset` bundles. Each file is one bundle; reference it from a
+`ScenarioSpec` through `preset_refs`, and register the file through `wsim --preset` (or
+`store.register_preset`) before compiling.
 
 | Bundle | File | Demonstrates |
 | --- | --- | --- |
 | `wsim.tdma-backbone@1.0.0` | `tdma_backbone.yaml` | TDMA terminals / relay / gateway under `PHYSICAL_MODEL`, a `sensing → spectrum_control` loop joined by a `Control Blackboard` topic, and a default analyzer |
-| `wsim.measured-link-replay@1.0.0` | `measured_link_replay.yaml` | A `MEASURED_LOSS_TRACE` terminal profile for replaying a measured link |
-| `wsim.red-blue-jamming@1.0.0` | `red_blue_jamming.json` | Blue terminal and Red jammer controllers writing the same knob on disjoint scopes |
+| `wsim.measured-link-replay@1.0.0` | `measured_link_replay.yaml` | A `MEASURED_LOSS_TRACE` terminal profile for replaying a measured link, with a default analyzer |
+| `wsim.red-blue-jamming@1.0.0` | `red_blue_jamming.json` | Blue terminal and Red jammer controllers writing the same knob on disjoint scopes, the Red one on a `jamming_decision` windowed event |
 
 ## Composition rules
 
@@ -23,13 +24,26 @@ scenario.
 ## What a referencing scenario must supply
 
 - **Engine primitives** named by the bundle (`mob.static.v1`, `ant.isotropic.v1`, `mac.tdma.v1`,
-  `mac.tx_only.v1`) must exist in the target `EngineCapabilityManifest`.
-- **Plugins** named by the bundle (`spectrum.sensing`, `spectrum.power_control`,
-  `jam.reactive`, `analyzer.delivery_stats`) must be registered under the same id and version, in
-  the `plugins` mapping or the artifact store.
+  `mac.tx_only.v1`) must exist in the target `EngineCapabilityManifest` — they do in the Python
+  reference engine's.
+- **Plugins** named by the bundle (`spectrum.sensing`, `spectrum.power_control`, `jam.reactive`,
+  `analyzer.delivery_stats`) must be registered under the same id and version. They are: the
+  platform's default registry, `wsim.scheduler.official_plugins()` — the one the command line and
+  the gateway serve — registers every one of them, so a bundle scenario needs no plugin setup.
 - **Nodes** that use the bundle's profiles, so that every `ControlScope` resolves to a target.
-- For `wsim.measured-link-replay`: a passthrough `environment.propagation` model, and a
-  `data_bindings` entry binding a `LINK_LOSS_OR_SNR` asset to both endpoints of the measured link.
+- For `wsim.measured-link-replay`: a passthrough `environment.propagation` model, a
+  `data_bindings` entry binding a `LINK_LOSS_OR_SNR` asset to both endpoints of the measured link,
+  and a plugin binding of `plugins_examples.measured_replay` naming that asset — the plugin that
+  carries the trace into the engine. `scenarios_examples/measured_link_replay.yaml` is a complete
+  example.
+- For `wsim.red-blue-jamming`: a jammer whose controller can act. It owns `radio.tx_power_dbm`,
+  and a change of transmit power takes effect at the jammer's next transmit boundary: a pulsed
+  jammer (`jammer.pulsed.v1`) reaches one at the end of every pulse, a barrage jammer
+  (`jammer.barrage.v1`) transmits without pause and never does.
+
+Ready-made examples that reference the bundles live in `scenarios_examples/`
+(`tdma_backbone.yaml`, `red_blue_jamming.yaml`), with their expected results pinned by
+`tests/test_gateway_and_cli/test_examples.py`.
 
 ## Conventions the compiler relies on
 
@@ -38,17 +52,50 @@ scenario.
 - A `JAMMER` node may only mount transmit-only MAC primitives, identified by their type id
   (`mac.tx_only.v1`); any other MAC primitive is treated as receive-capable and rejected.
 - A `windowed_event` trigger needs a non-empty `event_kind` and a positive `min_cooldown_ms`.
-  Event kinds that name a raw per-packet callback (`on_packet_rx`, `per_packet`, ...) are rejected.
+  Event kinds that name a raw per-packet callback (`on_packet_rx`, `per_packet`, ...) are rejected;
+  `jamming_decision` is one of the events the control bridge evaluates without further declaration.
 - A `CONTROL_POLICY` binding needs an explicit trigger, and its manifest a `ControlStage`
   placement relative to the backbone `sensing → spectrum_control → resource_schedule → routing`.
 
+## Running a bundle scenario
+
+From the repository root, with a store outside it:
+
+```sh
+uv run wsim validate scenarios_examples/tdma_backbone.yaml \
+    --preset presets_examples/tdma_backbone.yaml --store-root "$HOME/wsim-store"
+uv run wsim run scenarios_examples/tdma_backbone.yaml \
+    --preset presets_examples/tdma_backbone.yaml --store-root "$HOME/wsim-store"
+uv run wsim run scenarios_examples/red_blue_jamming.yaml \
+    --preset presets_examples/red_blue_jamming.json --store-root "$HOME/wsim-store"
+```
+
+`wsim run` prints the run's summary: the `tdma_backbone.yaml` example delivers all 10 packets it
+sends, and its power loop steps the terminals' transmit powers down at each decision instant where
+a change is still needed; `red_blue_jamming.yaml` delivers 3 of its 5 — the first packets get
+through while the red jammer stands by, and once a blue reception has been adjudicated the
+jammer's pulses keep the rest from arriving.
+
+## Compiling against a bundle from Python
+
+The default registry of the platform (`official_plugins()`) serves every plugin the bundles name;
+registering the bundle file itself is `load_preset_file` plus the store:
+
 ```python
 from wsim.compiler import compile_scenario, load_preset_file
+from wsim.scheduler import official_plugins
+from wsim.store import SqliteArtifactStore
 
 preset = load_preset_file("presets_examples/tdma_backbone.yaml")
-build_plan = compile_scenario(
-    scenario, engine_capability_manifest,
-    presets={(preset.preset_id, preset.version): preset},
-    plugins=registered_plugins,
-)
+with SqliteArtifactStore(store_root) as store:
+    store.register_preset(preset)
+    build_plan = compile_scenario(
+        scenario,
+        engine_capability_manifest,
+        presets={(preset.preset_id, preset.version): preset},
+        plugins=official_plugins().manifests,
+    )
 ```
+
+The command line does exactly this: `--preset` registers the bundle file, and `RunExecutor` compiles
+against `official_plugins()`.
