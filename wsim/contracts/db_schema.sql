@@ -2,9 +2,9 @@
 --
 -- Applied with CREATE TABLE IF NOT EXISTS on every store open, so new tables and
 -- indexes also reach databases created by earlier schema releases. New *columns* on
--- existing tables (jobs.submitted_by_user_id) are added by the store's idempotent
--- upgrade step instead, which also creates that column's index; see
--- wsim/store/identity.py.
+-- existing tables (jobs.submitted_by_user_id, assets.owner_user_id) are added by the
+-- store's idempotent upgrade step instead, which also creates those columns' indexes;
+-- see wsim/store/identity.py.
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS assets (
@@ -18,6 +18,11 @@ CREATE TABLE IF NOT EXISTS assets (
     has_noise_plus_interference INTEGER NOT NULL DEFAULT 0,
     has_full_psd INTEGER NOT NULL DEFAULT 0,
     metadata_json TEXT NOT NULL,
+    -- The user the asset belongs to (the Web Console's uploader); NULL for an asset
+    -- ingested from the command line, which belongs to the Administrators. Added to
+    -- databases from earlier schema releases by the store's upgrade step, like
+    -- jobs.submitted_by_user_id.
+    owner_user_id TEXT REFERENCES users(user_id),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     PRIMARY KEY (asset_id, version)
 );
@@ -73,6 +78,11 @@ CREATE TABLE IF NOT EXISTS experiments (
     status TEXT NOT NULL,
     baseline_run_id TEXT,
     spec_json TEXT NOT NULL,
+    -- The user the experiment belongs to (whose job produced it); NULL for an
+    -- experiment recorded before the console existed, which belongs to the
+    -- Administrators. Added to databases from earlier schema releases by the
+    -- store's upgrade step, like jobs.submitted_by_user_id.
+    submitted_by_user_id TEXT REFERENCES users(user_id),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );

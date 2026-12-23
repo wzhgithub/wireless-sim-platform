@@ -138,6 +138,10 @@ def test_sqlite_ddl_enforces_foreign_keys_and_unique_constraints() -> None:
     job_columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
     assert "submitted_by_user_id" in job_columns
 
+    # So does the experiments table: an experiment is attributed to the user whose job produced it.
+    experiment_columns = {row[1] for row in conn.execute("PRAGMA table_info(experiments)")}
+    assert "submitted_by_user_id" in experiment_columns
+
     # Foreign key enforcement: inserting a run referencing a missing build_plan must fail
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(
@@ -203,4 +207,97 @@ def test_sqlite_ddl_enforces_foreign_keys_and_unique_constraints() -> None:
         conn.execute("DELETE FROM audit_records")
     assert conn.execute("SELECT outcome FROM audit_records").fetchone()[0] == "failure"
 
+    # The submitting user of an experiment must exist, as a job's must
+    conn.execute(
+        "INSERT INTO experiments (experiment_id, scenario_ref, status, spec_json,"
+        " submitted_by_user_id) VALUES ('e1', 's@1.0.0', 'succeeded', '{}', 'u1')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO experiments (experiment_id, scenario_ref, status, spec_json,"
+            " submitted_by_user_id) VALUES ('e2', 's@1.0.0', 'succeeded', '{}', 'missing-user')"
+        )
+
+    # An asset's owner must exist: an asset ingested from the command line has none, and
+    # the Web Console's uploader is a registered user
+    asset_columns = {row[1] for row in conn.execute("PRAGMA table_info(assets)")}
+    assert "owner_user_id" in asset_columns
+    conn.execute(
+        "INSERT INTO assets (asset_id, version, kind, sha256, uri, metadata_json,"
+        " owner_user_id)"
+        " VALUES ('asset-1', '1.0.0', 'link_loss_or_snr', ?, 'objects/assets/a.parquet', '{}',"
+        " 'u1')",
+        ("c" * 64,),
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO assets (asset_id, version, kind, sha256, uri, metadata_json,"
+            " owner_user_id)"
+            " VALUES ('asset-2', '1.0.0', 'link_loss_or_snr', ?, 'objects/assets/b.parquet',"
+            " '{}', 'missing-user')",
+            ("d" * 64,),
+        )
+
+    conn.close()
+
+
+def test_upgrade_schema_attributes_experiments_on_a_database_from_an_earlier_release() -> None:
+    """A database created before the console's experiment attribution reaches the current schema.
+
+    The schema file only creates missing tables, so the new ``experiments.submitted_by_user_id``
+    column reaches an existing database through the store's upgrade step — which must also create
+    the column's index, since the column exists only after the ``ALTER TABLE``.
+    """
+    conn = sqlite3.connect(":memory:")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(
+        """
+        CREATE TABLE users (
+            user_id TEXT PRIMARY KEY,
+            username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            password_hash TEXT NOT NULL,
+            is_admin INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+        CREATE TABLE jobs (
+            job_id TEXT PRIMARY KEY,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            job_kind TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+        CREATE TABLE experiments (
+            experiment_id TEXT PRIMARY KEY,
+            scenario_ref TEXT NOT NULL,
+            status TEXT NOT NULL,
+            spec_json TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+        """
+    )
+
+    from wsim.store.identity import upgrade_schema
+
+    upgrade_schema(conn)
+
+    for table in ("jobs", "experiments"):
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        assert "submitted_by_user_id" in columns, table
+    index_names = {
+        row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+    }
+    assert {"idx_jobs_submitted_by", "idx_experiments_submitted_by"}.issubset(index_names)
+
+    # The added column enforces its foreign key, as it does in a database of the current schema
+    conn.execute("INSERT INTO users (user_id, username, password_hash) VALUES ('u1', 'alice', 'h')")
+    conn.execute(
+        "INSERT INTO experiments (experiment_id, scenario_ref, status, spec_json,"
+        " submitted_by_user_id) VALUES ('e1', 's@1.0.0', 'succeeded', '{}', 'u1')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO experiments (experiment_id, scenario_ref, status, spec_json,"
+            " submitted_by_user_id) VALUES ('e2', 's@1.0.0', 'succeeded', '{}', 'missing-user')"
+        )
     conn.close()

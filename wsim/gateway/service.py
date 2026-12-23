@@ -42,10 +42,15 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+from wsim.adapters import ingest_asset
 from wsim.compiler.presets import check_preset_keying
 from wsim.contracts import (
+    ArtifactIntegrityError,
+    BindingMap,
+    DataAlignmentPolicy,
     EngineCapabilityManifest,
     HealthResponse,
     IdempotencyConflictError,
@@ -57,11 +62,13 @@ from wsim.contracts import (
     PresetSummary,
     ReplayMode,
     ReproduceRequest,
+    ResourceNotFoundError,
     RunManifest,
     RunMetricsResponse,
     RunnerState,
     RunResponse,
     ScenarioPreset,
+    ScenarioSpec,
     SchemaValidationError,
     SemanticValidationError,
     ValidateRequest,
@@ -70,6 +77,8 @@ from wsim.contracts import (
     sha256_canonical,
 )
 from wsim.contracts.enums import CpuArch
+from wsim.contracts.gateway_api import HostStatusResponse
+from wsim.contracts.protocols import DataAdapterPlugin
 from wsim.engine_ref.capability import detect_cpu_arch
 from wsim.gateway import identity
 from wsim.gateway.compute import HostGpuSlots
@@ -83,7 +92,7 @@ from wsim.scheduler import (
     envelope_of,
 )
 from wsim.store import SqliteArtifactStore
-from wsim.store.identity import AccessTokenRecord, AuditRecord, UserRecord
+from wsim.store.identity import AccessTokenRecord, AssetRecord, AuditRecord, UserRecord
 
 __all__ = ["GatewayService"]
 
@@ -181,6 +190,25 @@ class GatewayService:
             gpu_worker_slots=self._gpu_worker_slots,
         )
 
+    def host_status(self) -> HostStatusResponse:
+        """How busy this compute host is, as the console's host status page reads it.
+
+        Every number here is a count the gateway keeps — the store's pending and running
+        jobs, the configured concurrency limits, and the GPU inference slots currently
+        holding a batch (the permits of :class:`~wsim.gateway.compute.HostGpuSlots`). The
+        platform measures nothing about the accelerator device itself: GPU utilisation and
+        memory are not numbers this page can report.
+        """
+        return HostStatusResponse(
+            host_arch=self._host_arch,
+            gpu_model=self._gpu_model,
+            jobs_pending=self._store.count_jobs(status=JobStatus.PENDING),
+            jobs_running=self._store.count_jobs(status=JobStatus.RUNNING),
+            max_job_workers=self._max_job_workers,
+            gpu_worker_slots=self._gpu_worker_slots,
+            gpu_slots_in_use=_gpu_slots_in_use(self._gpu),
+        )
+
     def capabilities(self) -> EngineCapabilityManifest:
         """The ``Engine Capability Manifest`` of the engine this host executes with."""
         return self._executor.capability
@@ -202,8 +230,16 @@ class GatewayService:
         digest = self._store.register_preset(preset)
         return PresetSummary(preset_id=preset.preset_id, version=preset.version, sha256=digest)
 
-    def validate(self, request: ValidateRequest) -> ValidateResponse:
-        """Dry-run compilation: the preview ``BuildPlan``, or the typed error that stopped it."""
+    def validate(
+        self, request: ValidateRequest, *, actor: UserRecord | None = None
+    ) -> ValidateResponse:
+        """Dry-run compilation: the preview ``BuildPlan``, or the typed error that stopped it.
+
+        With an ``actor``, an asset the actor may not use is refused before compilation —
+        see :meth:`_check_scenario_assets`.
+        """
+        if actor is not None:
+            self._check_scenario_assets(request.scenario, actor)
         try:
             plan = self._executor.compile(request.scenario, self._store, no_cache=request.no_cache)
         except WsimError as error:
@@ -218,19 +254,25 @@ class GatewayService:
         idempotency_key: str | None = None,
         *,
         submitted_by_user_id: str | None = None,
+        actor: UserRecord | None = None,
     ) -> JobResponse:
         """Validate ``request``, admit it as a job, and start executing it in the background.
 
         With an ``idempotency_key``, a job already claimed under it is returned instead — the same
         one for the same payload, an :class:`~wsim.contracts.IdempotencyConflictError` for a
         different one. Without one, every call is a new job. ``submitted_by_user_id`` records the
-        user the job belongs to; ``None`` is a job of the pre-console era.
+        user the job belongs to; ``None`` is a job of the pre-console era. An ``actor`` is the
+        identified user submitting the job: their id is recorded as the submitter, and an asset
+        the actor may not use is refused before compilation (see :meth:`_check_data_bindings`).
         """
         if idempotency_key is not None and not idempotency_key.strip():
             raise SchemaValidationError(
                 "the Idempotency-Key header must name a key; it cannot be blank",
                 details={"reason": "blank_idempotency_key"},
             )
+        if actor is not None:
+            self._check_data_bindings(request, actor)
+            submitted_by_user_id = actor.user_id
         _check_request(request)
         key = idempotency_key if idempotency_key is not None else f"auto:{uuid.uuid4().hex}"
         job_id = _job_id(key, request)
@@ -262,7 +304,7 @@ class GatewayService:
                 },
             )
             try:
-                self._admit(job_id, self._execute, job_id, request, prepared)
+                self._admit(job_id, self._execute, job_id, request, prepared, submitted_by_user_id)
             except WsimError as error:
                 self._store.save_job(
                     job.model_copy(
@@ -287,6 +329,7 @@ class GatewayService:
         idempotency_key: str | None = None,
         *,
         submitted_by_user_id: str | None = None,
+        actor: UserRecord | None = None,
     ) -> JobResponse:
         """Submit a job that reproduces run ``run_id`` (see :meth:`submit_job`)."""
         wanted = request if request is not None else ReproduceRequest()
@@ -299,6 +342,7 @@ class GatewayService:
             ),
             idempotency_key,
             submitted_by_user_id=submitted_by_user_id,
+            actor=actor,
         )
 
     def get_run(self, run_id: str) -> RunResponse:
@@ -405,6 +449,86 @@ class GatewayService:
             self._store, user_id=user_id, action=action, limit=limit, before=before
         )
 
+    # -- measured data assets ------------------------------------------------------
+
+    def ingest_asset(
+        self,
+        actor: UserRecord,
+        plugin: DataAdapterPlugin,
+        raw_path: Path,
+        asset_id: str,
+        version: str,
+        binding: BindingMap,
+        policy: DataAlignmentPolicy | None = None,
+    ) -> AssetRecord:
+        """Ingest the raw export at ``raw_path`` as ``actor``'s Collected Data Asset.
+
+        The canonical ingestion is the very :func:`wsim.adapters.ingest_asset` the
+        ``wsim ingest`` command makes — the same adapter conversion, the same validation,
+        the same digest check — so the same bytes give the same asset whichever way they
+        arrive. The asset belongs to ``actor``; an asset the command line ingested has no
+        owner and belongs to the administrators. Registering an ``(asset_id, version)``
+        that already exists is an idempotent no-op for identical content, whatever way it
+        was ingested — but a version another user's asset already occupies, or an unowned
+        one an ordinary user tries to occupy by re-ingesting, is an
+        :class:`~wsim.contracts.ArtifactIntegrityError` (409). The ingest is audited,
+        naming the actor and the asset.
+        """
+        existed = True
+        try:
+            self._store.get_asset_record(asset_id, version)
+        except ResourceNotFoundError:
+            existed = False
+        if existed:
+            _reject_unclaimable(
+                self._store.get_asset_owner(asset_id, version), actor, asset_id, version
+            )
+
+        ingest_asset(
+            plugin,
+            str(raw_path),
+            asset_id,
+            version,
+            binding,
+            policy if policy is not None else DataAlignmentPolicy(),
+            self._store,
+        )
+        record = self._store.get_asset_record(asset_id, version)
+        if not existed and record.owner_user_id is None:
+            # This request created the row: its uploader becomes the owner, unless a
+            # concurrent ingest of the same content claimed it first.
+            record = self._store.claim_asset_owner(asset_id, version, actor.user_id)
+        _reject_unclaimable(record.owner_user_id, actor, asset_id, version)
+        identity.record_audit(
+            self._store,
+            actor.user_id,
+            "ingest_asset",
+            identity.OUTCOME_SUCCESS,
+            {
+                "asset_id": record.asset_id,
+                "version": record.version,
+                "kind": record.kind.value,
+                "sha256": record.sha256,
+            },
+        )
+        return record
+
+    def list_assets(self, actor: UserRecord) -> list[AssetRecord]:
+        """The assets ``actor`` may see: an administrator every asset, a user their own."""
+        if actor.is_admin:
+            return self._store.list_assets()
+        return self._store.list_assets(owner_user_id=actor.user_id)
+
+    def asset_file(self, actor: UserRecord, asset_id: str, version: str) -> Path:
+        """The local path of an asset's canonical Parquet file, its bytes verified.
+
+        An asset the asking user may not read — another user's, or an unowned one for an
+        ordinary user — is not found to them, exactly as an unknown one is.
+        """
+        _visible_asset(self._store, actor, asset_id, version)
+        record = self._store.get_asset_record(asset_id, version)
+        return self._store.verify_file_sha256(record.uri, record.sha256)
+
     def close(self) -> None:
         """Stop admitting jobs. Queued jobs are cancelled; running ones finish first."""
         with self._jobs_lock:
@@ -419,6 +543,24 @@ class GatewayService:
         jobs.shutdown(wait=True)
 
     # -- internals: admission ------------------------------------------------------
+
+    def _check_data_bindings(self, request: JobSubmitRequest, actor: UserRecord) -> None:
+        """Every asset the submission's scenario binds must be one ``actor`` may use.
+
+        An asset the actor may not use is refused before anything compiles: an unknown or
+        invisible asset is a 404, exactly as an unknown job is, so a submission never
+        reveals that another user's asset exists.
+        """
+        scenario = request.scenario
+        if request.job_kind is JobKind.EXPERIMENT and request.experiment is not None:
+            scenario = request.experiment.scenario
+        if scenario is not None:
+            self._check_scenario_assets(scenario, actor)
+
+    def _check_scenario_assets(self, scenario: ScenarioSpec, actor: UserRecord) -> None:
+        """Resolve every data binding's owner: an invisible asset is a 404 (never a 403)."""
+        for binding in scenario.data_bindings:
+            _visible_asset(self._store, actor, binding.asset_id, binding.asset_version)
 
     def _prepare(self, request: JobSubmitRequest) -> _Prepared:
         """Check that the host can run ``request``; raises the typed error when it cannot."""
@@ -467,11 +609,17 @@ class GatewayService:
 
     # -- internals: execution ------------------------------------------------------
 
-    def _execute(self, job_id: str, request: JobSubmitRequest, prepared: _Prepared) -> None:
+    def _execute(
+        self,
+        job_id: str,
+        request: JobSubmitRequest,
+        prepared: _Prepared,
+        submitted_by_user_id: str | None,
+    ) -> None:
         """Run one admitted job to its end and record how it ended; never raises."""
         try:
             self._set_status(job_id, JobStatus.RUNNING)
-            outcome = self._run_job(request, prepared)
+            outcome = self._run_job(request, prepared, submitted_by_user_id)
         except WsimError as error:
             outcome = self._failed(error, prepared)
         except Exception as error:  # a job must end in a recorded state, whatever happened
@@ -479,7 +627,9 @@ class GatewayService:
             outcome = self._failed(error, prepared)
         self._finish(job_id, outcome)
 
-    def _run_job(self, request: JobSubmitRequest, prepared: _Prepared) -> _Outcome:
+    def _run_job(
+        self, request: JobSubmitRequest, prepared: _Prepared, submitted_by_user_id: str | None
+    ) -> _Outcome:
         kind = request.job_kind
         if kind is JobKind.SINGLE_RUN:
             assert prepared.build_plan_digest is not None
@@ -490,10 +640,16 @@ class GatewayService:
         if kind is JobKind.EXPERIMENT:
             assert request.experiment is not None
             spec = request.experiment
-            with self._gpu.job_pool(spec.gpu_worker_slots) as pool:
-                report = self._scheduler.run(
-                    spec, self._store, no_cache=request.no_cache, gpu_pool=pool
-                )
+            try:
+                with self._gpu.job_pool(spec.gpu_worker_slots) as pool:
+                    report = self._scheduler.run(
+                        spec, self._store, no_cache=request.no_cache, gpu_pool=pool
+                    )
+            finally:
+                # The scheduler has saved the experiment's row by now — whatever became of
+                # its runs — so this job's user can be recorded as the experiment's owner.
+                if submitted_by_user_id is not None:
+                    self._store.set_experiment_owner(spec.experiment_id, submitted_by_user_id)
             summary = report.summary()
             if report.status == EXPERIMENT_SUCCEEDED:
                 return _Outcome(JobStatus.SUCCEEDED, summary, spec.experiment_id)
@@ -612,6 +768,61 @@ def _run_result(manifest: RunManifest) -> dict[str, Any]:
         "metrics": manifest.metrics_summary.model_dump(mode="json"),
         "artifact_checksums": dict(manifest.artifact_checksums),
     }
+
+
+def _gpu_slots_in_use(slots: HostGpuSlots) -> int | None:
+    """How many of the host's GPU inference slots hold a batch right now, or ``None``.
+
+    The count is the one the gateway keeps: the permits its slot semaphore has lent out.
+    Nothing on the host measures the accelerator device itself, so there is no utilisation
+    to report — a count of batches in flight is all the host status page can say honestly.
+    """
+    permits = getattr(slots, "_permits", None)
+    free = getattr(permits, "_value", None)
+    if not isinstance(free, int) or not 0 <= free <= slots.total_slots:
+        return None
+    return slots.total_slots - free
+
+
+def _visible_asset(
+    store: SqliteArtifactStore, actor: UserRecord, asset_id: str, version: str
+) -> None:
+    """Refuse with a 404 unless ``actor`` may read the asset version.
+
+    An administrator may read anything; a user only their own; an unowned asset — one the
+    command line ingested — belongs to the administrators. An unknown version is a 404 from
+    the store itself, so the answer never reveals whose assets exist.
+    """
+    owner = store.get_asset_owner(asset_id, version)  # 404 when the version is unknown
+    if actor.is_admin:
+        return
+    if owner != actor.user_id:
+        raise ResourceNotFoundError(
+            f"asset asset_id={asset_id!r}, version={version!r} is not registered",
+            details={"asset_id": asset_id, "version": version},
+        )
+
+
+def _reject_unclaimable(owner: str | None, actor: UserRecord, asset_id: str, version: str) -> None:
+    """Refuse with a 409 unless the registered version may stand as ``actor``'s asset.
+
+    Ingestion of identical content is an idempotent no-op, so the version may already
+    exist: the actor's own asset re-ingests silently, an administrator may re-ingest an
+    unowned one, and anything else — another user's, or an unowned one an ordinary user
+    would claim by re-ingesting it — is an integrity conflict, not a silent takeover.
+    """
+    if owner == actor.user_id or (owner is None and actor.is_admin):
+        return
+    whose = "the administrators'" if owner is None else "another user's"
+    raise ArtifactIntegrityError(
+        f"asset (asset_id={asset_id!r}, version={version!r}) is already registered as"
+        f" {whose} asset; register your export under another asset id or version",
+        details={
+            "asset_id": asset_id,
+            "version": version,
+            "reason": "asset_owner_conflict",
+        },
+    )
 
 
 def _check_request(request: JobSubmitRequest) -> None:

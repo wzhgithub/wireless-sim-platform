@@ -47,6 +47,7 @@ from .support import (
     make_service,
     make_user,
     measured_link,
+    ordinary_user,
     patch_link,
     plain_link,
     register_link_asset,
@@ -174,6 +175,10 @@ def reproduce(gateway: GatewayClient, store: SqliteArtifactStore) -> Any:
 def submit_violation(gateway: GatewayClient, store: SqliteArtifactStore) -> Any:
     """A scalar SINR trace under a jammer: the compiler refuses it before any compute."""
     asset = register_link_asset(store, "scalar-sinr")
+    # An asset without an owner is an administrator's alone under the Web Console's rule;
+    # the ordinary user presenting this request owns the trace, so what gets refused here
+    # is the compiler's violation, not the asset's ownership.
+    store.claim_asset_owner(asset.asset_id, asset.version, ordinary_user(store).user_id)
     return gateway.submit_scenario(measured_link(ChannelAuthorityMode.MEASURED_SINR_TRACE, asset))
 
 

@@ -1,5 +1,6 @@
 """Identity for the authoritative store: users, access tokens, sessions, and audit
-records, plus the submitting user that jobs carry for the authenticated Web Console.
+records, plus the submitting user that jobs carry and the owner that collected data
+assets carry for the authenticated Web Console.
 
 Called only by :class:`~wsim.store.sqlite_store.SqliteArtifactStore`, whose public
 methods wrap these SQL helpers in the store's transaction and locking discipline. The
@@ -28,7 +29,7 @@ from typing import Any
 
 from pydantic import Field
 
-from wsim.contracts.enums import JobStatus
+from wsim.contracts.enums import DataAssetKind, JobStatus
 from wsim.contracts.errors import (
     ArtifactIntegrityError,
     ResourceNotFoundError,
@@ -84,6 +85,28 @@ class AuditRecord(FrozenModel):
     detail: dict[str, Any] = Field(default_factory=dict)
 
 
+class AssetRecord(FrozenModel):
+    """One registered Collected Data Asset as the store holds it, beside its owner.
+
+    The owner is access metadata the Web Console consults: the uploader of the asset, or
+    ``None`` for an asset ingested from the command line, which belongs to the
+    administrators. It lives beside the frozen :class:`~wsim.contracts.CollectedDataAsset`
+    (the asset's canonical identity) rather than inside it, so ``wsim ingest`` — which
+    knows no users — keeps producing exactly the records it always has.
+    """
+
+    asset_id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    kind: DataAssetKind
+    sha256: str = Field(min_length=64, max_length=64)
+    uri: str = Field(min_length=1)
+    owner_user_id: str | None = None
+    created_at: str
+    has_reference_signal_power_s: bool = False
+    has_noise_plus_interference: bool = False
+    has_full_psd: bool = False
+
+
 # ---------------------------------------------------------------------------
 # schema upgrade
 # ---------------------------------------------------------------------------
@@ -101,9 +124,31 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE jobs ADD COLUMN submitted_by_user_id TEXT REFERENCES users(user_id)"
         )
-    # This index lives here and not in the schema file: on a database from an earlier
+    # An upgrade step touches only the tables its schema release knows: a database from
+    # an even earlier release may not hold this one's table yet (the schema file creates
+    # missing tables on the next real store open).
+    if (
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assets'").fetchone()
+        is not None
+    ):
+        asset_columns = {row[1] for row in conn.execute("PRAGMA table_info(assets)")}
+        if "owner_user_id" not in asset_columns:
+            conn.execute(
+                "ALTER TABLE assets ADD COLUMN owner_user_id TEXT REFERENCES users(user_id)"
+            )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_owner ON assets(owner_user_id)")
+    experiment_columns = {row[1] for row in conn.execute("PRAGMA table_info(experiments)")}
+    if "submitted_by_user_id" not in experiment_columns:
+        conn.execute(
+            "ALTER TABLE experiments ADD COLUMN submitted_by_user_id TEXT REFERENCES users(user_id)"
+        )
+    # These indexes live here and not in the schema file: on a database from an earlier
     # release the column exists only after the ALTER TABLE above.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_submitted_by ON jobs(submitted_by_user_id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_experiments_submitted_by"
+        " ON experiments(submitted_by_user_id)"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -519,6 +564,76 @@ def assign_unowned_jobs_to_user(conn: sqlite3.Connection, user_id: str) -> int:
         (user_id,),
     )
     return int(changed.rowcount)
+
+
+def list_all_jobs(
+    conn: sqlite3.Connection,
+    *,
+    status: JobStatus | None = None,
+    limit: int,
+    before: str | None = None,
+) -> list[sqlite3.Row]:
+    """Return the rows of every job of the host, newest first, for the store to map.
+
+    This is the administrator's view of the jobs listing: every user's jobs, and the
+    jobs that predate any user. ``before`` is the ``job_id`` of the last job of the
+    previous page (404 when it names no job).
+    """
+    if before is not None:
+        cursor = conn.execute("SELECT created_at FROM jobs WHERE job_id=?", (before,)).fetchone()
+        if cursor is None:
+            raise _missing("job", job_id=before, hint="before names an existing job")
+        return conn.execute(
+            """SELECT * FROM jobs
+               WHERE (:status IS NULL OR status = :status)
+                 AND (created_at < :cursor OR (created_at = :cursor AND job_id < :job_id))
+               ORDER BY created_at DESC, job_id DESC
+               LIMIT :limit""",
+            {
+                "status": None if status is None else status.value,
+                "cursor": cursor["created_at"],
+                "job_id": before,
+                "limit": limit,
+            },
+        ).fetchall()
+    return conn.execute(
+        """SELECT * FROM jobs
+           WHERE (:status IS NULL OR status = :status)
+           ORDER BY created_at DESC, job_id DESC
+           LIMIT :limit""",
+        {"status": None if status is None else status.value, "limit": limit},
+    ).fetchall()
+
+
+def newest_experiment_job(conn: sqlite3.Connection, experiment_id: str) -> sqlite3.Row | None:
+    """The newest job of kind ``experiment`` whose target is this experiment, or ``None``.
+
+    A job's result records what its experiment produced — per variant the run id, the
+    swept values, the seed, the status and the error — which is the only place that
+    mapping is written down. The console's experiment detail reads it from here.
+    """
+    row: sqlite3.Row | None = conn.execute(
+        """SELECT * FROM jobs
+           WHERE job_kind = 'experiment' AND target_ref_id = ?
+           ORDER BY created_at DESC, job_id DESC
+           LIMIT 1""",
+        (experiment_id,),
+    ).fetchone()
+    return row
+
+
+def set_experiment_owner(conn: sqlite3.Connection, experiment_id: str, user_id: str) -> None:
+    """Attribute the experiment to the user whose job produced it; a no-op with no row.
+
+    The gateway calls this once the job's scheduler has saved the experiment's row —
+    which it does before the job ends, whatever the experiment made of its runs. A row
+    that is not there yet (the scheduler refused the experiment before saving one)
+    leaves nothing to attribute, so the update matches nothing and changes nothing.
+    """
+    conn.execute(
+        "UPDATE experiments SET submitted_by_user_id=? WHERE experiment_id=?",
+        (user_id, experiment_id),
+    )
 
 
 def _require_user(conn: sqlite3.Connection, user_id: str) -> None:

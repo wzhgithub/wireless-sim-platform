@@ -36,12 +36,12 @@ import contextlib
 import json
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
-from typing import Any, Concatenate
+from typing import Any, Concatenate, NamedTuple
 
 from pydantic import BaseModel, ValidationError
 
@@ -61,6 +61,7 @@ from wsim.contracts import (
     PluginManifest,
     ResourceNotFoundError,
     RunManifest,
+    RunnerState,
     ScenarioPreset,
     WsimError,
     canonical_json_bytes,
@@ -72,6 +73,7 @@ from wsim.store.artifacts import ContentAddressedFiles
 from wsim.store.identity import (
     NOW_SQL,
     AccessTokenRecord,
+    AssetRecord,
     AuditRecord,
     SessionRecord,
     UserRecord,
@@ -79,6 +81,24 @@ from wsim.store.identity import (
 
 DB_FILENAME = "authority.sqlite3"
 _BUSY_TIMEOUT_S = 30.0
+#: Bound on one SQL statement's variables, for ``IN`` clauses over caller-supplied ids.
+_SQL_VARIABLE_CHUNK = 500
+
+
+class ExperimentRow(NamedTuple):
+    """One row of the experiments table with what became of its runs, for the console's views.
+
+    ``updated_at`` is when the experiment last changed state — its finish, once it has
+    ended — and the run counts come from the runs table at the moment of the read.
+    """
+
+    experiment_id: str
+    status: str
+    submitted_by_user_id: str | None
+    created_at: str
+    updated_at: str
+    run_count: int
+    succeeded_run_count: int
 
 
 def _json_text(value: BaseModel | Mapping[str, Any]) -> str:
@@ -195,8 +215,15 @@ class SqliteArtifactStore(ArtifactStore):
     # -- assets ------------------------------------------------------------
 
     @_guarded
-    def register_asset(self, asset: CollectedDataAsset) -> None:
-        """Register an immutable asset version (idempotent for identical records)."""
+    def register_asset(
+        self, asset: CollectedDataAsset, *, owner_user_id: str | None = None
+    ) -> None:
+        """Register an immutable asset version (idempotent for identical records).
+
+        ``owner_user_id`` records the user the asset belongs to — the Web Console's
+        uploader. Re-registering identical content changes nothing, its owner included:
+        the first registration wins, so an owner cannot be reassigned by re-ingesting.
+        """
         self._objects.verify(asset.uri, asset.sha256)
         with self._write() as conn:
             existing = conn.execute(
@@ -210,8 +237,8 @@ class SqliteArtifactStore(ArtifactStore):
                 conn.execute(
                     """INSERT INTO assets (asset_id, version, kind, sha256, uri,
                            schema_version, has_ref_signal_s, has_noise_plus_interference,
-                           has_full_psd, metadata_json)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           has_full_psd, metadata_json, owner_user_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         asset.asset_id,
                         asset.version,
@@ -223,6 +250,7 @@ class SqliteArtifactStore(ArtifactStore):
                         int(asset.has_noise_plus_interference),
                         int(asset.has_full_psd),
                         _json_text({"source_note": asset.source_note, "unit_map": asset.unit_map}),
+                        owner_user_id,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -231,6 +259,65 @@ class SqliteArtifactStore(ArtifactStore):
                 raise _content_already_registered(
                     conn, "asset", "assets", "asset_id", "sha256", asset.sha256
                 ) from exc
+
+    @_guarded
+    def get_asset_owner(self, asset_id: str, version: str) -> str | None:
+        """The user an asset version belongs to, or ``None`` when it has none (404 unknown).
+
+        Reading the owner touches no bytes, so the gateway can decide who may use an asset
+        without reading and hashing its file first.
+        """
+        row = self._conn.execute(
+            "SELECT owner_user_id FROM assets WHERE asset_id=? AND version=?", (asset_id, version)
+        ).fetchone()
+        if row is None:
+            raise _not_found("asset", asset_id=asset_id, version=version)
+        owner: str | None = row["owner_user_id"]
+        return owner
+
+    @_guarded
+    def get_asset_record(self, asset_id: str, version: str) -> AssetRecord:
+        """The store's record of an asset version, without verifying its bytes (404 unknown)."""
+        row = self._conn.execute(
+            "SELECT * FROM assets WHERE asset_id=? AND version=?", (asset_id, version)
+        ).fetchone()
+        if row is None:
+            raise _not_found("asset", asset_id=asset_id, version=version)
+        return _asset_from_row(row)
+
+    @_guarded
+    def list_assets(self, *, owner_user_id: str | None = None) -> list[AssetRecord]:
+        """The registered assets of one user, or every asset when no user is named.
+
+        Ordered by ``(asset_id, version)``, so a listing never depends on row order.
+        """
+        if owner_user_id is None:
+            rows = self._conn.execute("SELECT * FROM assets ORDER BY asset_id, version").fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM assets WHERE owner_user_id=? ORDER BY asset_id, version",
+                (owner_user_id,),
+            ).fetchall()
+        return [_asset_from_row(row) for row in rows]
+
+    @_guarded
+    def claim_asset_owner(self, asset_id: str, version: str, owner_user_id: str) -> AssetRecord:
+        """Record ``owner_user_id`` as the owner of an asset version registered without one.
+
+        Set once: a version that already carries an owner keeps it, and a concurrent
+        claimer of the same content loses silently — identical content is one asset, and
+        its first claimant wins. Only the gateway's ingest path calls this, right after
+        registration created the row (404 when the version is unknown).
+        """
+        with self._write() as conn:
+            changed = conn.execute(
+                """UPDATE assets SET owner_user_id=?
+                   WHERE asset_id=? AND version=? AND owner_user_id IS NULL""",
+                (owner_user_id, asset_id, version),
+            )
+            if changed.rowcount == 0:
+                _require_asset(conn, asset_id, version)
+        return self.get_asset_record(asset_id, version)
 
     @_guarded
     def get_asset(self, asset_id: str, version: str) -> CollectedDataAsset:
@@ -525,6 +612,119 @@ class SqliteArtifactStore(ArtifactStore):
         ).fetchall()
         return [(row["experiment_id"], row["status"]) for row in rows]
 
+    @_guarded
+    def get_experiment_row(self, experiment_id: str) -> ExperimentRow:
+        """Return one experiment's row for the console's detail view (404 when unknown).
+
+        The row carries the experiment's own fields — status, submitting user, and the
+        timestamps it was created at and last changed at (its finish, once it has ended) —
+        with how many runs it archived and how many of those succeeded.
+        """
+        row = self._conn.execute(
+            """SELECT e.experiment_id AS experiment_id, e.status AS status,
+                      e.submitted_by_user_id AS submitted_by_user_id,
+                      e.created_at AS created_at, e.updated_at AS updated_at,
+                      COUNT(r.run_id) AS run_count,
+                      COALESCE(SUM(CASE WHEN r.status = :succeeded THEN 1 ELSE 0 END), 0)
+                          AS succeeded_run_count
+               FROM experiments e
+               LEFT JOIN runs r ON r.experiment_id = e.experiment_id
+               WHERE e.experiment_id = :experiment_id
+               GROUP BY e.experiment_id""",
+            {"experiment_id": experiment_id, "succeeded": RunnerState.SUCCEEDED.value},
+        ).fetchone()
+        if row is None:
+            raise _not_found("experiment", experiment_id=experiment_id)
+        return ExperimentRow(
+            experiment_id=row["experiment_id"],
+            status=row["status"],
+            submitted_by_user_id=row["submitted_by_user_id"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+            run_count=int(row["run_count"]),
+            succeeded_run_count=int(row["succeeded_run_count"]),
+        )
+
+    @_guarded
+    def list_experiment_rows(
+        self, *, user_id: str | None = None, limit: int, before: str | None = None
+    ) -> list[ExperimentRow]:
+        """Return experiments with their run counts, newest first, for the console's listing.
+
+        With ``user_id`` only that user's experiments come back; with ``None`` every
+        experiment of the host does, the unowned ones included — the administrator's view.
+        An experiment that predates any user has no submitting user, so a user's listing
+        never shows it. ``before`` is the ``experiment_id`` of the last experiment of the
+        previous page (404 when it names no experiment).
+        """
+        if before is not None:
+            cursor = self._conn.execute(
+                "SELECT created_at FROM experiments WHERE experiment_id=?", (before,)
+            ).fetchone()
+            if cursor is None:
+                raise _not_found(
+                    "experiment", experiment_id=before, hint="before names an existing experiment"
+                )
+        rows = self._conn.execute(
+            """SELECT e.experiment_id AS experiment_id, e.status AS status,
+                      e.submitted_by_user_id AS submitted_by_user_id,
+                      e.created_at AS created_at, e.updated_at AS updated_at,
+                      COUNT(r.run_id) AS run_count,
+                      COALESCE(SUM(CASE WHEN r.status = :succeeded THEN 1 ELSE 0 END), 0)
+                          AS succeeded_run_count
+               FROM experiments e
+               LEFT JOIN runs r ON r.experiment_id = e.experiment_id
+               WHERE (:user_id IS NULL OR e.submitted_by_user_id = :user_id)
+                 AND (:before IS NULL OR
+                      (e.created_at < :cursor
+                       OR (e.created_at = :cursor AND e.experiment_id < :experiment_id)))
+               GROUP BY e.experiment_id
+               ORDER BY e.created_at DESC, e.experiment_id DESC
+               LIMIT :limit""",
+            {
+                "user_id": user_id,
+                "before": before,
+                "cursor": None if before is None else cursor["created_at"],
+                "experiment_id": before,
+                "limit": limit,
+                "succeeded": RunnerState.SUCCEEDED.value,
+            },
+        ).fetchall()
+        return [
+            ExperimentRow(
+                experiment_id=row["experiment_id"],
+                status=row["status"],
+                submitted_by_user_id=row["submitted_by_user_id"],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+                run_count=int(row["run_count"]),
+                succeeded_run_count=int(row["succeeded_run_count"]),
+            )
+            for row in rows
+        ]
+
+    @_guarded
+    def set_experiment_owner(self, experiment_id: str, user_id: str) -> None:
+        """Attribute the experiment to the user whose job produced it (a no-op with no row).
+
+        The gateway calls this once the experiment's row exists — the scheduler saves it
+        while the job runs, whatever the experiment made of its runs. Until then the
+        experiment belongs to nobody, and only an administrator could see it.
+        """
+        with self._write() as conn:
+            identity.set_experiment_owner(conn, experiment_id, user_id)
+
+    @_guarded
+    def newest_experiment_job(self, experiment_id: str) -> JobRecord | None:
+        """The newest experiment job whose target is this experiment, or ``None``.
+
+        A job's result records which run each sweep point produced — the only place that
+        mapping is written down — so the console's experiment detail reads its variants
+        from the newest such job (see ``wsim.store.identity.newest_experiment_job``).
+        """
+        row = identity.newest_experiment_job(self._conn, experiment_id)
+        return None if row is None else _job_from_row(row)
+
     # -- runs --------------------------------------------------------------
 
     @_guarded
@@ -599,6 +799,75 @@ class SqliteArtifactStore(ArtifactStore):
                 (experiment_id,),
             ).fetchall()
         return [RunManifest.model_validate_json(row["manifest_json"]) for row in rows]
+
+    @_guarded
+    def list_run_manifests_page(
+        self,
+        *,
+        run_ids: Sequence[str] | None = None,
+        limit: int,
+        before: str | None = None,
+    ) -> list[RunManifest]:
+        """Return run manifests newest first — every run of the host, or only the named ones.
+
+        With ``run_ids`` only those runs come back, in newest-first order regardless of
+        how the ids were given; this is how the console lists one user's runs, from the
+        run ids their jobs name. ``before`` is the ``run_id`` of the last run of the
+        previous page; only runs older than it come back (404 when it names no run).
+        """
+        if before is not None:
+            cursor = self._conn.execute(
+                "SELECT created_at FROM runs WHERE run_id=?", (before,)
+            ).fetchone()
+            if cursor is None:
+                raise _not_found("run", run_id=before, hint="before names an existing run")
+        cursor_created_at = None if before is None else cursor["created_at"]
+        page: list[sqlite3.Row] = []
+        if run_ids is None:
+            page = self._runs_page_query(
+                limit=limit, before=before, cursor_created_at=cursor_created_at
+            )
+        else:
+            # SQLite bounds the variables of one statement, and a user with many jobs may
+            # name many runs: ask per chunk and merge the pages into one.
+            unique_ids = list(dict.fromkeys(run_ids))
+            for chunk_start in range(0, len(unique_ids), _SQL_VARIABLE_CHUNK):
+                page.extend(
+                    self._runs_page_query(
+                        limit=limit,
+                        before=before,
+                        cursor_created_at=cursor_created_at,
+                        chunk=unique_ids[chunk_start : chunk_start + _SQL_VARIABLE_CHUNK],
+                    )
+                )
+        page.sort(key=lambda row: (row["created_at"], row["run_id"]), reverse=True)
+        return [RunManifest.model_validate_json(row["manifest_json"]) for row in page[:limit]]
+
+    def _runs_page_query(
+        self,
+        *,
+        limit: int,
+        before: str | None,
+        cursor_created_at: str | None,
+        chunk: Sequence[str] | None = None,
+    ) -> list[sqlite3.Row]:
+        """One page of the runs table, newest first, within one chunk of named ids."""
+        clauses: list[str] = []
+        parameters: dict[str, Any] = {"limit": limit}
+        if before is not None:
+            clauses.append("(created_at < :cursor OR (created_at = :cursor AND run_id < :before))")
+            parameters["cursor"] = cursor_created_at
+            parameters["before"] = before
+        if chunk is not None:
+            names = [f"id{i}" for i in range(len(chunk))]
+            clauses.append(f"run_id IN ({', '.join(f':{name}' for name in names)})")
+            parameters.update(dict(zip(names, chunk, strict=True)))
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        return self._conn.execute(
+            f"""SELECT manifest_json, created_at, run_id FROM runs {where}"""
+            """ORDER BY created_at DESC, run_id DESC LIMIT :limit""",
+            parameters,
+        ).fetchall()
 
     # -- jobs --------------------------------------------------------------
 
@@ -707,6 +976,21 @@ class SqliteArtifactStore(ArtifactStore):
         """
         with self._write() as conn:
             return identity.assign_unowned_jobs_to_user(conn, user_id)
+
+    @_guarded
+    def list_all_jobs(
+        self, *, status: JobStatus | None = None, limit: int, before: str | None = None
+    ) -> list[JobRecord]:
+        """Return every job of the host, newest first, optionally filtered by ``status``.
+
+        This is the administrator's view of the jobs listing: every user's jobs, and the
+        jobs that predate any user. ``before`` is the ``job_id`` of the last job of the
+        previous page (404 when it names no job).
+        """
+        return [
+            _job_from_row(row)
+            for row in identity.list_all_jobs(self._conn, status=status, limit=limit, before=before)
+        ]
 
     # -- users, access tokens, sessions, audit records ---------------------
 
@@ -901,6 +1185,32 @@ class SqliteArtifactStore(ArtifactStore):
 # ---------------------------------------------------------------------------
 # Row helpers and error constructors
 # ---------------------------------------------------------------------------
+
+
+def _asset_from_row(row: sqlite3.Row) -> AssetRecord:
+    """The store's record of one asset version, its owner included."""
+    return AssetRecord(
+        asset_id=row["asset_id"],
+        version=row["version"],
+        kind=DataAssetKind(row["kind"]),
+        sha256=row["sha256"],
+        uri=row["uri"],
+        owner_user_id=row["owner_user_id"],
+        created_at=row["created_at"],
+        has_reference_signal_power_s=bool(row["has_ref_signal_s"]),
+        has_noise_plus_interference=bool(row["has_noise_plus_interference"]),
+        has_full_psd=bool(row["has_full_psd"]),
+    )
+
+
+def _require_asset(conn: sqlite3.Connection, asset_id: str, version: str) -> None:
+    if (
+        conn.execute(
+            "SELECT 1 FROM assets WHERE asset_id=? AND version=?", (asset_id, version)
+        ).fetchone()
+        is None
+    ):
+        raise _not_found("asset", asset_id=asset_id, version=version)
 
 
 def _not_found(entity: str, *, hint: str = "", **keys: Any) -> ResourceNotFoundError:

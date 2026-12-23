@@ -88,8 +88,14 @@ def raw(service: GatewayService) -> Iterator[httpx.Client]:
 @pytest.fixture
 def violations(store: SqliteArtifactStore) -> dict[str, tuple[ScenarioSpec, type[WsimError]]]:
     """Four scenarios the compiler must refuse, each with the violation that stops it."""
+    # The traces belong to the ordinary user these tests present their requests as: an
+    # asset without an owner is an administrator's alone under the Web Console's rule,
+    # and what these tests exercise is the compiler's violations, not asset ownership.
+    researcher = ordinary_user(store)
     scalar = register_link_asset(store, "scalar-sinr")
+    store.claim_asset_owner(scalar.asset_id, scalar.version, researcher.user_id)
     loss = register_link_asset(store, "loss-trace")
+    store.claim_asset_owner(loss.asset_id, loss.version, researcher.user_id)
     marl = per_target_marl_power_manifest().model_copy(update={"timeout_ms": LENIENT_MS})
     return {
         # A scalar SINR trace under co-channel jamming: ΔPSD is undefined without S(t).
@@ -380,7 +386,9 @@ def test_an_unexpected_exception_is_a_500_envelope_and_an_unknown_route_a_404_en
     with httpx.Client(transport=ASGITransport(app), base_url="http://gateway") as raw:
         blown_up = assert_envelope(raw.get("/api/v1/explode"), 500, "WSIM_ERROR")
         assert_envelope(raw.get("/api/v1/nowhere"), 404, "RESOURCE_NOT_FOUND")
-        assert_envelope(raw.get("/api/v1/jobs"), 405, "HTTP_405")
+        # /jobs serves GET and POST; a method it does not serve is a 405 (and 401 before that,
+        # since every route needs an identified user — hence DELETE on it).
+        assert_envelope(raw.delete("/api/v1/jobs"), 405, "HTTP_405")
 
     assert blown_up["message"] == "RuntimeError: boom"
     assert blown_up["details"]["exception"] == "RuntimeError"

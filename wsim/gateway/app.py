@@ -23,6 +23,22 @@ gateway contract::
     GET  /api/v1/users/{user_id}/access-tokens      a user's tokens (a user: their own)
     DELETE /api/v1/access-tokens/{token_id}         revoke one token (a user: their own)
     GET  /api/v1/audit                      the audit records (administrator)
+    GET  /api/v1/jobs                       the signed-in user's jobs, newest first (paged)
+    GET  /api/v1/experiments                their experiments, with their run counts (paged)
+    GET  /api/v1/experiments/{id}           one experiment with its variants
+    GET  /api/v1/runs                       their runs, newest first (paged)
+    GET  /api/v1/runs/{run_id}/packet-trace         one page of the run's packet records
+    GET  /api/v1/runs/{run_id}/charts               the two charts' data, computed on the host
+    GET  /api/v1/runs/{run_id}/control-decisions    the control policies' decisions, paged
+    GET  /api/v1/runs/{run_id}/files/{artifact}     a raw file of the run (ETag = its checksum)
+    GET  /api/v1/host/status                how busy the host is, for any signed-in user
+    POST /api/v1/assets                     upload and ingest a raw export (201; multipart)
+    GET  /api/v1/assets                     the user's assets (an administrator's: every asset)
+    GET  /api/v1/assets/{id}/versions/{version}/file    the asset's Parquet file
+
+At the root the application serves the Web Console's built front end when its directory
+exists (see :mod:`wsim.gateway.console`), and every response carries that module's security
+headers.
 
 Credentials
 -----------
@@ -56,17 +72,20 @@ error, whatever raised it:
 from __future__ import annotations
 
 import logging
+import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import FileResponse
 
 import wsim
 from wsim.contracts import (
@@ -97,8 +116,19 @@ from wsim.contracts import (
     ValidateResponse,
     WsimError,
 )
-from wsim.contracts.enums import CpuArch
-from wsim.gateway import identity
+from wsim.contracts.enums import CpuArch, JobStatus
+from wsim.contracts.gateway_api import (
+    ControlDecisionsPage,
+    ExperimentDetail,
+    ExperimentSummary,
+    HostStatusResponse,
+    PacketTracePage,
+    RunChartsResponse,
+    RunSummary,
+)
+from wsim.gateway import identity, listings, results
+from wsim.gateway.assets import DEFAULT_MAX_UPLOAD_BYTES, assets_router
+from wsim.gateway.console import add_console, add_security_headers, default_console_directory
 from wsim.gateway.service import GatewayService
 from wsim.scheduler import RunExecutor, envelope_of
 from wsim.scheduler.store_root import default_store_root
@@ -150,6 +180,18 @@ IdempotencyKey = Annotated[
     ),
 ]
 
+#: The raw file of a run a download route serves, by the name the console's link carries.
+RunArtifact = Literal["packet-trace", "event-trace", "control-log", "run-manifest", "archive"]
+
+
+def _download_headers(filename: str, sha256: str) -> dict[str, str]:
+    """The headers a download answers with: a strong ETag of the content digest, and the name
+    a browser saves the file under."""
+    return {
+        "ETag": f'"{sha256}"',
+        "Content-Disposition": f'attachment; filename="{filename}"',
+    }
+
 
 def create_gateway_app(
     store: SqliteArtifactStore | Path | str | None = None,
@@ -160,6 +202,8 @@ def create_gateway_app(
     gpu_worker_slots: int = 1,
     gpu_model: str | None = None,
     max_job_workers: int = 2,
+    console_dir: Path | str | None = None,
+    max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
 ) -> FastAPI:
     """Build the Remote Job Gateway application.
 
@@ -167,8 +211,12 @@ def create_gateway_app(
     ``None`` for the host's default (``$WSIM_STORE_ROOT``, else ``./wsim-store``). A complete
     ``service`` may be supplied instead; the application then serves it but does not close it.
     The remaining arguments describe the compute host to remote clients (see
-    :class:`~wsim.gateway.GatewayService`). The service the application builds itself is closed
-    when the application shuts down: jobs still queued are cancelled and running ones finish.
+    :class:`~wsim.gateway.GatewayService`). ``console_dir`` is the directory the Web Console's
+    build products live in (:data:`~wsim.gateway.console.CONSOLE_DIRECTORY_NAME`'s ``web/`` next
+    to the ``wsim`` package when not given): when it exists the application serves it at the root
+    (see :mod:`wsim.gateway.console`), and when it does not the application serves no front end.
+    The service the application builds itself is closed when the application shuts down: jobs
+    still queued are cancelled and running ones finish.
     """
     owned = service is None
     if service is None:
@@ -198,7 +246,13 @@ def create_gateway_app(
     )
     app.state.gateway = service
     app.include_router(_router(service))
+    app.include_router(
+        assets_router(service, max_upload_bytes=max_upload_bytes, user_dependency=_identified_user),
+        prefix=API_PREFIX,
+    )
     _guard_documentation(app, service)
+    add_security_headers(app)
+    add_console(app, default_console_directory() if console_dir is None else Path(console_dir))
     app.add_exception_handler(WsimError, wsim_error_handler)
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_error_handler)
@@ -274,8 +328,8 @@ def _router(service: GatewayService) -> APIRouter:
         return service.create_preset(request.preset)
 
     @router.post("/validate", response_model=ValidateResponse, summary="Dry-run compilation")
-    def validate(request: ValidateRequest, _: IdentifiedUser) -> ValidateResponse:
-        return service.validate(request)
+    def validate(request: ValidateRequest, actor: IdentifiedUser) -> ValidateResponse:
+        return service.validate(request, actor=actor)
 
     # -- jobs and runs -------------------------------------------------------------
 
@@ -290,7 +344,7 @@ def _router(service: GatewayService) -> APIRouter:
         actor: IdentifiedUser,
         idempotency_key: IdempotencyKey = None,
     ) -> JobResponse:
-        return service.submit_job(request, idempotency_key, submitted_by_user_id=actor.user_id)
+        return service.submit_job(request, idempotency_key, actor=actor)
 
     @router.get("/jobs/{job_id}", response_model=JobResponse, summary="The state of a job")
     def get_job(job_id: str, actor: IdentifiedUser) -> JobResponse:
@@ -328,9 +382,153 @@ def _router(service: GatewayService) -> APIRouter:
         idempotency_key: IdempotencyKey = None,
     ) -> JobResponse:
         _visible_run(service, actor, run_id)
-        return service.reproduce(
-            run_id, request, idempotency_key, submitted_by_user_id=actor.user_id
+        return service.reproduce(run_id, request, idempotency_key, actor=actor)
+
+    # -- the console's listings ----------------------------------------------------
+
+    @router.get(
+        "/jobs",
+        response_model=list[JobResponse],
+        summary="The signed-in user's jobs, newest first (an administrator's: every job)",
+    )
+    def list_jobs(
+        actor: IdentifiedUser,
+        status: JobStatus | None = None,
+        limit: Annotated[int, Query(ge=1, le=500)] = 50,
+        before: str | None = None,
+    ) -> list[JobResponse]:
+        """``before`` is the previous page's last ``job_id``; ``status`` filters when given."""
+        return listings.list_jobs(service.store, actor, status=status, limit=limit, before=before)
+
+    @router.get(
+        "/experiments",
+        response_model=list[ExperimentSummary],
+        summary="The signed-in user's experiments, newest first, with their run counts",
+    )
+    def list_experiments(
+        actor: IdentifiedUser,
+        limit: Annotated[int, Query(ge=1, le=500)] = 50,
+        before: str | None = None,
+    ) -> list[ExperimentSummary]:
+        """``before`` is the previous page's last ``experiment_id``; an administrator reads
+        every experiment of the host, the pre-console ones included."""
+        return listings.list_experiments(service.store, actor, limit=limit, before=before)
+
+    @router.get(
+        "/experiments/{experiment_id}",
+        response_model=ExperimentDetail,
+        summary="One experiment with its variants: the comparison table's rows",
+    )
+    def get_experiment(experiment_id: str, actor: IdentifiedUser) -> ExperimentDetail:
+        """Another user's experiment is not found, exactly as an unknown one is not."""
+        return listings.experiment_detail(service.store, actor, experiment_id)
+
+    @router.get(
+        "/runs",
+        response_model=list[RunSummary],
+        summary="The signed-in user's runs, newest first",
+    )
+    def list_runs(
+        actor: IdentifiedUser,
+        limit: Annotated[int, Query(ge=1, le=500)] = 50,
+        before: str | None = None,
+    ) -> list[RunSummary]:
+        """The runs the user's own jobs produced; ``before`` is the previous page's last
+        ``run_id``. An administrator reads every run of the host."""
+        return listings.list_runs(service.store, actor, limit=limit, before=before)
+
+    # -- the console's result data and downloads -----------------------------------
+
+    @router.get(
+        "/runs/{run_id}/packet-trace",
+        response_model=PacketTracePage,
+        summary="One page of a run's packet records, in the order of the trace",
+    )
+    def get_packet_trace(
+        run_id: str,
+        actor: IdentifiedUser,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> PacketTracePage:
+        """The page carries the trace's total record count, so a reader can stop paging."""
+        _visible_run(service, actor, run_id)
+        return results.packet_trace_page(
+            service.store, service.store.get_run_manifest(run_id), limit=limit, offset=offset
         )
+
+    @router.get(
+        "/runs/{run_id}/charts",
+        response_model=RunChartsResponse,
+        summary="What a run's two charts draw, computed on the host from its packet trace",
+    )
+    def get_run_charts(run_id: str, actor: IdentifiedUser) -> RunChartsResponse:
+        """``failure_reasons`` counts the failed hops by reason; ``sinr_over_time`` holds
+        every measured SINR of the run's hops, delivered and lost, in simulation order. The
+        browser never loads the trace itself."""
+        _visible_run(service, actor, run_id)
+        return results.charts(service.store, service.store.get_run_manifest(run_id))
+
+    @router.get(
+        "/runs/{run_id}/control-decisions",
+        response_model=ControlDecisionsPage,
+        summary="What a run's control policies decided, paged through the replay log",
+    )
+    def get_control_decisions(
+        run_id: str,
+        actor: IdentifiedUser,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> ControlDecisionsPage:
+        """A run without a control loop has no decisions, and this is a 404."""
+        _visible_run(service, actor, run_id)
+        return results.control_decisions_page(
+            service.store, service.store.get_run_manifest(run_id), limit=limit, offset=offset
+        )
+
+    @router.get(
+        "/runs/{run_id}/files/{artifact}",
+        summary="Download one raw file of a run (its checksum is the ETag)",
+    )
+    def download_run_file(run_id: str, artifact: RunArtifact, actor: IdentifiedUser) -> Response:
+        """``packet-trace``, ``event-trace`` and ``control-log`` are the run's Parquet files,
+        ``run-manifest`` its manifest as canonical JSON, and ``archive`` one zip of the four
+        for the console's single download button. The store verifies a file against the
+        checksum the manifest records before it is served: a damaged file is a 409, never
+        its bytes. A run without a file of that kind is a 404, and another user's run is not
+        found, exactly as an unknown run is not."""
+        _visible_run(service, actor, run_id)
+        manifest = service.store.get_run_manifest(run_id)
+        if artifact == "archive":
+            directory = tempfile.TemporaryDirectory(prefix="wsim-archive-")
+            path, etag = results.archive_file(Path(directory.name), service.store, manifest)
+            return FileResponse(
+                path,
+                media_type="application/zip",
+                headers=_download_headers(f"{run_id}_results.zip", etag),
+                background=BackgroundTask(directory.cleanup),
+            )
+        download = results.run_file_download(service.store, manifest, artifact)
+        headers = _download_headers(download.filename, download.sha256)
+        if download.content is not None:  # the manifest: small bytes, held in memory
+            return Response(
+                content=download.content, media_type=download.media_type, headers=headers
+            )
+        assert download.path is not None  # the traces: streamed from the store's object file
+        return FileResponse(download.path, media_type=download.media_type, headers=headers)
+
+    # -- the console's host status -------------------------------------------------
+
+    @router.get(
+        "/host/status",
+        response_model=HostStatusResponse,
+        summary="How busy this compute host is: pending and running jobs, and the GPU slots",
+    )
+    def host_status(_: IdentifiedUser) -> HostStatusResponse:
+        """Every number here is a count the gateway keeps — the store's pending and running
+        jobs, the configured concurrency limits, and the GPU inference slots currently
+        serving a batch. The platform measures nothing about the accelerator device itself:
+        GPU utilisation and memory are not numbers this page can report."""
+        return service.host_status()
 
     # -- administration: users -----------------------------------------------------
 
