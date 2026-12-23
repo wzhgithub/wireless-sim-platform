@@ -105,6 +105,8 @@ from wsim.contracts import (
     ResourceNotFoundError,
     RunMetricsResponse,
     RunResponse,
+    ScenarioGenerateRequest,
+    ScenarioGenerateResponse,
     SchemaValidationError,
     SignInRequest,
     SignInResponse,
@@ -330,6 +332,16 @@ def _router(service: GatewayService) -> APIRouter:
     @router.post("/validate", response_model=ValidateResponse, summary="Dry-run compilation")
     def validate(request: ValidateRequest, actor: IdentifiedUser) -> ValidateResponse:
         return service.validate(request, actor=actor)
+
+    @router.post(
+        "/scenarios/generate",
+        response_model=ScenarioGenerateResponse,
+        summary="A scenario made by the platform's generator from the given parameters",
+    )
+    def generate_scenario(
+        request: ScenarioGenerateRequest, _: IdentifiedUser
+    ) -> ScenarioGenerateResponse:
+        return service.generate_scenario(request)
 
     # -- jobs and runs -------------------------------------------------------------
 

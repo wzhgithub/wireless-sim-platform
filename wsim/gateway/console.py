@@ -38,6 +38,8 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse
+from fastapi.routing import APIRouter
+from starlette.convertors import CONVERTOR_TYPES, Convertor, register_url_convertor
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
@@ -60,6 +62,38 @@ CONSOLE_BUILD_DIRECTORY_NAME = "static"
 
 #: The first path segment the build directory is never consulted for.
 _RESERVED_FIRST_SEGMENT = "api"
+
+#: The name of the console's own path pattern, as a route's path names it: ``{path:<name>}``.
+_NOT_UNDER_API = "console_path"
+
+#: Any path that does not start with ``/api``, as one path segment may match. A path pattern
+#: is a regular expression anchored at both ends of the segment, so this says what a page of
+#: the console may begin with — anything but the API's first segment — and then takes the rest.
+_CONSOLE_PATH_PATTERN = r"(?!(?:api)(?:/|$)).*"
+
+
+class _ConsolePathConvertor(Convertor[str]):
+    """Matches the path of a console page: anything that is not under the gateway's ``/api``."""
+
+    regex = _CONSOLE_PATH_PATTERN
+
+    def convert(self, value: str) -> str:
+        return value
+
+    def to_string(self, value: str) -> str:
+        return value
+
+
+def _register_path_converters(router: APIRouter) -> None:
+    """Teach ``router``'s registry of path patterns the console's own, once.
+
+    The registry is shared by every application the framework builds, so a pattern is registered
+    only when it is missing: registering it again would raise, and two gateways in one process —
+    a test's and the one under test — must both be able to mount the console.
+    """
+    if _NOT_UNDER_API not in CONVERTOR_TYPES:
+        register_url_convertor(_NOT_UNDER_API, _ConsolePathConvertor())
+
 
 #: Where a request may load anything from: this origin only. The console's scripts and
 #: styles are its own build products, its data comes from the gateway's own ``/api``, and it
@@ -127,16 +161,21 @@ def add_console(app: FastAPI, directory: Path) -> None:
     A gateway whose front end was never built answers ``GET /`` with the usual 404, exactly
     as it did before the console existed.
     """
+    _register_path_converters(app.router)
     if not directory.is_dir():
         return
     root = directory.resolve()
     index = root / "index.html"
 
-    @app.get("/{path:path}", include_in_schema=False)
+    # The console's pages are anything that is not under /api. A route is chosen when it
+    # matches the request's path, before any route runs, so "/api is not mine" has to be part
+    # of what this route matches: a handler can refuse a request, but it cannot hand it on to
+    # the routes registered after it. With a path pattern that leaves /api out, a request under
+    # /api goes past the console to the gateway's own routes — whether they were added before
+    # the console was mounted or after it.
+    @app.get(f"/{{path:{_NOT_UNDER_API}}}", include_in_schema=False)
     def console_page(path: str, request: Request) -> FileResponse:
         """One file of the console, or the index page its routing falls back to."""
-        if path.split("/", 1)[0] == _RESERVED_FIRST_SEGMENT:
-            raise _no_console_page(request)
         candidate = (root / path).resolve()
         if not candidate.is_relative_to(root):
             raise _no_console_page(request)

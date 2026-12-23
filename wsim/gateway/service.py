@@ -45,7 +45,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from plugins_examples import MESH_GENERATOR, PLUGIN_VERSION
+from plugins_examples.scenario_generator import DEFAULTS as GENERATOR_DEFAULTS
+from plugins_examples.scenario_generator import MeshScenarioGenerator
 from wsim.adapters import ingest_asset
+from wsim.compiler import validate_against_schema
 from wsim.compiler.presets import check_preset_keying
 from wsim.contracts import (
     ArtifactIntegrityError,
@@ -59,6 +63,8 @@ from wsim.contracts import (
     JobResponse,
     JobStatus,
     JobSubmitRequest,
+    PluginKind,
+    PluginManifest,
     PresetSummary,
     ReplayMode,
     ReproduceRequest,
@@ -77,8 +83,12 @@ from wsim.contracts import (
     sha256_canonical,
 )
 from wsim.contracts.enums import CpuArch
-from wsim.contracts.gateway_api import HostStatusResponse
-from wsim.contracts.protocols import DataAdapterPlugin
+from wsim.contracts.gateway_api import (
+    HostStatusResponse,
+    ScenarioGenerateRequest,
+    ScenarioGenerateResponse,
+)
+from wsim.contracts.protocols import DataAdapterPlugin, ScenarioGeneratorPlugin
 from wsim.engine_ref.capability import detect_cpu_arch
 from wsim.gateway import identity
 from wsim.gateway.compute import HostGpuSlots
@@ -91,12 +101,15 @@ from wsim.scheduler import (
     analyzers_of,
     envelope_of,
 )
-from wsim.store import SqliteArtifactStore
+from wsim.store import SeededRng, SqliteArtifactStore
 from wsim.store.identity import AccessTokenRecord, AssetRecord, AuditRecord, UserRecord
 
 __all__ = ["GatewayService"]
 
 _logger = logging.getLogger(__name__)
+
+#: The seed the scenario generator uses when the parameters give none: its own default.
+DEFAULT_SCENARIO_SEED = int(GENERATOR_DEFAULTS["base_seed"])
 
 
 @dataclass(frozen=True)
@@ -245,6 +258,45 @@ class GatewayService:
         except WsimError as error:
             return ValidateResponse(valid=False, error=envelope_of(error))
         return ValidateResponse(valid=True, build_plan=plan)
+
+    # -- the scenario generator ---------------------------------------------------
+
+    def generate_scenario(self, request: ScenarioGenerateRequest) -> ScenarioGenerateResponse:
+        """The scenario the platform's own generator makes of ``request``'s parameters.
+
+        The generator is the registered ``ScenarioGeneratorPlugin`` of the official plugins, and
+        its rules are the ones the plugin declares: the parameters are checked against them here
+        exactly as the compiler checks a plugin's parameters, so a parameter the generator does
+        not know — which it would otherwise silently ignore, generating its default network — and
+        a value it cannot work with, which would make it fail deep inside itself, are both
+        refused as one ``SCHEMA_VALIDATION_ERROR`` that names the parameter. A parameter left
+        out takes the generator's own default.
+
+        The seed follows the generator's rule: the scenario's ``base_seed`` is also the seed of
+        its placement, so the same parameters always give the same network. Nothing is stored and
+        no job is made: a generated scenario is submitted like any other.
+        """
+        manifest, generator = self._scenario_generator()
+        parameters = request.model_dump(mode="json", exclude_none=True)
+        validate_against_schema(
+            parameters,
+            manifest.config_schema,
+            subject="the scenario generator's parameters",
+        )
+        seed = int(parameters.get("base_seed", DEFAULT_SCENARIO_SEED))
+        scenario = generator().generate(parameters, SeededRng(seed, "scenario"))
+        return ScenarioGenerateResponse(scenario=scenario, parameters=parameters)
+
+    def _scenario_generator(self) -> tuple[PluginManifest, type[ScenarioGeneratorPlugin]]:
+        """The official scenario generator: its manifest and its class, from the host's plugins."""
+        key = (MESH_GENERATOR, PLUGIN_VERSION)
+        manifest = self._executor.plugins.manifests.get(key)
+        if manifest is None or manifest.kind is not PluginKind.SCENARIO_GENERATOR:
+            raise ResourceNotFoundError(
+                f"no scenario generator is registered as '{key[0]}@{key[1]}' on this host",
+                details={"plugin_id": key[0], "version": key[1]},
+            )
+        return manifest, MeshScenarioGenerator
 
     # -- jobs ---------------------------------------------------------------------
 

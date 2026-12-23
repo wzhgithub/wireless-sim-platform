@@ -132,6 +132,35 @@ def test_an_unknown_api_route_is_never_the_console(console: httpx.Client) -> Non
     assert _looks_like_an_error_envelope(response.text)
 
 
+def test_a_route_added_to_the_gateway_after_the_console_is_still_reached(
+    app: FastAPI, store: SqliteArtifactStore, user: UserRecord
+) -> None:
+    """The console's pages never hide a route of the gateway, whenever it was added.
+
+    The console answers any path, so it is the last route tried. A path under ``/api`` is not
+    one of its pages, and the console must step aside for it — not answer it with a 404 of its
+    own — because a route added to the application after the console was mounted (a test's own
+    probe, or a route a later version of the gateway adds) would otherwise never be reached.
+    """
+    from .support import make_access_token
+
+    @app.get("/api/v1/added-later", include_in_schema=False)
+    def added_later() -> dict[str, str]:
+        return {"answer": "from the route added after the console"}
+
+    with httpx.Client(transport=ASGITransport(app), base_url="https://console.test") as client:
+        reached = client.get(
+            "/api/v1/added-later",
+            headers={"Authorization": f"Bearer {make_access_token(store, user)}"},
+        )
+        unknown = client.get("/api/v1/never-added")
+
+    assert reached.status_code == 200
+    assert reached.json() == {"answer": "from the route added after the console"}
+    assert unknown.status_code == 404
+    assert _looks_like_an_error_envelope(unknown.text)
+
+
 def test_a_path_outside_the_build_directory_is_not_found(console: httpx.Client) -> None:
     response = console.get("/..%2fsecrets.txt")
 

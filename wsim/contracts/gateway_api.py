@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field, StrictBool
 
 from wsim.contracts.enums import CpuArch, DataAssetKind, JobKind, JobStatus, ReplayMode
 from wsim.contracts.models import (
@@ -52,6 +52,37 @@ class ValidateResponse(FrozenModel):
     valid: bool
     build_plan: BuildPlan | None = None
     error: ErrorEnvelope | None = None
+
+
+class ScenarioGenerateRequest(FrozenModel):
+    """The parameters of the platform's scenario generator; every one may be left out.
+
+    The parameters are those of the generator's own declared rules (the ``config_schema`` of
+    ``plugins_examples.mesh_scenario_generator``), so a parameter the generator does not know
+    and a value it cannot work with are both refused here, before anything is generated.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    scenario_id: str | None = Field(default=None, min_length=1)
+    clusters: int | None = Field(default=None, ge=1)
+    terminals_per_cluster: int | None = Field(default=None, ge=1)
+    bravo_terminals: int | None = Field(default=None, ge=0)
+    gateways: int | None = Field(default=None, ge=1)
+    monitors: int | None = Field(default=None, ge=0)
+    duration_s: float | None = Field(default=None, gt=0.0)
+    base_seed: int | None = Field(default=None, ge=0)
+    position_jitter_m: float | None = Field(default=None, ge=0.0, le=5.0)
+    # A switch is a switch: "yes" or "true" as text is refused, not read as a flag that is on.
+    with_jammer: StrictBool | None = None
+    jammer_start_s: float | None = Field(default=None, ge=0.0)
+    directional_backhaul: StrictBool | None = None
+    control: Literal["none", "marl_power"] | None = None
+
+
+class ScenarioGenerateResponse(FrozenModel):
+    scenario: ScenarioSpec
+    parameters: dict[str, Any]
 
 
 class JobSubmitRequest(FrozenModel):
