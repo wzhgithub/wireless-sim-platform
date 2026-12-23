@@ -212,6 +212,51 @@ def test_the_default_directory_is_where_the_build_puts_its_products(tmp_path: Pa
         assert browser.get("/assets/app.js").status_code == 200
 
 
+def test_a_deployment_names_where_the_console_s_pages_are(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An image carries the console's pages where it puts them, not in a repository.
+
+    ``WSIM_CONSOLE_DIR`` names that directory. Without it the gateway looks where the repository
+    keeps them, which an image does not have: a gateway that found nothing there would answer
+    ``GET /`` with a 404 and the console would open as a blank page.
+    """
+    from wsim.store import SqliteArtifactStore
+
+    pages = tmp_path / "console-pages"
+    (pages / "assets").mkdir(parents=True)
+    (pages / "index.html").write_text(INDEX_HTML, encoding="utf-8")
+    (pages / "assets" / "app.js").write_text(APP_JS, encoding="utf-8")
+
+    monkeypatch.setenv("WSIM_CONSOLE_DIR", str(pages))
+    with SqliteArtifactStore(tmp_path / "store") as store:
+        app = create_gateway_app(store)
+    with httpx.Client(transport=ASGITransport(app), base_url="https://console.test") as browser:
+        page = browser.get("/")
+        script = browser.get("/assets/app.js")
+
+    assert page.status_code == 200 and INDEX_HTML in page.text
+    assert script.status_code == 200 and script.text == APP_JS
+
+
+def test_a_console_directory_named_but_absent_serves_no_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deployment that misnames the directory has a gateway without a console, as one whose
+    front end was never built: it says so on its root, and its API still answers."""
+    from wsim.store import SqliteArtifactStore
+
+    monkeypatch.setenv("WSIM_CONSOLE_DIR", str(tmp_path / "never-built"))
+    with SqliteArtifactStore(tmp_path / "store") as store:
+        app = create_gateway_app(store)
+    with httpx.Client(transport=ASGITransport(app), base_url="https://console.test") as browser:
+        page = browser.get("/", headers={"Accept": "text/html"})
+        health = browser.get("/api/v1/health")
+
+    assert page.status_code == 404
+    assert health.status_code == 401  # the API is there; it wants a signed-in user
+
+
 def test_the_console_pages_require_no_session(console: httpx.Client) -> None:
     """The pages are static files that reveal nothing; the API behind them requires a user."""
     unauthenticated = console.get("/", headers={"Accept": "text/html"})

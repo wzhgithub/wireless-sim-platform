@@ -1,0 +1,196 @@
+# The wireless simulation platform on Kubernetes: the Remote Job Gateway with the Web Console
+# and the Simulation Engine.
+#
+#   kubectl apply -f deploy/kubernetes/
+#
+# The first administrator is created from inside the running pod, once (it asks for a
+# # password twice and prints an access token for the command line):
+#
+#   kubectl -n wsim exec deploy/wsim-gateway -- \
+#       wsim gateway create-administrator <name>
+#
+# See deploy/README.md for the image, the storage and the certificate.
+#
+# Every object carries the labels that mark it as part of this deployment. To use another
+# namespace, another name for the image or a different storage class, copy the manifest and
+# change the values below.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: wsim
+  labels:
+    app.kubernetes.io/name: wsim-gateway
+
+---
+# The settings the gateway is started with, as a whole command line: the gateway takes its
+# settings as arguments, and reads only WSIM_STORE_ROOT, WSIM_ENGINE_BINARY and WSIM_CONSOLE_DIR
+# from its environment, which the image already sets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wsim-gateway
+  namespace: wsim
+  labels:
+    app.kubernetes.io/name: wsim-gateway
+data:
+  # The address the gateway listens on, inside the pod: every address, so that the service can
+  # reach it.
+  WSIM_GATEWAY_HOST: "0.0.0.0"
+  WSIM_GATEWAY_PORT: "8443"
+  # Jobs the gateway executes at the same time, and how many GPU inference slots it shares
+  # between them. A job runs on one CPU core; give a job no more slots than the node has.
+  WSIM_MAX_JOB_WORKERS: "4"
+  WSIM_GPU_WORKER_SLOTS: "1"
+  WSIM_LOG_LEVEL: "info"
+
+---
+# The store: every run, every user and the certificate. It is one file directory, opened by one
+# process, so it needs a volume that is mounted on one node at a time.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: wsim-store
+  namespace: wsim
+  labels:
+    app.kubernetes.io/name: wsim-gateway
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+  # storageClassName: <the storage class your cluster provides for one-node volumes>
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wsim-gateway
+  namespace: wsim
+  labels:
+    app.kubernetes.io/name: wsim-gateway
+spec:
+  # One replica, and only one. The store is one directory that one process opens: a second
+  # replica would be a second gateway over the same records.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: wsim-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: wsim-gateway
+    spec:
+      # The gateway starts, generates its certificate and serves. A pod that is being replaced
+      # is given the time to finish the jobs it is running.
+      terminationGracePeriodSeconds: 300
+      securityContext:
+        # The gateway may not gain a privilege it was not started with.
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: wsim-gateway:local
+          imagePullPolicy: IfNotPresent
+          args:
+            - gateway
+            - serve
+            - --host
+            - $(WSIM_GATEWAY_HOST)
+            - --port
+            - $(WSIM_GATEWAY_PORT)
+            - --max-job-workers
+            - $(WSIM_MAX_JOB_WORKERS)
+            - --gpu-worker-slots
+            - $(WSIM_GPU_WORKER_SLOTS)
+            - --log-level
+            - $(WSIM_LOG_LEVEL)
+          ports:
+            - name: https
+              containerPort: 8443
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: wsim-gateway
+          volumeMounts:
+            - name: store
+              mountPath: /var/lib/wsim
+          resources:
+            requests:
+              memory: 512Mi
+              cpu: "1"
+            limits:
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+          startupProbe:
+            # Whether the gateway has started is whether it answers on its port: its health
+            # route wants a signed-in user, so the probe asks for the first line of an HTTPS
+            # answer.
+            exec:
+              command:
+                - python
+                - -c
+                - >-
+                  import socket, ssl;
+                  context = ssl.create_default_context();
+                  context.check_hostname = False;
+                  context.verify_mode = ssl.CERT_NONE;
+                  connection = context.wrap_socket(socket.create_connection(("127.0.0.1", 8443), timeout=5));
+                  connection.sendall(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
+                  raise SystemExit(0 if connection.recv(12).startswith(b"HTTP/") else 1)
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - >-
+                  import socket, ssl;
+                  context = ssl.create_default_context();
+                  context.check_hostname = False;
+                  context.verify_mode = ssl.CERT_NONE;
+                  connection = context.wrap_socket(socket.create_connection(("127.0.0.1", 8443), timeout=5));
+                  connection.sendall(b"GET / HTTP/1.0\r\n\r\n");
+                  raise SystemExit(0 if connection.recv(12).startswith(b"HTTP/") else 1)
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+      volumes:
+        - name: store
+          persistentVolumeClaim:
+            claimName: wsim-store
+
+---
+# How the console is reached from outside the cluster. The gateway speaks HTTPS itself, so the
+# service passes the connection on and terminates nothing.
+apiVersion: v1
+kind: Service
+metadata:
+  name: wsim-gateway
+  namespace: wsim
+  labels:
+    app.kubernetes.io/name: wsim-gateway
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: wsim-gateway
+  ports:
+    - name: https
+      port: 8443
+      targetPort: 8443
+      # The port on every node of the cluster. The range a cluster allows is usually
+      # 30000-32767; change the number if yours differs.
+      nodePort: 30443

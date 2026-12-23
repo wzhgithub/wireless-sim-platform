@@ -1,0 +1,88 @@
+# The wireless simulation platform on one server: the Remote Job Gateway with the Web Console
+# and the Simulation Engine.
+#
+#   docker compose -f deploy/compose.yaml up -d --build
+#
+# Then, once, to create the first administrator (it asks for a password twice and prints an
+# access token for the command line):
+#
+#   docker compose -f deploy/compose.yaml exec gateway \
+#       wsim gateway create-administrator <name>
+#
+# The console is then at https://<this server>:8443. Its certificate is one the gateway generates
+# for itself, so a browser asks once whether to trust it; see deploy/README.md.
+#
+# Settings that differ from one server to another are read from a file named .env beside this
+# one, and from the environment. deploy/.env.example lists them with their defaults. They are
+# passed to the gateway as command line arguments, which is how the gateway takes them: it reads
+# only WSIM_STORE_ROOT, WSIM_ENGINE_BINARY and WSIM_CONSOLE_DIR from its environment, and the
+# image sets those three.
+
+# The name of the deployment, which Compose gives its objects: whatever directory the file is
+# started from.
+name: wsim
+
+services:
+  gateway:
+    image: ${WSIM_IMAGE:-wsim-gateway:local}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        TARGETARCH: amd64
+        BUILDARCH: amd64
+        # ON links ns-3, which takes about ten minutes to compile. OFF builds the engine in a
+        # few minutes, with placeholder physics: for trying the image out, never for a real run.
+        WSIM_WITH_NS3: ${WSIM_WITH_NS3:-ON}
+    container_name: wsim-gateway
+    restart: unless-stopped
+    # The gateway speaks HTTPS only. The port a browser opens is the host's, and the same
+    # number is used inside the container so that one setting names both.
+    ports:
+      - "${WSIM_PORT:-8443}:${WSIM_PORT:-8443}"
+    command:
+      - gateway
+      - serve
+      - --host
+      - 0.0.0.0
+      - --port
+      - ${WSIM_PORT:-8443}
+      # Jobs the gateway executes at the same time, and how many GPU inference slots it shares
+      # between them. A job runs on one CPU core; give a job no more slots than the server has.
+      - --max-job-workers
+      - ${WSIM_MAX_JOB_WORKERS:-4}
+      - --gpu-worker-slots
+      - ${WSIM_GPU_WORKER_SLOTS:-1}
+      - --log-level
+      - ${WSIM_LOG_LEVEL:-info}
+    volumes:
+      - wsim-store:/var/lib/wsim
+    healthcheck:
+      # Whether the gateway has started is whether it answers on its port. Its health route
+      # wants a signed-in user, so the check only asks for the first line of an HTTPS answer.
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import socket, ssl;
+          context = ssl.create_default_context();
+          context.check_hostname = False;
+          context.verify_mode = ssl.CERT_NONE;
+          connection = context.wrap_socket(socket.create_connection(("127.0.0.1", ${WSIM_PORT:-8443}), timeout=5));
+          connection.sendall(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
+          raise SystemExit(0 if connection.recv(12).startswith(b"HTTP/") else 1)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    # Every run is made by an engine process of the gateway's own, and the engine reads no
+    # device. Nothing of the host is handed in beyond the store's volume, and the gateway's
+    # process may not gain a privilege it was not started with.
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  wsim-store:
+    # Every run, every user and the certificate: losing it loses the platform's records.
+    name: ${WSIM_STORE_VOLUME:-wsim-store}

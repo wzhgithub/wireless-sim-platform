@@ -38,7 +38,9 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["wsim"]
+# Both packages: the gateway and the command line load the official plugins at start, so an
+# installation that holds wsim without plugins_examples is one whose gateway cannot start.
+packages = ["wsim", "plugins_examples"]
 
 [tool.ruff]
 line-length = 100

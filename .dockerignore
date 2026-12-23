@@ -1,0 +1,46 @@
+# The build context of deploy/Dockerfile: build from the repository's root.
+#
+# What enters the image is copied file by file. Everything listed here is kept out of the
+# context altogether, so that none of it is sent to the builder or can slip into a layer.
+.git
+.scratch
+.archify
+.venv
+**/__pycache__
+**/*.pyc
+**/*.pyo
+.mypy_cache
+.pytest_cache
+.ruff_cache
+uv.cache
+
+# The console's sources and its installed dependencies: the image carries its built pages only.
+web/node_modules
+web/src
+web/index.html
+web/package.json
+web/package-lock.json
+web/tsconfig.json
+web/vite.config.ts
+web/eslint.config.js
+web/README.md
+
+# A store, a certificate or a run left in the working tree by a command run from it
+wsim-store
+tls
+data
+runs
+*.sqlite
+*.sqlite3
+*.db
+*.pem
+*.key
+
+# The documentation, the platform's own tests and the deployment files: the engine's tests are
+# not among them, the engine's build runs them.
+docs
+/tests
+/deploy
+Makefile
+.dockerignore
+.gitignore

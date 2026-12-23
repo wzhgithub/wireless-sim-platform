@@ -34,6 +34,7 @@ Routing rules
 from __future__ import annotations
 
 import mimetypes
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -46,6 +47,7 @@ from starlette.responses import Response
 
 __all__ = [
     "CONTENT_SECURITY_POLICY",
+    "CONSOLE_DIRECTORY_ENV",
     "CONSOLE_BUILD_DIRECTORY_NAME",
     "CONSOLE_DIRECTORY_NAME",
     "REFERRER_POLICY",
@@ -59,6 +61,10 @@ __all__ = [
 #: The front end's project inside the repository, and the directory its build writes to.
 CONSOLE_DIRECTORY_NAME = "web"
 CONSOLE_BUILD_DIRECTORY_NAME = "static"
+
+#: The environment variable through which a deployment names the directory of the console's
+#: pages.
+CONSOLE_DIRECTORY_ENV = "WSIM_CONSOLE_DIR"
 
 #: The first path segment the build directory is never consulted for.
 _RESERVED_FIRST_SEGMENT = "api"
@@ -133,7 +139,15 @@ _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
 
 
 def default_console_directory() -> Path:
-    """The directory the console's build products live in: ``<repository>/web/static``."""
+    """The directory the console's build products live in.
+
+    A deployment names it with ``WSIM_CONSOLE_DIR``: an image carries the console's pages where
+    it puts them, and has no repository to find them in. Without the setting the directory is
+    the one the repository keeps them in, ``<repository>/web/static``.
+    """
+    named = os.environ.get(CONSOLE_DIRECTORY_ENV, "").strip()
+    if named != "":
+        return Path(named).expanduser()
     return (
         Path(__file__).resolve().parents[2] / CONSOLE_DIRECTORY_NAME / CONSOLE_BUILD_DIRECTORY_NAME
     )
