@@ -283,7 +283,19 @@ def set_user_password(
 def set_user_active(
     store: SqliteArtifactStore, actor: UserRecord, user_id: str, is_active: bool
 ) -> None:
-    """Activate or deactivate an account as ``actor``; deactivating revokes its credentials."""
+    """Activate or deactivate an account as ``actor``; deactivating revokes its credentials.
+
+    An administrator never deactivates their own account: they would be locked out at once,
+    with no session and no token left to undo it, and if they were the host's only active
+    administrator nobody could administer the host again. Another administrator may deactivate
+    them — the same rule that keeps an administrator from withdrawing their own role.
+    """
+    if not is_active and user_id == actor.user_id:
+        raise SemanticValidationError(
+            "an administrator cannot deactivate their own account:"
+            " another administrator must do it",
+            details={"reason": "cannot_deactivate_own_account", "user_id": user_id},
+        )
     store.set_user_active(user_id, is_active)
     if not is_active:
         store.revoke_sessions_of_user(user_id)

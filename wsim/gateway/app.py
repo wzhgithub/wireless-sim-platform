@@ -195,6 +195,45 @@ def _download_headers(filename: str, sha256: str) -> dict[str, str]:
     }
 
 
+def _download_run_file(
+    service: GatewayService, run_id: str, artifact: RunArtifact, request: Request, actor: UserRecord
+) -> Response:
+    """One raw file of a run, or — for a ``HEAD`` request — the headers of that answer alone.
+
+    A ``HEAD`` is how the console reads a download's checksum before offering the download,
+    without fetching the file: for the archive, which is built for each request, that is the
+    difference between building it and sending it whole only to read a header.
+    """
+    _visible_run(service, actor, run_id)
+    manifest = service.store.get_run_manifest(run_id)
+    head_only = request.method == "HEAD"
+    if artifact == "archive":
+        directory = tempfile.TemporaryDirectory(prefix="wsim-archive-")
+        path, etag = results.archive_file(Path(directory.name), service.store, manifest)
+        headers = _download_headers(f"{run_id}_results.zip", etag)
+        if head_only:
+            # Only the headers are answered, so nothing is sent that could carry the clean-up
+            # along: the archive is removed now, and the object that held it is let go with it
+            # (a directory object that outlives its directory warns when it is collected).
+            directory.cleanup()
+            del directory
+            return Response(headers=headers, media_type="application/zip")
+        return FileResponse(
+            path,
+            media_type="application/zip",
+            headers=headers,
+            background=BackgroundTask(directory.cleanup),
+        )
+    download = results.run_file_download(service.store, manifest, artifact)
+    headers = _download_headers(download.filename, download.sha256)
+    if head_only:
+        return Response(headers=headers, media_type=download.media_type)
+    if download.content is not None:  # the manifest: small bytes, held in memory
+        return Response(content=download.content, media_type=download.media_type, headers=headers)
+    assert download.path is not None  # the traces: streamed from the store's object file
+    return FileResponse(download.path, media_type=download.media_type, headers=headers)
+
+
 def create_gateway_app(
     store: SqliteArtifactStore | Path | str | None = None,
     *,
@@ -501,32 +540,29 @@ def _router(service: GatewayService) -> APIRouter:
         "/runs/{run_id}/files/{artifact}",
         summary="Download one raw file of a run (its checksum is the ETag)",
     )
-    def download_run_file(run_id: str, artifact: RunArtifact, actor: IdentifiedUser) -> Response:
+    def download_run_file(
+        run_id: str, artifact: RunArtifact, request: Request, actor: IdentifiedUser
+    ) -> Response:
         """``packet-trace``, ``event-trace`` and ``control-log`` are the run's Parquet files,
         ``run-manifest`` its manifest as canonical JSON, and ``archive`` one zip of the four
         for the console's single download button. The store verifies a file against the
         checksum the manifest records before it is served: a damaged file is a 409, never
         its bytes. A run without a file of that kind is a 404, and another user's run is not
-        found, exactly as an unknown run is not."""
-        _visible_run(service, actor, run_id)
-        manifest = service.store.get_run_manifest(run_id)
-        if artifact == "archive":
-            directory = tempfile.TemporaryDirectory(prefix="wsim-archive-")
-            path, etag = results.archive_file(Path(directory.name), service.store, manifest)
-            return FileResponse(
-                path,
-                media_type="application/zip",
-                headers=_download_headers(f"{run_id}_results.zip", etag),
-                background=BackgroundTask(directory.cleanup),
-            )
-        download = results.run_file_download(service.store, manifest, artifact)
-        headers = _download_headers(download.filename, download.sha256)
-        if download.content is not None:  # the manifest: small bytes, held in memory
-            return Response(
-                content=download.content, media_type=download.media_type, headers=headers
-            )
-        assert download.path is not None  # the traces: streamed from the store's object file
-        return FileResponse(download.path, media_type=download.media_type, headers=headers)
+        found, exactly as an unknown run is not.
+
+        The route also answers ``HEAD``: the same answer without the file's content, which is
+        how the console reads a download's checksum — the archive's especially, which is built
+        for each request — before offering the download."""
+        return _download_run_file(service, run_id, artifact, request, actor)
+
+    # The same route for a HEAD request. It is registered apart and kept out of the interface
+    # description: a HEAD is the GET of the same address answered without the file, and two
+    # entries for it would be one entry twice.
+    @router.head("/runs/{run_id}/files/{artifact}", include_in_schema=False)
+    def download_run_file_head(
+        run_id: str, artifact: RunArtifact, request: Request, actor: IdentifiedUser
+    ) -> Response:
+        return _download_run_file(service, run_id, artifact, request, actor)
 
     # -- the console's host status -------------------------------------------------
 

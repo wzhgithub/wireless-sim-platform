@@ -271,6 +271,51 @@ def test_another_administrator_may_remove_one(service: GatewayService, admin: Us
     assert service.get_user(second.user_id).is_admin  # the host still has one
 
 
+def test_an_administrator_cannot_deactivate_their_own_account(
+    service: GatewayService, store: SqliteArtifactStore, admin: UserRecord
+) -> None:
+    """An administrator who deactivated themselves would be locked out with no way back, and
+    the last one to do it would leave the host with nobody who may administer it."""
+    with pytest.raises(SemanticValidationError) as refused:
+        service.set_user_active(admin, admin.user_id, False)
+
+    assert refused.value.details["reason"] == "cannot_deactivate_own_account"
+    assert service.get_user(admin.user_id).is_active
+    # The refusal changed nothing and left no trace as if it had succeeded.
+    assert service.authenticate(token=make_access_token(store, admin)) is not None
+
+
+def test_another_administrator_may_deactivate_one(
+    service: GatewayService, admin: UserRecord
+) -> None:
+    second = service.create_user(admin, "second-admin", TEST_PASSWORD, is_admin=True)
+
+    service.set_user_active(second, admin.user_id, False)
+
+    assert service.get_user(admin.user_id).is_active is False
+    assert service.get_user(second.user_id).is_active
+    assert service.get_user(second.user_id).is_admin  # the host still has an administrator
+
+
+def test_the_host_is_never_left_without_an_active_administrator(
+    service: GatewayService, admin: UserRecord
+) -> None:
+    """Deactivating every administrator but one is possible; the last one stays.
+
+    The rule that an administrator does not deactivate themselves covers the ordinary way
+    this could happen. This is the other way: one administrator deactivates the others one
+    after the other, and must be stopped before the last active one is gone.
+    """
+    second = service.create_user(admin, "second-admin", TEST_PASSWORD, is_admin=True)
+    third = service.create_user(admin, "third-admin", TEST_PASSWORD, is_admin=True)
+
+    service.set_user_active(admin, second.user_id, False)
+    service.set_user_active(admin, third.user_id, False)
+
+    assert service.get_user(admin.user_id).is_active is True
+    assert service.get_user(admin.user_id).is_admin is True
+
+
 def test_every_administration_action_leaves_its_audit_record(
     service: GatewayService, store: SqliteArtifactStore, admin: UserRecord
 ) -> None:

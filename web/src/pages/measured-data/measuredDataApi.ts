@@ -243,6 +243,12 @@ export function uploadRefusalMessage(error: unknown): string {
     if (error.status === 404) {
       return "网关不认识这个数据适配器。"
     }
+    if (error.status === 409 && reason === "duplicate_content") {
+      // The platform keeps one copy of a file: the same bytes are one asset, whoever uploads
+      // them. This upload's bytes make an asset that is somebody else's; the gateway does not
+      // say whose, as it does not for any other user's record.
+      return "同样内容的实测数据已经存在，内容不可更改：平台对同一份文件只保留一份。"
+    }
     if (error.status === 409) {
       return "这个编号和版本的实测数据已经存在，内容不可更改。"
     }

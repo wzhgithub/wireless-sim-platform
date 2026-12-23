@@ -221,6 +221,58 @@ def test_a_repeated_upload_of_the_same_asset_is_the_same_asset(uploader: httpx.C
     assert len(uploader.get("/api/v1/assets").json()) == 1
 
 
+def test_an_upload_whose_content_is_already_another_users_is_refused_without_naming_theirs(
+    uploader: httpx.Client, colleague_client: httpx.Client
+) -> None:
+    """The platform keeps one copy of a file: the same bytes are one asset, whoever uploads them.
+
+    A second user who uploads those bytes under their own id is refused, because the asset the
+    bytes make is the first user's. The refusal must not tell them whose it is: everywhere else
+    another user's records are indistinguishable from unknown ones, and a message naming the
+    other user's asset id would reveal a record of theirs.
+    """
+    first = upload(uploader, asset_id="first-users-loss")
+    assert first.status_code == 201, first.text
+
+    refused = upload(colleague_client, asset_id="second-users-loss")
+
+    assert refused.status_code == 409, refused.text
+    body = refused.json()
+    assert body["error_code"] == "ARTIFACT_INTEGRITY_ERROR"
+    # The uploader learns that their upload collides with an asset they may not use, and
+    # nothing about it: not its id, not its version, not who owns it.
+    assert body["details"]["reason"] == "duplicate_content"
+    assert body["details"]["asset_id"] == "second-users-loss"
+    assert "first-users-loss" not in refused.text
+    assert "measured-link-loss" not in refused.text
+    # Their own id and version were not taken by the refusal.
+    listed = colleague_client.get("/api/v1/assets").json()
+    assert [asset["asset_id"] for asset in listed] == []
+
+
+def test_a_refusal_to_take_over_another_users_asset_id_names_nothing_of_theirs(
+    uploader: httpx.Client, colleague_client: httpx.Client, store: SqliteArtifactStore
+) -> None:
+    """The other collision: the same id and version, with different content.
+
+    The platform's asset versions are immutable, so the second user may not replace the first
+    user's asset under the same name; they are told the name is taken, and not by whom.
+    """
+    assert upload(uploader, asset_id="shared-name").status_code == 201
+    other = (
+        b"timestamp,src_node_id,dst_node_id,src_interface_id,dst_interface_id,path_loss_db\n"
+        b"0.0,node-a,node-b,port-0,port-1,95.0\n"
+    )
+
+    refused = upload(colleague_client, asset_id="shared-name", csv=other)
+
+    assert refused.status_code == 409, refused.text
+    body = refused.json()
+    assert body["details"]["reason"] == "asset_owner_conflict"
+    assert body["details"]["asset_id"] == "shared-name"
+    assert "already registered as another user's asset" not in refused.text
+
+
 def test_a_malformed_export_is_refused_with_the_adapter_s_error(
     uploader: httpx.Client, store: SqliteArtifactStore
 ) -> None:

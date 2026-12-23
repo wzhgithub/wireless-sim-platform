@@ -311,6 +311,14 @@ export class FakeIdentityGateway {
       this.#appendAudit(actor.user_id, "set_user_password", { user_id: userId })
     }
     if (typeof patch.is_active === "boolean") {
+      if (!patch.is_active && userId === actor.user_id) {
+        // The gateway's rule: an administrator who deactivated themselves would be locked out
+        // for good, and the last one would leave the host with nobody to administer it.
+        return semanticInvalid(
+          "an administrator cannot deactivate their own account: another administrator must do it",
+          { reason: "cannot_deactivate_own_account", user_id: userId },
+        )
+      }
       ;(user as { is_active: boolean }).is_active = patch.is_active
       if (!patch.is_active) {
         this.#revokeTokensOf(userId)

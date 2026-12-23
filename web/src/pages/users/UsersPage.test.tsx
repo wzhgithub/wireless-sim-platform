@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
 import { MemoryRouter, Route, Routes } from "react-router-dom"
 import type { ReactElement } from "react"
+import type { SignedInUser } from "../../api/gatewayClient"
 import { FakeGateway, fakeAdmin, fakeUser } from "../../testing/fakeGateway"
 import { FakeIdentityGateway } from "../../testing/fakeIdentityGateway"
 import type { FakeTokenRecord } from "../../testing/fakeIdentityGateway"
@@ -235,6 +236,41 @@ describe("the users page", () => {
     await user.click(screen.getByRole("button", { name: "确认启用" }))
 
     await waitFor(() => expect(rowOf("researcher").cells[2]?.textContent).toBe("启用"))
+  })
+
+  it("shows the gateway's refusal when an administrator tries to deactivate their own account", async () => {
+    const user = userEvent.setup()
+    const { identity } = identityWith()
+    renderUsers(identity)
+    await waitFor(() => expect(rowOf("admin")).toBeDefined())
+
+    const buttons = Array.from(rowOf("admin").querySelectorAll("button")) as HTMLButtonElement[]
+    await user.click(buttons.find((button) => button.textContent === "停用")!)
+    await user.click(screen.getByRole("button", { name: "确认停用" }))
+
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toContain("无法停用自己的账号")
+    expect(rowOf("admin").cells[2]?.textContent).toBe("启用")
+    // The gateway was asked once and refused; the page did not try again.
+    const sent = identity.requests.filter(
+      (request) => request.method === "PATCH" && request.path === `/api/v1/users/${ADMIN.user_id}`,
+    )
+    expect(sent).toHaveLength(1)
+  })
+
+  it("deactivates another administrator after a confirmation", async () => {
+    const user = userEvent.setup()
+    const other: SignedInUser = { ...RESEARCHER, user_id: "usr-second-admin", username: "second-admin", is_admin: true }
+    const { identity } = identityWith([ADMIN, other, RESEARCHER])
+    renderUsers(identity)
+    await waitFor(() => expect(rowOf("admin")).toBeDefined())
+
+    const buttons = Array.from(rowOf("second-admin").querySelectorAll("button")) as HTMLButtonElement[]
+    await user.click(buttons.find((button) => button.textContent === "停用")!)
+    await user.click(screen.getByRole("button", { name: "确认停用" }))
+
+    await waitFor(() => expect(rowOf("second-admin").cells[2]?.textContent).toBe("停用"))
+    expect(rowOf("admin").cells[2]?.textContent).toBe("启用") // the administrator who did it
   })
 
   it("grants and revokes the administrator role after a confirmation", async () => {

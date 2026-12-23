@@ -282,6 +282,35 @@ describe("the 实测数据 page's upload", () => {
     expect(await screen.findByText("这个编号和版本的实测数据已经存在，内容不可更改。")).toBeDefined()
   })
 
+  it("reports an upload whose content is already registered, without naming whose it is", async () => {
+    // The platform keeps one copy of a file: the same bytes are one asset, whoever uploads
+    // them. The second user's upload under their own new id is refused, and the page must say
+    // what happened — it is the content that collided, not the id and version they chose.
+    const gateway = new FakeGateway(fakeUser())
+    const upload = serveUpload(gateway)
+    upload.answer({
+      status: 409,
+      body: {
+        error_code: "ARTIFACT_INTEGRITY_ERROR",
+        message:
+          "asset (asset_id='my-link-loss', version='1.0.0'): its content is already registered as an asset you do not own",
+        details: { reason: "duplicate_content", asset_id: "my-link-loss", version: "1.0.0" },
+      },
+    })
+    const requests = serveAssets(gateway)
+    requests.answerWith([])
+    renderPageAt(gateway, "/measured-data")
+    await screen.findByRole("heading", { name: "还没有实测数据" })
+    vi.stubGlobal("fetch", gateway.fetch)
+
+    const user = userEvent.setup()
+    await fillUploadForm(user)
+    await user.click(screen.getByRole("button", { name: "上传并导入" }))
+
+    const notice = await screen.findByText(/同样内容的实测数据已经存在/)
+    expect(notice.textContent).not.toContain("这个编号和版本")
+  })
+
   it("reports an adapter the gateway does not know", async () => {
     const gateway = new FakeGateway(fakeUser())
     const upload = serveUpload(gateway)

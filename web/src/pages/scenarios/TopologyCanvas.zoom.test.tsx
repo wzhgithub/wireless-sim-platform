@@ -147,3 +147,4 @@ describe("the line of a link", () => {
     expect(linkScale(9)).toBe(linkLengthScale(9))
   })
 })
+

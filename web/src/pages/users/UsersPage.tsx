@@ -250,9 +250,14 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
           if (reason === "cannot_remove_own_administrator_role") {
             return "无法撤销自己的管理员权限：平台必须始终保留至少一名管理员。"
           }
+          if (reason === "cannot_deactivate_own_account") {
+            return "无法停用自己的账号：停用后您将无法登录，也无法恢复。如需停用，请由另一位管理员操作。"
+          }
           if (reason === "password_too_short") {
             return "口令至少需要 8 个字符。"
           }
+          // A refusal the page does not know: it names the action that was refused, so that the
+          // user is not told it was another one.
           if ("password" in patch) {
             return "重置口令失败。"
           }

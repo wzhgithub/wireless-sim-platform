@@ -68,6 +68,7 @@ class World:
 
     store: SqliteArtifactStore
     service: Any
+    app: FastAPI
     as_alice: httpx.Client
     as_bob: httpx.Client
     as_admin: httpx.Client
@@ -126,6 +127,7 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Any:
     opened = World(
         store=store,
         service=service,
+        app=app,
         as_alice=_client_for(app, alice_token),
         as_bob=_client_for(app, make_access_token(store, bob)),
         as_admin=_client_for(app, make_access_token(store, admin)),
@@ -158,6 +160,13 @@ def get_json(client: httpx.Client, path: str, *, expected_status: int = 200) -> 
 
 def get_bytes(client: httpx.Client, path: str, *, expected_status: int = 200) -> httpx.Response:
     response = client.get(f"{API}{path}")
+    assert response.status_code == expected_status, response.text
+    return response
+
+
+def head(client: httpx.Client, path: str, *, expected_status: int = 200) -> httpx.Response:
+    """A ``HEAD`` request for a download: the headers without the file, as the page sends."""
+    response = client.head(f"{API}{path}")
     assert response.status_code == expected_status, response.text
     return response
 
@@ -380,6 +389,74 @@ def test_the_archive_holds_the_runs_files_under_one_download(world: Any) -> None
                 continue
             assert archive.read(member) == trace_path(world.store, manifest, category).read_bytes()
         assert archive.read("run_manifest.json") == canonical_json_bytes(manifest)
+
+
+def test_a_download_answers_a_head_request_with_its_checksum_and_no_content(world: Any) -> None:
+    """A page asks for a file's checksum before offering the file, with a ``HEAD`` request.
+
+    It is how the console shows the checksum of every download without fetching the files: the
+    archive of a large run would otherwise be built and sent only to read its checksum. The
+    answer carries the headers of the download — the checksum among them — and nothing else.
+    """
+    manifest = world.store.get_run_manifest(world.run_plain)
+    for artifact, checksum in (
+        ("run-manifest", sha256_bytes(canonical_json_bytes(manifest))),
+        ("archive", None),  # the archive's checksum is the answer's own: it is not in the manifest
+    ):
+        response = head(world.as_alice, f"/runs/{world.run_plain}/files/{artifact}")
+
+        assert response.status_code == 200, artifact
+        assert response.content == b""
+        etag = response.headers["etag"]
+        assert etag is not None and len(etag.strip('"')) == 64, artifact
+        if checksum is not None:
+            assert etag == f'"{checksum}"'
+        # The same answer a GET gives about the file, without the file.
+        fetched = get_bytes(world.as_alice, f"/runs/{world.run_plain}/files/{artifact}")
+        assert response.headers["etag"] == fetched.headers["etag"]
+        assert response.headers["content-type"] == fetched.headers["content-type"]
+
+
+def test_a_head_request_for_another_users_download_is_not_found(world: Any) -> None:
+    """``HEAD`` is a request like any other: it does not get past the rule of who may read a run."""
+    response = head(
+        world.as_bob, f"/runs/{world.run_plain}/files/run-manifest", expected_status=404
+    )
+
+    assert response.json()["error_code"] == "RESOURCE_NOT_FOUND"
+
+
+def test_the_interface_description_has_an_entry_for_a_download_and_no_name_twice(
+    world: Any,
+) -> None:
+    """The ``HEAD`` of a download is the ``GET`` of the same address answered without the file,
+    so the interface description names the download once, for the ``GET``.
+
+    A route registered for both methods appeared in the description under each of them with
+    one and the same derived name, which the framework reports as a duplicate and which leaves
+    a client reading the description with two entries for one operation.
+    """
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        description = world.app.openapi()
+    # Only what building the description warned about: the framework's own warnings are
+    # UserWarnings raised while the description is made.
+    description_warnings = [
+        str(warning.message) for warning in caught if warning.category is UserWarning
+    ]
+    operations = [
+        operation
+        for methods_of_a_path in description["paths"].values()
+        for operation in methods_of_a_path.values()
+    ]
+    identifiers = [operation["operationId"] for operation in operations]
+
+    assert description_warnings == []
+    assert len(identifiers) == len(set(identifiers))
+    download = description["paths"]["/api/v1/runs/{run_id}/files/{artifact}"]
+    assert [method.upper() for method in download] == ["GET"]
 
 
 def test_the_control_log_file_downloads_for_a_controlled_run(world: Any) -> None:

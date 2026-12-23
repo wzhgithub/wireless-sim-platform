@@ -536,15 +536,36 @@ class GatewayService:
                 self._store.get_asset_owner(asset_id, version), actor, asset_id, version
             )
 
-        ingest_asset(
-            plugin,
-            str(raw_path),
-            asset_id,
-            version,
-            binding,
-            policy if policy is not None else DataAlignmentPolicy(),
-            self._store,
-        )
+        try:
+            ingest_asset(
+                plugin,
+                str(raw_path),
+                asset_id,
+                version,
+                binding,
+                policy if policy is not None else DataAlignmentPolicy(),
+                self._store,
+            )
+        except ArtifactIntegrityError as error:
+            # The platform keeps one copy of a file, so the same bytes are one asset whoever
+            # uploads them: this upload's bytes make an asset that already exists, and that
+            # asset is not the actor's — their own would have been left as it is. The store's
+            # refusal names the asset the content is registered as, which is another user's:
+            # through the gateway it is answered without that, as every other record of
+            # another user is, so that the upload learns of the collision and nothing else.
+            if error.details.get("reason") != "duplicate_content":
+                raise
+            raise ArtifactIntegrityError(
+                f"asset (asset_id={asset_id!r}, version={version!r}): its content is already"
+                " registered as an asset you do not own; identical content is one asset,"
+                " whatever name it is uploaded under",
+                details={
+                    "asset_id": asset_id,
+                    "version": version,
+                    "sha256": error.details.get("sha256"),
+                    "reason": "duplicate_content",
+                },
+            ) from error
         record = self._store.get_asset_record(asset_id, version)
         if not existed and record.owner_user_id is None:
             # This request created the row: its uploader becomes the owner, unless a
@@ -865,10 +886,11 @@ def _reject_unclaimable(owner: str | None, actor: UserRecord, asset_id: str, ver
     """
     if owner == actor.user_id or (owner is None and actor.is_admin):
         return
-    whose = "the administrators'" if owner is None else "another user's"
+    # Which kind of user holds the name is not said: through the gateway another user's
+    # records are indistinguishable from unknown ones, and so is who holds this one.
     raise ArtifactIntegrityError(
-        f"asset (asset_id={asset_id!r}, version={version!r}) is already registered as"
-        f" {whose} asset; register your export under another asset id or version",
+        f"asset (asset_id={asset_id!r}, version={version!r}) is already registered to"
+        " somebody else; register your export under another asset id or version",
         details={
             "asset_id": asset_id,
             "version": version,

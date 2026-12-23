@@ -208,15 +208,26 @@
 
 .scenario-node-mark {
   flex: none;
-  width: calc(0.6rem * var(--s));
-  height: calc(0.6rem * var(--s));
-  border: calc(1px * var(--s)) solid var(--border);
+  /* The mark's size at a zoom of one: about ten pixels. */
+  width: 0.65rem;
+  height: 0.65rem;
+  border: 1px solid var(--border);
   border-radius: 50%;
   background: var(--surface);
+  /* The canvas enlarges the mark with everything else; this scale brings it back, so that the
+     mark is the same size on the screen whatever the zoom. A box may not be thinner than two
+     pixels, so the scale is applied as a transform and not as a width: a width below that
+     minimum would be raised to it, and enlarged again by the canvas. */
+  transform: scale(var(--s));
+  transform-origin: center;
+  /* A transform scales what is drawn and not the room the element takes. The mark keeps its
+     full-size room unless it is given back: with this margin the name sits beside the mark as
+     it is drawn, whatever the zoom. */
+  margin-inline-end: calc(0.65rem * (var(--s) - 1));
 }
 
 .scenario-node.is-selected .scenario-node-mark {
-  outline: calc(2px * var(--s)) solid var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
 }
 
 .scenario-node-name {
@@ -233,6 +244,22 @@
 .scenario-node-role {
   color: var(--muted);
   font-size: calc(0.65rem * var(--s));
+}
+
+/*
+ * The two connection points the canvas library draws on a node, through which a link is drawn
+ * from one node to another. They are the library's own elements, drawn on the canvas like the
+ * node, and the library gives them a size and a minimum of their own: at a zoom of nine they
+ * were fifty pixels across each and covered the marks and names of a dense network. They are
+ * drawn at the node's scale, like everything else the node draws, and have no minimum of their
+ * own. They are not what shows where a node is — the mark does — and are invisible until the
+ * pointer comes near: they only need to be reachable.
+ */
+.scenario-canvas .react-flow__handle {
+  width: calc(0.4rem * var(--canvas-text-scale, 1));
+  height: calc(0.4rem * var(--canvas-text-scale, 1));
+  min-width: 0;
+  min-height: 0;
 }
 
 /* The text view: the whole document, monospaced and preformatted. */
