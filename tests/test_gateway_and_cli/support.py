@@ -55,10 +55,12 @@ from wsim.contracts import (
 )
 from wsim.contracts.protocols import MaterializedPlugin, ReadOnlyBlackboard
 from wsim.engine_ref import ReferenceDiscreteEventAdapter
-from wsim.gateway import GatewayService, create_gateway_app, ensure_certificate
+from wsim.gateway import GatewayService, create_gateway_app, ensure_certificate, identity
+from wsim.gateway.passwords import hash_password
 from wsim.gpu_pool import PolicyFactory
 from wsim.scheduler import PluginCatalog, RunExecutor, official_plugins
 from wsim.store import SeededRng, SqliteArtifactStore
+from wsim.store.identity import UserRecord
 
 PRIMITIVE_VERSION = "1.0.0"
 #: ``(center_hz, bandwidth_hz)``: the band the link, the victims and the jammer share.
@@ -659,6 +661,36 @@ def console_script() -> str:
     script = Path(sys.executable).with_name("wsim")
     assert script.is_file(), f"the wsim console script is not installed next to {sys.executable}"
     return str(script)
+
+
+# --------------------------------------------------------------------------
+# Test accounts
+# --------------------------------------------------------------------------
+
+#: The password every test account is created with; the stored hash is computed once, so fixture
+#: setup pays no scrypt cost.
+TEST_PASSWORD = "console-test-passphrase"
+TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
+
+
+def make_user(
+    store: SqliteArtifactStore, *, username: str = "researcher", admin: bool = False
+) -> UserRecord:
+    """One platform account on ``store``, holding the shared test password."""
+    return store.create_user(username, TEST_PASSWORD_HASH, is_admin=admin)
+
+
+def ordinary_user(store: SqliteArtifactStore) -> UserRecord:
+    """The ordinary account of ``store``: the one named ``researcher``, or a new one — so
+    fixtures that share a store present the same account instead of colliding on the name."""
+    found = store.get_user_by_username("researcher")
+    return found if found is not None else make_user(store)
+
+
+def make_access_token(store: SqliteArtifactStore, user: UserRecord, *, name: str = "tests") -> str:
+    """One access token of ``user``; its text is returned once, as the console returns it."""
+    _, value = identity.create_access_token(store, user, user.user_id, name)
+    return value
 
 
 # --------------------------------------------------------------------------

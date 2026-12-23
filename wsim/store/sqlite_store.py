@@ -783,6 +783,15 @@ class SqliteArtifactStore(ArtifactStore):
             identity.revoke_access_token(conn, token_id)
 
     @_guarded
+    def get_access_token(self, token_id: str) -> AccessTokenRecord:
+        """Return one token regardless of revocation (404 when unknown).
+
+        The gateway's token routes read a token this way: to answer a revocation with the record
+        as it stands revoked, and to refuse another user's token as the unknown one it is to them.
+        """
+        return identity.get_access_token(self._conn, token_id)
+
+    @_guarded
     def list_access_tokens(self, user_id: str) -> list[AccessTokenRecord]:
         """Return all of a user's tokens, revoked ones included, newest first."""
         return identity.list_access_tokens(self._conn, user_id)

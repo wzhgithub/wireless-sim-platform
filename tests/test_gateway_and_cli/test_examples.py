@@ -239,14 +239,16 @@ def test_a_bundle_scenario_is_submitted_through_the_gateway_with_its_bundle(
     the bundle on the compute host and runs the scenario there against the official plugins —
     and the run's analyzers (its bundle's default ones, else the platform default) report on it."""
     from wsim.contracts import JobResponse, JobStatus
-    from wsim.gateway import GATEWAY_CA_FILE_ENV, GatewayClient
+    from wsim.gateway import GATEWAY_CA_FILE_ENV, TOKEN_ENV, GatewayClient
 
-    from .support import live_gateway
+    from .support import live_gateway, make_access_token, make_user
 
+    token = make_access_token(service.store, make_user(service.store))
     with live_gateway(service) as live:
         cert_path = live.cert_path
         assert cert_path is not None  # the live gateway generates its certificate before serving
         monkeypatch.setenv(GATEWAY_CA_FILE_ENV, str(cert_path))
+        monkeypatch.setenv(TOKEN_ENV, token)
         submitted_runs: dict[str, RunManifest] = {}
         for name in GATEWAY_EXAMPLES:
             submitted = _output_json(
@@ -276,7 +278,7 @@ def test_a_bundle_scenario_is_submitted_through_the_gateway_with_its_bundle(
 
         # The TDMA bundle locks `analyzer.delivery_stats` as its default analyzer, so the gateway
         # computed its report from the archived packet trace.
-        with GatewayClient(live.url, verify=live.cert_path, timeout_s=60.0) as client:
+        with GatewayClient(live.url, verify=live.cert_path, token=token, timeout_s=60.0) as client:
             metrics = client.get_run_metrics(submitted_runs["tdma_backbone.yaml"].run_id)
 
     for name, run in submitted_runs.items():

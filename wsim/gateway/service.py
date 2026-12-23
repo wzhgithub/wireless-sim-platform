@@ -71,7 +71,9 @@ from wsim.contracts import (
 )
 from wsim.contracts.enums import CpuArch
 from wsim.engine_ref.capability import detect_cpu_arch
+from wsim.gateway import identity
 from wsim.gateway.compute import HostGpuSlots
+from wsim.gateway.identity import SignedInSession
 from wsim.gpu_pool import detect_compute_device
 from wsim.scheduler import (
     EXPERIMENT_SUCCEEDED,
@@ -81,6 +83,7 @@ from wsim.scheduler import (
     envelope_of,
 )
 from wsim.store import SqliteArtifactStore
+from wsim.store.identity import AccessTokenRecord, AuditRecord, UserRecord
 
 __all__ = ["GatewayService"]
 
@@ -210,13 +213,18 @@ class GatewayService:
     # -- jobs ---------------------------------------------------------------------
 
     def submit_job(
-        self, request: JobSubmitRequest, idempotency_key: str | None = None
+        self,
+        request: JobSubmitRequest,
+        idempotency_key: str | None = None,
+        *,
+        submitted_by_user_id: str | None = None,
     ) -> JobResponse:
         """Validate ``request``, admit it as a job, and start executing it in the background.
 
         With an ``idempotency_key``, a job already claimed under it is returned instead — the same
         one for the same payload, an :class:`~wsim.contracts.IdempotencyConflictError` for a
-        different one. Without one, every call is a new job.
+        different one. Without one, every call is a new job. ``submitted_by_user_id`` records the
+        user the job belongs to; ``None`` is a job of the pre-console era.
         """
         if idempotency_key is not None and not idempotency_key.strip():
             raise SchemaValidationError(
@@ -239,8 +247,20 @@ class GatewayService:
                 submitted_host=request.submitted_host,
                 status=JobStatus.PENDING,
                 result=prepared.result,
+                submitted_by_user_id=submitted_by_user_id,
             )
             self._store.save_job(job)
+            identity.record_audit(
+                self._store,
+                submitted_by_user_id,
+                "submit_job",
+                identity.OUTCOME_SUCCESS,
+                {
+                    "job_id": job_id,
+                    "job_kind": request.job_kind.value,
+                    "parent_run_id": request.parent_run_id,
+                },
+            )
             try:
                 self._admit(job_id, self._execute, job_id, request, prepared)
             except WsimError as error:
@@ -265,6 +285,8 @@ class GatewayService:
         run_id: str,
         request: ReproduceRequest | None = None,
         idempotency_key: str | None = None,
+        *,
+        submitted_by_user_id: str | None = None,
     ) -> JobResponse:
         """Submit a job that reproduces run ``run_id`` (see :meth:`submit_job`)."""
         wanted = request if request is not None else ReproduceRequest()
@@ -276,6 +298,7 @@ class GatewayService:
                 replay_mode=wanted.replay_mode,
             ),
             idempotency_key,
+            submitted_by_user_id=submitted_by_user_id,
         )
 
     def get_run(self, run_id: str) -> RunResponse:
@@ -297,6 +320,89 @@ class GatewayService:
             confidence_level=manifest.confidence_level.value,
             metrics=manifest.metrics_summary,
             analysis_reports=reports,
+        )
+
+    # -- identity -----------------------------------------------------------------
+    #
+    # Delegations to :mod:`wsim.gateway.identity`, where the behaviour lives; the HTTP layer and
+    # the ``wsim gateway create-administrator`` command reach identity only through these.
+
+    def sign_in(self, username: str, password: str) -> SignedInSession:
+        """Sign a user in, or refuse with one :class:`~wsim.contracts.UnauthenticatedError`."""
+        return identity.sign_in(self._store, username, password)
+
+    def sign_out(self, session_id: str, actor: UserRecord) -> None:
+        """End one console session."""
+        identity.sign_out(self._store, session_id, actor)
+
+    def authenticate(
+        self, *, session_id: str | None = None, token: str | None = None
+    ) -> UserRecord | None:
+        """The user the presented credentials name, or ``None``."""
+        return identity.authenticate(self._store, session_id=session_id, token=token)
+
+    def create_user(
+        self, actor: UserRecord, username: str, password: str, *, is_admin: bool
+    ) -> UserRecord:
+        """Create an account as ``actor`` (see :func:`wsim.gateway.identity.create_user`)."""
+        return identity.create_user(self._store, actor, username, password, is_admin=is_admin)
+
+    def set_user_password(self, actor: UserRecord, user_id: str, password: str) -> None:
+        """Reset an account's password as ``actor``; its sessions and tokens are revoked."""
+        identity.set_user_password(self._store, actor, user_id, password)
+
+    def set_user_active(self, actor: UserRecord, user_id: str, is_active: bool) -> None:
+        """Activate or deactivate an account as ``actor``; deactivating revokes credentials."""
+        identity.set_user_active(self._store, actor, user_id, is_active)
+
+    def set_user_admin(self, actor: UserRecord, user_id: str, is_admin: bool) -> None:
+        """Grant or withdraw the administrator role as ``actor``."""
+        identity.set_user_admin(self._store, actor, user_id, is_admin)
+
+    def create_access_token(
+        self, actor: UserRecord, user_id: str, name: str
+    ) -> tuple[AccessTokenRecord, str]:
+        """One access token of ``user_id`` as ``actor``; the text is returned once, never stored."""
+        return identity.create_access_token(self._store, actor, user_id, name)
+
+    def revoke_access_token(self, actor: UserRecord, token_id: str) -> AccessTokenRecord:
+        """Revoke one access token as ``actor``; a user revokes only their own."""
+        return identity.revoke_access_token(self._store, actor, token_id)
+
+    def list_access_tokens(self, user_id: str) -> list[AccessTokenRecord]:
+        """Every token of ``user_id``, revoked ones included, newest first."""
+        return self._store.list_access_tokens(user_id)
+
+    def get_user(self, user_id: str) -> UserRecord:
+        """One account (404 when unknown)."""
+        return self._store.get_user(user_id)
+
+    def list_users(self) -> list[UserRecord]:
+        """Every account, ordered by username without regard to case."""
+        return self._store.list_users()
+
+    def bootstrap_administrator(self, username: str, password: str) -> UserRecord:
+        """Create the first administrator and give them the jobs that predate any user."""
+        return identity.bootstrap_administrator(self._store, username, password)
+
+    def record_audit(
+        self, actor_id: str | None, action: str, outcome: str, detail: dict[str, Any] | None = None
+    ) -> None:
+        """Append one audit record through the identity module's single door."""
+        identity.record_audit(self._store, actor_id, action, outcome, detail or {})
+
+    def list_audit(
+        self,
+        *,
+        user_id: str | None = None,
+        action: str | None = None,
+        limit: int = 100,
+        before: int | None = None,
+    ) -> list[AuditRecord]:
+        """Audit records newest first, filtered, up to ``limit`` (see
+        :func:`wsim.gateway.identity.list_audit`)."""
+        return identity.list_audit(
+            self._store, user_id=user_id, action=action, limit=limit, before=before
         )
 
     def close(self) -> None:
@@ -490,6 +596,7 @@ def _response(job: JobRecord) -> JobResponse:
         submitted_host=job.submitted_host,
         error_code=job.error_code,
         result=dict(job.result),
+        submitted_by_user_id=job.submitted_by_user_id,
     )
 
 

@@ -38,7 +38,7 @@ from wsim.gateway.tls import CERT_NAME, KEY_NAME, CertificateError
 from wsim.scheduler import RunExecutor
 from wsim.store import SqliteArtifactStore
 
-from .support import live_gateway, make_service
+from .support import live_gateway, make_access_token, make_service, make_user
 
 
 def wsim() -> Any:
@@ -234,10 +234,11 @@ def test_a_client_trusts_the_generated_certificate_it_is_given_and_refuses_witho
     store: SqliteArtifactStore, executor: RunExecutor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service = make_service(store, executor=executor)
+    token = make_access_token(store, make_user(store))
     with live_gateway(service) as live:
         monkeypatch.delenv(GATEWAY_CA_FILE_ENV, raising=False)
 
-        with GatewayClient(live.url, verify=live.cert_path, timeout_s=30.0) as trusted:
+        with GatewayClient(live.url, verify=live.cert_path, token=token, timeout_s=30.0) as trusted:
             assert trusted.health().status == "ok"
 
         with (
@@ -254,9 +255,10 @@ def test_the_environment_names_the_certificate_authority_a_client_trusts(
     store: SqliteArtifactStore, executor: RunExecutor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service = make_service(store, executor=executor)
+    token = make_access_token(store, make_user(store))
     with live_gateway(service) as live:
         monkeypatch.setenv(GATEWAY_CA_FILE_ENV, str(live.cert_path))
 
-        with GatewayClient(live.url, timeout_s=30.0) as gateway:
+        with GatewayClient(live.url, token=token, timeout_s=30.0) as gateway:
             assert gateway.health().status == "ok"
     service.close()

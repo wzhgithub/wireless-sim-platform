@@ -11,8 +11,9 @@ from typer.testing import CliRunner
 from wsim.gateway import GatewayClient, GatewayService, create_gateway_app
 from wsim.scheduler import RunExecutor
 from wsim.store import SqliteArtifactStore
+from wsim.store.identity import UserRecord
 
-from .support import golden_plugins, make_service
+from .support import golden_plugins, make_access_token, make_service, make_user
 
 
 @pytest.fixture
@@ -45,9 +46,21 @@ def service(store: SqliteArtifactStore, executor: RunExecutor) -> Iterator[Gatew
 
 
 @pytest.fixture
-def gateway(service: GatewayService) -> Iterator[GatewayClient]:
-    """A typed client served by the gateway application in this process (no socket)."""
-    client = GatewayClient.over_asgi(create_gateway_app(service=service))
+def admin(store: SqliteArtifactStore) -> UserRecord:
+    """One administrator, for the gateway client: golden tests reproduce runs the executor
+    archived before any user existed, and those belong to the administrators."""
+    return make_user(store, username="admin", admin=True)
+
+
+@pytest.fixture
+def gateway(
+    service: GatewayService, store: SqliteArtifactStore, admin: UserRecord
+) -> Iterator[GatewayClient]:
+    """A typed client served by the gateway application in this process (no socket), presenting
+    the administrator's access token."""
+    client = GatewayClient.over_asgi(
+        create_gateway_app(service=service), token=make_access_token(store, admin)
+    )
     yield client
     client.close()
 

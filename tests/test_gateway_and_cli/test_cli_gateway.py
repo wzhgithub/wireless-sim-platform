@@ -26,14 +26,26 @@ from wsim.contracts import (
     RunManifest,
     RunMetricsResponse,
 )
-from wsim.gateway import GATEWAY_CA_FILE_ENV, GatewayClient
+from wsim.gateway import GATEWAY_CA_FILE_ENV, TOKEN_ENV, GatewayClient
 from wsim.scheduler import RunExecutor
 from wsim.store import SqliteArtifactStore
 
-from .support import EngineProbe, console_script, live_gateway, make_service, plain_link, write_yaml
+from .support import (
+    EngineProbe,
+    console_script,
+    live_gateway,
+    make_access_token,
+    make_service,
+    make_user,
+    plain_link,
+    write_yaml,
+)
 
 READY = "Uvicorn running on "
 CERTIFICATE = "TLS certificate: "
+TOKEN = "access token: "
+#: The password the first administrator is created with, typed twice for the command.
+BOOTSTRAP_PASSWORD = "the-cli-password"
 #: Startup of a Python server process; generous, as a loaded shared host starts slowly.
 STARTUP_TIMEOUT_S = 120.0
 
@@ -42,11 +54,13 @@ class ServedGateway:
     """``wsim gateway serve`` running as a child process, exactly as a user starts it.
 
     The gateway generates its own self-signed certificate; ``cert_path`` is the path it printed,
-    the one a client trusts it by.
+    the one a client trusts it by. ``token`` is the access token the first administrator was
+    created with before the server started.
     """
 
     def __init__(self, store_root: Path) -> None:
         self.store_root = store_root
+        self.token = ""
         self._process: subprocess.Popen[str] | None = None
         self.url = ""
         self.cert_path: Path | None = None
@@ -98,12 +112,41 @@ class ServedGateway:
                 self._process.kill()
 
 
+def create_first_administrator(store_root: Path) -> str:
+    """Bootstrap ``store_root`` with the ``gateway create-administrator`` command, as an operator
+    does before the first serve, and return the token it printed."""
+    done = subprocess.run(
+        [
+            console_script(),
+            "gateway",
+            "create-administrator",
+            "admin",
+            "--store-root",
+            str(store_root),
+        ],
+        input=f"{BOOTSTRAP_PASSWORD}\n{BOOTSTRAP_PASSWORD}\n",
+        capture_output=True,
+        text=True,
+        timeout=300.0,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    for line in done.stdout.splitlines():
+        if line.startswith(TOKEN):
+            return line.removeprefix(TOKEN).strip()
+    raise AssertionError(f"create-administrator printed no token: {done.stdout!r}")
+
+
 @pytest.fixture
 def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ServedGateway]:
-    with ServedGateway(tmp_path / "authority") as gateway:
+    store_root = tmp_path / "authority"
+    token = create_first_administrator(store_root)
+    monkeypatch.setenv(TOKEN_ENV, token)
+    with ServedGateway(store_root) as gateway:
         cert_path = gateway.cert_path
         assert cert_path is not None  # the gateway prints its certificate before it starts serving
         monkeypatch.setenv(GATEWAY_CA_FILE_ENV, str(cert_path))
+        gateway.token = token
         yield gateway
 
 
@@ -131,7 +174,9 @@ def test_serve_runs_a_real_gateway_and_every_remote_command_talks_to_it(
     runner: CliRunner, served: ServedGateway, files: dict[str, Path]
 ) -> None:
     assert served.url.startswith("https://127.0.0.1:")
-    with GatewayClient(served.url, verify=served.cert_path, timeout_s=60.0) as direct:
+    with GatewayClient(
+        served.url, verify=served.cert_path, token=served.token, timeout_s=60.0
+    ) as direct:
         health = direct.health()
     assert (health.status, health.gpu_worker_slots) == ("ok", 1)
 
@@ -278,6 +323,7 @@ def test_a_failed_job_makes_submit_exit_1_and_say_what_went_wrong(
         cert_path = live.cert_path
         assert cert_path is not None  # the live gateway generates its certificate before serving
         monkeypatch.setenv(GATEWAY_CA_FILE_ENV, str(cert_path))
+        monkeypatch.setenv(TOKEN_ENV, make_access_token(store, make_user(store)))
         result = remote(
             runner, live.url, "gateway", "submit", "--scenario", str(scenario), "--json"
         )

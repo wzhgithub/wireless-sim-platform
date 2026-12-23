@@ -71,6 +71,80 @@ class JobResponse(FrozenModel):
     submitted_host: str = "local"
     error_code: str | None = None
     result: dict[str, Any] = Field(default_factory=dict)
+    submitted_by_user_id: str | None = None
+    """The user the job belongs to; ``None`` only for a job of the pre-console era."""
+
+
+class SignInRequest(FrozenModel):
+    """The credentials the console's sign-in page posts."""
+
+    username: str
+    password: str
+
+
+class UserResponse(FrozenModel):
+    """One account as the API answers it: never its ``password_hash``."""
+
+    user_id: str
+    username: str
+    is_admin: bool
+    is_active: bool
+    created_at: str
+
+
+class SignInResponse(FrozenModel):
+    user: UserResponse
+
+
+class UserCreateRequest(FrozenModel):
+    """A new account an administrator opens."""
+
+    username: str
+    password: str
+    is_admin: bool = False
+
+
+class UserPatchRequest(FrozenModel):
+    """The changes an administrator makes to an account; every field is optional."""
+
+    password: str | None = None
+    is_active: bool | None = None
+    is_admin: bool | None = None
+
+
+class AccessTokenCreateRequest(FrozenModel):
+    """One access token of a user, named so its owner can tell it apart later."""
+
+    name: str = Field(min_length=1)
+
+
+class AccessTokenSummary(FrozenModel):
+    """One access token as the API answers it: never its ``token_hash``."""
+
+    token_id: str
+    user_id: str
+    name: str
+    created_at: str
+    last_used_at: str | None = None
+    revoked_at: str | None = None
+
+
+class AccessTokenCreatedResponse(FrozenModel):
+    """A token just created: its record, and the value shown once, never stored."""
+
+    token: AccessTokenSummary
+    value: str
+
+
+class AuditResponse(FrozenModel):
+    """One append-only audit record as the audit page reads it."""
+
+    record_id: int
+    occurred_at: str
+    user_id: str | None = None
+    action: str
+    outcome: str
+    detail: dict[str, Any] = Field(default_factory=dict)
 
 
 class RunResponse(FrozenModel):

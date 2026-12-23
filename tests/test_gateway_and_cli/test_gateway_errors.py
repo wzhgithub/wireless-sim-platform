@@ -38,7 +38,9 @@ from .support import (
     control_binding,
     jammed_link,
     lenient_hop,
+    make_access_token,
     measured_link,
+    ordinary_user,
     plain_link,
     register_link_asset,
     terminal_profile,
@@ -49,6 +51,8 @@ from .support import (
 EXPECTED_STATUS = {
     "SCHEMA_VALIDATION_ERROR": 400,
     "RESOURCE_NOT_FOUND": 404,
+    "UNAUTHENTICATED": 401,
+    "FORBIDDEN": 403,
     "ARTIFACT_INTEGRITY_ERROR": 409,
     "IDEMPOTENCY_CONFLICT": 409,
     "SEMANTIC_VALIDATION_ERROR": 422,
@@ -68,9 +72,15 @@ EXPECTED_STATUS = {
 
 @pytest.fixture
 def raw(service: GatewayService) -> Iterator[httpx.Client]:
-    """Plain HTTP over the gateway application: the status codes and bodies as sent."""
+    """Plain HTTP over the gateway application, presenting an ordinary signed-in user's token:
+    the status codes and bodies as sent, for requests that carry accepted credentials."""
+    headers = {
+        "Authorization": f"Bearer {make_access_token(service.store, ordinary_user(service.store))}"
+    }
     with httpx.Client(
-        transport=ASGITransport(create_gateway_app(service=service)), base_url="http://gateway"
+        transport=ASGITransport(create_gateway_app(service=service)),
+        base_url="http://gateway",
+        headers=headers,
     ) as client:
         yield client
 

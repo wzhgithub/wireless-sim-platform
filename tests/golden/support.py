@@ -72,7 +72,8 @@ from wsim.contracts import (
 from wsim.contracts.enums import CpuArch, GapPolicy
 from wsim.contracts.protocols import ReadOnlyBlackboard
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
-from wsim.gateway import GatewayService, create_gateway_app, ensure_certificate
+from wsim.gateway import GatewayService, create_gateway_app, ensure_certificate, identity
+from wsim.gateway.passwords import hash_password
 from wsim.gpu_pool import PolicyFactory
 from wsim.materializer import MaterializationRunner
 from wsim.materializer.ir_formats import ir_arrow_schema, write_ir_parquet
@@ -85,6 +86,7 @@ from wsim.runtime import (
 )
 from wsim.scheduler import PluginCatalog, RunExecutor, official_plugins
 from wsim.store import SeededRng, SqliteArtifactStore
+from wsim.store.identity import UserRecord
 
 VERSION = "1.0.0"
 PRIMITIVE_VERSION = "1.0.0"
@@ -976,6 +978,29 @@ def wait_until(condition: Callable[[], bool], *, timeout_s: float = 120.0) -> No
         if time.monotonic() > deadline:
             raise AssertionError("the gateway did not reach the expected state in time")
         time.sleep(0.005)
+
+
+# --------------------------------------------------------------------------
+# Test accounts
+# --------------------------------------------------------------------------
+
+#: The password every test account is created with; the stored hash is computed once, so fixture
+#: setup pays no scrypt cost.
+TEST_PASSWORD = "console-test-passphrase"
+TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
+
+
+def make_user(
+    store: SqliteArtifactStore, *, username: str = "researcher", admin: bool = False
+) -> UserRecord:
+    """One platform account on ``store``, holding the shared test password."""
+    return store.create_user(username, TEST_PASSWORD_HASH, is_admin=admin)
+
+
+def make_access_token(store: SqliteArtifactStore, user: UserRecord, *, name: str = "tests") -> str:
+    """One access token of ``user``; its text is returned once, as the console returns it."""
+    _, value = identity.create_access_token(store, user, user.user_id, name)
+    return value
 
 
 # --------------------------------------------------------------------------

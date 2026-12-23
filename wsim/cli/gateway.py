@@ -2,11 +2,14 @@
 
 On the compute host (the x64 + RTX 5090 server holding the authoritative store)::
 
+    wsim gateway create-administrator alice   # once, before any user exists
     wsim gateway serve --host 0.0.0.0 --port 8000 --gpu-worker-slots 4
 
-The gateway serves HTTPS only, with an administrator-configured certificate
-(``--tls-certfile``/``--tls-keyfile``) or, when none is configured, a self-signed one the platform
-generates under ``--tls-dir`` — its path is printed at start-up, so a client can trust it.
+``create-administrator`` opens the first account of the host and prints one access token for it
+and the path of the gateway's certificate. The gateway serves HTTPS only, with an
+administrator-configured certificate (``--tls-certfile``/``--tls-keyfile``) or, when none is
+configured, a self-signed one the platform generates under ``--tls-dir`` — its path is printed at
+start-up, so a client can trust it.
 
 On the authoring host (a DGX Spark workstation, where scenarios are written and agents work)::
 
@@ -15,14 +18,17 @@ On the authoring host (a DGX Spark workstation, where scenarios are written and 
     wsim gateway status <job_id> --wait
     wsim gateway metrics <run_id>
 
-The gateway is single-authority: nothing here opens the store of a remote host. The remote commands
-only talk ``/api/v1`` through :class:`wsim.gateway.GatewayClient`, and fail with the gateway's own
-typed error when it refuses something.
+The remote commands identify the user by the access token ``$WSIM_GATEWAY_TOKEN`` names, the
+gateway refuses every request without one, and the remote commands only talk ``/api/v1`` through
+:class:`wsim.gateway.GatewayClient`, failing with the gateway's own typed error when it refuses
+something.
 """
 
 from __future__ import annotations
 
+import getpass
 import socket
+import sys
 from pathlib import Path
 
 import typer
@@ -53,10 +59,13 @@ from wsim.gateway import (
     TERMINAL_JOB_STATUSES,
     GatewayClient,
     create_gateway_app,
+    ensure_certificate,
+    identity,
     serve_gateway,
     serving_material,
 )
 from wsim.scheduler.store_root import default_store_root
+from wsim.store import SqliteArtifactStore
 
 __all__ = ["gateway_app"]
 
@@ -99,7 +108,52 @@ EXPERIMENT_OPTION: Path | None = typer.Option(
 )
 JOB_ID: str = typer.Argument(help="Id of the job.")
 RUN_ID: str = typer.Argument(help="Id of the run.")
+ADMINISTRATOR: str = typer.Argument(help="Username of the first administrator.")
 WAIT: bool = typer.Option(False, "--wait", help="Wait until the job ends.")
+
+
+@gateway_app.command("create-administrator")
+@handles_errors
+def create_administrator(
+    username: str = ADMINISTRATOR,
+    store_root: Path | None = STORE_ROOT,
+    tls_dir: Path | None = TLS_DIR,
+) -> None:
+    """Create the first administrator of this host's store, and one access token for them.
+
+    Asks for the password twice without echoing it, refuses once any user exists, and prints the
+    access token to use as ``$WSIM_GATEWAY_TOKEN`` and the path of the gateway's certificate to
+    trust the deployment by. Run it once, before ``gateway serve``, on the compute host.
+    """
+    first = _read_password("Password: ")
+    if first != _read_password("Confirm the password: "):
+        raise SchemaValidationError(
+            "the two password entries do not match; nothing was created",
+            details={"reason": "passwords_differ"},
+        )
+    root = store_root if store_root is not None else default_store_root()
+    cert_path, _ = ensure_certificate(
+        tls_dir if tls_dir is not None else root / "tls", names=generated_names()
+    )
+    with SqliteArtifactStore(root) as store:
+        admin = identity.bootstrap_administrator(store, username, first)
+        _, token = identity.create_access_token(store, admin, admin.user_id, "bootstrap")
+    typer.echo(f"access token: {token}")
+    typer.echo(f"TLS certificate: {cert_path}")
+
+
+def _read_password(prompt: str) -> str:
+    """One password entry: hidden while a terminal answers, one line of standard input otherwise.
+
+    Without a terminal — a script or a test driving the command — the password is read from
+    standard input instead of asking for keys, so the command works in both settings.
+    """
+    if sys.stdin.isatty():
+        return getpass.getpass(prompt)
+    typer.echo(prompt, nl=False)
+    value = sys.stdin.readline().rstrip("\n")
+    typer.echo()  # end the prompt line, as a terminal's Enter would
+    return value
 
 
 @gateway_app.command("serve")

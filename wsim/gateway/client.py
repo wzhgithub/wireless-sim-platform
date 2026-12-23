@@ -72,6 +72,7 @@ __all__ = [
     "DEFAULT_GATEWAY_URL",
     "GATEWAY_CA_FILE_ENV",
     "TERMINAL_JOB_STATUSES",
+    "TOKEN_ENV",
     "GatewayClient",
     "GatewayUnreachableError",
     "GatewayWaitTimeoutError",
@@ -83,6 +84,10 @@ DEFAULT_GATEWAY_URL = "https://127.0.0.1:8000"
 #: Environment variable naming a certificate-authority file the client verifies the gateway
 #: against, when set — how the ``wsim`` commands trust a self-signed deployment.
 GATEWAY_CA_FILE_ENV = "WSIM_GATEWAY_CA_FILE"
+
+#: Environment variable naming the access token a user generated for their command line in the
+#: console; set, it is sent as ``Authorization: Bearer <token>`` with every request.
+TOKEN_ENV = "WSIM_GATEWAY_TOKEN"
 
 #: A job in one of these states will not change again.
 TERMINAL_JOB_STATUSES = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED})
@@ -115,6 +120,7 @@ class GatewayClient:
         timeout_s: float = 30.0,
         client: httpx.Client | None = None,
         verify: str | Path | None = None,
+        token: str | None = None,
     ) -> None:
         """
         ``client`` is an ``httpx.Client`` to send every request with; otherwise one is built for
@@ -122,9 +128,13 @@ class GatewayClient:
         request. ``verify`` is a certificate-authority file (PEM) the gateway's certificate is
         verified against; when it is not given, ``WSIM_GATEWAY_CA_FILE`` names one if it is set,
         and otherwise the client verifies against the system's certificate store, as a browser
-        does.
+        does. ``token`` is the access token sent as ``Authorization: Bearer <token>`` with every
+        request; when it is not given, ``WSIM_GATEWAY_TOKEN`` names one if it is set. A request
+        without accepted credentials is the gateway's 401 ``UNAUTHENTICATED``, raised as the same
+        typed error.
         """
         self._owned = client is None
+        self._token = token if token is not None else os.environ.get(TOKEN_ENV) or None
         self._client = (
             client
             if client is not None
@@ -137,9 +147,9 @@ class GatewayClient:
         )
 
     @classmethod
-    def over_asgi(cls, app: ASGIApp) -> GatewayClient:
+    def over_asgi(cls, app: ASGIApp, *, token: str | None = None) -> GatewayClient:
         """A client served by ``app`` in this process — the gateway without a network."""
-        return cls(transport=ASGITransport(app))
+        return cls(transport=ASGITransport(app), token=token)
 
     def __enter__(self) -> GatewayClient:
         return self
@@ -285,8 +295,11 @@ class GatewayClient:
         return _body(self._request("POST", path, json=_wire(payload), headers=headers))
 
     def _request(self, method: str, path: str, **options: Any) -> httpx.Response:
+        headers = dict(options.pop("headers", None) or {})
+        if self._token is not None:
+            headers["Authorization"] = f"Bearer {self._token}"
         try:
-            return self._client.request(method, f"{_API}{path}", **options)
+            return self._client.request(method, f"{_API}{path}", headers=headers, **options)
         except httpx.TransportError as error:
             raise GatewayUnreachableError(
                 f"gateway at {str(self._client.base_url)!r} could not be reached:"

@@ -19,7 +19,7 @@ from typer.testing import CliRunner
 
 from wsim.cli.main import app
 from wsim.contracts import ExperimentSpec, JobResponse, JobStatus, ReplayMode
-from wsim.gateway import GATEWAY_CA_FILE_ENV, GatewayClient
+from wsim.gateway import GATEWAY_CA_FILE_ENV, TOKEN_ENV, GatewayClient
 from wsim.scheduler import RunExecutor
 from wsim.store import SqliteArtifactStore
 
@@ -28,7 +28,9 @@ from .support import (
     golden_plugins,
     holding_policy,
     live_gateway,
+    make_access_token,
     make_service,
+    make_user,
     small_marl_mesh,
     write_yaml,
 )
@@ -64,7 +66,12 @@ def test_gc7a_concurrent_runners_multiplex_the_hosts_gpu_slots_without_contentio
     )
     with (
         live_gateway(service) as live,
-        GatewayClient(live.url, verify=live.cert_path, timeout_s=120.0) as dgx,
+        GatewayClient(
+            live.url,
+            verify=live.cert_path,
+            token=make_access_token(store, make_user(store, username="admin", admin=True)),
+            timeout_s=120.0,
+        ) as dgx,
     ):
         health = dgx.health()
         assert (health.status, health.host_arch.value) == ("ok", "linux/amd64")
@@ -151,6 +158,9 @@ def test_gc7b_the_authoring_host_drives_the_live_gateway_with_the_wsim_cli(
         cert_path = live.cert_path
         assert cert_path is not None  # the live gateway generates its certificate before serving
         monkeypatch.setenv(GATEWAY_CA_FILE_ENV, str(cert_path))
+        monkeypatch.setenv(
+            TOKEN_ENV, make_access_token(store, make_user(store, username="admin", admin=True))
+        )
         url = ["--gateway-url", live.url]
 
         def wsim(*args: str) -> dict[str, Any]:

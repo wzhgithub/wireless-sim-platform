@@ -87,6 +87,20 @@ class ResourceNotFoundError(WsimError):
     http_status = 404
 
 
+class UnauthenticatedError(WsimError):
+    """The request named no credentials, or credentials that identify nobody (401)."""
+
+    error_code = "UNAUTHENTICATED"
+    http_status = 401
+
+
+class ForbiddenError(WsimError):
+    """The identified user asked for something it may not do (403)."""
+
+    error_code = "FORBIDDEN"
+    http_status = 403
+
+
 class EngineExecutionError(WsimError):
     error_code = "ENGINE_EXECUTION_ERROR"
     http_status = 500

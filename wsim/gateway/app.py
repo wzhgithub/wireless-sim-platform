@@ -3,22 +3,47 @@
 One application exposes every use case of :class:`~wsim.gateway.GatewayService` under the frozen
 gateway contract::
 
-    GET  /api/v1/health                      what this host is
+    POST /api/v1/auth/sign-in               sign in; answers the user and sets the session cookie
+    POST /api/v1/auth/sign-out              end the presented console session
+    GET  /api/v1/auth/me                    the signed-in user
+    GET  /api/v1/health                     what this host is
     GET  /api/v1/capabilities                the Engine Capability Manifest it executes with
     GET  /api/v1/presets                     registered Scenario Preset versions
-    POST /api/v1/presets                     register one (201)
-    POST /api/v1/validate                    dry-run compilation
-    POST /api/v1/jobs                        submit a job (201; optional ``Idempotency-Key``)
-    GET  /api/v1/jobs/{job_id}               its state
-    GET  /api/v1/runs/{run_id}               its RunManifest
-    GET  /api/v1/runs/{run_id}/metrics       metrics and analyzer reports
-    POST /api/v1/runs/{run_id}/reproduce     reproduce it (201; optional ``Idempotency-Key``)
+    POST /api/v1/presets                    register one (201)
+    POST /api/v1/validate                   dry-run compilation
+    POST /api/v1/jobs                       submit a job (201; optional ``Idempotency-Key``)
+    GET  /api/v1/jobs/{job_id}              its state
+    GET  /api/v1/runs/{run_id}              its RunManifest
+    GET  /api/v1/runs/{run_id}/metrics      metrics and analyzer reports
+    POST /api/v1/runs/{run_id}/reproduce    reproduce it (201; optional ``Idempotency-Key``)
+    GET  /api/v1/users                      every account (administrator)
+    POST /api/v1/users                      create an account (201; administrator)
+    PATCH /api/v1/users/{user_id}           password, active, admin (administrator)
+    POST /api/v1/users/{user_id}/access-tokens      one token (a user: their own; admin: anyone's)
+    GET  /api/v1/users/{user_id}/access-tokens      a user's tokens (a user: their own)
+    DELETE /api/v1/access-tokens/{token_id}         revoke one token (a user: their own)
+    GET  /api/v1/audit                      the audit records (administrator)
+
+Credentials
+-----------
+Every route — health and capabilities included — requires an identified user. A request presents
+either the console's session cookie (:data:`SESSION_COOKIE`, ``HttpOnly``, ``Secure``,
+``SameSite=strict``, seven days) or an access token as ``Authorization: Bearer <token>``; the
+token answers first when both are carried. A state-changing request that relies on the cookie must
+also carry :data:`CSRF_HEADER`, which only the console's own pages send — a cross-site form cannot
+set a custom header. A request that identifies itself by the bearer token needs no such header.
+The interactive documentation pages (``/docs``, ``/redoc``, ``/openapi.json``) are reachable by a
+signed-in administrator only.
 
 Errors
 ------
 Every failure is an :class:`~wsim.contracts.ErrorEnvelope` with the exact HTTP status of its domain
 error, whatever raised it:
 
+* a request that names no credentials, or credentials that identify nobody, is a 401
+  ``UNAUTHENTICATED``; an identified user who asks for something only an administrator may do is a
+  403 ``FORBIDDEN``; a record that does not exist — or that exists but is not the asking user's —
+  is a 404, so the gateway never reveals whose records exist;
 * a body that is not the request model the endpoint expects — unparsable JSON, a field of the
   wrong type, an unknown field — is a ``SCHEMA_VALIDATION_ERROR`` (400);
 * every :class:`~wsim.contracts.WsimError` uses its class's ``http_status``: 404 for something the
@@ -31,12 +56,13 @@ error, whatever raised it:
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Body, FastAPI, Header, Request
+from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -44,8 +70,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import wsim
 from wsim.contracts import (
+    AccessTokenCreatedResponse,
+    AccessTokenCreateRequest,
+    AccessTokenSummary,
+    AuditResponse,
     EngineCapabilityManifest,
     ErrorEnvelope,
+    ForbiddenError,
     HealthResponse,
     JobResponse,
     JobSubmitRequest,
@@ -56,22 +87,58 @@ from wsim.contracts import (
     RunMetricsResponse,
     RunResponse,
     SchemaValidationError,
+    SignInRequest,
+    SignInResponse,
+    UnauthenticatedError,
+    UserCreateRequest,
+    UserPatchRequest,
+    UserResponse,
     ValidateRequest,
     ValidateResponse,
     WsimError,
 )
 from wsim.contracts.enums import CpuArch
+from wsim.gateway import identity
 from wsim.gateway.service import GatewayService
 from wsim.scheduler import RunExecutor, envelope_of
 from wsim.scheduler.store_root import default_store_root
 from wsim.store import SqliteArtifactStore
+from wsim.store.identity import AccessTokenRecord, AuditRecord, UserRecord
 
-__all__ = ["API_PREFIX", "create_gateway_app"]
+__all__ = ["API_PREFIX", "CSRF_HEADER", "SESSION_COOKIE", "create_gateway_app"]
 
 _logger = logging.getLogger(__name__)
 
 #: Where every gateway route lives.
 API_PREFIX = "/api/v1"
+
+#: The console's session cookie: an opaque identifier only its digest is stored under.
+SESSION_COOKIE = "wsim_session"
+
+#: The header the console's own pages send with a state-changing request that relies on the
+#: session cookie; a cross-site form cannot set a custom header.
+CSRF_HEADER = "X-CSRF-Token"
+
+#: The methods a request may change state with.
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+#: The interactive documentation pages, an administrator's alone.
+_DOCUMENTATION_PATHS = frozenset({"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"})
+
+#: The one refusal a request without accepted credentials gets.
+_NO_CREDENTIALS = (
+    "this request names no signed-in user: sign in, or present an access token as"
+    " 'Authorization: Bearer <token>'"
+)
+
+#: What a cookie-authenticated state-changing request without the console's header is told.
+_CSRF_REFUSED = (
+    f"a state-changing request that identifies itself by the {SESSION_COOKIE} cookie must carry"
+    f" the {CSRF_HEADER} header, which only the console's own pages send"
+)
+
+#: What an identified user who asks for an administrator's route is told.
+_ADMIN_ONLY = "this route is an administrator's alone"
 
 IdempotencyKey = Annotated[
     str | None,
@@ -131,6 +198,7 @@ def create_gateway_app(
     )
     app.state.gateway = service
     app.include_router(_router(service))
+    _guard_documentation(app, service)
     app.add_exception_handler(WsimError, wsim_error_handler)
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_error_handler)
@@ -147,8 +215,41 @@ def _open_store(store: SqliteArtifactStore | Path | str | None) -> SqliteArtifac
 def _router(service: GatewayService) -> APIRouter:
     router = APIRouter(prefix=API_PREFIX)
 
+    # -- the console's session -----------------------------------------------------
+
+    @router.post(
+        "/auth/sign-in",
+        response_model=SignInResponse,
+        summary="Sign in: answers the user and sets the session cookie",
+    )
+    def sign_in(body: SignInRequest, response: Response) -> SignInResponse:
+        signed_in = service.sign_in(body.username, body.password)
+        _set_session_cookie(response, signed_in.session_id, signed_in.expires_at)
+        return SignInResponse(user=_user_response(signed_in.user))
+
+    @router.post(
+        "/auth/sign-out",
+        response_model=UserResponse,
+        summary="End the presented console session",
+    )
+    def sign_out(request: Request, response: Response, actor: IdentifiedUser) -> UserResponse:
+        if _bearer_token(request) is None and SESSION_COOKIE in request.cookies:
+            service.sign_out(request.cookies[SESSION_COOKIE], actor)
+        else:  # a token authenticated the request: no session of theirs to end
+            service.record_audit(
+                actor.user_id, identity.ACTION_SIGN_OUT, identity.OUTCOME_SUCCESS, {}
+            )
+        _clear_session_cookie(response)
+        return _user_response(actor)
+
+    @router.get("/auth/me", response_model=UserResponse, summary="The signed-in user")
+    def me(actor: IdentifiedUser) -> UserResponse:
+        return _user_response(actor)
+
+    # -- what the host is and holds -----------------------------------------------
+
     @router.get("/health", response_model=HealthResponse, summary="What this compute host is")
-    def health() -> HealthResponse:
+    def health(_: IdentifiedUser) -> HealthResponse:
         return service.health()
 
     @router.get(
@@ -156,11 +257,11 @@ def _router(service: GatewayService) -> APIRouter:
         response_model=EngineCapabilityManifest,
         summary="The Engine Capability Manifest this host executes with",
     )
-    def capabilities() -> EngineCapabilityManifest:
+    def capabilities(_: IdentifiedUser) -> EngineCapabilityManifest:
         return service.capabilities()
 
     @router.get("/presets", response_model=list[PresetSummary], summary="Registered presets")
-    def list_presets() -> list[PresetSummary]:
+    def list_presets(_: IdentifiedUser) -> list[PresetSummary]:
         return service.list_presets()
 
     @router.post(
@@ -169,12 +270,14 @@ def _router(service: GatewayService) -> APIRouter:
         status_code=201,
         summary="Register a Scenario Preset version",
     )
-    def create_preset(request: PresetCreateRequest) -> PresetSummary:
+    def create_preset(request: PresetCreateRequest, _: IdentifiedUser) -> PresetSummary:
         return service.create_preset(request.preset)
 
     @router.post("/validate", response_model=ValidateResponse, summary="Dry-run compilation")
-    def validate(request: ValidateRequest) -> ValidateResponse:
+    def validate(request: ValidateRequest, _: IdentifiedUser) -> ValidateResponse:
         return service.validate(request)
+
+    # -- jobs and runs -------------------------------------------------------------
 
     @router.post(
         "/jobs",
@@ -183,16 +286,24 @@ def _router(service: GatewayService) -> APIRouter:
         summary="Submit a job: validated now, executed in the background",
     )
     def submit_job(
-        request: JobSubmitRequest, idempotency_key: IdempotencyKey = None
+        request: JobSubmitRequest,
+        actor: IdentifiedUser,
+        idempotency_key: IdempotencyKey = None,
     ) -> JobResponse:
-        return service.submit_job(request, idempotency_key)
+        return service.submit_job(request, idempotency_key, submitted_by_user_id=actor.user_id)
 
     @router.get("/jobs/{job_id}", response_model=JobResponse, summary="The state of a job")
-    def get_job(job_id: str) -> JobResponse:
-        return service.get_job(job_id)
+    def get_job(job_id: str, actor: IdentifiedUser) -> JobResponse:
+        job = service.get_job(job_id)
+        if not identity.job_visible_to(actor, job.submitted_by_user_id):
+            raise ResourceNotFoundError(
+                f"job job_id={job_id!r} is not registered", details={"job_id": job_id}
+            )
+        return job
 
     @router.get("/runs/{run_id}", response_model=RunResponse, summary="The RunManifest of a run")
-    def get_run(run_id: str) -> RunResponse:
+    def get_run(run_id: str, actor: IdentifiedUser) -> RunResponse:
+        _visible_run(service, actor, run_id)
         return service.get_run(run_id)
 
     @router.get(
@@ -200,7 +311,8 @@ def _router(service: GatewayService) -> APIRouter:
         response_model=RunMetricsResponse,
         summary="The metrics of a run and its analyzer reports",
     )
-    def get_run_metrics(run_id: str) -> RunMetricsResponse:
+    def get_run_metrics(run_id: str, actor: IdentifiedUser) -> RunMetricsResponse:
+        _visible_run(service, actor, run_id)
         return service.get_run_metrics(run_id)
 
     @router.post(
@@ -211,12 +323,266 @@ def _router(service: GatewayService) -> APIRouter:
     )
     def reproduce(
         run_id: str,
+        actor: IdentifiedUser,
         request: Annotated[ReproduceRequest | None, Body()] = None,
         idempotency_key: IdempotencyKey = None,
     ) -> JobResponse:
-        return service.reproduce(run_id, request, idempotency_key)
+        _visible_run(service, actor, run_id)
+        return service.reproduce(
+            run_id, request, idempotency_key, submitted_by_user_id=actor.user_id
+        )
+
+    # -- administration: users -----------------------------------------------------
+
+    @router.get(
+        "/users",
+        response_model=list[UserResponse],
+        summary="Every account, ordered by username",
+    )
+    def list_users(_: AdministratorUser) -> list[UserResponse]:
+        return [_user_response(account) for account in service.list_users()]
+
+    @router.post(
+        "/users", response_model=UserResponse, status_code=201, summary="Create an account"
+    )
+    def create_user(body: UserCreateRequest, actor: AdministratorUser) -> UserResponse:
+        created = service.create_user(actor, body.username, body.password, is_admin=body.is_admin)
+        return _user_response(created)
+
+    @router.patch(
+        "/users/{user_id}",
+        response_model=UserResponse,
+        summary="Change an account: its password, whether it is active, whether it administrates",
+    )
+    def patch_user(user_id: str, body: UserPatchRequest, actor: AdministratorUser) -> UserResponse:
+        if body.password is not None:
+            service.set_user_password(actor, user_id, body.password)
+        if body.is_active is not None:
+            service.set_user_active(actor, user_id, body.is_active)
+        if body.is_admin is not None:
+            service.set_user_admin(actor, user_id, body.is_admin)
+        return _user_response(service.get_user(user_id))
+
+    # -- access tokens -------------------------------------------------------------
+
+    @router.post(
+        "/users/{user_id}/access-tokens",
+        response_model=AccessTokenCreatedResponse,
+        status_code=201,
+        summary="Create one access token of a user (a user: their own; an administrator: anyone's)",
+    )
+    def create_access_token(
+        user_id: str, body: AccessTokenCreateRequest, actor: IdentifiedUser
+    ) -> AccessTokenCreatedResponse:
+        _own_or_admin(actor, user_id)
+        record, value = service.create_access_token(actor, user_id, body.name)
+        return AccessTokenCreatedResponse(token=_token_summary(record), value=value)
+
+    @router.get(
+        "/users/{user_id}/access-tokens",
+        response_model=list[AccessTokenSummary],
+        summary="A user's access tokens, revoked ones included (a user: their own)",
+    )
+    def list_access_tokens(user_id: str, actor: IdentifiedUser) -> list[AccessTokenSummary]:
+        _own_or_admin(actor, user_id)
+        return [_token_summary(token) for token in service.list_access_tokens(user_id)]
+
+    @router.delete(
+        "/access-tokens/{token_id}",
+        response_model=AccessTokenSummary,
+        summary="Revoke one access token (a user: their own; an administrator: any)",
+    )
+    def revoke_access_token(token_id: str, actor: IdentifiedUser) -> AccessTokenSummary:
+        return _token_summary(service.revoke_access_token(actor, token_id))
+
+    # -- audit ---------------------------------------------------------------------
+
+    @router.get(
+        "/audit",
+        response_model=list[AuditResponse],
+        summary="The audit records, newest first (administrator only)",
+    )
+    def audit(
+        _: AdministratorUser,
+        user_id: str | None = None,
+        action: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+        before: int | None = None,
+    ) -> list[AuditResponse]:
+        records = service.list_audit(user_id=user_id, action=action, limit=limit, before=before)
+        return [_audit_response(record) for record in records]
 
     return router
+
+
+# ---------------------------------------------------------------------------
+# Identity of a request: the credentials it presents, and who they name
+# ---------------------------------------------------------------------------
+
+
+def _bearer_token(request: Request) -> str | None:
+    """The access token an ``Authorization: Bearer`` header presents, or ``None``."""
+    authorization = request.headers.get("Authorization")
+    if authorization is None:
+        return None
+    scheme, _, value = authorization.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return value.strip() or None
+
+
+def _resolve_user(service: GatewayService, request: Request) -> UserRecord | None:
+    """The user the request's bearer token or session cookie names, or ``None``.
+
+    The bearer token answers before the session does, exactly as
+    :func:`wsim.gateway.identity.authenticate` decides.
+    """
+    return service.authenticate(
+        session_id=request.cookies.get(SESSION_COOKIE), token=_bearer_token(request)
+    )
+
+
+def _identified_user(request: Request) -> UserRecord:
+    """A FastAPI dependency: the request's identified user, or the typed refusal.
+
+    A request that names no credentials, or credentials that identify nobody, is a 401
+    :class:`~wsim.contracts.UnauthenticatedError` — before anything else about it is looked at. A
+    state-changing request that relies on the session cookie is refused the same way unless it
+    carries :data:`CSRF_HEADER`; a bearer-token request needs no such header. The service whose
+    store authenticates the credentials is the application's own
+    :class:`~wsim.gateway.GatewayService`.
+    """
+    service: GatewayService = request.app.state.gateway
+    user = _resolve_user(service, request)
+    if user is None:
+        raise UnauthenticatedError(_NO_CREDENTIALS, details={"reason": "no_credentials"})
+    if (
+        request.method in _UNSAFE_METHODS
+        and _bearer_token(request) is None
+        and SESSION_COOKIE in request.cookies
+        and not request.headers.get(CSRF_HEADER)
+    ):
+        raise UnauthenticatedError(
+            _CSRF_REFUSED,
+            details={"reason": "csrf_header_missing", "header": CSRF_HEADER},
+        )
+    return user
+
+
+def _administrators_only(actor: Annotated[UserRecord, Depends(_identified_user)]) -> UserRecord:
+    """A FastAPI dependency over :func:`_identified_user`: the user, unless it is an
+    administrator's route and they are not an administrator."""
+    if not actor.is_admin:
+        raise ForbiddenError(_ADMIN_ONLY, details={"reason": "administrator_required"})
+    return actor
+
+
+#: A route parameter: the user the request's credentials name, or the typed refusal.
+IdentifiedUser = Annotated[UserRecord, Depends(_identified_user)]
+
+#: A route parameter: the identified user, when what the route does is an administrator's alone.
+AdministratorUser = Annotated[UserRecord, Depends(_administrators_only)]
+
+
+def _own_or_admin(actor: UserRecord, user_id: str) -> None:
+    """An ordinary user manages only their own tokens: another user's are not found to them."""
+    if not actor.is_admin and actor.user_id != user_id:
+        raise ResourceNotFoundError(
+            f"user user_id={user_id!r} is not registered", details={"user_id": user_id}
+        )
+
+
+def _visible_run(service: GatewayService, actor: UserRecord, run_id: str) -> None:
+    """A run the asking user may not read is not found to them, exactly as an unknown one is."""
+    if not identity.run_visible_to(service.store, actor, run_id):
+        raise ResourceNotFoundError(
+            f"run run_id={run_id!r} is not registered", details={"run_id": run_id}
+        )
+
+
+def _set_session_cookie(response: Response, session_id: str, expires_at: datetime) -> None:
+    """Hand the browser one console session: opaque, hidden from scripts, seven days."""
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=session_id,
+        max_age=int(identity.SESSION_LIFETIME.total_seconds()),
+        expires=expires_at,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="strict",
+    )
+
+
+def _clear_session_cookie(response: Response) -> None:
+    """Tell the browser to drop the session cookie at once."""
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+
+
+def _user_response(user: UserRecord) -> UserResponse:
+    """An account as the API answers it: without its ``password_hash``."""
+    return UserResponse(
+        user_id=user.user_id,
+        username=user.username,
+        is_admin=user.is_admin,
+        is_active=user.is_active,
+        created_at=user.created_at,
+    )
+
+
+def _token_summary(token: AccessTokenRecord) -> AccessTokenSummary:
+    """An access token as the API answers it: without its ``token_hash``."""
+    return AccessTokenSummary(
+        token_id=token.token_id,
+        user_id=token.user_id,
+        name=token.name,
+        created_at=token.created_at,
+        last_used_at=token.last_used_at,
+        revoked_at=token.revoked_at,
+    )
+
+
+def _audit_response(record: AuditRecord) -> AuditResponse:
+    """One audit record as the audit page reads it."""
+    return AuditResponse(
+        record_id=record.record_id,
+        occurred_at=record.occurred_at,
+        user_id=record.user_id,
+        action=record.action,
+        outcome=record.outcome,
+        detail=dict(record.detail),
+    )
+
+
+def _guard_documentation(app: FastAPI, service: GatewayService) -> None:
+    """The interactive documentation pages are reachable by a signed-in administrator only."""
+
+    @app.middleware("http")
+    async def documentation_gate(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if request.url.path not in _DOCUMENTATION_PATHS:
+            return await call_next(request)
+        user = _resolve_user(service, request)
+        if user is None:
+            return _envelope(
+                UnauthenticatedError.http_status,
+                ErrorEnvelope(
+                    error_code=UnauthenticatedError.error_code,
+                    message=_NO_CREDENTIALS,
+                    details={"reason": "no_credentials"},
+                ),
+            )
+        if not user.is_admin:
+            return _envelope(
+                ForbiddenError.http_status,
+                ErrorEnvelope(
+                    error_code=ForbiddenError.error_code,
+                    message=_ADMIN_ONLY,
+                    details={"reason": "administrator_required"},
+                ),
+            )
+        return await call_next(request)
 
 
 # ---------------------------------------------------------------------------

@@ -32,7 +32,9 @@ from .support import (
     ScenarioBuilder,
     UpgradedEngine,
     golden_plugins,
+    make_access_token,
     make_service,
+    make_user,
     packet_records,
     path_loss_db,
     small_marl_mesh,
@@ -151,7 +153,8 @@ def test_gc6c_plugins_compile_unchanged_against_a_minor_engine_upgrade(
         plugins=golden_plugins(store),
     )
     service = make_service(store, executor=executor)
-    with GatewayClient.over_asgi(create_gateway_app(service=service)) as gateway:
+    token = make_access_token(store, make_user(store))
+    with GatewayClient.over_asgi(create_gateway_app(service=service), token=token) as gateway:
         published: EngineCapabilityManifest = gateway.capabilities()
         validated = gateway.validate(extended_link())
         job = gateway.wait_for_job(gateway.submit_scenario(small_marl_mesh(duration_s=0.3)).job_id)
@@ -180,7 +183,8 @@ def test_gc6c_a_major_engine_upgrade_refuses_plugins_bound_below_it(
         plugins=golden_plugins(store),
     )
     service = make_service(store, executor=executor)
-    with GatewayClient.over_asgi(create_gateway_app(service=service)) as gateway:
+    token = make_access_token(store, make_user(store))
+    with GatewayClient.over_asgi(create_gateway_app(service=service), token=token) as gateway:
         validation = gateway.validate(extended_link())
         with pytest.raises(CapabilityMismatchError) as refused:
             gateway.submit_scenario(extended_link())

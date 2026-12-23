@@ -26,7 +26,14 @@ from wsim.gateway import ASGITransport, GatewayClient, create_gateway_app
 from wsim.scheduler import RunExecutor
 from wsim.store import SqliteArtifactStore
 
-from .support import EngineProbe, make_service, patch_link, plain_link
+from .support import (
+    EngineProbe,
+    make_access_token,
+    make_service,
+    make_user,
+    patch_link,
+    plain_link,
+)
 
 RACERS = 16
 
@@ -42,14 +49,20 @@ def single_run(**changes: Any) -> JobSubmitRequest:
 
 
 class Gateway:
-    """A gateway on a probing engine, served to a typed client and a raw HTTP client alike."""
+    """A gateway on a probing engine, served to a typed client and a raw HTTP client alike,
+    both presenting one signed-in user's access token."""
 
     def __init__(self, store: SqliteArtifactStore, probe: EngineProbe) -> None:
         self.probe = probe
         self.service = make_service(store, executor=RunExecutor(engine_factory=probe))
         self.app = create_gateway_app(service=self.service)
-        self.raw = httpx.Client(transport=ASGITransport(self.app), base_url="http://gateway")
-        self.client = GatewayClient(client=self.raw)
+        token = make_access_token(store, make_user(store))
+        self.raw = httpx.Client(
+            transport=ASGITransport(self.app),
+            base_url="http://gateway",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.client = GatewayClient(client=self.raw, token=token)
 
     def close(self) -> None:
         self.raw.close()

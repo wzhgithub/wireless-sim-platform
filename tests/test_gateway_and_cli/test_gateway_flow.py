@@ -43,7 +43,9 @@ from .support import (
     lenient_hop,
     lenient_plugins,
     lenient_sensing,
+    make_access_token,
     make_service,
+    make_user,
     patch_link,
     plain_link,
     terminal_profile,
@@ -222,7 +224,8 @@ def test_a_job_executes_in_the_background_and_reports_its_progress(
     probe = EngineProbe()
     probe.gate = threading.Event()  # the run cannot finish until the test lets it
     service = make_service(store, executor=RunExecutor(engine_factory=probe))
-    with GatewayClient.over_asgi(create_gateway_app(service=service)) as gateway:
+    token = make_access_token(store, make_user(store))
+    with GatewayClient.over_asgi(create_gateway_app(service=service), token=token) as gateway:
         job = gateway.submit_scenario(plain_link())
 
         # Submission returned while the run was still going on.
@@ -243,7 +246,8 @@ def test_a_run_that_fails_ends_its_job_with_the_typed_error_and_leaves_the_run_i
     probe = EngineProbe()
     probe.fail = True
     service = make_service(store, executor=RunExecutor(engine_factory=probe))
-    with GatewayClient.over_asgi(create_gateway_app(service=service)) as gateway:
+    token = make_access_token(store, make_user(store))
+    with GatewayClient.over_asgi(create_gateway_app(service=service), token=token) as gateway:
         job = gateway.wait_for_job(gateway.submit_scenario(plain_link()).job_id)
         failed = gateway.get_run(job.target_ref_id)
         metrics = gateway.get_run_metrics(job.target_ref_id)
@@ -264,7 +268,8 @@ def test_closing_the_gateway_cancels_queued_jobs_and_lets_running_ones_finish(
     probe = EngineProbe()
     probe.gate = threading.Event()
     service = make_service(store, executor=RunExecutor(engine_factory=probe), max_job_workers=1)
-    with GatewayClient.over_asgi(create_gateway_app(service=service)) as gateway:
+    token = make_access_token(store, make_user(store))
+    with GatewayClient.over_asgi(create_gateway_app(service=service), token=token) as gateway:
         running = gateway.submit_scenario(plain_link(), idempotency_key="running")
         wait_until(lambda: gateway.get_job(running.job_id).status is JobStatus.RUNNING)
         queued = gateway.submit_scenario(plain_link(), idempotency_key="queued")
@@ -305,7 +310,10 @@ def test_action_log_replay_reproduces_a_controlled_run_where_no_live_policy_is_a
     assert parent.control_replay_log_uri is not None
     without_policies = replace(lenient_plugins(), control_plugins={}, pool_policies={})
     service = make_service(store, executor=RunExecutor(plugins=without_policies))
-    with GatewayClient.over_asgi(create_gateway_app(service=service)) as gateway:
+    # The parent run was archived by the executor alone, so it predates any user and belongs to
+    # the administrators: the reproducing client presents one.
+    token = make_access_token(store, make_user(store, username="admin", admin=True))
+    with GatewayClient.over_asgi(create_gateway_app(service=service), token=token) as gateway:
         live = gateway.wait_for_job(
             gateway.reproduce(parent.run_id, replay_mode=ReplayMode.LIVE_REEXEC).job_id
         )
@@ -328,8 +336,10 @@ def test_reproducing_an_unknown_run_is_not_found(gateway: GatewayClient) -> None
 
 
 def test_live_reexec_reruns_the_control_policies_and_matches_the_original_run(
-    gateway: GatewayClient, executor: RunExecutor, store: SqliteArtifactStore
+    admin_gateway: GatewayClient, executor: RunExecutor, store: SqliteArtifactStore
 ) -> None:
+    """The parent run was archived by the executor alone, so it predates any user: an
+    administrator reproduces it."""
     controlled = with_control(
         jammed_link(),
         control_binding("sensing", lenient_sensing(), scope=victims_scope()),
@@ -337,12 +347,12 @@ def test_live_reexec_reruns_the_control_policies_and_matches_the_original_run(
     )
     parent = executor.run_scenario(controlled, store)
 
-    live = gateway.wait_for_job(
-        gateway.reproduce(parent.run_id, replay_mode=ReplayMode.LIVE_REEXEC).job_id
+    live = admin_gateway.wait_for_job(
+        admin_gateway.reproduce(parent.run_id, replay_mode=ReplayMode.LIVE_REEXEC).job_id
     )
 
     assert live.status is JobStatus.SUCCEEDED
-    rerun = gateway.get_run(live.result["run_id"])
+    rerun = admin_gateway.get_run(live.result["run_id"])
     assert rerun.replay_mode is ReplayMode.LIVE_REEXEC
     assert rerun.artifact_checksums == parent.artifact_checksums
 
@@ -353,7 +363,8 @@ def test_a_parent_that_did_not_succeed_is_refused_with_the_reason(
     probe = EngineProbe()
     probe.fail = True
     service = make_service(store, executor=RunExecutor(engine_factory=probe))
-    with GatewayClient.over_asgi(create_gateway_app(service=service)) as gateway:
+    token = make_access_token(store, make_user(store))
+    with GatewayClient.over_asgi(create_gateway_app(service=service), token=token) as gateway:
         failed = gateway.wait_for_job(gateway.submit_scenario(plain_link()).job_id)
         with pytest.raises(SemanticValidationError) as refused:
             gateway.reproduce(failed.target_ref_id)

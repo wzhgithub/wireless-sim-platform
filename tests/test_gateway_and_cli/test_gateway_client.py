@@ -43,7 +43,9 @@ from wsim.store import SqliteArtifactStore
 from .support import (
     EngineProbe,
     live_gateway,
+    make_access_token,
     make_service,
+    make_user,
     measured_link,
     patch_link,
     plain_link,
@@ -63,17 +65,23 @@ def test_over_a_live_server_the_client_talks_https_to_the_real_gateway(
     store: SqliteArtifactStore, executor: RunExecutor
 ) -> None:
     service = make_service(store, executor=executor)
+    token = make_access_token(store, make_user(store))
     with live_gateway(service) as live:
-        # Not httpx and not this client: anyone who can make an HTTPS request can use the gateway.
-        with urllib.request.urlopen(
+        # Not httpx and not this client: anyone who can make an authenticated HTTPS request can
+        # use the gateway.
+        request = urllib.request.Request(
             f"{live.url}/api/v1/health",
-            timeout=60,
-            context=ssl.create_default_context(cafile=str(live.cert_path)),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        with urllib.request.urlopen(
+            request, timeout=60, context=ssl.create_default_context(cafile=str(live.cert_path))
         ) as response:
             assert response.status == 200
             assert json.loads(response.read())["gpu_model"] == "NVIDIA GeForce RTX 5090"
 
-        with GatewayClient(live.url, verify=live.cert_path, timeout_s=120.0) as gateway:
+        with GatewayClient(
+            live.url, verify=live.cert_path, token=token, timeout_s=120.0
+        ) as gateway:
             assert gateway.health().status == "ok"
             job = gateway.wait_for_job(
                 gateway.submit_scenario(patch_link(), idempotency_key="live-1").job_id
@@ -132,7 +140,8 @@ def test_waiting_for_a_job_that_does_not_finish_in_time_times_out_without_failin
     probe = EngineProbe()
     probe.gate = threading.Event()
     service = make_service(store, executor=RunExecutor(engine_factory=probe))
-    with GatewayClient.over_asgi(create_gateway_app(service=service)) as gateway:
+    token = make_access_token(store, make_user(store))
+    with GatewayClient.over_asgi(create_gateway_app(service=service), token=token) as gateway:
         job = gateway.submit_scenario(plain_link())
 
         with pytest.raises(GatewayWaitTimeoutError) as timed_out:
@@ -224,13 +233,16 @@ def test_registering_a_changed_preset_version_is_an_integrity_conflict(
 
 
 def test_the_client_closes_what_it_owns_and_leaves_a_supplied_client_to_its_owner(
-    service: GatewayService,
+    store: SqliteArtifactStore, service: GatewayService
 ) -> None:
+    token = make_access_token(store, make_user(store))
     supplied = httpx.Client(
-        transport=ASGITransport(create_gateway_app(service=service)), base_url="http://gateway"
+        transport=ASGITransport(create_gateway_app(service=service)),
+        base_url="http://gateway",
+        headers={"Authorization": f"Bearer {token}"},
     )
-    owned = GatewayClient.over_asgi(create_gateway_app(service=service))
-    borrower = GatewayClient(client=supplied)
+    owned = GatewayClient.over_asgi(create_gateway_app(service=service), token=token)
+    borrower = GatewayClient(client=supplied, token=token)
 
     owned.close()
     borrower.close()
