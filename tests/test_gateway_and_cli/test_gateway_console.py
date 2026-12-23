@@ -25,14 +25,17 @@ from wsim.store.identity import UserRecord
 
 from .support import make_service
 
-#: The four headers every gateway response carries, and the values that suit a console
-#: that loads only its own scripts and styles, makes requests only to its own origin, and
-#: shows no content from other sites.
+#: The four headers every gateway response carries. The console loads only its own scripts,
+#: makes requests only to its own origin and shows no content from other sites. Styles may also
+#: be set by the console's own script (``'unsafe-inline'`` for ``style-src`` only): React writes
+#: an element's size and position into its ``style`` attribute, and the chart library builds the
+#: layout of a chart at run time. Scripts stay as strict as before — no inline script, no script
+#: from another site — which is the restriction that keeps injected content from running code.
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;"
-        " font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none';"
-        " base-uri 'self'; form-action 'self'"
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
+        " img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none';"
+        " frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     ),
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -181,3 +184,22 @@ def test_the_security_headers_are_on_api_responses(
     assert answer.status_code == 200
     for header, value in SECURITY_HEADERS.items():
         assert answer.headers[header] == value, f"the health answer lacks {header}"
+
+
+def test_only_styles_may_be_set_by_the_console_itself(console: httpx.Client) -> None:
+    """``'unsafe-inline'`` is granted to styles alone.
+
+    React and the chart library need it to place and lay out what they draw. The same grant on
+    scripts would let content injected into a page run code, so no script rule carries it: the
+    console's scripts are its own files and nothing else.
+    """
+    policy = console.get("/").headers["Content-Security-Policy"]
+    directives = {
+        parts[0]: parts[1:] for directive in policy.split(";") if (parts := directive.split())
+    }
+
+    assert "'unsafe-inline'" in directives["style-src"]
+    for name in ("script-src", "default-src", "connect-src", "img-src", "font-src"):
+        assert "'unsafe-inline'" not in directives[name], name
+    assert "'unsafe-eval'" not in policy
+    assert directives["script-src"] == ["'self'"]

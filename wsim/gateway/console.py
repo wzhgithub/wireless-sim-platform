@@ -63,10 +63,17 @@ _RESERVED_FIRST_SEGMENT = "api"
 #: inline. ``object-src 'none'`` bans plugin content, ``frame-ancestors 'none'`` and
 #: ``X-Frame-Options: DENY`` forbid framing the console, ``base-uri 'self'`` and
 #: ``form-action 'self'`` keep an injected page from redirecting its base or its forms.
+#:
+#: Styles may also be set by the console's own script, which ``'unsafe-inline'`` on ``style-src``
+#: alone allows: React writes an element's size and position into its ``style`` attribute, and
+#: the chart library lays a chart out at run time, so without it the console's diagram and
+#: charts are drawn out of place. The grant is deliberately not made for scripts: no inline
+#: script and no script from another site, which is what keeps content injected into a page
+#: from running code. An attacker who could inject content could at worst restyle the page.
 CONTENT_SECURITY_POLICY = (
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;"
-    " font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none';"
-    " base-uri 'self'; form-action 'self'"
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
+    " img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none';"
+    " frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 )
 
 #: Never guess a response's type from its content: the gateway declares every media type.
