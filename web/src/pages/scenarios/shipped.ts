@@ -27,7 +27,26 @@ export interface ExampleScenario {
   readonly description: string
   /** The document, exactly as the repository ships it. */
   readonly text: string
+  /**
+   * What the example needs of the engine that runs it, so that the start screen offers it only
+   * where it can run. The documents here are written for the Python reference engine, and the
+   * C++ engine differs from it in two ways that make every one of them refused there.
+   */
+  readonly needs: ExampleNeeds
 }
+
+export interface ExampleNeeds {
+  /**
+   * The parameters of the TDMA interface the document gives. The reference engine takes a frame
+   * and its slots; the C++ engine takes a slot duration and refuses the reference engine's.
+   */
+  readonly tdmaParameters: "reference" | "none"
+  /** Observables a control policy of the document reads that the engine must report. */
+  readonly observables: readonly string[]
+}
+
+/** The reference engine's TDMA parameters, which the C++ engine does not accept. */
+const REFERENCE_TDMA: ExampleNeeds = { tdmaParameters: "reference", observables: [] }
 
 /** The repository's three example scenarios, one of the three ways to start. */
 export const EXAMPLE_SCENARIOS: readonly ExampleScenario[] = [
@@ -36,20 +55,64 @@ export const EXAMPLE_SCENARIOS: readonly ExampleScenario[] = [
     label: "点对点链路",
     description: "两个终端相距 60 米，一条恒定速率业务流（scenarios_examples/plain_link.yaml）",
     text: plainLink,
+    needs: REFERENCE_TDMA,
   },
   {
     id: "tdma-backbone",
     label: "单中继骨干网",
     description: "两个终端、一个中继和一个网关，使用 wsim.tdma-backbone 预设包（scenarios_examples/tdma_backbone.yaml）",
     text: tdmaBackbone,
+    needs: {
+      tdmaParameters: "reference",
+      observables: ["center_freq_hz", "noise_dbm", "tx_power_dbm", "interference_dbm", "sinr_db"],
+    },
   },
   {
     id: "red-blue-jamming",
     label: "红蓝对抗",
     description: "蓝方两个终端与红方脉冲干扰机，使用 wsim.red-blue-jamming 预设包（scenarios_examples/red_blue_jamming.yaml）",
     text: redBlueJamming,
+    needs: {
+      tdmaParameters: "reference",
+      observables: ["center_freq_hz", "noise_dbm", "tx_power_dbm", "interference_dbm", "sinr_db"],
+    },
   },
 ]
+
+/**
+ * The TDMA parameters an engine's manifest accepts for a `mac.tdma.v1` interface: the reference
+ * engine's when it names `frame_duration_s`, otherwise another's.
+ */
+export function tdmaParametersOf(capabilities: EngineCapabilities): "reference" | "other" {
+  for (const primitive of capabilities.primitives) {
+    if (primitive.primitive_id === "mac.tdma.v1") {
+      const properties = (primitive.params_json_schema as { properties?: object } | undefined)
+        ?.properties
+      return properties !== undefined && "frame_duration_s" in properties ? "reference" : "other"
+    }
+  }
+  return "other"
+}
+
+/** What an engine's manifest says it provides, reduced to what an example needs of it. */
+export interface EngineCapabilities {
+  readonly primitives: readonly {
+    readonly primitive_id: string
+    readonly params_json_schema?: unknown
+  }[]
+  readonly observables: Readonly<Record<string, unknown>>
+}
+
+/** What an example needs of the engine and the engine does not provide, or null if it runs. */
+export function exampleCannotRun(
+  example: ExampleScenario,
+  capabilities: EngineCapabilities,
+): { readonly tdmaParameters: boolean; readonly observables: readonly string[] } | null {
+  const tdma =
+    example.needs.tdmaParameters === "reference" && tdmaParametersOf(capabilities) !== "reference"
+  const observables = example.needs.observables.filter((name) => !(name in capabilities.observables))
+  return tdma || observables.length > 0 ? { tdmaParameters: tdma, observables } : null
+}
 
 export interface ShippedBundle {
   /** The name the preset panel shows the user; names the bundle's id. */

@@ -43,6 +43,13 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl g++ cmake ninja-build python3 \
  && rm -rf /var/lib/apt/lists/*
 
+# The switch is ON or OFF, and nothing else. Any other value would build the engine without
+# ns-3 — a placeholder-physics engine that a real deployment must not run — and say nothing, so
+# it is refused before the long build begins.
+RUN if [ "$WSIM_WITH_NS3" != "ON" ] && [ "$WSIM_WITH_NS3" != "OFF" ]; then \
+      echo "WSIM_WITH_NS3 must be ON or OFF, not '$WSIM_WITH_NS3'" >&2; exit 1; \
+    fi
+
 RUN if [ "$WSIM_WITH_NS3" = "ON" ]; then \
       mkdir -p /opt/src/ns3 \
       && curl -fsSL -o /opt/src/ns3.tar.gz "${NS3_SOURCE_URL}" \
@@ -112,21 +119,26 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # uv, the tool the repository manages its dependencies with: it is taken from the image its
-# makers publish and only the one executable is kept, from where that image keeps it. (The
-# image's address is written out here: the legacy builder takes no build argument in a COPY.)
+# makers publish, and it is kept only for the one installation below, in the same layer, so
+# that the image the gateway runs in does not carry it. (The image's address is written out
+# here: the legacy builder takes no build argument in a COPY.)
 COPY --from=ghcr.io/astral-sh/uv:python3.12-bookworm-slim /usr/local/bin/uv /usr/local/bin/uv
 
 # The packages are installed exactly as the lock file pins them, so that the image holds the
 # versions the repository was tested with and not the ones an index offers on the day of the
-# build. The repository itself is installed from its sources, which are copied in for it and
-# are not left in the image afterwards.
+# build. The repository itself is installed from its sources. Nothing of the installation is
+# left in the image: neither the sources and the lock file that were copied in for it, nor the
+# tool that installed them, nor what it left behind.
 COPY pyproject.toml uv.lock README.md ./
 COPY wsim ./wsim
 COPY plugins_examples ./plugins_examples
 RUN uv export --format requirements-txt --no-emit-project --all-groups > /tmp/requirements.txt \
  && uv pip install --system --no-cache -r /tmp/requirements.txt \
  && uv pip install --system --no-cache --no-deps . \
- && rm -rf /tmp/requirements.txt wsim plugins_examples pyproject.toml uv.lock
+ && rm -rf /tmp/requirements.txt /tmp/uv-*.lock \
+ && rm -rf wsim plugins_examples pyproject.toml uv.lock README.md \
+ && rm -f /usr/local/bin/uv \
+ && rm -rf /root/.cache/uv
 
 # The user the gateway runs as: a named account of its own, which owns the store and nothing
 # else. A deployment that has the container run as a non-root user then finds the store writable.

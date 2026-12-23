@@ -628,3 +628,75 @@ describe("Scenario Preset bundles", () => {
     await waitFor(() => expect(screen.getByText(/网关上已注册 1 个预设包版本/)).toBeDefined())
   })
 })
+
+/** The reference engine's manifest, reduced to what the console reads of it. */
+const REFERENCE_ENGINE = {
+  engine_capability_api: "1.0.0",
+  ns3_baseline_id: "wsim-reference-python-1.0.0",
+  cpu_arch: "darwin/x86_64",
+  supported_ir_versions: {},
+  primitives: [
+    {
+      primitive_id: "mac.tdma.v1",
+      params_json_schema: {
+        type: "object",
+        properties: { frame_duration_s: { type: "number" }, slots_per_frame: { type: "integer" } },
+      },
+    },
+  ],
+  observables: {
+    center_freq_hz: {},
+    noise_dbm: {},
+    tx_power_dbm: {},
+    interference_dbm: {},
+    sinr_db: {},
+  },
+  knobs: [],
+}
+
+describe("the examples the console offers on a deployment", () => {
+  it("offers every example when the gateway runs the Python reference engine", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    gateway.answer("GET", "/api/v1/capabilities", () => ({
+      status: 200,
+      // The reference engine's own manifest, as the repository describes it: its TDMA takes a
+      // frame and its slots, and it reports every observable the examples' policies read.
+      body: REFERENCE_ENGINE,
+    }))
+    renderScenarioPage(gateway)
+
+    for (const label of ["点对点链路", "单中继骨干网", "红蓝对抗"]) {
+      expect(await screen.findByRole("button", { name: label })).toBeDefined()
+    }
+    expect(screen.queryByText(/不适用于当前引擎/)).toBeNull()
+  })
+
+  it("says which examples the C++ engine cannot run, instead of offering them to be refused", async () => {
+    // A deployment runs the C++ engine with ns-3. Its TDMA takes another parameter than the
+    // reference engine's, and it reports fewer observables than the control policies of the
+    // two preset examples read: all three shipped examples are refused when they are submitted
+    // there. The console says so where the user chooses, rather than after they have edited.
+    const gateway = new FakeGateway(fakeUser())
+    gateway.answer("GET", "/api/v1/capabilities", () => ({
+      status: 200,
+      body: {
+        engine_capability_api: "1.0.0",
+        ns3_baseline_id: "ns3-3.43-wsim-1",
+        cpu_arch: "linux/amd64",
+        supported_ir_versions: {},
+        primitives: [],
+        observables: { interference_dbm: {}, queue_depth: {}, sinr_db: {} },
+        knobs: [],
+      },
+    }))
+    renderScenarioPage(gateway)
+
+    expect(await screen.findByText(/不适用于当前引擎/)).toBeDefined()
+    expect(screen.queryByRole("button", { name: "点对点链路" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "单中继骨干网" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "红蓝对抗" })).toBeNull()
+    // The ways to start that need no example are still there.
+    expect(screen.getByRole("button", { name: "空白场景" })).toBeDefined()
+    expect(screen.getByRole("button", { name: "生成网络" })).toBeDefined()
+  })
+})

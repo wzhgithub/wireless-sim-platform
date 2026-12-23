@@ -34,7 +34,9 @@ services:
         # ON links ns-3, which takes about ten minutes to compile. OFF builds the engine in a
         # few minutes, with placeholder physics: for trying the image out, never for a real run.
         WSIM_WITH_NS3: ${WSIM_WITH_NS3:-ON}
-    container_name: wsim-gateway
+    # The name the container is known by on the host, which the guide's commands use. A second
+    # deployment on the same server, a trial beside the real one, needs a name of its own.
+    container_name: ${WSIM_CONTAINER_NAME:-wsim-gateway}
     restart: unless-stopped
     # The gateway speaks HTTPS only. The port a browser opens is the host's, and the same
     # number is used inside the container so that one setting names both.

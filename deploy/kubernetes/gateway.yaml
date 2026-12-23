@@ -4,9 +4,10 @@
 #   kubectl apply -f deploy/kubernetes/
 #
 # The first administrator is created from inside the running pod, once (it asks for a
-# # password twice and prints an access token for the command line):
+# password twice and prints an access token for the command line). The -it lets the
+# command take the password from the terminal:
 #
-#   kubectl -n wsim exec deploy/wsim-gateway -- \
+#   kubectl -n wsim exec -it deploy/wsim-gateway -- \
 #       wsim gateway create-administrator <name>
 #
 # See deploy/README.md for the image, the storage and the certificate.
@@ -87,6 +88,10 @@ spec:
       # The gateway starts, generates its certificate and serves. A pod that is being replaced
       # is given the time to finish the jobs it is running.
       terminationGracePeriodSeconds: 300
+      # The image is built for x86_64 servers only. A cluster whose nodes are of more than one
+      # architecture must not place the pod on a node of another one, where it cannot start.
+      nodeSelector:
+        kubernetes.io/arch: amd64
       securityContext:
         # The gateway may not gain a privilege it was not started with.
         runAsNonRoot: true
@@ -151,6 +156,9 @@ spec:
                   connection.sendall(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
                   raise SystemExit(0 if connection.recv(12).startswith(b"HTTP/") else 1)
             periodSeconds: 10
+            # The check takes a moment to open an encrypted connection; on a busy node that can
+            # exceed the one second a probe is allowed by default.
+            timeoutSeconds: 5
             failureThreshold: 30
           livenessProbe:
             exec:

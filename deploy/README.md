@@ -21,17 +21,29 @@
 镜像面向 x86_64（amd64）架构的服务器。在仓库的根目录构建：
 
 ```sh
-docker build -f deploy/Dockerfile -t wsim-gateway:local .
+docker build -f deploy/Dockerfile \
+  --build-arg TARGETARCH=amd64 --build-arg BUILDARCH=amd64 \
+  -t wsim-gateway:local .
 ```
 
-构建时会下载并编译 ns-3，在 4 核的机器上大约需要十分钟。它需要能够访问 Debian 的软件源和 ns-3 的源码地址。
+其中 `TARGETARCH` 和 `BUILDARCH` 这两个参数是必须写的。如果 Docker 版本较新、自带 BuildKit，可以省略它们；但如果 Docker 没有安装 buildx 组件，省略它们会导致构建在最后一步失败，而那时 ns-3 已经编译完毕，会白白浪费大约十分钟。
+
+构建时会下载并编译 ns-3，在 4 核的机器上大约需要十分钟。构建过程需要访问以下地址：
+
+- Debian 的软件源（下载编译工具）
+- ns-3 的源码地址（`gitlab.com`）
+- GitHub 的镜像仓库（`ghcr.io`，下载依赖管理工具）
+- Python 的软件包索引（下载 Python 依赖）
 
 构建过程中会编译并运行引擎的自测。只有自测通过，镜像才会生成。
 
 如果只是想在新的服务器上试一下，可以先不编译 ns-3，几分钟就能构建完成：
 
 ```sh
-docker build -f deploy/Dockerfile --build-arg WSIM_WITH_NS3=OFF -t wsim-gateway:local .
+docker build -f deploy/Dockerfile \
+  --build-arg WSIM_WITH_NS3=OFF \
+  --build-arg TARGETARCH=amd64 --build-arg BUILDARCH=amd64 \
+  -t wsim-gateway:local .
 ```
 
 这样构建出来的引擎，物理计算部分是简化版，每次运行的结果里都会注明这一点。它只适合用来试用，不能用于正式的仿真。
@@ -59,6 +71,7 @@ gunzip -c wsim-gateway.tar.gz | docker load
    | 设置 | 默认值 | 含义 |
    | --- | --- | --- |
    | `WSIM_PORT` | `8443` | 网页控制台使用的端口 |
+   | `WSIM_CONTAINER_NAME` | `wsim-gateway` | 容器在服务器上的名称 |
    | `WSIM_MAX_JOB_WORKERS` | `4` | 同时执行的作业数，每个作业占用一个 CPU 核 |
    | `WSIM_GPU_WORKER_SLOTS` | `1` | 作业之间共享的 GPU 推理槽位数 |
    | `WSIM_LOG_LEVEL` | `info` | 日志的详细程度 |
@@ -102,6 +115,8 @@ docker compose -f deploy/compose.yaml down -v       # 停止，并删除全部�
 
 1. 让集群能够获取镜像：把镜像推送到集群可以访问的镜像仓库，然后修改配置文件里 `image` 一行的地址。
 
+   镜像只能在 x86_64 架构的节点上运行。配置文件里已经设置了只把网关调度到这类节点上，所以即使集群里还有其他架构的节点，也不需要额外处理。
+
 2. 按集群的情况修改存储卷声明。配置文件里预留了 20Gi 的存储空间，并注释掉了存储类别（`storageClassName`）这一行。如果集群需要指定存储类别，请取消这一行的注释并填写名称。
 
 3. 启动：
@@ -137,8 +152,10 @@ docker compose -f deploy/compose.yaml exec gateway wsim gateway create-administr
 用 Kubernetes：
 
 ```sh
-kubectl -n wsim exec deploy/wsim-gateway -- wsim gateway create-administrator <用户名>
+kubectl -n wsim exec -it deploy/wsim-gateway -- wsim gateway create-administrator <用户名>
 ```
+
+这条命令里的 `-it` 不能省略，它让这条命令能够接收你输入的口令。
 
 这条命令会要求输入两次口令，然后打印出一个访问令牌。访问令牌用于从命令行访问网关，之后也可以在网页控制台的“访问令牌”页面创建新的令牌。
 
@@ -156,7 +173,7 @@ kubectl -n wsim exec deploy/wsim-gateway -- wsim gateway create-administrator <�
 从命令行访问网关时，需要让命令行信任这张证书。把环境变量 `WSIM_GATEWAY_CA_FILE` 设置为证书文件的路径。证书保存在数据目录下的 `tls/cert.pem`。用 Docker Compose 时，可以这样把它复制出来：
 
 ```sh
-docker cp wsim-gateway:/var/lib/wsim/tls/cert.pem ./wsim-ca.pem
+docker compose -f deploy/compose.yaml cp gateway:/var/lib/wsim/tls/cert.pem ./wsim-ca.pem
 ```
 
 自己编写程序访问网关时，有一点需要注意：网关为了防范跨站请求伪造，要求所有会修改状态的请求都带一个名为 `X-CSRF-Token` 的请求头。通过网页控制台操作时，页面会自动带上它；使用 `wsim` 命令行并提供了访问令牌时，不需要这个请求头。只有在自己编写程序、并且依靠登录会话来表明身份时，才需要手动加上它。
@@ -192,7 +209,7 @@ docker cp wsim-gateway:/var/lib/wsim/tls/cert.pem ./wsim-ca.pem
 确认镜像里的网页控制台文件是完整的。可以用下面的命令检查：
 
 ```sh
-docker run --rm wsim-gateway:local ls /srv/console
+docker run --rm --entrypoint ls wsim-gateway:local /srv/console
 ```
 
 正常情况下会显示 `index.html` 和 `assets` 目录。
