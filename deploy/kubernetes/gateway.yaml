@@ -1,5 +1,5 @@
-# The wireless simulation platform on Kubernetes: the Remote Job Gateway with the Web Console
-# and the Simulation Engine.
+# The wireless simulation platform on Kubernetes: the Remote Job Gateway with the Web Console.
+# Every scenario runs on the platform's Python reference engine, inside the gateway's own image.
 #
 #   kubectl apply -f deploy/kubernetes/
 #
@@ -25,8 +25,8 @@ metadata:
 
 ---
 # The settings the gateway is started with, as a whole command line: the gateway takes its
-# settings as arguments, and reads only WSIM_STORE_ROOT, WSIM_ENGINE_BINARY and WSIM_CONSOLE_DIR
-# from its environment, which the image already sets.
+# settings as arguments, and reads only WSIM_STORE_ROOT and WSIM_CONSOLE_DIR from its
+# environment, which the image already sets.
 apiVersion: v1
 kind: ConfigMap
 metadata:

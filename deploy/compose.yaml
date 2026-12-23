@@ -1,5 +1,5 @@
-# The wireless simulation platform on one server: the Remote Job Gateway with the Web Console
-# and the Simulation Engine.
+# The wireless simulation platform on one server: the Remote Job Gateway with the Web Console.
+# Every scenario runs on the platform's Python reference engine, inside the gateway's own image.
 #
 #   docker compose -f deploy/compose.yaml up -d --build
 #
@@ -15,8 +15,7 @@
 # Settings that differ from one server to another are read from a file named .env beside this
 # one, and from the environment. deploy/.env.example lists them with their defaults. They are
 # passed to the gateway as command line arguments, which is how the gateway takes them: it reads
-# only WSIM_STORE_ROOT, WSIM_ENGINE_BINARY and WSIM_CONSOLE_DIR from its environment, and the
-# image sets those three.
+# only WSIM_STORE_ROOT and WSIM_CONSOLE_DIR from its environment, and the image sets both.
 
 # The name of the deployment, which Compose gives its objects: whatever directory the file is
 # started from.
@@ -31,9 +30,6 @@ services:
       args:
         TARGETARCH: amd64
         BUILDARCH: amd64
-        # ON links ns-3, which takes about ten minutes to compile. OFF builds the engine in a
-        # few minutes, with placeholder physics: for trying the image out, never for a real run.
-        WSIM_WITH_NS3: ${WSIM_WITH_NS3:-ON}
     # The name the container is known by on the host, which the guide's commands use. A second
     # deployment on the same server, a trial beside the real one, needs a name of its own.
     container_name: ${WSIM_CONTAINER_NAME:-wsim-gateway}
@@ -78,9 +74,9 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
-    # Every run is made by an engine process of the gateway's own, and the engine reads no
-    # device. Nothing of the host is handed in beyond the store's volume, and the gateway's
-    # process may not gain a privilege it was not started with.
+    # Every run is made inside the gateway's own process, and reads no device. Nothing of the
+    # host is handed in beyond the store's volume, and the gateway's process may not gain a
+    # privilege it was not started with.
     security_opt:
       - no-new-privileges:true
 

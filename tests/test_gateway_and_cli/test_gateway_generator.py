@@ -10,9 +10,6 @@ plugin's own, so every expectation below is derived by running the generator its
 
 from __future__ import annotations
 
-import stat
-import sys
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -213,58 +210,3 @@ def test_a_generation_leaves_no_record_behind(app: FastAPI, store: SqliteArtifac
     assert store.list_jobs(user.user_id, limit=10) == []
     # Making the access token was audited; generating the scenario added no record of its own.
     assert len(store.list_audit(limit=100)) == audited_before
-
-
-def test_a_generated_network_is_written_for_the_engine_the_host_named(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A deployment runs the C++ engine, whose TDMA takes another parameter than the reference
-    engine's: the network the route answers must be one that engine runs.
-
-    The console offers a generated network as a way to start on a deployment, where none of
-    the shipped examples can run. It was refused there as the examples are, because the
-    generator writes every interface for the reference engine.
-    """
-    # The engine stand-in, made from the source the engine adapter's own tests run: the file is
-    # read rather than imported, as one test directory does not reach into another's.
-    stub_source = Path(__file__).resolve().parents[1] / "test_engine_ns3" / "stub_engine.py"
-    program = tmp_path / "wsim_engine"
-    program.write_text(f"#!{sys.executable}\n{stub_source.read_text(encoding='utf-8')}", "utf-8")
-    program.chmod(program.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    monkeypatch.setenv("WSIM_ENGINE_BINARY", str(program))
-    with SqliteArtifactStore(tmp_path / "store") as store:
-        app = create_gateway_app(store)
-        token = make_access_token(store, ordinary_user(store))
-
-        scenario = call(app, token, {"clusters": 1, "terminals_per_cluster": 3}).json()["scenario"]
-
-        stacks = {
-            interface["protocol_stack"]["type"]: interface["protocol_stack"]["params"]
-            for profile in scenario["node_profiles"].values()
-            for interface in profile["interfaces"]
-        }
-        # A frame of 0.05 s with 40 slots: one slot lasts 0.05 / 40 s.
-        assert stacks["mac.tdma.v1"] == {"slot_duration_s": 0.05 / 40}
-        # The generator gives a CSMA interface a window of 31 slots; the reference engine's slot
-        # is 50 microseconds, so the window lasts 31 x 50e-6 s.
-        assert stacks["mac.csma.v1"] == {"contention_window_s": 31 * 50e-6}
-        with httpx.Client(transport=ASGITransport(app), base_url="https://gateway.test") as client:
-            validated = client.post(
-                f"{API}/validate",
-                json={"scenario": scenario},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-
-        assert validated.status_code == 200 and validated.json()["valid"] is True
-
-
-def test_without_the_setting_a_generated_network_is_written_for_the_reference_engine(
-    app: FastAPI, store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("WSIM_ENGINE_BINARY", raising=False)
-    token = make_access_token(store, ordinary_user(store))
-
-    scenario = call(app, token, {"clusters": 1, "terminals_per_cluster": 3}).json()["scenario"]
-
-    interface = next(iter(scenario["node_profiles"].values()))["interfaces"][0]
-    assert "frame_duration_s" in interface["protocol_stack"]["params"]

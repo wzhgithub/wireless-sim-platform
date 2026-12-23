@@ -35,8 +35,8 @@ import {
 } from "./model"
 import type { KnownBundle, ScenarioDocument } from "./model"
 import "./scenarios.css"
-import { EXAMPLE_SCENARIOS, SHIPPED_BUNDLES, exampleCannotRun } from "./shipped"
-import type { EngineCapabilities, ExampleScenario } from "./shipped"
+import { EXAMPLE_SCENARIOS, SHIPPED_BUNDLES } from "./shipped"
+import type { ExampleScenario } from "./shipped"
 import { TopologyCanvas } from "./TopologyCanvas"
 
 /** The parsed bundles the console knows the contents of: the shipped ones first. */
@@ -57,33 +57,6 @@ function parseShippedBundles(): KnownBundle[] {
 
 function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): ReactElement {
   const [uploadError, setUploadError] = useState<string | null>(null)
-  // Which engine the gateway runs decides which of the shipped examples can run at all: the
-  // documents are written for the Python reference engine, and a deployment that runs the C++
-  // engine refuses every one of them. The gateway is asked once, when the screen opens.
-  const client = useGatewayClient()
-  const [capabilities, setCapabilities] = useState<EngineCapabilities | null>(null)
-  useEffect(() => {
-    let current = true
-    void client
-      .request<EngineCapabilities>("GET", "/api/v1/capabilities")
-      .then((answer) => {
-        if (current) {
-          setCapabilities(answer)
-        }
-      })
-      .catch(() => {
-        // Not known: every example is offered, as before this screen asked.
-      })
-    return () => {
-      current = false
-    }
-  }, [client])
-  const offered = EXAMPLE_SCENARIOS.filter(
-    (example) => capabilities === null || exampleCannotRun(example, capabilities) === null,
-  )
-  const withheld = EXAMPLE_SCENARIOS.filter(
-    (example) => capabilities !== null && exampleCannotRun(example, capabilities) !== null,
-  )
   const startExample = (example: ExampleScenario): void => {
     const parsed = parseScenarioDocument(example.text)
     if (parsed.ok) {
@@ -112,7 +85,7 @@ function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): Rea
       <Card label="示例场景">
         <p>仓库里自带的示例场景，装载后可以随意修改。</p>
         <div className="scenario-example-list">
-          {offered.map((example) => (
+          {EXAMPLE_SCENARIOS.map((example) => (
             <div key={example.id} className="scenario-example">
               <h3>{example.label}</h3>
               <p>{example.description}</p>
@@ -122,17 +95,6 @@ function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): Rea
             </div>
           ))}
         </div>
-        {withheld.length > 0 && (
-          <p className="scenario-hint">
-            <span>不适用于当前引擎：</span>
-            {withheld.map((example) => example.label).join("、")}
-            。这些示例是为 Python 参考引擎编写的，当前部署使用的仿真引擎不接受它们的参数
-            {withheld.some((example) => exampleCannotRun(example, capabilities as EngineCapabilities)?.observables.length)
-              ? "，也不提供其中控制策略需要读取的信息"
-              : ""}
-            。可以用空白场景或按参数生成网络来开始。
-          </p>
-        )}
       </Card>
       <Card label="上传场景文件">
         <p>上传已有的场景规格文件（YAML 或 JSON），装载后进入编辑器，可以继续修改。</p>

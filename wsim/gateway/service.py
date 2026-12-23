@@ -63,13 +63,9 @@ from wsim.contracts import (
     JobResponse,
     JobStatus,
     JobSubmitRequest,
-    ModelSpecRef,
-    NodeProfile,
     PluginKind,
     PluginManifest,
     PresetSummary,
-    PrimitiveSchema,
-    RadioInterfaceSpec,
     ReplayMode,
     ReproduceRequest,
     ResourceNotFoundError,
@@ -93,9 +89,7 @@ from wsim.contracts.gateway_api import (
     ScenarioGenerateResponse,
 )
 from wsim.contracts.protocols import DataAdapterPlugin, ScenarioGeneratorPlugin
-from wsim.engine_ref import reference_capability_manifest
 from wsim.engine_ref.capability import detect_cpu_arch
-from wsim.engine_ref.primitives import CSMA_SLOT_S
 from wsim.gateway import identity
 from wsim.gateway.compute import HostGpuSlots
 from wsim.gateway.identity import SignedInSession
@@ -294,9 +288,7 @@ class GatewayService:
         )
         seed = int(parameters.get("base_seed", DEFAULT_SCENARIO_SEED))
         scenario = generator().generate(parameters, SeededRng(seed, "scenario"))
-        return ScenarioGenerateResponse(
-            scenario=_written_for_engine(scenario, self.capabilities()), parameters=parameters
-        )
+        return ScenarioGenerateResponse(scenario=scenario, parameters=parameters)
 
     def _scenario_generator(self) -> tuple[PluginManifest, type[ScenarioGeneratorPlugin]]:
         """The official scenario generator: its manifest and its class, from the host's plugins."""
@@ -908,94 +900,6 @@ def _reject_unclaimable(owner: str | None, actor: UserRecord, asset_id: str, ver
             "reason": "asset_owner_conflict",
         },
     )
-
-
-def _written_for_engine(
-    scenario: ScenarioSpec, capabilities: EngineCapabilityManifest
-) -> ScenarioSpec:
-    """``scenario`` with its interfaces written for the engine whose manifest ``capabilities`` is.
-
-    The platform's scenario generator writes every interface for the Python reference engine. A
-    deployment that names another engine — the C++ engine, whose TDMA takes a slot duration where
-    the reference engine's takes a frame and its slots — would refuse the network it is answered,
-    and the console offers a generated network as a way to start on a deployment, where none of
-    the shipped examples can run. So the network is written for the engine that will run it: each
-    interface's protocol parameters are replaced by what that engine's manifest accepts.
-
-    What the engine's manifest asks for is taken from the manifest itself, so that an engine
-    that asks for other parameters is written for without a change here. The slot duration is the
-    frame the generator writes, divided by its slots: a terminal of the generated network
-    transmits in one slot of every frame.
-    """
-    reference = {
-        primitive.primitive_id: primitive
-        for primitive in reference_capability_manifest().primitives
-    }
-    of_engine = {primitive.primitive_id: primitive for primitive in capabilities.primitives}
-    written: dict[str, ModelSpecRef] = {}
-    profiles: dict[str, NodeProfile] = {}
-    for profile_id, profile in scenario.node_profiles.items():
-        interfaces: list[RadioInterfaceSpec] = []
-        for interface in profile.interfaces:
-            stack = interface.protocol_stack
-            engine_primitive = of_engine.get(stack.type)
-            reference_primitive = reference.get(stack.type)
-            if (
-                engine_primitive is None
-                or reference_primitive is None
-                or engine_primitive.params_json_schema == reference_primitive.params_json_schema
-            ):
-                interfaces.append(interface)  # the engine takes what the generator wrote
-                continue
-            written_for_engine = written.get(stack.type)
-            if written_for_engine is None:
-                written_for_engine = _parameters_written_for_engine(
-                    stack.params, engine_primitive, reference_primitive
-                )
-                written[stack.type] = written_for_engine
-            interfaces.append(
-                interface.model_copy(
-                    update={
-                        "protocol_stack": stack.model_copy(
-                            update={"params": written_for_engine.params}
-                        )
-                    }
-                )
-            )
-        profiles[profile_id] = profile.model_copy(update={"interfaces": tuple(interfaces)})
-    return scenario.model_copy(update={"node_profiles": profiles})
-
-
-def _parameters_written_for_engine(
-    written: dict[str, Any], engine: PrimitiveSchema, reference: PrimitiveSchema
-) -> ModelSpecRef:
-    """The protocol parameters ``written`` for the reference engine, as ``engine`` takes them.
-
-    The two differences the platform's engines have today are translated, each into the one
-    parameter the engine's manifest names:
-    - a TDMA frame with its number of slots becomes the duration of one slot;
-    - a CSMA contention window given as a number of slots becomes its duration: the reference
-      engine's slot is ``CSMA_SLOT_S`` long.
-
-    An engine that asks for a parameter neither translation gives is left what the generator
-    wrote, and refuses the interface when the scenario is compiled, with the reason.
-    """
-    properties = engine.params_json_schema.get("properties", {})
-    same = ModelSpecRef(type=reference.primitive_id, version=reference.version, params=written)
-    frame, slots = written.get("frame_duration_s"), written.get("slots_per_frame")
-    if (
-        "slot_duration_s" in properties
-        and isinstance(frame, (int, float))
-        and isinstance(slots, int)
-        and slots > 0
-    ):
-        return same.model_copy(update={"params": {"slot_duration_s": frame / slots}})
-    window_slots = written.get("contention_window_slots")
-    if "contention_window_s" in properties and isinstance(window_slots, int) and window_slots > 0:
-        return same.model_copy(
-            update={"params": {"contention_window_s": window_slots * CSMA_SLOT_S}}
-        )
-    return same
 
 
 def _check_request(request: JobSubmitRequest) -> None:
