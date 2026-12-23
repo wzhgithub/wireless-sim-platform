@@ -1,0 +1,181 @@
+/*
+ * The 用户 page's own styles, shared with the 访问令牌 page and the token
+ * panel: plain tables, the action panels an open action adds beneath a row,
+ * and the one-time box a fresh token is shown in.
+ */
+
+.users-table,
+.token-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+}
+
+.users-table th,
+.users-table td,
+.token-table th,
+.token-table td {
+  text-align: left;
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.users-table th,
+.token-table th {
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.user-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.user-panel-row td {
+  background: var(--surface);
+}
+
+.user-panel {
+  padding: 0.5rem 0.25rem;
+}
+
+.panel-warning {
+  color: var(--danger);
+}
+
+.user-panel button,
+.token-confirm button {
+  margin-right: 0.5rem;
+}
+
+.user-create {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.75rem 1rem;
+  margin-top: 1.25rem;
+}
+
+.user-create h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.1rem;
+}
+
+.user-create-note {
+  color: var(--muted);
+  font-size: 0.9rem;
+  margin: 0 0 0.75rem;
+}
+
+.user-create-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+.user-create .field {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.user-create label {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.checkbox-field {
+  display: flex !important;
+  align-items: center;
+  gap: 0.35rem !important;
+}
+
+.checkbox-field label {
+  color: var(--text);
+}
+
+.user-tokens {
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.75rem 1rem;
+  margin: 0.5rem 0 1rem;
+}
+
+.user-tokens-title {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.user-tokens-note,
+.user-tokens-empty {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.token-reveal {
+  border: 2px solid var(--accent);
+  border-radius: 0.4rem;
+  padding: 0.6rem 0.9rem;
+  margin: 0.75rem 0;
+  background: var(--surface);
+}
+
+.token-reveal h4 {
+  margin: 0 0 0.3rem;
+}
+
+.token-reveal p {
+  margin: 0.2rem 0;
+  font-size: 0.95rem;
+}
+
+.token-value {
+  display: block;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.95rem;
+  padding: 0.4rem 0.5rem;
+  margin: 0.5rem 0;
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.token-confirm p {
+  margin: 0.2rem 0;
+}
+
+.token-create {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.token-create label {
+  color: var(--muted);
+}
+
+.error-detail {
+  display: block;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.access-tokens-intro {
+  color: var(--muted);
+}
+
+.users-page p[role="alert"] button,
+.users-page p[role="status"] button {
+  margin-left: 0.6rem;
+}
+
+.notice-dismiss {
+  font-size: 0.85rem;
+  padding: 0.1rem 0.5rem;
+}

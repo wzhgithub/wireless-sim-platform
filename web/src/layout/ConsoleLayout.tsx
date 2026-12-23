@@ -38,7 +38,9 @@ export function ConsoleLayout(): ReactElement {
           无线仿真控制台
         </Link>
         <nav aria-label="控制台页面">
-          {CONSOLE_PAGES.filter((page) => !page.adminOnly || user.is_admin).map((page) => (
+          {CONSOLE_PAGES.filter(
+            (page) => page.inNavigation && (!page.adminOnly || user.is_admin),
+          ).map((page) => (
             <NavLink
               key={page.path}
               to={page.path}

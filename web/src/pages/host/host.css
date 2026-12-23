@@ -1,0 +1,40 @@
+/*
+ * The 计算主机 page's own styles: the stats read as a plain list of names and
+ * numbers, on the console's own surfaces.
+ */
+
+.host-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.75rem;
+  margin: 1rem 0;
+  padding: 0;
+}
+
+.host-stat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.6rem 0.9rem;
+}
+
+.host-stat dt {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.host-stat dd {
+  margin: 0.2rem 0 0;
+  font-size: 1.3rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.host-note {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.host-page p[role="alert"] button {
+  margin-left: 0.6rem;
+}

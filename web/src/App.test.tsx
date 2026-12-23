@@ -20,7 +20,8 @@ describe("the console's routes", () => {
   it("opens on the console's first page", async () => {
     renderConsole(new FakeGateway(fakeUser()), "/")
     expect(await screen.findByRole("heading", { name: "场景" })).toBeDefined()
-    expect(screen.getByText("此页面尚未实现。")).toBeDefined()
+    // The first page is the 场景 page, which offers the ways to start a scenario.
+    expect(screen.getByRole("button", { name: "空白场景" })).toBeDefined()
   })
 
   it("an unknown address says so and offers the way back", async () => {
@@ -48,8 +49,9 @@ describe("the console's routes", () => {
   it("an administrator opens the administrator's pages", async () => {
     const user = userEvent.setup()
     renderConsole(new FakeGateway(fakeAdmin()), "/users")
+    // The 用户 page is real now: its create form opens an account.
     expect(await screen.findByRole("heading", { name: "用户" })).toBeDefined()
-    expect(screen.getByText("此页面尚未实现。")).toBeDefined()
+    expect(screen.getByRole("button", { name: "创建用户" })).toBeDefined()
 
     await user.click(screen.getByRole("link", { name: "审计记录" }))
     await waitFor(() => expect(screen.getByRole("heading", { name: "审计记录" })).toBeDefined())

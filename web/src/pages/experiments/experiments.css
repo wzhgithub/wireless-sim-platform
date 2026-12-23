@@ -1,0 +1,105 @@
+/*
+ * The 试验 page's styles: the two submission cards and their fields, the sweep
+ * parameter rows, and the preview of the document that will be submitted. The
+ * tables and notices come from the console's and the shared result views'
+ * stylesheets.
+ */
+
+.form-card {
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.75rem 1rem;
+  margin: 1rem 0;
+  background: var(--surface);
+  max-width: 46rem;
+}
+
+.form-card h2 {
+  font-size: 1.05rem;
+  margin: 0 0 0.25rem;
+}
+
+.form-card h3 {
+  font-size: 0.95rem;
+  margin: 0.75rem 0 0.25rem;
+}
+
+.form-card-hint {
+  color: var(--muted);
+  font-size: 0.92rem;
+  margin: 0 0 0.5rem;
+}
+
+.form-field {
+  display: block;
+  margin: 0.5rem 0;
+}
+
+.form-field > span {
+  display: block;
+  font-size: 0.92rem;
+  margin-bottom: 0.15rem;
+}
+
+.form-field input[type="text"],
+.form-field input[type="number"],
+.form-field textarea {
+  width: 100%;
+  max-width: 34rem;
+  font: inherit;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  background: var(--background);
+  color: var(--text);
+}
+
+.form-field textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88rem;
+}
+
+.form-error {
+  color: var(--danger);
+  margin: 0.5rem 0;
+}
+
+.sweep-params {
+  border: 1px dashed var(--border);
+  border-radius: 0.4rem;
+  margin: 0.75rem 0;
+  padding: 0.5rem 0.75rem;
+}
+
+.sweep-params legend {
+  font-size: 0.92rem;
+  padding: 0 0.3rem;
+}
+
+.sweep-param-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 1rem;
+}
+
+.sweep-param-row .form-field {
+  flex: 1 1 16rem;
+}
+
+.sweep-param-row button {
+  margin-top: 1.4rem;
+}
+
+.spec-preview {
+  max-width: 34rem;
+  max-height: 20rem;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  padding: 0.5rem;
+  margin: 0.25rem 0 0.5rem;
+}

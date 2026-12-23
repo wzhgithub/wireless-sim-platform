@@ -22,6 +22,9 @@ const test = defineConfig({
     environment: 'jsdom',
     // The console's own scripts only ever talk to the gateway through relative addresses.
     globals: true,
+    // Runs first in every test process: it fixes the time zone, so that a test that looks
+    // for a time on a page gives the same result on every machine.
+    setupFiles: ['./src/testing/setup.ts'],
   },
 })
 

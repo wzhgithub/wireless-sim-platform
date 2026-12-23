@@ -1,0 +1,403 @@
+import { Fragment, useCallback, useEffect, useState } from "react"
+import type { FormEvent, ReactElement } from "react"
+import type { SignedInUser } from "../../api/gatewayClient"
+import { GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
+import { useGatewayClient } from "../../session/SessionContext"
+import { formatTimestamp } from "../audit/timeFormat"
+import { UserTokens } from "./UserTokens"
+import { createUser, listUsers, patchUser, refusalOf } from "./userApi"
+import type { Refusal } from "./userApi"
+import "./users.css"
+
+/**
+ * The 用户 page, an administrator's alone: every account as a table (its name,
+ * whether it administrates, whether it is active, when it was created), the
+ * form that opens an account, and, on each row, the actions that reset a
+ * password, deactivate or reactivate, grant or revoke the administrator role — each
+ * one behind a confirmation that says what it will also do, since resetting a
+ * password or deactivating ends that user's sessions and revokes their tokens — and,
+ * below each row, the account's access tokens. The gateway refuses an
+ * administrator who would remove their own role; the page shows that refusal
+ * and keeps the account as it was.
+ */
+
+type OpenPanel = "reset-password" | "active" | "admin" | "tokens" | null
+
+export function UsersPage(): ReactElement {
+  const client = useGatewayClient()
+  const [users, setUsers] = useState<SignedInUser[] | null>(null)
+  const [initial, setInitial] = useState(true)
+  const [loadError, setLoadError] = useState<Refusal | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [username, setUsername] = useState("")
+  const [typedPassword, setTypedPassword] = useState("")
+  const [confirmedPassword, setConfirmedPassword] = useState("")
+  const [isAdmin, setIsAdmin] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [formError, setFormError] = useState<Refusal | null>(null)
+
+  const load = useCallback(async (): Promise<void> => {
+    setInitial(true)
+    setLoadError(null)
+    try {
+      const list = await listUsers(client)
+      setUsers(list)
+    } catch (caught) {
+      if (caught instanceof NotSignedInError || caught instanceof GatewayUnreachableError) {
+        return
+      }
+      setLoadError(refusalOf(caught, () => "用户名单加载失败。"))
+    } finally {
+      setInitial(false)
+    }
+  }, [client])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function handleCreate(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault()
+    const name = username.trim()
+    if (name === "") {
+      setFormError({ text: "请输入用户名。", detail: null })
+      return
+    }
+    if (typedPassword.length < 8) {
+      setFormError({ text: "口令至少需要 8 个字符。", detail: null })
+      return
+    }
+    if (typedPassword !== confirmedPassword) {
+      setFormError({ text: "两次输入的口令不一致。", detail: null })
+      return
+    }
+    setCreating(true)
+    setFormError(null)
+    try {
+      await createUser(client, { username: name, password: typedPassword, isAdmin })
+      setNotice(`已创建用户 ${name}。`)
+      setUsername("")
+      setTypedPassword("")
+      setConfirmedPassword("")
+      setIsAdmin(false)
+      await load()
+    } catch (caught) {
+      if (caught instanceof NotSignedInError || caught instanceof GatewayUnreachableError) {
+        return
+      }
+      setFormError(
+        refusalOf(caught, (reason) => {
+          if (reason === "username_taken") {
+            return "该用户名已存在。"
+          }
+          if (reason === "password_too_short") {
+            return "口令至少需要 8 个字符。"
+          }
+          return "创建用户失败。"
+        }),
+      )
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  /** One account changed somewhere in the table: say so, and read the list again. */
+  const userChanged = useCallback(
+    (message: string): void => {
+      setNotice(message)
+      void load()
+    },
+    [load],
+  )
+
+  return (
+    <section className="users-page">
+      <h1>用户</h1>
+      {notice !== null && (
+        <p role="status">
+          {notice}
+          <button
+            type="button"
+            className="notice-dismiss"
+            onClick={() => setNotice(null)}
+          >
+            知道了
+          </button>
+        </p>
+      )}
+      {loadError !== null && (
+        <p role="alert">
+          {loadError.text}
+          {loadError.detail !== null && <span className="error-detail">{loadError.detail}</span>}
+          <button type="button" onClick={() => void load()}>
+            重试
+          </button>
+        </p>
+      )}
+      {initial && loadError === null && <p role="status">正在加载用户名单…</p>}
+      {users !== null && (
+        <table className="users-table">
+          <thead>
+            <tr>
+              <th scope="col">用户名</th>
+              <th scope="col">管理员</th>
+              <th scope="col">状态</th>
+              <th scope="col">创建时间</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.map((account) => (
+              <UserRow key={account.user_id} user={account} onChanged={userChanged} />
+            ))}
+          </tbody>
+        </table>
+      )}
+      <form className="user-create" onSubmit={(event) => void handleCreate(event)}>
+        <h2>创建用户</h2>
+        <p className="user-create-note">账号由管理员创建，不开放自行注册。口令至少 8 个字符。</p>
+        <div className="user-create-fields">
+          <div className="field">
+            <label htmlFor="create-username">用户名</label>
+            <input
+              id="create-username"
+              type="text"
+              autoComplete="off"
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+              disabled={creating}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="create-password">口令</label>
+            <input
+              id="create-password"
+              type="password"
+              autoComplete="new-password"
+              value={typedPassword}
+              onChange={(event) => setTypedPassword(event.target.value)}
+              disabled={creating}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="create-confirm">确认口令</label>
+            <input
+              id="create-confirm"
+              type="password"
+              autoComplete="new-password"
+              value={confirmedPassword}
+              onChange={(event) => setConfirmedPassword(event.target.value)}
+              disabled={creating}
+            />
+          </div>
+          <div className="field checkbox-field">
+            <input
+              id="create-admin"
+              type="checkbox"
+              checked={isAdmin}
+              onChange={(event) => setIsAdmin(event.target.checked)}
+              disabled={creating}
+            />
+            <label htmlFor="create-admin">设为管理员</label>
+          </div>
+          <button type="submit" disabled={creating}>
+            {creating ? "正在创建…" : "创建用户"}
+          </button>
+        </div>
+        {formError !== null && (
+          <p role="alert">
+            {formError.text}
+            {formError.detail !== null && <span className="error-detail">{formError.detail}</span>}
+          </p>
+        )}
+      </form>
+    </section>
+  )
+}
+
+interface UserRowProps {
+  readonly user: SignedInUser
+  /** The user changed: the page says so and reads the list again. */
+  readonly onChanged: (message: string) => void
+}
+
+function UserRow({ user, onChanged }: UserRowProps): ReactElement {
+  const client = useGatewayClient()
+  const [open, setOpen] = useState<OpenPanel>(null)
+  const [sending, setSending] = useState(false)
+  const [actionError, setActionError] = useState<Refusal | null>(null)
+  const [newPassword, setNewPassword] = useState("")
+
+  function toggle(panel: Exclude<OpenPanel, null>): void {
+    setActionError(null)
+    setNewPassword("")
+    setOpen(open === panel ? null : panel)
+  }
+
+  async function send(patch: { password?: string; isActive?: boolean; isAdmin?: boolean }, message: string): Promise<void> {
+    setSending(true)
+    setActionError(null)
+    try {
+      await patchUser(client, user.user_id, patch)
+      setOpen(null)
+      onChanged(message)
+    } catch (caught) {
+      if (caught instanceof NotSignedInError || caught instanceof GatewayUnreachableError) {
+        return
+      }
+      setActionError(
+        refusalOf(caught, (reason) => {
+          if (reason === "cannot_remove_own_administrator_role") {
+            return "无法撤销自己的管理员权限：平台必须始终保留至少一名管理员。"
+          }
+          if (reason === "password_too_short") {
+            return "口令至少需要 8 个字符。"
+          }
+          if ("password" in patch) {
+            return "重置口令失败。"
+          }
+          if ("is_active" in patch) {
+            return "更改用户状态失败。"
+          }
+          return "更改管理员权限失败。"
+        }),
+      )
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function confirmReset(): Promise<void> {
+    if (newPassword.length < 8) {
+      setActionError({ text: "口令至少需要 8 个字符。", detail: null })
+      return
+    }
+    await send({ password: newPassword }, `已重置 ${user.username} 的口令。`)
+    setNewPassword("")
+  }
+
+  const roleButton = user.is_admin ? "撤销管理员" : "设为管理员"
+  const stateButton = user.is_active ? "停用" : "启用"
+
+  return (
+    <Fragment>
+      <tr>
+        <td>{user.username}</td>
+        <td>{user.is_admin ? "是" : "否"}</td>
+        <td>{user.is_active ? "启用" : "停用"}</td>
+        <td>{formatTimestamp(user.created_at)}</td>
+        <td className="user-actions">
+          <button type="button" aria-expanded={open === "reset-password"} onClick={() => toggle("reset-password")}>
+            重置口令
+          </button>
+          <button type="button" aria-expanded={open === "active"} onClick={() => toggle("active")}>
+            {stateButton}
+          </button>
+          <button type="button" aria-expanded={open === "admin"} onClick={() => toggle("admin")}>
+            {roleButton}
+          </button>
+          <button type="button" aria-expanded={open === "tokens"} onClick={() => toggle("tokens")}>
+            访问令牌
+          </button>
+        </td>
+      </tr>
+      {open !== null && (
+        <tr className="user-panel-row">
+          <td colSpan={5}>
+            <div className="user-panel">
+              {open === "reset-password" && (
+                <div>
+                  <p className="panel-warning">重置口令会结束该用户的所有会话，并撤销其所有访问令牌。</p>
+                  <div className="field">
+                    <label htmlFor={`reset-password-${user.user_id}`}>新口令</label>
+                    <input
+                      id={`reset-password-${user.user_id}`}
+                      type="password"
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(event) => setNewPassword(event.target.value)}
+                      disabled={sending}
+                    />
+                  </div>
+                  <button type="button" disabled={sending} onClick={() => void confirmReset()}>
+                    {sending ? "正在重置…" : "确认重置"}
+                  </button>
+                  <button type="button" disabled={sending} onClick={() => toggle("reset-password")}>
+                    取消
+                  </button>
+                </div>
+              )}
+              {open === "active" &&
+                (user.is_active ? (
+                  <div>
+                    <p className="panel-warning">停用后该用户将无法登录，其所有会话将被结束、访问令牌将被撤销。</p>
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void send({ isActive: false }, `已停用 ${user.username}。`)}
+                    >
+                      {sending ? "正在处理…" : "确认停用"}
+                    </button>
+                    <button type="button" disabled={sending} onClick={() => toggle("active")}>
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <div>
+                    <p>重新启用后，该用户即可重新登录。</p>
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void send({ isActive: true }, `已启用 ${user.username}。`)}
+                    >
+                      {sending ? "正在处理…" : "确认启用"}
+                    </button>
+                    <button type="button" disabled={sending} onClick={() => toggle("active")}>
+                      取消
+                    </button>
+                  </div>
+                ))}
+              {open === "admin" &&
+                (user.is_admin ? (
+                  <div>
+                    <p className="panel-warning">撤销后该用户将不再是管理员，无法再打开管理员页面。</p>
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void send({ isAdmin: false }, `已撤销 ${user.username} 的管理员权限。`)}
+                    >
+                      {sending ? "正在处理…" : "确认撤销"}
+                    </button>
+                    <button type="button" disabled={sending} onClick={() => toggle("admin")}>
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <div>
+                    <p>将授予该用户管理员权限，其将可以管理用户并查看审计记录。</p>
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void send({ isAdmin: true }, `已授予 ${user.username} 管理员权限。`)}
+                    >
+                      {sending ? "正在处理…" : "确认授予"}
+                    </button>
+                    <button type="button" disabled={sending} onClick={() => toggle("admin")}>
+                      取消
+                    </button>
+                  </div>
+                ))}
+              {open === "tokens" && <UserTokens userId={user.user_id} />}
+              {actionError !== null && (
+                <p role="alert">
+                  {actionError.text}
+                  {actionError.detail !== null && <span className="error-detail">{actionError.detail}</span>}
+                </p>
+              )}
+            </div>
+          </td>
+        </tr>
+      )}
+    </Fragment>
+  )
+}

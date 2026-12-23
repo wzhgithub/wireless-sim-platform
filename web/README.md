@@ -50,10 +50,15 @@ the repository already carries. After changing anything under `src/`, run `npm r
   page out of an ordinary user's navigation and behind a plain notice. A new page is added by
   adding one entry there.
 - **Never an empty page.** While the session is being determined, the console says so; while the
-  gateway cannot be reached, every page says so and offers to try again; an unknown address has a
-  notice and a way back; a page not yet implemented says 此页面尚未实现.
+  gateway cannot be reached, the layout replaces the page with its notice and a 重试 button, and a
+  page renders nothing of its own for that case (its `src/results/RequestStates.tsx` notices render
+  nothing for a `GatewayUnreachableError`); an unknown address has a notice and a way back; a page
+  not yet implemented says 此页面尚未实现.
 - **Accessibility.** Every control is reachable with the keyboard, every field has a label, errors
-  are reported in text (`role="alert"`), and colour is never the only sign of a state.
+  are reported in text and announced — a page's own refusal notices as polite live regions
+  (`role="status"`, with a 重试 button), and the layout's unreachable notice as the console's one
+  assertive `role="alert"` — and colour is never the only sign of a state; every chart carries the
+  same values as a table beside it.
 
 ## Testing
 
@@ -61,3 +66,106 @@ The tests drive the console the way a user does, with `@testing-library/react` i
 starts a real gateway: `src/testing/fakeGateway.ts` stands in for the network with the gateway's
 documented answers, and later stages fake their own routes the same way
 (`gateway.answer("GET", "/api/v1/jobs", () => ({ status: 200, body: [job] }))`).
+
+The routes whose answers depend on state and whose paths name a user or a token
+(`/api/v1/users/{user_id}`, the access tokens, the audit records, the host status) do not fit a
+fixed route table: `src/testing/fakeIdentityGateway.ts` wraps a `FakeGateway` and serves them
+from state, implementing the gateway's own rules — an administrator's routes refuse an ordinary
+user with 403, a user names only their own tokens, a taken username is 422, a short password is
+400, an administrator never loses their own role, a password reset or a deactivation revokes that
+user's tokens — and it appends audit records as the gateway does. Everything it does not serve it
+delegates to the wrapped gateway, so its `down` switch and `latencyMs` still work.
+
+The job and run pages test against the fixtures in `src/testing/jobFixtures.ts` — the jobs, run
+manifests, metrics, chart data and control decisions in the exact JSON the gateway documents — and
+`src/pages/jobs/testRoutes.tsx` renders one of those pages inside a router and a session, but
+without the layout, so a page's own states are what the test sees. The 场景 page's routes are stood
+up by `src/testing/fakeScenarioRoutes.ts`; the 试验 and 实测数据 pages use the fixtures in
+`src/testing/experimentFixtures.ts` and the same kind of per-page `testRoutes.tsx`. A body the
+console does not send as JSON — the measured-data upload's `FormData` — is kept by the stand-in as
+it was handed over, so a test can read its parts back.
+
+## The pages built so far
+
+- **计算主机** (`/host`, any signed-in user): the host's architecture and GPU model, the jobs
+  pending and running, the jobs the host executes at once, and the GPU inference slots in use
+  and in total, refreshed every couple of seconds. It says plainly that the accelerator's own
+  utilisation is not measured, so it is not shown.
+- **审计记录** (`/audit`, an administrator): the records newest first as a table of the time,
+  the operator, the action and the outcome, each record's detail one opening away; filters by
+  operator and action, and paging through the older records. No export, and nothing that
+  changes or removes a record.
+- **用户** (`/users`, an administrator): the accounts as a table, the form that creates one,
+  and, per account, the actions that reset a password, deactivate or reactivate, and grant or
+  revoke the administrator role — each behind a confirmation that says what else it does —
+  plus the account's access tokens below the row.
+- **访问令牌** (`/access-tokens`, any signed-in user): the signed-in user's own access tokens —
+  created, shown once (the page names `WSIM_GATEWAY_TOKEN` for the command line), and revoked.
+- **场景** (`/scenarios`, any signed-in user): the ways to start a scenario — an empty one, one of
+  the repository's three examples (shipped with the console as text, since the gateway serves no
+  route that lists them), or an uploaded YAML/JSON document — then one editor for all of them: the
+  topology canvas (a node's place on it is its horizontal position, its height is a field, a
+  link's length is written on the link), the whole document as YAML/JSON text beside it (a change
+  on either side follows into the other, and the fields the forms do not cover — faults,
+  interference pruning, data and plugin bindings, `remove_ids`, the output level — are edited
+  there), the side panels for nodes, links, flows, jammers, the environment, the node profiles
+  (a preset bundle's read-only profile can be copied into the user's own) and the Scenario Preset
+  bundles (registered through POST /api/v1/presets and referenced by the scenario). The page
+  validates through POST /api/v1/validate as the document changes, shows what is wrong in Chinese
+  with the gateway's detail, submits the scenario as one single_run job through POST /api/v1/jobs
+  and follows it to the job's page. Generating a network from parameters is the platform's
+  scenario generator's work; the gateway serves no route that runs it, so the page says so instead
+  of offering a stand-in.
+- **试验** (`/experiments`, any signed-in user): the user's experiments newest first — id, status,
+  run count, succeeded count, created and finished time, and the way to the experiment's page —
+  one page of fifty with the older ones behind 加载更多, refreshed every couple of seconds while an
+  experiment is still running. Submitting an experiment has the design's two ways beside the list:
+  an experiment document, uploaded or edited as YAML/JSON text, submitted as one experiment job
+  through POST /api/v1/jobs; or a scenario provided as a document (uploaded or edited, parsed by
+  the 场景 page's model) with a form of the sweep — each swept parameter's dotted path into the
+  scenario and its values, the seed list, and the CPU/GPU worker limits — out of which the page
+  builds the `ExperimentSpec`, shows it as the document that will be submitted, has the gateway
+  validate the scenario first (POST /api/v1/validate) and only then submits. A refusal shows its
+  reason; a success follows the experiment to its own page.
+- **试验详情** (`/experiments/:experimentId`, any signed-in user): the experiment's summary, then
+  the comparison of its runs — one row per variant with the swept values it got, its seed, its
+  status, its main metrics in the shared formatting and the way to the run's page — and a line
+  chart of one chosen metric against one chosen sweep parameter (both chosen by the user), drawn
+  with the shared chart figure and readable as a table of the same values beside it. An experiment
+  whose variants the gateway does not know (one archived without a gateway job) is said to have no
+  comparison instead of showing an empty table. Another user's experiment is shown as not found,
+  like an unknown one.
+- **作业** (`/jobs`, any signed-in user): the user's jobs newest first — kind, status, scenario and
+  the way to each job's page — one page of fifty with the older ones behind 加载更多, refreshed
+  every couple of seconds while a job is pending or running; a failed job shows the error it
+  stopped on beside its status. (The gateway's `JobResponse` carries no creation time yet, so the
+  提交时间 column shows a dash until it does.)
+- **作业详情** (`/jobs/:jobId`, any signed-in user): the job's kind, status, scenario and error,
+  and what it produced — a link to the run's page, or, for an experiment job, to the experiment's
+  page. A job whose run can be reproduced offers the two replay modes here; submitting follows the
+  new job to its own page. The page refreshes itself while the job is pending or running.
+- **运行详情** (`/runs/:runId`, any signed-in user): the run's summary — packets sent and
+  delivered, the delivery ratio, the mean SINR, the confidence level, the termination reason — the
+  two charts the host computed (failure reasons, SINR over time), the control policies' decisions
+  as a paged table with the knobs they wrote and whether the batch fell back, and the run's raw
+  files (packet trace, event trace, control log, run manifest, archive) offered for download on
+  the gateway's own origin, each with its sha256 checksum. The packet records themselves are never
+  shown: the downloads are what a user analyses offline. A run of another user is shown as not
+  found, like an unknown one.
+- **实测数据** (`/measured-data`, any signed-in user): the signed-in user's ingested assets as a
+  table — id, version, kind, when it was ingested, whether a measured SINR trace can use it, and
+  the download of its canonical Parquet file on the gateway's own origin — and the form that
+  uploads one raw export: the file, the adapter (chosen from the gateway's names, each with a
+  sentence on what it reads), the asset id and version, the Binding Map as JSON, and optionally an
+  alignment policy. The upload is a multipart request, which the JSON-only gateway client cannot
+  send, so the page's own `measuredDataApi.ts` speaks it with the same credentials, the same CSRF
+  header and the same typed errors; the page states the gateway's 256 MiB limit and shows each
+  refusal — a malformed export, a file too large, an id and version that already exist — in
+  Chinese with the gateway's detail.
+- **The shared result views** (`src/results/`): the two charts and the metric formatting the job
+  pages use are components and functions of their own — `FailureReasonBarChart`,
+  `SinrOverTimeLineChart` (each with a table of the same values), `EChartFigure` (ECharts, drawn
+  into a canvas the library creates itself — the only thing the security policy allows), and
+  `metrics.ts`'s `formatCount` / `formatRatio` / `formatDbm` / `formatDb` / `formatSeconds` /
+  `formatUtcTime` / `formatMetric`. The 试验 page builds its comparison views on these.
+

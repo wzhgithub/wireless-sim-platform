@@ -1,0 +1,141 @@
+/*
+ * The shared result views' styles: the notices every page keeps (loading, empty,
+ * error), the chart figures and their text-alternative tables, and the summary
+ * grids the run and experiment pages lay their numbers out in. Imported by the
+ * pages that use the views, never by the console's own stylesheet.
+ */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.loading-notice {
+  color: var(--muted);
+}
+
+.empty-notice {
+  border: 1px dashed var(--border);
+  border-radius: 0.4rem;
+  padding: 0.75rem 1rem;
+  margin: 0.75rem 0;
+}
+
+.empty-notice h2 {
+  font-size: 1rem;
+  margin: 0 0 0.25rem;
+}
+
+.empty-notice p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.request-error p[role="status"] {
+  margin: 0.75rem 0 0.25rem;
+}
+
+.request-error .error-detail {
+  color: var(--muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.request-error button {
+  margin-top: 0.5rem;
+}
+
+.chart-figure {
+  margin: 1rem 0;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.75rem;
+  background: var(--surface);
+}
+
+.chart-canvas {
+  width: 100%;
+  height: 320px;
+}
+
+.chart-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 0.5rem;
+  font-size: 0.92rem;
+}
+
+.chart-data-table caption {
+  text-align: left;
+  color: var(--muted);
+  padding-bottom: 0.25rem;
+}
+
+.chart-data-table th,
+.chart-data-table td {
+  border: 1px solid var(--border);
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+}
+
+.chart-data-table thead th {
+  background: var(--background);
+}
+
+/* A definition list the summary numbers sit in: term left, value right. */
+.stat-grid {
+  display: grid;
+  grid-template-columns: minmax(9rem, auto) 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0.75rem 0;
+}
+
+.stat-grid dt {
+  color: var(--muted);
+}
+
+.stat-grid dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A run page section: one heading, one block of content. */
+.result-section {
+  margin: 1.25rem 0;
+}
+
+.result-section > h2 {
+  font-size: 1.1rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.25rem;
+}
+
+/* Plain data tables (decisions, downloads, listings). */
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+
+.data-table th,
+.data-table td {
+  border: 1px solid var(--border);
+  padding: 0.3rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.data-table thead th {
+  background: var(--background);
+}
+
+.data-table code {
+  overflow-wrap: anywhere;
+}

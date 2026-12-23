@@ -1,0 +1,58 @@
+/*
+ * The 实测数据 page's styles: the upload card and its fields. The table and the
+ * notices come from the console's and the shared result views' stylesheets.
+ */
+
+.measured-data-page .form-card {
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.75rem 1rem;
+  margin: 1rem 0;
+  background: var(--surface);
+  max-width: 46rem;
+}
+
+.measured-data-page .form-card h2 {
+  font-size: 1.05rem;
+  margin: 0 0 0.25rem;
+}
+
+.measured-data-page .form-card-hint {
+  color: var(--muted);
+  font-size: 0.92rem;
+  margin: 0 0 0.5rem;
+}
+
+.measured-data-page .form-field {
+  display: block;
+  margin: 0.5rem 0;
+}
+
+.measured-data-page .form-field > span {
+  display: block;
+  font-size: 0.92rem;
+  margin-bottom: 0.15rem;
+}
+
+.measured-data-page .form-field input[type="text"],
+.measured-data-page .form-field select,
+.measured-data-page .form-field textarea {
+  width: 100%;
+  max-width: 34rem;
+  font: inherit;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  background: var(--background);
+  color: var(--text);
+}
+
+.measured-data-page .form-field textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88rem;
+}
+
+.measured-data-page .form-error {
+  color: var(--danger);
+  margin: 0.5rem 0;
+}

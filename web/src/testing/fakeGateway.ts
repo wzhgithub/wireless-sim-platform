@@ -35,6 +35,8 @@ export interface FakeRequest {
 export interface FakeAnswer {
   readonly status: number
   readonly body?: unknown
+  /** Response headers the handler answers with — an ETag checksum, say. */
+  readonly headers?: Readonly<Record<string, string>>
 }
 
 export type FakeRouteHandler = (request: FakeRequest) => FakeAnswer | Promise<FakeAnswer>
@@ -168,6 +170,10 @@ export class FakeGateway {
       } catch {
         body = init.body
       }
+    } else if (typeof init?.body === "object" && init.body !== null) {
+      // A multipart body (the measured-data upload's FormData, say) is kept as
+      // it was handed over, so a test can read its parts back.
+      body = init.body
     }
     const request: FakeRequest = {
       method,
@@ -205,11 +211,11 @@ export class FakeGateway {
 
   private json(answer: FakeAnswer): Response {
     if (typeof answer.body === "string") {
-      return new Response(answer.body, { status: answer.status })
+      return new Response(answer.body, { status: answer.status, headers: answer.headers })
     }
     return new Response(answer.body === undefined ? undefined : JSON.stringify(answer.body), {
       status: answer.status,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...answer.headers },
     })
   }
 }
