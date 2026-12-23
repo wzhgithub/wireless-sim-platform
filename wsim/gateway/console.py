@@ -1,10 +1,12 @@
 """The Web Console's pages: the built front end the gateway serves at the root.
 
-The console is a React build whose products live in one directory of the repository
-(:func:`default_console_directory` — ``web/`` next to the ``wsim`` package; another stage
-builds them there). :func:`add_console` mounts that directory on an application when it
-exists, and :func:`add_security_headers` puts the four security headers of a self-contained
-console on every response.
+The console is a React project in ``web/`` next to the ``wsim`` package; building it writes
+the products the gateway serves to ``web/static/`` (:func:`default_console_directory`), and
+that directory is committed with the sources so that the platform runs where Node.js is not
+installed. ``web/`` itself is not what is served: its own ``index.html`` is the development
+page and refers to TypeScript sources a browser cannot run. :func:`add_console` mounts the build
+directory on an application when it exists, and :func:`add_security_headers` puts the four
+security headers of a self-contained console on every response.
 
 What the pages require of a request
 -----------------------------------
@@ -42,6 +44,7 @@ from starlette.responses import Response
 
 __all__ = [
     "CONTENT_SECURITY_POLICY",
+    "CONSOLE_BUILD_DIRECTORY_NAME",
     "CONSOLE_DIRECTORY_NAME",
     "REFERRER_POLICY",
     "X_CONTENT_TYPE_OPTIONS",
@@ -51,8 +54,9 @@ __all__ = [
     "default_console_directory",
 ]
 
-#: The directory inside the repository the console's build products live in.
+#: The front end's project inside the repository, and the directory its build writes to.
 CONSOLE_DIRECTORY_NAME = "web"
+CONSOLE_BUILD_DIRECTORY_NAME = "static"
 
 #: The first path segment the build directory is never consulted for.
 _RESERVED_FIRST_SEGMENT = "api"
@@ -95,8 +99,10 @@ _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
 
 
 def default_console_directory() -> Path:
-    """The directory the console's build products live in: ``<repository>/web``."""
-    return Path(__file__).resolve().parents[2] / CONSOLE_DIRECTORY_NAME
+    """The directory the console's build products live in: ``<repository>/web/static``."""
+    return (
+        Path(__file__).resolve().parents[2] / CONSOLE_DIRECTORY_NAME / CONSOLE_BUILD_DIRECTORY_NAME
+    )
 
 
 def add_security_headers(app: FastAPI) -> None:

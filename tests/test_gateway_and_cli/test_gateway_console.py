@@ -151,6 +151,38 @@ def test_without_a_build_directory_the_root_is_not_found(tmp_path: Path) -> None
     assert _looks_like_an_error_envelope(response.text)
 
 
+def test_the_default_directory_is_where_the_build_puts_its_products(tmp_path: Path) -> None:
+    """The gateway reads the console from where the front end's build writes it.
+
+    The front end is a Vite project in ``web/``: its sources and its ``index.html`` for
+    development are in ``web/`` itself, and its build writes the products the gateway must
+    serve to ``web/static/``. The development page refers to a TypeScript source that a browser
+    cannot run, so a gateway that read ``web/`` would answer ``GET /`` with a blank page —
+    which is what happened when this was first opened in a browser.
+    """
+    from wsim.gateway.console import CONSOLE_DIRECTORY_NAME, default_console_directory
+
+    project = tmp_path / "console-project"
+    (project / "static" / "assets").mkdir(parents=True)
+    (project / "index.html").write_text('<script type="module" src="/src/main.tsx"></script>')
+    (project / "static" / "index.html").write_text(
+        '<script type="module" src="/assets/app.js"></script>'
+    )
+    (project / "static" / "assets" / "app.js").write_text(APP_JS)
+
+    served = default_console_directory().name
+
+    assert CONSOLE_DIRECTORY_NAME == "web"
+    assert served == "static"
+    with SqliteArtifactStore(tmp_path / "store") as store:
+        app = create_gateway_app(service=make_service(store), console_dir=project / served)
+    with httpx.Client(transport=ASGITransport(app), base_url="https://console.test") as browser:
+        page = browser.get("/").text
+        assert "/assets/app.js" in page
+        assert "/src/main.tsx" not in page
+        assert browser.get("/assets/app.js").status_code == 200
+
+
 def test_the_console_pages_require_no_session(console: httpx.Client) -> None:
     """The pages are static files that reveal nothing; the API behind them requires a user."""
     unauthenticated = console.get("/", headers={"Accept": "text/html"})
