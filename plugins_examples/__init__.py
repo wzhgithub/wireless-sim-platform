@@ -1,4 +1,4 @@
-"""Official reference ``Python Plugin`` examples: one per ``PluginKind``, zero C++ changes.
+"""Official reference ``Python Plugin`` examples: one per ``PluginKind``, no engine change.
 
 Every plugin here extends the platform through a frozen public seam only — the ``Python Plugin``
 contracts of :mod:`wsim.contracts.protocols`, the canonical ``Materialized IR`` codecs and the

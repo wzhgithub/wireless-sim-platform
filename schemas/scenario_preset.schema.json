@@ -77,7 +77,7 @@
     },
     "ModelSpecRef": {
       "additionalProperties": false,
-      "description": "Unified model slot pointing to a C++ Engine Primitive or Materialized Plugin.",
+      "description": "Unified model slot pointing to an Engine Primitive or a Materialized Plugin.",
       "properties": {
         "params": {
           "additionalProperties": true,

@@ -18,8 +18,9 @@ drawn from the injected ``DeterministicRng``, node by node in a fixed order — 
 parameters and seed give the same ``ScenarioSpec`` on every host, and adding a node never moves
 another one.
 
-Nothing here is specific to the C++ engine: the generator only assembles ``Engine Primitive``
-references and ``Plugin Binding`` instances. ``control="marl_power"`` binds the reference per-target
+Nothing here depends on how the engine is implemented: the generator only assembles
+``Engine Primitive`` references and ``Plugin Binding`` instances. ``control="marl_power"`` binds
+the reference per-target
 power policy, and ``directional_backhaul=True`` gives each relay's backhaul Radio Interface a
 directional antenna aimed at the gateways — an antenna the
 :mod:`plugins_examples.patch_antenna` plugin can supply through a binding of its own.

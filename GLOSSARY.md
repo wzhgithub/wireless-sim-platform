@@ -1,14 +1,14 @@
 # Wireless Simulation Platform
 
-A Python-first wireless communication simulation platform built on a frozen ns-3 discrete-event engine, enabling heterogeneous multi-node network simulation driven by Python plugins and versioned real-world collected data assets.
+A Python-first wireless communication simulation platform with one Simulation Engine written in Python, enabling heterogeneous multi-node network simulation driven by Python plugins and versioned real-world collected data assets.
 
 ## Language
 
 ### Simulation Core
 
 **Simulation Engine (仿真底座)**:
-The frozen, pre-built ns-3 discrete-event kernel and its data-driven C++ hot-path modules (propagation, spectrum superposition, per-packet adjudication, and baseline MAC skeletons).
-_Avoid_: Simulator script, Python engine, backend core
+The platform's one discrete-event engine, implemented in Python (`wsim.engine_ref`): dual-graph topology, per-packet adjudication, baseline MAC skeletons, and the Control Knob commit contract, declared by its `Engine Capability Manifest`.
+_Avoid_: Simulator script, backend core, ns-3 engine
 
 **Engine Primitive (引擎原语)**:
 A built-in, schema-validated simulation model (such as a MAC protocol, propagation model, antenna, traffic source, or fault rule) registered inside the `Simulation Engine` and selected declaratively by configuration.

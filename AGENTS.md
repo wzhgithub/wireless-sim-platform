@@ -3,7 +3,7 @@
 ## Canonical References
 - Domain vocabulary: `GLOSSARY.md` (use canonical terms; avoid `_Avoid_` aliases).
 - Architecture baseline: `docs/design/wireless-sim-platform-requirements-and-modeling.md`.
-- Architecture decisions: `docs/adr/0001-*.md` through `docs/adr/0009-*.md`.
+- Architecture decisions: `docs/adr/0001-*.md` through `docs/adr/0011-*.md`. ADR-0011 supersedes the C++ engine of ADR-0001: the platform has one `Simulation Engine`, written in Python (`wsim/engine_ref/`).
 
 ## Frozen Shared Contracts (READ-ONLY During Feature Waves)
 - `wsim/contracts/` and `schemas/` are frozen compile-level contracts.

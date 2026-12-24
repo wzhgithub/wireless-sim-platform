@@ -111,7 +111,7 @@ class EngineCapabilityManifest(FrozenModel):
 
 
 class ModelSpecRef(FrozenModel):
-    """Unified model slot pointing to a C++ Engine Primitive or Materialized Plugin."""
+    """Unified model slot pointing to an Engine Primitive or a Materialized Plugin."""
 
     type: str = Field(min_length=1)
     version: str = Field(min_length=1)

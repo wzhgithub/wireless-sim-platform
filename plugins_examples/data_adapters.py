@@ -8,7 +8,7 @@ CSV row per link sample::
     250,BS-1,MS-7,0,2,-72.0,-101.1,29.1
 
 ``VendorTelemetryAdapter`` turns that into the canonical ``LINK_LOSS_OR_SNR`` table (the
-``CHANNEL_TRACE_TENSOR`` layout) without any change to the C++ engine or to the four built-in
+``CHANNEL_TRACE_TENSOR`` layout) without any change to the engine or to the four built-in
 adapters:
 
 * ``time_ms`` is converted to seconds on the simulation clock (``epoch_offset_s`` still applies);

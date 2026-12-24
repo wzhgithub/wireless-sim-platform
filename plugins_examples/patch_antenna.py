@@ -1,4 +1,4 @@
-"""``MaterializedPlugin`` example: a custom directional patch antenna, with no C++ change.
+"""``MaterializedPlugin`` example: a custom directional patch antenna, with no engine change.
 
 A microstrip patch over a ground plane radiates a broad main lobe and almost nothing behind it.
 The reference engine ships an isotropic antenna and a built-in parabolic pattern; this plugin adds

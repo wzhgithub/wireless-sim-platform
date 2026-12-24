@@ -1,6 +1,6 @@
 # wireless-sim-platform
 
-Python-first 无线通信仿真平台设计仓库（基于模块化固化 ns-3 底座 + 三层配置化 Python 插件 + 离线实测/物化资产 + 双机异构 CPU/GPU 协同）。
+Python-first 无线通信仿真平台设计仓库（单一 Python 仿真引擎 + 三层配置化 Python 插件 + 离线实测/物化资产 + 双机异构 CPU/GPU 协同）。
 
 ## 运行
 
@@ -18,7 +18,7 @@ uv run wsim experiment scenarios_examples/plain_link_sweep.json     # 运行一�
 - `wsim` 的子命令：`validate`（只编译不运行）、`compile`（输出 BuildPlan）、`run`（运行一次）、`reproduce`（复现一次运行）、`experiment`（批量实验）、`ingest`（导入实测数据）、`gateway`（Remote Job Gateway）。各命令都支持 `--json`，参数见 `uv run wsim <子命令> --help`。
 - 示例场景（含实测数据回放和预设包的用法）与结果读取方法：[scenarios_examples/README.md](./scenarios_examples/README.md)
 - 双机模式：计算主机上运行 `uv run wsim gateway serve`（需要被其他机器访问时加 `--host 0.0.0.0`）。编写端用 `uv run wsim gateway submit` 提交作业；`validate`、`compile`、`reproduce`、`experiment` 加上 `--gateway-url <地址>` 也会把工作交给 Gateway。`run` 和 `ingest` 只在本机执行。
-- C++ 仿真引擎（`wsim_engine`）的构建与运行见 [engine/README.md](./engine/README.md)。`wsim` 命令行默认使用 Python 参考引擎。
+- 在服务器上部署：[deploy/README.md](./deploy/README.md)（Docker Compose 与 Kubernetes）
 
 ## 文档导航
 
@@ -36,4 +36,5 @@ uv run wsim experiment scenarios_examples/plain_link_sweep.json     # 运行一�
   - [0008 — 三层 Python 扩展面、引擎能力清单与 4 类标准物化中间表](./docs/adr/0008-three-tier-python-extensibility-and-capability-manifest.md)
   - [0009 — 同刻批量控制执行与双机异构 CPU/GPU 协同算力拓扑](./docs/adr/0009-tick-batched-control-and-dual-host-gpu-compute.md)
   - [0010 — 由远程作业网关提供的、需要登录的网页控制台](./docs/adr/0010-authenticated-web-console-on-the-job-gateway.md)
+  - [0011 — 只保留一个仿真引擎：Python 参考引擎](./docs/adr/0011-one-simulation-engine-the-python-reference-engine.md)
 - 参考输入：[docs/reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx](./docs/reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx)

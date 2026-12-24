@@ -1,7 +1,7 @@
 # Official reference plugins
 
 One `Python Plugin` per `PluginKind`, showing how the platform is extended **without touching the
-C++ `Simulation Engine`**. Each plugin depends only on frozen public seams — the plugin contracts
+`Simulation Engine`**. Each plugin depends only on frozen public seams — the plugin contracts
 in `wsim.contracts.protocols`, the canonical `Materialized IR` codecs and the
 `TickBatchRequest` / `TickBatchResponse` models.
 

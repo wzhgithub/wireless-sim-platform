@@ -152,7 +152,7 @@ def test_periodic_and_frame_boundary_triggers_compile(trigger: TriggerPolicy) ->
 
 
 def test_triggers_of_non_control_plugins_are_not_policed() -> None:
-    # Only CONTROL_POLICY invocations cross the Python/C++ control boundary, so a trigger
+    # Only CONTROL_POLICY invocations reach the control plugins' boundary, so a trigger
     # declared on another plugin kind is inert and is neither whitelisted nor scheduled.
     binding = control_binding(
         "reporter",

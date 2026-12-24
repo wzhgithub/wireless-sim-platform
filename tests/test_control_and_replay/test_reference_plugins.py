@@ -1,4 +1,4 @@
-"""GC-6 — the official reference plugins extend the platform with zero C++ changes.
+"""GC-6 — the official reference plugins extend the platform with no engine change.
 
 Every plugin kind is exercised through its public seam — ``ingest_asset``, ``compile_scenario``
 with the real ``MaterializationRunner``, ``run_simulation`` and ``AnalyzerPlugin.analyze`` — and
@@ -261,7 +261,7 @@ def test_a_different_invocation_of_the_antenna_is_materialized_anew(
 
 
 def test_the_engine_reads_the_custom_antenna_through_the_plan(store: SqliteArtifactStore) -> None:
-    """No C++ change: a plugin binding supplies the grid the engine's directional slot reads."""
+    """No engine change: a plugin binding supplies the grid the engine's directional slot reads."""
     builder = ScenarioBuilder("patch-link", duration_s=0.15).with_profiles(
         terminal_profile(
             "node-a",
