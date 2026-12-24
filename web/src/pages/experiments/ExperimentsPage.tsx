@@ -23,7 +23,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement } from "react"
 import { useNavigate } from "react-router-dom"
-import { Input } from "antd"
+import { Input, TextArea } from "../../ui/kit"
 import { dump, load } from "js-yaml"
 import { Button, DataTable, FileField, LabeledField, NoticeFrame, PageHeader, Panel, StatusTag, TextLink } from "../../ui/kit"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
@@ -265,7 +265,7 @@ function ExperimentDocumentCard(): ReactElement {
           }}
         />
         <LabeledField label="试验规格文档（YAML 或 JSON）">
-          <Input.TextArea
+          <TextArea
             rows={8}
             value={documentText}
             onChange={(event) => {
@@ -277,7 +277,7 @@ function ExperimentDocumentCard(): ReactElement {
         {parseError !== null && <p className="form-error">{parseError}</p>}
         {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
         <div className="form-actions">
-          <Button type="primary" onClick={() => void submit()} disabled={submitting}>
+          <Button onClick={() => void submit()} disabled={submitting}>
             {submitting ? "正在提交…" : "提交试验文档"}
           </Button>
         </div>
@@ -415,7 +415,7 @@ function ScenarioSweepCard(): ReactElement {
           }}
         />
         <LabeledField label="场景文档（YAML 或 JSON）">
-          <Input.TextArea
+          <TextArea
             rows={8}
             value={scenarioText}
             onChange={(event) => {
@@ -448,9 +448,8 @@ function ScenarioSweepCard(): ReactElement {
                 </LabeledField>
                 {params.length > 1 && (
                   <Button
-                    className="sweep-param-remove"
-                    danger
-                    size="small"
+                    className="sweep-param-remove" variant="destructive"
+                    size="sm"
                     aria-label={`删除第 ${index + 1} 个扫描参数`}
                     onClick={() => setParams((rows) => rows.filter((candidate) => candidate.id !== row.id))}
                   >
@@ -513,7 +512,7 @@ function ScenarioSweepCard(): ReactElement {
         )}
         {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
         <div className="form-actions">
-          <Button type="primary" onClick={() => void submit()} disabled={submitting}>
+          <Button onClick={() => void submit()} disabled={submitting}>
             {submitting ? "正在提交…" : "提交试验"}
           </Button>
         </div>

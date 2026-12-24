@@ -19,7 +19,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import type { ReactElement } from "react"
 import { useParams } from "react-router-dom"
-import { theme } from "antd"
+import { useChartTheme } from "../../ui/chartTheme"
 import { EChartFigure, readableMarkColour } from "../../results/charts/EChartFigure"
 import type { EChartsCoreOption } from "echarts/core"
 import { ErrorNotice, LoadingNotice } from "../../results/RequestStates"
@@ -268,7 +268,7 @@ function ComparisonChart({
 }: ComparisonChartProps): ReactElement {
   // The drawing's colours come from the component library's theme, so the chart
   // reads as well on the dark scheme as on the light one.
-  const { token } = theme.useToken()
+  const chart = useChartTheme()
   const metric = comparisonMetricOf(metricKey)
   const points = useMemo<ComparisonPoint[]>(() => {
     const rows: ComparisonPoint[] = []
@@ -285,13 +285,13 @@ function ComparisonChart({
   }, [variants, paramPath, metricKey])
 
   const option = useMemo<EChartsCoreOption>(() => {
-    const axisTextColour = token.colorTextSecondary
-    const gridLine = { lineStyle: { color: token.colorSplit } }
+    const axisTextColour = chart.mutedText
+    const gridLine = { lineStyle: { color: chart.grid } }
     // The line has to read on the chart's ground, dark scheme included,
     // where the plain primary colour falls under a mark's 3:1.
-    const lineColour = readableMarkColour(token.colorBgContainer, [
-      token.colorPrimary,
-      token.colorPrimaryHover,
+    const lineColour = readableMarkColour(chart.surface, [
+      chart.primary,
+      chart.palette[5],
     ])
     const numeric = points.every((point) => typeof point.paramValue === "number")
     const xAxis =
@@ -305,10 +305,10 @@ function ComparisonChart({
       // so it reads as well on the dark scheme as on the light one.
       tooltip: {
         trigger: "axis",
-        backgroundColor: token.colorBgElevated,
-        borderColor: token.colorBorderSecondary,
-        textStyle: { color: token.colorText },
-        axisPointer: { type: "line", lineStyle: { color: token.colorBorder } },
+        backgroundColor: chart.tooltipBackground,
+        borderColor: chart.grid,
+        textStyle: { color: chart.text },
+        axisPointer: { type: "line", lineStyle: { color: chart.grid } },
       },
       xAxis,
       yAxis: {
@@ -316,7 +316,7 @@ function ComparisonChart({
         name: metric.label,
         nameTextStyle: { color: axisTextColour },
         axisLabel: { color: axisTextColour },
-        splitLine: { lineStyle: { color: token.colorSplit } },
+        splitLine: { lineStyle: { color: chart.grid } },
       },
       series: [
         {
@@ -329,7 +329,7 @@ function ComparisonChart({
         },
       ],
     }
-  }, [points, paramPath, metric, token])
+  }, [points, paramPath, metric, chart])
 
   const caption = `${metric.label}随 ${paramPath} 变化`
 

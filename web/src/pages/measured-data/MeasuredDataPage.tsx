@@ -21,7 +21,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import type { ReactElement } from "react"
-import { Input } from "antd"
+import { Input, TextArea } from "../../ui/kit"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatUtcTime } from "../../results/metrics"
@@ -209,14 +209,14 @@ function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
           <Input type="text" value={version} onChange={(event) => setVersion(event.target.value)} />
         </LabeledField>
         <LabeledField label="绑定映射（JSON）" className="upload-field-wide">
-          <Input.TextArea
+          <TextArea
             rows={3}
             value={bindingMapJson}
             onChange={(event) => setBindingMapJson(event.target.value)}
           />
         </LabeledField>
         <LabeledField label="对齐策略（JSON，可选）" className="upload-field-wide">
-          <Input.TextArea
+          <TextArea
             rows={3}
             value={alignmentJson}
             onChange={(event) => setAlignmentJson(event.target.value)}
@@ -231,7 +231,7 @@ function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
       )}
       {uploadError !== null && <UploadErrorNotice error={uploadError} onRetry={() => void submit()} />}
       <div className="page-actions">
-        <Button type="primary" onClick={() => void submit()} disabled={uploading}>
+        <Button onClick={() => void submit()} disabled={uploading}>
           {uploading ? "正在导入…" : "上传并导入"}
         </Button>
       </div>

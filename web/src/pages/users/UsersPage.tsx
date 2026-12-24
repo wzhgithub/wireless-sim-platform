@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from "react"
 import type { FormEvent, ReactElement } from "react"
-import { Input } from "antd"
+import { Input, PasswordInput } from "../../ui/kit"
 import type { SignedInUser } from "../../api/gatewayClient"
 import { GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
 import { useGatewayClient } from "../../session/SessionContext"
@@ -122,7 +122,7 @@ export function UsersPage(): ReactElement {
       {notice !== null && (
         <p role="status" className="page-notice">
           {notice}
-          <Button size="small" onClick={() => setNotice(null)}>
+          <Button size="sm" onClick={() => setNotice(null)}>
             知道了
           </Button>
         </p>
@@ -131,7 +131,7 @@ export function UsersPage(): ReactElement {
         <p role="alert" className="page-alert">
           {loadError.text}
           {loadError.detail !== null && <span className="error-detail">{loadError.detail}</span>}
-          <Button size="small" onClick={() => void load()}>
+          <Button size="sm" onClick={() => void load()}>
             重试
           </Button>
         </p>
@@ -156,7 +156,7 @@ export function UsersPage(): ReactElement {
             />
           </LabeledField>
           <LabeledField label="口令" className="user-create-field">
-            <Input.Password
+            <PasswordInput
               autoComplete="new-password"
               value={typedPassword}
               onChange={(event) => setTypedPassword(event.target.value)}
@@ -164,7 +164,7 @@ export function UsersPage(): ReactElement {
             />
           </LabeledField>
           <LabeledField label="确认口令" className="user-create-field">
-            <Input.Password
+            <PasswordInput
               autoComplete="new-password"
               value={confirmedPassword}
               onChange={(event) => setConfirmedPassword(event.target.value)}
@@ -177,7 +177,7 @@ export function UsersPage(): ReactElement {
             onChange={setIsAdmin}
             disabled={creating}
           />
-          <Button type="primary" htmlType="submit" disabled={creating}>
+          <Button type="submit" disabled={creating}>
             {creating ? "正在创建…" : "创建用户"}
           </Button>
           {formError !== null && (
@@ -272,29 +272,29 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
         <td>{formatTimestamp(user.created_at)}</td>
         <td className="user-actions">
           <Button
-            size="small"
+            size="sm"
             aria-expanded={open === "reset-password"}
             onClick={() => toggle("reset-password")}
           >
             重置口令
           </Button>
           <Button
-            size="small"
-            danger={user.is_active}
+            size="sm"
+            variant={user.is_active ? "destructive" : "outline"}
             aria-expanded={open === "active"}
             onClick={() => toggle("active")}
           >
             {stateButton}
           </Button>
           <Button
-            size="small"
-            danger={user.is_admin}
+            size="sm"
+            variant={user.is_admin ? "destructive" : "outline"}
             aria-expanded={open === "admin"}
             onClick={() => toggle("admin")}
           >
             {roleButton}
           </Button>
-          <Button size="small" aria-expanded={open === "tokens"} onClick={() => toggle("tokens")}>
+          <Button size="sm" aria-expanded={open === "tokens"} onClick={() => toggle("tokens")}>
             访问令牌
           </Button>
         </td>
@@ -307,7 +307,7 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                 <div className="user-panel-action">
                   <p className="panel-warning">重置口令会结束该用户的所有会话，并撤销其所有访问令牌。</p>
                   <LabeledField label="新口令" className="user-panel-field">
-                    <Input.Password
+                    <PasswordInput
                       autoComplete="new-password"
                       value={newPassword}
                       onChange={(event) => setNewPassword(event.target.value)}
@@ -315,7 +315,7 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                     />
                   </LabeledField>
                   <div className="user-panel-buttons">
-                    <Button type="primary" disabled={sending} onClick={() => void confirmReset()}>
+                    <Button disabled={sending} onClick={() => void confirmReset()}>
                       {sending ? "正在重置…" : "确认重置"}
                     </Button>
                     <Button disabled={sending} onClick={() => toggle("reset-password")}>
@@ -329,9 +329,7 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                   <div className="user-panel-action">
                     <p className="panel-warning">停用后该用户将无法登录，其所有会话将被结束、访问令牌将被撤销。</p>
                     <div className="user-panel-buttons">
-                      <Button
-                        type="primary"
-                        danger
+                      <Button variant="destructive"
                         disabled={sending}
                         onClick={() => void send({ isActive: false }, `已停用 ${user.username}。`)}
                       >
@@ -347,7 +345,6 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                     <p>重新启用后，该用户即可重新登录。</p>
                     <div className="user-panel-buttons">
                       <Button
-                        type="primary"
                         disabled={sending}
                         onClick={() => void send({ isActive: true }, `已启用 ${user.username}。`)}
                       >
@@ -364,9 +361,7 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                   <div className="user-panel-action">
                     <p className="panel-warning">撤销后该用户将不再是管理员，无法再打开管理员页面。</p>
                     <div className="user-panel-buttons">
-                      <Button
-                        type="primary"
-                        danger
+                      <Button variant="destructive"
                         disabled={sending}
                         onClick={() => void send({ isAdmin: false }, `已撤销 ${user.username} 的管理员权限。`)}
                       >
@@ -382,7 +377,6 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                     <p>将授予该用户管理员权限，其将可以管理用户并查看审计记录。</p>
                     <div className="user-panel-buttons">
                       <Button
-                        type="primary"
                         disabled={sending}
                         onClick={() => void send({ isAdmin: true }, `已授予 ${user.username} 管理员权限。`)}
                       >

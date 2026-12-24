@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement } from "react"
-import { Input } from "antd"
+import { Input, TextArea } from "../../ui/kit"
 import { useNavigate } from "react-router-dom"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import { LoadingNotice } from "../../results/RequestStates"
@@ -100,7 +100,7 @@ function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): Rea
       <PageHeader title="场景" description="选择一种方式开始编辑场景。" />
       <Card label="空白场景">
         <p className="scenario-hint">从一张空画布开始：自己添加画像、节点、链路和业务流。</p>
-        <Button type="primary" onClick={() => onStart(emptyScenario())}>
+        <Button onClick={() => onStart(emptyScenario())}>
           空白场景
         </Button>
       </Card>
@@ -229,7 +229,7 @@ function GenerateCard({ onStart }: { onStart(doc: ScenarioDocument): void }): Re
       </div>
       <div className="scenario-actions">
         <CheckField label="加入一个干扰机" checked={withJammer} onChange={setWithJammer} />
-        <Button type="primary" disabled={generating} onClick={() => void generate()}>
+        <Button disabled={generating} onClick={() => void generate()}>
           {generating ? "正在生成…" : "生成网络"}
         </Button>
       </div>
@@ -480,7 +480,6 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
         <Card label="提交作业">
           <p className="scenario-hint">把这个场景作为一个作业提交（single_run），完成后在「作业」页面查看。</p>
           <Button
-            type="primary"
             disabled={submitState.kind === "submitting"}
             onClick={() => void submitJob(doc)}
           >
@@ -509,7 +508,7 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
                   blankLabel="（先选择一个画像）"
                   onCommit={setPaletteKey}
                 />
-                <Button type="primary" disabled={paletteKey === ""} onClick={addFromPalette}>
+                <Button disabled={paletteKey === ""} onClick={addFromPalette}>
                   添加节点
                 </Button>
               </div>
@@ -546,7 +545,7 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
               整个场景文档（YAML 或 JSON）。画布和各个表单没有覆盖的部分——故障、干扰剪裁策略、数据绑定、插件绑定、remove_ids、输出级别——也在这里编辑，两边的修改互相跟随。
             </p>
             <LabeledField label="场景文档">
-              <Input.TextArea
+              <TextArea
                 className="scenario-text"
                 value={text}
                 rows={22}

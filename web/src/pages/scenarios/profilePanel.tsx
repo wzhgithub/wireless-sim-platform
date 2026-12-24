@@ -64,7 +64,6 @@ export function ProfileSection({ doc, bundles, apply, selectedProfileId, onSelec
           onCommit={(value) => onSelectProfile(value === "" ? null : value)}
         />
         <Button
-          type="primary"
           onClick={() => {
             const id = uniqueId(Object.keys(ownProfiles), "profile-")
             apply(addProfile(doc, defaultProfile(id)))
@@ -164,7 +163,7 @@ function InterfaceFields({
         />
       </div>
       <div className="scenario-actions">
-        <Button danger onClick={() => apply(removeProfileInterface(doc, profileId, index))}>
+        <Button variant="destructive" onClick={() => apply(removeProfileInterface(doc, profileId, index))}>
           删除此接口
         </Button>
       </div>
@@ -208,10 +207,10 @@ function ProfileForm({
         <InterfaceFields key={`${profileId}-${index}`} doc={doc} apply={apply} profileId={profileId} index={index} iface={iface} />
       ))}
       <div className="scenario-actions">
-        <Button type="primary" onClick={() => apply(addProfileInterface(doc, profileId))}>
+        <Button onClick={() => apply(addProfileInterface(doc, profileId))}>
           添加接口
         </Button>
-        <Button danger onClick={() => apply(removeProfile(doc, profileId))}>
+        <Button variant="destructive" onClick={() => apply(removeProfile(doc, profileId))}>
           删除画像
         </Button>
       </div>

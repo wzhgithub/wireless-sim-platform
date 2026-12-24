@@ -1,4 +1,4 @@
-import { configure, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { FakeGateway, fakeUser } from "../../testing/fakeGateway"
@@ -11,7 +11,6 @@ import { renderPageAt } from "./testRoutes"
 // other work: five seconds is not always enough for one test, and the waits
 // for elements to appear need more patience than the library's default too.
 vi.setConfig({ testTimeout: 15000 })
-configure({ asyncUtilTimeout: 5000 })
 
 const SCENARIO_YAML = [
   "scenario_id: scenario-p2p",

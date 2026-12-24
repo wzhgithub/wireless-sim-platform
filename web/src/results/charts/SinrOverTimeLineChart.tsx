@@ -18,7 +18,7 @@
 
 import { useMemo } from "react"
 import type { ReactElement } from "react"
-import { theme } from "antd"
+import { useChartTheme } from "../../ui/chartTheme"
 import { DataTable } from "../../ui/kit"
 import { EmptyNotice } from "../RequestStates"
 import { formatCount, formatDb, formatSeconds } from "../metrics"
@@ -98,23 +98,23 @@ export function SinrOverTimeLineChart({
 }: SinrOverTimeLineChartProps): ReactElement {
   const title = caption ?? "SINR 随时间变化"
   const summaries = summarizeSinrSeries(data)
-  const { token } = theme.useToken()
+  const chart = useChartTheme()
   const option = useMemo(() => {
-    const ink = token.colorTextSecondary
-    const deliveredColour = readableMarkColour(token.colorBgContainer, [
-      token.colorPrimary,
-      token.colorPrimaryHover,
+    const ink = chart.mutedText
+    const deliveredColour = readableMarkColour(chart.surface, [
+      chart.primary,
+      chart.palette[5],
     ])
     return {
       backgroundColor: "transparent",
-      color: [deliveredColour, token.colorError],
+      color: [deliveredColour, chart.error],
       legend: { data: Object.values(SERIES_NAMES), top: 0, textStyle: { color: ink } },
       tooltip: {
         trigger: "axis",
-        backgroundColor: token.colorBgElevated,
-        borderColor: token.colorBorderSecondary,
-        textStyle: { color: token.colorText },
-        axisPointer: { type: "line", lineStyle: { color: token.colorBorder } },
+        backgroundColor: chart.tooltipBackground,
+        borderColor: chart.grid,
+        textStyle: { color: chart.text },
+        axisPointer: { type: "line", lineStyle: { color: chart.grid } },
       },
       grid: { left: 56, right: 24, top: 32, bottom: 48 },
       xAxis: {
@@ -122,7 +122,7 @@ export function SinrOverTimeLineChart({
         name: "时间 (s)",
         nameTextStyle: { color: ink },
         axisLabel: { color: ink },
-        axisLine: { lineStyle: { color: token.colorBorder } },
+        axisLine: { lineStyle: { color: chart.grid } },
         axisTick: { show: false },
         // The time axis keeps its labels and its baseline; the grid is the value axis's
         // horizontal hairlines alone, in both schemes at the theme's own quietness.
@@ -133,7 +133,7 @@ export function SinrOverTimeLineChart({
         name: "有效 SINR (dB)",
         nameTextStyle: { color: ink },
         axisLabel: { color: ink },
-        splitLine: { lineStyle: { color: token.colorBorderSecondary, type: "solid", width: 1 } },
+        splitLine: { lineStyle: { color: chart.grid, type: "solid", width: 1 } },
       },
       series: [
         {
@@ -153,12 +153,12 @@ export function SinrOverTimeLineChart({
           showSymbol: false,
           symbol: "circle",
           symbolSize: 8,
-          lineStyle: { color: token.colorError, width: 2, cap: "round", join: "round" },
-          itemStyle: { color: token.colorError },
+          lineStyle: { color: chart.error, width: 2, cap: "round", join: "round" },
+          itemStyle: { color: chart.error },
         },
       ],
     }
-  }, [data, token])
+  }, [data, chart])
 
   const hasPoints = data.delivered.length > 0 || data.lost.length > 0
   if (!hasPoints) {

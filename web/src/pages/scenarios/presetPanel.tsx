@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { ReactElement } from "react"
-import { Input } from "antd"
+import { TextArea } from "../../ui/kit"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import { useGatewayClient } from "../../session/SessionContext"
 import { Button, FileField, LabeledField } from "../../ui/kit"
@@ -185,7 +185,7 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
           }}
         />
         <LabeledField label="预设包文档">
-          <Input.TextArea
+          <TextArea
             className="scenario-paste"
             value={pasteText}
             rows={8}
@@ -193,7 +193,7 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
             onChange={(event) => setPasteText(event.target.value)}
           />
         </LabeledField>
-        <Button type="primary" disabled={pasteText.trim() === ""} onClick={() => addBundleText(pasteText, "粘贴的文档")}>
+        <Button disabled={pasteText.trim() === ""} onClick={() => addBundleText(pasteText, "粘贴的文档")}>
           解析预设包文档
         </Button>
         {pasteError !== null && <p role="alert">{pasteError}</p>}
@@ -207,7 +207,7 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
             {refs.map((ref) => (
               <li key={`${ref.preset_id}@${ref.version}`}>
                 {ref.preset_id}@{ref.version}
-                <Button danger size="small" onClick={() => apply(removePresetRef(doc, ref))}>
+                <Button variant="destructive" size="sm" onClick={() => apply(removePresetRef(doc, ref))}>
                   删除引用
                 </Button>
               </li>
@@ -226,7 +226,6 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
             onCommit={setRefChoice}
           />
           <Button
-            type="primary"
             disabled={refChoice === ""}
             onClick={() => {
               const [presetId, version] = refChoice.split("@")

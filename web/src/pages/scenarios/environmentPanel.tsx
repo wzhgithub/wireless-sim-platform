@@ -177,7 +177,6 @@ export function JammerSection({ doc, bundles, apply, selectedJammerId, onSelectJ
             interfaceIds={interfaceIdsOf(doc, bundles, addState.nodeId)}
           />
           <Button
-            type="primary"
             disabled={addState.nodeId === ""}
             onClick={() => {
               const added = addJammer(doc, {
@@ -254,8 +253,7 @@ function SelectedJammerForm({
         interfaceIds={interfaceIdsOf(doc, bundles, state.nodeId)}
       />
       <div className="scenario-actions">
-        <Button
-          danger
+        <Button variant="destructive"
           onClick={() => {
             apply(removeJammer(doc, jammer.jammer_id))
             onDeleted()

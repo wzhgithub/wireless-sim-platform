@@ -44,7 +44,7 @@ describe("the console's parts", () => {
   })
 
   it("a button keeps the name it was given, of two Chinese characters too", () => {
-    render(<Button type="primary">登录</Button>)
+    render(<Button>登录</Button>)
     const button = screen.getByRole("button", { name: "登录" })
     expect(button.textContent).toBe("登录")
   })

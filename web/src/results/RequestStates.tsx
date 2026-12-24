@@ -1,28 +1,29 @@
 /**
- * What a page shows while it waits, when there is nothing to show, and when the
- * gateway refuses — the three states every page of the console keeps (never an
- * empty area, an error always in text and with a way to try again).
+ * What a page shows while it waits, when there is nothing to show, and when the gateway refuses —
+ * the three states every page of the console keeps (never an empty area, an error always in text
+ * and with a way to try again).
  *
- * One rule comes from the console's shell: when a request fails because the
- * gateway cannot be reached, a page renders nothing of its own for that case.
- * The layout replaces the page with its unreachable notice while the network is
- * dead, and that notice — the console's only assertive `role="alert"` — is the
- * user's way back, so {@link ErrorNotice} renders nothing for a
- * {@link GatewayUnreachableError}. For a refusal (a 404, a 403, a validation
- * error, any error the page can name) the notice renders the page's own
- * sentence as a polite live region (`role="status"`), so it is announced and
- * read without ever adding a second alert to a page.
+ * One rule comes from the console's shell: when a request fails because the gateway cannot be
+ * reached, a page renders nothing of its own for that case. The layout replaces the page with its
+ * unreachable notice while the network is dead, and that notice — with the pages' own alerts —
+ * is assertive; so {@link ErrorNotice} renders nothing for a
+ * {@link GatewayUnreachableError}. For a refusal (a 404, a 403, a validation error, any error the
+ * page can name) the notice renders the page's own sentence as a polite live region
+ * (`role="status"`), so it is announced and read without adding an alert to a page that may have
+ * its own.
  *
- * {@link errorMessageOf} maps one typed gateway error to one Chinese sentence of
- * the console's own; the gateway's English text may appear beside it as detail.
- * {@link ErrorNotice} renders the sentence (and the retry), {@link LoadingNotice}
- * says what is on its way, and {@link EmptyNotice} says there is nothing to show.
+ * {@link errorMessageOf} maps one typed gateway error to one Chinese sentence of the console's own;
+ * the gateway's English text may appear beside it as detail. {@link ErrorNotice} renders the
+ * sentence (and the retry), {@link LoadingNotice} says what is on its way, and {@link EmptyNotice}
+ * says there is nothing to show.
  */
 
-import { Empty, Spin } from "antd"
 import type { ReactElement } from "react"
+import { cn } from "../lib/utils"
 import { GatewayError, GatewayUnreachableError, NotSignedInError } from "../api/gatewayClient"
-import { Button, NoticeFrame } from "../ui/kit"
+import { Button, EmptyState, NoticeFrame, Spinner } from "../ui/kit"
+import { politeNoticeClasses } from "../ui/notice"
+import type { ReactNode } from "react"
 import "./results.css"
 
 const UNREACHABLE_MESSAGE = "无法连接网关，请检查网络后重试。"
@@ -67,8 +68,8 @@ export interface ErrorNoticeProps {
   readonly onRetry?: () => void
   /** The page's own sentence for a not-found refusal. */
   readonly notFoundMessage?: string
-  /** A sentence of the page's own that goes before the refusal's, when the refusal
-   * names an action the page was carrying out ("无法提交复现作业："). */
+  /** A sentence of the page's own that goes before the refusal's, when the refusal names an
+   * action the page was carrying out ("无法提交复现作业："). */
   readonly headline?: string
 }
 
@@ -80,23 +81,28 @@ export function ErrorNotice({
   headline,
 }: ErrorNoticeProps): ReactElement {
   if (error instanceof GatewayUnreachableError) {
-    // The gateway cannot be reached: the layout swaps this page for its own
-    // notice and its 重试 while the network is dead, so a page renders nothing
-    // of its own for this case — the layout's notice is the user's way back.
+    // The gateway cannot be reached: the layout swaps this page for its own notice and its 重试
+    // while the network is dead, so a page renders nothing of its own for that case.
     return <></>
   }
   const detail = gatewayDetailOf(error)
   const message = errorMessageOf(error, notFoundMessage)
   return (
-    <section className="request-error">
-      <div className="notice">
-        <NoticeFrame>
-          <p role="status">{headline === undefined ? message : `${headline}${message}`}</p>
-          {detail !== null && <p className="error-detail">网关返回：{detail}</p>}
+    <section className="request-error flex flex-col items-start gap-3">
+      <div className={cn(politeNoticeClasses, "w-full")}>
+        <NoticeFrame tone="warning">
+          <p role="status" className="text-foreground">
+            {headline === undefined ? message : `${headline}${message}`}
+          </p>
+          {detail !== null && (
+            <p className="error-detail mt-1 text-xs leading-5 break-words text-muted-foreground">
+              网关返回：{detail}
+            </p>
+          )}
         </NoticeFrame>
       </div>
       {onRetry !== undefined && (
-        <Button className="notice-action" onClick={onRetry}>
+        <Button variant="outline" size="sm" onClick={onRetry}>
           重试
         </Button>
       )}
@@ -104,16 +110,13 @@ export function ErrorNotice({
   )
 }
 
-/** One sentence saying what the page is waiting for; reads to screen readers as it changes.
- *
- * A `div`, not a `p`: the waiting mark the library draws is itself a `div`, and a `div`
- * inside a `p` is not HTML a browser agrees on. */
-export function LoadingNotice({ label }: { label: string }): ReactElement {
+/** One sentence saying what the page is waiting for; reads to screen readers as it changes. */
+export function LoadingNotice({ label }: { readonly label: string }): ReactElement {
   return (
-    <div role="status" className="loading-notice">
-      <Spin size="small" />
+    <p role="status" className="loading-notice flex items-center gap-2 text-sm text-muted-foreground">
+      <Spinner />
       {label}
-    </div>
+    </p>
   )
 }
 
@@ -121,18 +124,12 @@ export interface EmptyNoticeProps {
   /** What is missing, as a heading. */
   readonly title: string
   /** What to do instead, when there is a next step. */
-  readonly hint?: string
+  readonly hint?: ReactNode
+  /** A way to act on the hint, when there is one. */
+  readonly action?: ReactNode
 }
 
 /** What a page shows when the gateway answered and there is nothing to list. */
-export function EmptyNotice({ title, hint }: EmptyNoticeProps): ReactElement {
-  return (
-    <section className="empty-notice">
-      <div className="empty-image" aria-hidden="true">
-        {Empty.PRESENTED_IMAGE_SIMPLE}
-      </div>
-      <h2>{title}</h2>
-      {hint !== undefined && <p>{hint}</p>}
-    </section>
-  )
+export function EmptyNotice({ title, hint, action }: EmptyNoticeProps): ReactElement {
+  return <EmptyState title={title} hint={hint} action={action} />
 }

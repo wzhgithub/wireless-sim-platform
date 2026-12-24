@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from "react"
 import type { FormEvent, ReactElement } from "react"
-import { Input } from "antd"
+import { Input } from "../../ui/kit"
 import { GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
 import { useGatewayClient } from "../../session/SessionContext"
 import { Button, DataTable, LabeledField, StatusTag } from "../../ui/kit"
@@ -117,7 +117,7 @@ export function UserTokens({ userId }: UserTokensProps): ReactElement {
         <p role="alert" className="page-alert">
           {loadError.text}
           {loadError.detail !== null && <span className="error-detail">{loadError.detail}</span>}
-          <Button size="small" onClick={() => void load()}>
+          <Button size="sm" onClick={() => void load()}>
             重试
           </Button>
         </p>
@@ -150,8 +150,7 @@ export function UserTokens({ userId }: UserTokensProps): ReactElement {
                   </td>
                   <td className="user-actions">
                     <Button
-                      size="small"
-                      danger
+                      size="sm" variant="destructive"
                       aria-expanded={confirming}
                       onClick={() => {
                         setConfirmId(confirming ? null : token.token_id)
@@ -174,9 +173,7 @@ export function UserTokens({ userId }: UserTokensProps): ReactElement {
                           </p>
                         )}
                         <div className="user-panel-buttons">
-                          <Button
-                            type="primary"
-                            danger
+                          <Button variant="destructive"
                             disabled={revoking}
                             onClick={() => void handleRevoke(token.token_id)}
                           >
@@ -219,7 +216,7 @@ export function UserTokens({ userId }: UserTokensProps): ReactElement {
             disabled={creating}
           />
         </LabeledField>
-        <Button type="primary" htmlType="submit" disabled={creating}>
+        <Button type="submit" disabled={creating}>
           {creating ? "正在创建…" : "创建令牌"}
         </Button>
         {createError !== null && (

@@ -1,50 +1,45 @@
 /**
- * The console's theme: the component library's, set once for every page.
+ * The console's theme: which scheme the page is drawn in, and who decides it.
  *
- * Three things are set on top of the library's own look: the typefaces of the system (the
- * gateway's security policy lets no font come from a network address), a rounder corner and a
- * background of the page's own, and the scheme the person reading prefers — the page follows the
- * system's light or dark setting and changes with it, as the console's first stylesheet did.
- *
- * The values of the theme are also published as style variables on the element that holds the
- * console (`--c-…`), for the few parts the console styles itself: the shell, the tables, the
- * topology canvas and the charts. A stylesheet names each with a fallback, so a page rendered
- * outside the console — as a test renders one — still has a colour.
+ * The design system (src/index.css) names every value twice, in the light scheme and in the dark
+ * one; the dark one holds wherever the page's root carries the class `dark`. By default the page
+ * follows the system's setting and changes with it; a person who prefers another scheme chooses
+ * it in the console's header, and the console remembers the choice on that machine for the page's
+ * own use.
  */
 
-import { useEffect, useState } from "react"
-import type { CSSProperties, ReactElement } from "react"
-import { App as AntApp, ConfigProvider, theme } from "antd"
-import type { ThemeConfig } from "antd"
-import zhCN from "antd/locale/zh_CN"
+import { createContext, useContext, useEffect, useState } from "react"
+import type { ReactElement } from "react"
 
 const DARK_SCHEME = "(prefers-color-scheme: dark)"
 
-/**
- * The text steps of the scheme's error and success colours, for sentences a page
- * reports in. The algorithm's own `colorError` / `colorSuccess` are marks' colours:
- * on the page's ground they read at barely 3:1 (light `colorSuccess` under 2.3:1),
- * while the palette's darker step keeps the hue and reads as text. On the dark
- * scheme the algorithm's hover step is the lighter one, and it reads.
- */
-const LIGHT_ERROR_TEXT = "#cf1322" // the palette's red-7: 5.6:1 on white, 5.1:1 on the page's ground
-const LIGHT_SUCCESS_TEXT = "#237804" // the palette's green-8: 5.6:1 on white, 5.1:1 on the page's ground
+/** Where the console keeps a chosen scheme: a setting of this console, on this machine. */
+const CHOSEN_SCHEME = "wsim.color-scheme"
 
-/** The console's colours and measures, on top of what the scheme's own algorithm derives. */
-function consoleTheme(dark: boolean): ThemeConfig {
-  return {
-    token: {
-      colorPrimary: "#2563eb",
-      colorInfo: "#2563eb",
-      borderRadius: 8,
-      // The page's ground: a quieter grey than the algorithm's, in either scheme.
-      colorBgLayout: dark ? "#0f1115" : "#f3f5fa",
-    },
+export type Scheme = "light" | "dark"
+
+/** What a person chose: a scheme, or to follow the system's. */
+export type SchemeChoice = Scheme | "system"
+
+export interface Theme {
+  /** What was chosen. */
+  readonly choice: SchemeChoice
+  /** The scheme the page is drawn in now. */
+  readonly scheme: Scheme
+  readonly choose: (choice: SchemeChoice) => void
+}
+
+function readChoice(): SchemeChoice {
+  try {
+    const stored = window.localStorage.getItem(CHOSEN_SCHEME)
+    return stored === "light" || stored === "dark" || stored === "system" ? stored : "system"
+  } catch {
+    return "system"
   }
 }
 
 /** Whether the system asks for the dark scheme now; it follows the person changing it. */
-function useDarkScheme(): boolean {
+function useSystemDark(): boolean {
   const [dark, setDark] = useState<boolean>(() => window.matchMedia?.(DARK_SCHEME).matches ?? false)
   useEffect(() => {
     const query = window.matchMedia?.(DARK_SCHEME)
@@ -58,67 +53,57 @@ function useDarkScheme(): boolean {
   return dark
 }
 
-/** Holds the console and carries the theme's values as style variables for its own stylesheet. */
-function ThemeRoot({ dark, children }: { dark: boolean; children: ReactElement }): ReactElement {
-  const { token } = theme.useToken()
-  const variables = {
-    "--c-accent": token.colorPrimary,
-    // A link's colour has to read on the scheme's own ground: the primary colour is a step too
-    // dark on the dark one, where its hover colour is the lighter step.
-    "--c-link": dark ? token.colorPrimaryHover : token.colorPrimary,
-    // The keyboard's outline and the drawn inputs' hover and focus borders read the same way:
-    // the quiet step the ground needs on the dark scheme is the primary colour's hover step.
-    "--c-focus": dark ? token.colorPrimaryHover : token.colorPrimary,
-    "--c-accent-soft": token.colorPrimaryBg,
-    "--c-text": token.colorText,
-    "--c-muted": token.colorTextSecondary,
-    "--c-faint": token.colorTextTertiary,
-    "--c-bg": token.colorBgLayout,
-    "--c-surface": token.colorBgContainer,
-    "--c-surface-alt": token.colorFillQuaternary,
-    "--c-border": token.colorBorderSecondary,
-    "--c-split": token.colorSplit,
-    "--c-hover": token.controlItemBgHover,
-    "--c-success": token.colorSuccess,
-    // The steps that carry a sentence: `colorSuccess`/`colorError` themselves stay for the
-    // marks (a status tag's ground, a notice's rule) that only ask 3:1 of their colour.
-    "--c-success-text": dark ? token.colorSuccess : LIGHT_SUCCESS_TEXT,
-    "--c-warning": token.colorWarning,
-    "--c-error": token.colorError,
-    "--c-error-text": dark ? token.colorErrorHover : LIGHT_ERROR_TEXT,
-    "--c-radius": `${token.borderRadius}px`,
-    "--c-shadow": token.boxShadowTertiary,
-    "--c-font": token.fontFamily,
-  } as CSSProperties
+const followsSystem: Theme = {
+  choice: "system",
+  scheme: "light",
+  choose: () => undefined,
+}
+
+const ThemeContext = createContext<Theme>(followsSystem)
+
+/** The theme around every page of the console. */
+export function ThemeProvider({ children }: { children: ReactElement }): ReactElement {
+  const [choice, setChoice] = useState<SchemeChoice>(readChoice)
+  const systemDark = useSystemDark()
+  const scheme: Scheme = choice === "system" ? (systemDark ? "dark" : "light") : choice
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.classList.toggle("dark", scheme === "dark")
+    // The browser's own parts — a scroll bar, a drop-down list's panel, a tick in a box — are
+    // drawn in the scheme of the page too.
+    root.style.colorScheme = scheme
+  }, [scheme])
+
   return (
-    <div className={dark ? "console-root console-root-dark" : "console-root"} style={variables}>
+    <ThemeContext.Provider
+      value={{
+        choice,
+        scheme,
+        choose: (next) => {
+          setChoice(next)
+          try {
+            window.localStorage.setItem(CHOSEN_SCHEME, next)
+          } catch {
+            // The machine does not let the console remember: the choice holds for this page only.
+          }
+        },
+      }}
+    >
       {children}
-    </div>
+    </ThemeContext.Provider>
   )
 }
 
 /**
- * The theme around every page of the console.
- *
- * The library is told to write two Chinese characters on a button as they are written: it
- * otherwise sets a space between them, which would change the name a screen reader, and a test,
- * meets.
+ * The scheme and the choice, for the header's switch. Outside the console's theme — as a test
+ * renders a page — the answer is the system's, with nothing to choose.
  */
-export function ConsoleThemeProvider({ children }: { children: ReactElement }): ReactElement {
-  const dark = useDarkScheme()
-  return (
-    <ConfigProvider
-      locale={zhCN}
-      theme={{
-        ...consoleTheme(dark),
-        algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
-      }}
-      button={{ autoInsertSpace: false }}
-    >
-      <AntApp>
-        {/* The scheme is asked once, here; the root that carries the variables takes it as a prop. */}
-        <ThemeRoot dark={dark}>{children}</ThemeRoot>
-      </AntApp>
-    </ConfigProvider>
-  )
+export function useTheme(): Theme {
+  return useContext(ThemeContext)
+}
+
+/** The scheme a page is drawn in now: "dark" or "light". */
+export function useColorScheme(): Scheme {
+  return useContext(ThemeContext).scheme
 }

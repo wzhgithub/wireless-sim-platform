@@ -1,4 +1,4 @@
-import { act, configure, screen, within } from "@testing-library/react"
+import { act, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { FakeGateway, fakeUser } from "../../testing/fakeGateway"
@@ -11,7 +11,6 @@ import { localTextOf } from "../../testing/timeZone"
 // other work: five seconds is not always enough for one test, and the waits
 // for elements to appear need more patience than the library's default too.
 vi.setConfig({ testTimeout: 15000 })
-configure({ asyncUtilTimeout: 5000 })
 
 const EXPERIMENT_ID = "exp-1"
 

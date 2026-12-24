@@ -1,55 +1,101 @@
 /**
- * The shell every signed-in page renders inside: the console's name, a side panel with the
- * navigation across its pages (the administrator's pages for an administrator alone) that folds
- * to its icons, the signed-in user's name, and the way out.
+ * The shell every signed-in page renders inside: a side panel with the console's name and its
+ * pages in groups (the administrator's pages for an administrator alone), which folds to its icons
+ * and, on a narrow window, draws over the page; a bar with the way to the page and the page's name,
+ * the scheme the page is drawn in, and the way out; and the page itself.
  *
- * Until the session knows who is signed in, the shell says so; while the gateway cannot be
- * reached it shows the unreachable notice instead of any page; a visitor nobody can name is sent
- * to the sign-in form.
+ * Until the session knows who is signed in, the shell says so; while the gateway cannot be reached
+ * it shows the unreachable notice instead of any page; a visitor nobody can name is sent to the
+ * sign-in form.
  */
 
-import { useState } from "react"
-import type { ReactElement } from "react"
-import { Link, Navigate, NavLink, Outlet } from "react-router-dom"
 import {
-  AuditOutlined,
-  ClusterOutlined,
-  DatabaseOutlined,
-  DesktopOutlined,
-  ExperimentOutlined,
-  KeyOutlined,
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
-  RadarChartOutlined,
-  ScheduleOutlined,
-  TeamOutlined,
-} from "@ant-design/icons"
-import { Spin } from "antd"
-import { Button } from "../ui/kit"
+  ChevronRight,
+  ClipboardList,
+  Database,
+  FlaskConical,
+  KeyRound,
+  LogOut,
+  Moon,
+  PanelLeft,
+  Radar,
+  ScrollText,
+  Server,
+  Sun,
+  Users,
+  Workflow,
+  X,
+} from "lucide-react"
+import type { ReactElement } from "react"
+import { useState } from "react"
+import { Link, Navigate, NavLink, Outlet, useLocation } from "react-router-dom"
 import { CONSOLE_PAGES } from "../pages/registry"
 import { useSession } from "../session/SessionContext"
+import { Button, Spinner } from "../ui/kit"
+import { useTheme } from "../ui/theme"
+import { cn } from "../lib/utils"
 import { GatewayUnreachable } from "./GatewayUnreachable"
 
 /** The icon beside each page in the navigation, by the page's path. */
 const PAGE_ICONS: Readonly<Record<string, ReactElement>> = {
-  "/scenarios": <ClusterOutlined />,
-  "/experiments": <ExperimentOutlined />,
-  "/jobs": <ScheduleOutlined />,
-  "/measured-data": <DatabaseOutlined />,
-  "/host": <DesktopOutlined />,
-  "/audit": <AuditOutlined />,
-  "/users": <TeamOutlined />,
-  "/access-tokens": <KeyOutlined />,
+  "/scenarios": <Workflow />,
+  "/experiments": <FlaskConical />,
+  "/jobs": <ClipboardList />,
+  "/measured-data": <Database />,
+  "/host": <Server />,
+  "/access-tokens": <KeyRound />,
+  "/audit": <ScrollText />,
+  "/users": <Users />,
+}
+
+/** The pages in the order and the groups the side panel lists them. */
+const GROUPS: readonly { readonly label: string; readonly paths: readonly string[] }[] = [
+  { label: "工作区", paths: ["/scenarios", "/experiments", "/jobs"] },
+  { label: "平台", paths: ["/measured-data", "/host", "/access-tokens"] },
+  { label: "管理", paths: ["/users", "/audit"] },
+]
+
+/** The page a way leads to, in the order of the bar above the content: its section, then itself. */
+function trailOf(pathname: string): readonly string[] {
+  const section = pathname.split("/")[1] ?? ""
+  const name = CONSOLE_PAGES.find((page) => page.path === `/${section}`)?.title
+  if (name === undefined) {
+    return ["控制台"]
+  }
+  if (pathname === `/${section}`) {
+    return [name]
+  }
+  const detail = section === "runs" ? "运行详情" : `${name}详情`
+  return [name, detail]
+}
+
+/** The button that changes the scheme the page is drawn in. */
+function SchemeSwitch(): ReactElement {
+  const { choice, scheme, choose } = useTheme()
+  const dark = scheme === "dark"
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={dark ? "改用浅色" : "改用深色"}
+      title={dark ? "改用浅色" : "改用深色"}
+      onClick={() => choose(choice === "dark" || dark ? "light" : "dark")}
+    >
+      {dark ? <Sun /> : <Moon />}
+    </Button>
+  )
 }
 
 export function ConsoleLayout(): ReactElement {
   const { user, resolving, unreachable, retry, signOut } = useSession()
+  const location = useLocation()
   const [folded, setFolded] = useState(false)
+  const [drawn, setDrawn] = useState(false)
 
   if (resolving) {
     return (
-      <main className="connecting">
-        <Spin size="small" />
+      <main className="flex min-h-svh items-center justify-center gap-2.5 bg-background text-sm text-muted-foreground">
+        <Spinner />
         <p role="status">正在连接网关…</p>
       </main>
     )
@@ -61,56 +107,161 @@ export function ConsoleLayout(): ReactElement {
     return <Navigate to="/login" replace />
   }
 
-  const pages = CONSOLE_PAGES.filter(
-    (page) => page.inNavigation && (!page.adminOnly || user.is_admin),
+  const open = (path: string): boolean => CONSOLE_PAGES.some(
+    (page) => page.path === path && page.inNavigation && (!page.adminOnly || user.is_admin),
   )
+  const groups = GROUPS.map((group) => ({ ...group, paths: group.paths.filter(open) })).filter(
+    (group) => group.paths.length > 0,
+  )
+  const trail = trailOf(location.pathname)
+  const initial = user.username.trim().charAt(0).toUpperCase() || "?"
+
   return (
-    <div className="console-shell">
-      <aside className={folded ? "console-sider is-collapsed" : "console-sider"}>
-        <Link to="/" className="console-brand">
-          <span className="console-mark" aria-hidden="true">
-            <RadarChartOutlined />
-          </span>
-          <span className={folded ? "console-brand-name visually-hidden" : "console-brand-name"}>
-            无线仿真控制台
-          </span>
-        </Link>
-        <nav id="console-nav" aria-label="控制台页面" className="console-nav">
-          {pages.map((page) => (
-            <NavLink
-              key={page.path}
-              to={page.path}
-              title={folded ? page.title : undefined}
-              className={({ isActive }) => (isActive ? "nav-link is-active" : "nav-link")}
+    <div className="flex min-h-svh bg-background">
+      {/* A narrow window: the panel draws over the page, and this veil closes it. */}
+      {drawn && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-30 bg-zinc-950/40 backdrop-blur-[2px] md:hidden"
+          onClick={() => setDrawn(false)}
+        />
+      )}
+      <aside
+        aria-label="控制台"
+        className={cn(
+          "fixed inset-y-0 left-0 z-40 flex h-dvh w-[232px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width,transform] duration-200 ease-out md:sticky md:top-0 md:translate-x-0",
+          drawn ? "translate-x-0" : "-translate-x-full",
+          folded && "md:w-[60px]",
+        )}
+      >
+        <div className={cn("flex h-14 shrink-0 items-center gap-2.5 border-b border-sidebar-border px-3", folded && "md:justify-center md:px-0")}>
+          <Link to="/" className={cn("flex min-w-0 items-center gap-2.5 rounded-md", folded && "md:px-1")} title="无线仿真控制台">
+            <span
+              aria-hidden="true"
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-linear-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-white shadow-[0_4px_12px_-2px_rgb(99_102_241/0.5)] [&_svg]:size-[18px]"
             >
-              {PAGE_ICONS[page.path] !== undefined && (
-                <span className="nav-icon" aria-hidden="true">
-                  {PAGE_ICONS[page.path]}
-                </span>
+              <Radar />
+            </span>
+            <span className={cn("truncate text-[15px] leading-none font-semibold tracking-tight text-foreground", folded && "md:sr-only")}>
+              无线仿真控制台
+            </span>
+          </Link>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="关闭导航"
+            className="ml-auto text-muted-foreground md:hidden"
+            onClick={() => setDrawn(false)}
+          >
+            <X />
+          </Button>
+        </div>
+
+        <nav id="console-nav" aria-label="控制台页面" className="flex-1 overflow-y-auto px-2 py-3">
+          {groups.map((group) => (
+            <div key={group.label} className="mb-4 last:mb-0">
+              {group.paths.length > 0 && !folded && (
+                <p className="px-2.5 pb-1.5 text-[11px] leading-4 font-semibold tracking-wider text-muted-foreground/70">
+                  {group.label}
+                </p>
               )}
-              <span className={folded ? "nav-label visually-hidden" : "nav-label"}>{page.title}</span>
-            </NavLink>
+              <ul className="flex flex-col gap-0.5">
+                {group.paths.map((path) => {
+                  const page = CONSOLE_PAGES.find((candidate) => candidate.path === path)
+                  if (page === undefined) {
+                    return null
+                  }
+                  return (
+                    <li key={path}>
+                      <NavLink
+                        to={path}
+                        title={folded ? page.title : undefined}
+                        className={({ isActive }) =>
+                          cn(
+                            "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
+                            isActive
+                              ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[0_1px_2px_rgb(0_0_0/0.05)] ring-1 ring-sidebar-border"
+                              : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                            folded && "md:justify-center md:px-0",
+                          )
+                        }
+                        onClick={() => setDrawn(false)}
+                      >
+                        {PAGE_ICONS[path] !== undefined && (
+                          <span className="nav-icon flex shrink-0 items-center" aria-hidden="true">
+                            {PAGE_ICONS[path]}
+                          </span>
+                        )}
+                        <span className={cn("nav-label truncate", folded && "md:sr-only")}>{page.title}</span>
+                      </NavLink>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
           ))}
         </nav>
-        <button
-          type="button"
-          className="sider-toggle"
-          aria-label={folded ? "展开导航" : "收起导航"}
-          aria-expanded={folded ? "false" : "true"}
-          aria-controls="console-nav"
-          onClick={() => setFolded((previous) => !previous)}
+
+        <div
+          className={cn(
+            "flex shrink-0 items-center gap-2.5 border-t border-sidebar-border p-3",
+            folded && "md:justify-center md:p-2",
+          )}
         >
-          {folded ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-        </button>
-      </aside>
-      <div className="console-main">
-        <header className="console-header">
-          <span className="signed-in-user" title={`已登录：${user.username}`}>
-            {user.username}
+          <span
+            aria-hidden="true"
+            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-indigo-500 to-fuchsia-500 text-xs font-semibold text-white"
+          >
+            {initial}
           </span>
-          <Button onClick={() => void signOut()}>退出登录</Button>
+          <div className={cn("flex min-w-0 flex-col", folded && "md:sr-only")}>
+            <span className="signed-in-user truncate text-sm leading-4 font-medium text-foreground" title={`已登录：${user.username}`}>
+              {user.username}
+            </span>
+            <span className="text-xs leading-4 text-muted-foreground">{user.is_admin ? "管理员" : "成员"}</span>
+          </div>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-1.5 border-b border-border bg-background/80 px-3 backdrop-blur-md sm:px-4">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="切换导航"
+            aria-expanded={folded || drawn ? "true" : "false"}
+            aria-controls="console-nav"
+            className="text-muted-foreground"
+            onClick={() => {
+              setFolded((previous) => !previous)
+              setDrawn((previous) => !previous)
+            }}
+          >
+            <PanelLeft />
+          </Button>
+          <nav aria-label="所在位置" className="flex min-w-0 items-center gap-1.5 text-sm">
+            {trail.map((name, index) => (
+              <span key={name} className="flex min-w-0 items-center gap-1.5">
+                {index > 0 && <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground/60" />}
+                <span
+                  className={cn(
+                    "truncate",
+                    index === trail.length - 1 ? "font-medium text-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  {name}
+                </span>
+              </span>
+            ))}
+          </nav>
+          <div className="ml-auto flex items-center gap-1">
+            <SchemeSwitch />
+            <Button variant="ghost" size="sm" icon={<LogOut />} className="text-muted-foreground" onClick={() => void signOut()}>
+              退出登录
+            </Button>
+          </div>
         </header>
-        <main className="console-page">
+        <main className="mx-auto flex w-full max-w-[1280px] flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 has-[.scenario-editor]:max-w-none">
           <Outlet />
         </main>
       </div>

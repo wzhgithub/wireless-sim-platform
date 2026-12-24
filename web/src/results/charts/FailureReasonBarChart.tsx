@@ -13,7 +13,7 @@
 
 import { useMemo } from "react"
 import type { ReactElement } from "react"
-import { theme } from "antd"
+import { useChartTheme } from "../../ui/chartTheme"
 import { DataTable } from "../../ui/kit"
 import { EmptyNotice } from "../RequestStates"
 import { formatCount } from "../metrics"
@@ -56,40 +56,40 @@ export interface FailureReasonBarChartProps {
 /** The failure-reason bar chart with its table of the same values. */
 export function FailureReasonBarChart({ data, caption }: FailureReasonBarChartProps): ReactElement {
   const title = caption ?? "失败原因分布"
-  const { token } = theme.useToken()
+  const chart = useChartTheme()
   const option = useMemo(
     () => ({
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",
-        backgroundColor: token.colorBgElevated,
-        borderColor: token.colorBorderSecondary,
-        textStyle: { color: token.colorText },
-        axisPointer: { type: "shadow", shadowStyle: { color: token.colorFillQuaternary } },
+        backgroundColor: chart.tooltipBackground,
+        borderColor: chart.grid,
+        textStyle: { color: chart.text },
+        axisPointer: { type: "shadow", shadowStyle: { color: chart.grid } },
       },
       grid: { left: 48, right: 24, top: 24, bottom: 48 },
       xAxis: {
         type: "category",
         data: data.map((item) => failureReasonLabel(item.reason)),
-        axisLabel: { color: token.colorTextSecondary, interval: 0, rotate: data.length > 4 ? 20 : 0 },
-        axisLine: { lineStyle: { color: token.colorBorder } },
+        axisLabel: { color: chart.mutedText, interval: 0, rotate: data.length > 4 ? 20 : 0 },
+        axisLine: { lineStyle: { color: chart.grid } },
         axisTick: { show: false },
       },
       yAxis: {
         type: "value",
-        axisLabel: { color: token.colorTextSecondary },
-        splitLine: { lineStyle: { color: token.colorBorderSecondary, type: "solid", width: 1 } },
+        axisLabel: { color: chart.mutedText },
+        splitLine: { lineStyle: { color: chart.grid, type: "solid", width: 1 } },
       },
       series: [
         {
           type: "bar",
           data: data.map((item) => item.count),
-          itemStyle: { color: token.colorError, borderRadius: [4, 4, 0, 0] },
+          itemStyle: { color: chart.error, borderRadius: [4, 4, 0, 0] },
           barMaxWidth: 24,
         },
       ],
     }),
-    [data, token],
+    [data, chart],
   )
 
   if (data.length === 0) {

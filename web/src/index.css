@@ -1,0 +1,249 @@
+/*
+ * The console's design system.
+ *
+ * The look follows shadcn/ui (github.com/shadcn-ui/ui, MIT): a near-black and a near-white carry
+ * the interface, one accent carries what leads somewhere, a state carries the colour of its word,
+ * and a surface is set off by a hairline rather than by a shadow. Its values are named here once,
+ * in the light scheme under `:root` and in the dark one under `.dark`; the stylesheet tool makes
+ * each of them a utility (`bg-card`, `text-muted-foreground`, `border-border`, …) for the parts.
+ *
+ * The gateway serves this file from the console's own origin and lets no style arrive from
+ * anywhere else: the typefaces are the system's, and nothing is loaded.
+ */
+
+@import "tailwindcss";
+
+/* The dark scheme is the class the console sets on the page's root, so that the person reading
+ * can choose a scheme other than the system's. */
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
+    monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-link: var(--link);
+  --color-link-soft: var(--link-soft);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-control: var(--control);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+
+  --shadow-card: var(--shadow-card);
+}
+
+:root {
+  --background: #ffffff;
+  --foreground: #09090b;
+  --card: #ffffff;
+  --card-foreground: #09090b;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --border: #e4e4e7;
+  --input: #d4d4d8;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --destructive: #dc2626;
+  --destructive-foreground: #fafafa;
+  --link: #4338ca;
+  --link-soft: #eef2ff;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #52525b;
+  --sidebar-accent: #ffffff;
+  --sidebar-accent-foreground: #18181b;
+  --sidebar-border: #e4e4e7;
+  --ring: #6366f1;
+  --success: #059669;
+  --warning: #d97706;
+  --info: #2563eb;
+  --control: #4f46e5;
+  --radius: 0.625rem;
+  color-scheme: light;
+  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.04), 0 1px 3px 0 rgb(0 0 0 / 0.03);
+}
+
+.dark {
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #131316;
+  --card-foreground: #fafafa;
+  --muted: #1c1c20;
+  --muted-foreground: #a1a1aa;
+  --border: #232329;
+  --input: #3f3f46;
+  --primary: #fafafa;
+  --primary-foreground: #18181b;
+  --secondary: #1c1c20;
+  --secondary-foreground: #fafafa;
+  --accent: #1c1c20;
+  --accent-foreground: #fafafa;
+  --destructive: #ef4444;
+  --destructive-foreground: #fafafa;
+  --link: #a5b4fc;
+  --link-soft: rgb(99 102 241 / 0.14);
+  --sidebar: #0c0c0e;
+  --sidebar-foreground: #a1a1aa;
+  --sidebar-accent: #1c1c20;
+  --sidebar-accent-foreground: #fafafa;
+  --sidebar-border: #232329;
+  --ring: #818cf8;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --info: #60a5fa;
+  --control: #818cf8;
+  color-scheme: dark;
+  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans text-sm;
+  }
+
+  /* The keyboard's way through a page: a soft ring of the accent colour, wide enough to see. */
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    @apply outline-none ring-[3px] ring-ring/40;
+  }
+
+  ::selection {
+    @apply bg-ring/20;
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    @apply font-mono;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    @apply text-foreground;
+  }
+
+  /* A scrollbar that does not stand out. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+}
+
+/*
+ * What a page gives as plain elements, which a utility on a wrapper cannot reach: the cells of a
+ * table whose rows the page writes, and the two columns of a list of labelled values.
+ */
+@layer components {
+  .console-table th {
+    @apply h-10 px-4 text-left align-middle text-xs font-medium whitespace-nowrap text-muted-foreground;
+  }
+
+  .console-table td {
+    @apply px-4 py-3 align-top text-sm text-foreground;
+  }
+
+  .console-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .description-list dt {
+    @apply text-muted-foreground;
+  }
+
+  .description-list dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+/*
+ * The names the console's first stylesheets gave to the theme's values. They are kept while the
+ * pages' own stylesheets are brought onto the names above, and go once none uses them.
+ */
+:root {
+  --c-text: var(--foreground);
+  --c-muted: var(--muted-foreground);
+  --c-faint: #a1a1aa;
+  --c-bg: var(--background);
+  --c-surface: var(--card);
+  --c-surface-alt: var(--muted);
+  --c-border: var(--border);
+  --c-split: var(--border);
+  --c-hover: var(--accent);
+  --c-accent: var(--primary);
+  --c-accent-soft: var(--link-soft);
+  --c-link: var(--link);
+  --c-focus: var(--ring);
+  --c-success: var(--success);
+  --c-warning: var(--warning);
+  --c-error: var(--destructive);
+  --c-error-text: #b91c1c;
+  --c-success-text: #047857;
+  --c-radius: var(--radius);
+  --c-shadow: var(--shadow-card);
+  --c-font: var(--font-sans);
+}
+
+.dark {
+  --c-faint: #52525b;
+  --c-error-text: #fca5a5;
+  --c-success-text: #6ee7b7;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}

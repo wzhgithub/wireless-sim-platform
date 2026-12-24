@@ -216,7 +216,7 @@ function ReproduceForm({ runId }: { runId: string | null }): ReactElement {
         disabled={sending}
       />
       <div className="page-actions">
-        <Button type="primary" onClick={() => void submit()} disabled={sending}>
+        <Button onClick={() => void submit()} disabled={sending}>
           {sending ? "正在提交…" : "提交复现作业"}
         </Button>
       </div>

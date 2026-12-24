@@ -274,7 +274,7 @@ function AuditRecordRow({
         </td>
         <td>
           <Button
-            size="small"
+            size="sm"
             aria-expanded={open}
             aria-controls={`audit-detail-${record.record_id}`}
             onClick={onToggle}

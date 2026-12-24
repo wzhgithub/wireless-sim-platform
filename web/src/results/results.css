@@ -1,68 +1,8 @@
 /*
- * The shared result views' styles: the notices every page keeps (loading, empty,
- * error — the refusal's notice frame itself lives beside the console's parts in
- * src/ui/kit.css), the chart figures, and the details a table row carries under
- * its main word. Imported by the pages that use the views, never by the
- * console's own stylesheet.
+ * The run and experiment pages' own styles: what a table of decisions or of downloads keeps
+ * whole, and the chart figure. The notices every page keeps carry their look themselves
+ * (src/ui/notice.tsx).
  */
-
-.loading-notice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--c-muted);
-}
-
-.empty-notice {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  margin: 0;
-  padding: 40px 24px;
-  text-align: center;
-  background: var(--c-surface);
-  border: 1px solid var(--c-border);
-  border-radius: var(--c-radius);
-}
-
-.empty-image {
-  display: grid;
-  place-items: center;
-  margin-bottom: 12px;
-}
-
-.empty-notice h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--c-text);
-}
-
-.empty-notice p {
-  margin: 0;
-  color: var(--c-muted);
-}
-
-/* A refusal: its sentence on the notice frame the console's parts draw, the gateway's own words
- * beneath it, and the way to try again. The top margin keeps a gap when it stands directly
- * beneath content (a form's fields, a panel's heading); a form's own stack gives the rhythm
- * and sets it back to 0. */
-.request-error {
-  margin: 12px 0 16px;
-}
-
-.request-error .error-detail {
-  margin: 4px 0 0;
-  color: var(--c-muted);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-
-.request-error .notice-action {
-  margin-top: 12px;
-}
 
 /* A chart and its text-alternative table inside one of the kit's panels: the panel is the
  * frame, the figure only holds the drawing and the table together. */

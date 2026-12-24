@@ -10,7 +10,7 @@
 
 import { useEffect, useId, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
-import { Input } from "antd"
+import { Input } from "../../ui/kit"
 import { Panel, SelectBox } from "../../ui/kit"
 
 export interface SelectOption {
