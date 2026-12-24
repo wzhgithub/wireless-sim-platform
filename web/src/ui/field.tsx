@@ -213,7 +213,7 @@ export function FileField({ label, accept, className, onFile, fileName }: FileFi
           选择文件…
         </Button>
         {shownName !== null && (
-          <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
+          <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs text-secondary-foreground">
             <FileText aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="truncate font-mono">
               已选择：

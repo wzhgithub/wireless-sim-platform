@@ -99,7 +99,9 @@ describe("the number field's settled rule", () => {
     expect(screen.getByText("请输入不小于 1 的数字。")).toBeDefined()
     expect(onCommit).not.toHaveBeenCalled()
   })
+})
 
+describe("a card of the editor's rail", () => {
   it("a card of the editor's rail shows what it holds until its chevron folds it, and unfolds again", async () => {
     const user = userEvent.setup()
     render(

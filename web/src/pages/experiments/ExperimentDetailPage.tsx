@@ -25,9 +25,9 @@ import type { ReactElement } from "react"
 import { useParams } from "react-router-dom"
 import { CircleCheck, CircleX, Layers } from "lucide-react"
 import { useChartTheme } from "../../ui/chartTheme"
+import { ChartTable } from "../../results/charts/EChartFigure"
 import { EChartFigure, readableMarkColour } from "../../results/charts/EChartFigure"
 import type { EChartsCoreOption } from "echarts/core"
-import { ComparisonTable } from "./ComparisonTable"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatCount, formatDb, formatKnobValue, formatRatio, formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
@@ -217,11 +217,11 @@ function ExperimentDetail({
       ) : (
         <>
           <Panel label="运行对比" flush>
-            <ComparisonTable caption="运行对比" columns={VARIANT_COLUMNS} className="comparison-table">
+            <ChartTable caption="运行对比" columns={VARIANT_COLUMNS} className="comparison-table">
               {detail.variants.map((variant) => (
                 <VariantRow key={variant.variant_id} variant={variant} />
               ))}
-            </ComparisonTable>
+            </ChartTable>
           </Panel>
           <ComparisonChart
             variants={detail.variants}
@@ -437,7 +437,7 @@ function ComparisonChart({
       ) : (
         <figure className="chart-plot">
           <EChartFigure option={option} ariaLabel="对比折线图" />
-          <ComparisonTable
+          <ChartTable
             caption={caption}
             columns={[
               { label: "运行" },
@@ -452,7 +452,7 @@ function ComparisonChart({
                 <td className="cell-number">{metric.format(point.metricValue)}</td>
               </tr>
             ))}
-          </ComparisonTable>
+          </ChartTable>
         </figure>
       )}
     </Panel>

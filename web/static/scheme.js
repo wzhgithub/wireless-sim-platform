@@ -12,10 +12,9 @@
 (function () {
   try {
     var choice = window.localStorage.getItem("wsim.color-scheme");
-    var dark =
-      choice === "dark" ||
-      ((choice === null || choice === "system" || choice === "") &&
-        window.matchMedia("(prefers-color-scheme: dark)").matches);
+    // As the page's own theme reads the choice: "dark" is dark, "light" is light, and anything
+    // else — nothing chosen, the system's, or a value the console does not know — follows the system.
+    var dark = choice === "dark" || (choice !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     var root = document.documentElement;
     root.classList.toggle("dark", dark);
     root.style.colorScheme = dark ? "dark" : "light";

@@ -13,6 +13,8 @@
  */
 
 import { useEffect, useRef } from "react"
+
+import type { DataTableColumnLike } from "../../ui/kit"
 import type { ReactElement, ReactNode } from "react"
 import * as echarts from "echarts/core"
 import { BarChart, LineChart } from "echarts/charts"
@@ -157,8 +159,9 @@ export function EChartFigure({ option, ariaLabel }: EChartFigureProps): ReactEle
 export interface ChartTableProps {
   /** The table's name: read in place of a caption. */
   readonly caption: string
-  /** The names of the columns, in order; the chart gives the rows. */
-  readonly columns: readonly string[]
+  /** The columns, in order — a name alone, or a name with the classes its header carries; the
+   * chart, or the page, gives the rows. */
+  readonly columns: readonly DataTableColumnLike[]
   readonly className?: string
   /** The rows, each a `tr` of as many cells as there are columns. */
   readonly children: ReactNode
@@ -179,11 +182,16 @@ export function ChartTable({ caption, columns, className, children }: ChartTable
         <caption className="visually-hidden">{caption}</caption>
         <thead>
           <tr>
-            {columns.map((column, index) => (
-              <th key={`${index}-${column}`} scope="col">
-                {column}
-              </th>
-            ))}
+            {columns.map((column, index) => {
+              const label = typeof column === "string" ? column : column.label
+              const classes = typeof column === "string" ? undefined : column.className
+              return (
+                // The column's place goes into the key: a table may name two columns alike.
+                <th key={`${index}-${label}`} scope="col" className={classes}>
+                  {label}
+                </th>
+              )
+            })}
           </tr>
         </thead>
         <tbody className="divide-y divide-border">{children}</tbody>

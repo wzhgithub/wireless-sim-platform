@@ -32,6 +32,8 @@ export interface PanelProps {
   readonly extra?: ReactNode
   /** A sentence under the name, on what the panel holds. */
   readonly description?: string
+  /** An icon that stands for what the panel holds, on a tinted tile before its name. */
+  readonly icon?: ReactNode
   readonly className?: string
   /** A panel whose content goes to its edge (a table) keeps no space around it. */
   readonly flush?: boolean
@@ -46,6 +48,7 @@ export function Panel({
   level = 2,
   extra,
   description,
+  icon,
   className,
   flush = false,
   children,
@@ -67,13 +70,23 @@ export function Panel({
           quiet ? "pr-1" : "border-b border-border px-5 py-3",
         )}
       >
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <Heading className={cn("text-sm leading-5 font-semibold text-foreground", quiet && "pt-1")}>
-            {label}
-          </Heading>
-          {description !== undefined && (
-            <p className="text-xs leading-5 text-muted-foreground">{description}</p>
+        <div className="flex min-w-0 items-center gap-3">
+          {icon !== undefined && (
+            <span
+              aria-hidden="true"
+              className="flex size-9 shrink-0 items-center justify-center rounded-md bg-link-soft text-link [&_svg]:size-[18px]"
+            >
+              {icon}
+            </span>
           )}
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <Heading className={cn("text-sm leading-5 font-semibold text-foreground", quiet && "pt-1")}>
+              {label}
+            </Heading>
+            {description !== undefined && (
+              <p className="text-xs leading-5 text-muted-foreground">{description}</p>
+            )}
+          </div>
         </div>
         {extra !== undefined && <div className="flex flex-wrap items-center gap-2">{extra}</div>}
       </div>

@@ -23,12 +23,23 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { ReactElement, ReactNode } from "react"
+import type { ReactElement } from "react"
 import { useNavigate } from "react-router-dom"
 import { FileText, FlaskConical, Plus, Activity, CircleCheck, CircleX, Trash2 } from "lucide-react"
 import { Input, TextArea } from "../../ui/kit"
 import { dump, load } from "js-yaml"
-import { Button, DataTable, FileField, LabeledField, PageHeader, StatCard, StatGrid, StatusTag, TextLink } from "../../ui/kit"
+import {
+  Button,
+  DataTable,
+  FileField,
+  LabeledField,
+  PageHeader,
+  Panel,
+  StatCard,
+  StatGrid,
+  StatusTag,
+  TextLink,
+} from "../../ui/kit"
 import type { DataTableColumnLike } from "../../ui/kit"
 import { NoticeFrame, politeNoticeClasses } from "../../ui/notice"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
@@ -97,44 +108,6 @@ const DOCUMENT_ACCEPT = ".yaml,.yml,.json,application/yaml,application/json,text
 function mergeExperiments(fresh: ExperimentSummaryJson[], previous: ExperimentSummaryJson[]): ExperimentSummaryJson[] {
   const freshIds = new Set(fresh.map((experiment) => experiment.experiment_id))
   return [...fresh, ...previous.filter((experiment) => !freshIds.has(experiment.experiment_id))]
-}
-
-/**
- * A named form panel: the kit's card with a mark of its own before its name and
- * one sentence under it. The kit's panel carries no mark, and the two ways of
- * submitting are the page's two offers, so each says what it is with one.
- */
-function SubmitPanel({
-  icon,
-  label,
-  description,
-  children,
-}: {
-  readonly icon: ReactNode
-  readonly label: string
-  readonly description: string
-  readonly children: ReactNode
-}): ReactElement {
-  return (
-    <section
-      aria-label={label}
-      className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card"
-    >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-5 py-3.5">
-        <span
-          aria-hidden="true"
-          className="flex size-9 shrink-0 items-center justify-center rounded-md bg-link-soft text-link [&_svg]:size-[18px]"
-        >
-          {icon}
-        </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 className="text-sm leading-5 font-semibold text-foreground">{label}</h2>
-          <p className="text-xs leading-5 text-muted-foreground">{description}</p>
-        </div>
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col gap-4 p-5">{children}</div>
-    </section>
-  )
 }
 
 /** The 试验 page. */
@@ -324,7 +297,7 @@ function ExperimentDocumentCard(): ReactElement {
   }
 
   return (
-    <SubmitPanel
+    <Panel
       icon={<FileText />}
       label="提交试验文档"
       description="上传或编辑一份试验规格文档（YAML 或 JSON），提交后按它扫描运行。"
@@ -356,7 +329,7 @@ function ExperimentDocumentCard(): ReactElement {
           提交试验文档
         </Button>
       </div>
-    </SubmitPanel>
+    </Panel>
   )
 }
 
@@ -476,7 +449,7 @@ function ScenarioSweepCard(): ReactElement {
   }
 
   return (
-    <SubmitPanel
+    <Panel
       icon={<FlaskConical />}
       label="按场景填写扫描参数"
       description="提供一份场景文档，再填写要扫描的参数、各个取值和种子列表；页面生成试验规格并先请网关校验场景，然后提交。"
@@ -600,7 +573,7 @@ function ScenarioSweepCard(): ReactElement {
           提交试验
         </Button>
       </div>
-    </SubmitPanel>
+    </Panel>
   )
 }
 
