@@ -1,148 +1,431 @@
 /*
- * The console's own styles, served as one of the console's own files: the
- * gateway's security policy loads styles only from this origin (and lets the
- * console's script set styles on elements). No style and no font arrives from
- * a network address; the typefaces are the system's.
+ * The console's own styles, served as one of the console's own files: the gateway's security
+ * policy loads styles only from this origin (and lets the console's script set styles on
+ * elements). No style and no font arrives from a network address; the typefaces are the system's.
+ *
+ * Most of what a page shows is drawn by the component library (Ant Design) in the colours of the
+ * theme (src/ui/theme.tsx). This file draws what is the console's own: the frame around the pages
+ * — the side panel, the bar above the content — the sign-in page, and the element styles of the
+ * pages that are not yet built from the console's parts (src/ui/kit.tsx).
  */
 
 :root {
-  --text: #1f2430;
-  --muted: #5b6472;
-  --background: #f6f7f9;
-  --surface: #ffffff;
-  --border: #d8dce3;
-  --accent: #1d4ed8;
-  --danger: #b42318;
+  /* The theme's values. The theme sets them on the console's root; these are the light ones, for
+   * a page rendered without the theme. */
+  --c-accent: #2563eb;
+  --c-link: #2563eb;
+  --c-accent-soft: #eaf0ff;
+  --c-text: #1b2333;
+  --c-muted: #5b6577;
+  --c-faint: #8b94a6;
+  --c-bg: #f3f5fa;
+  --c-surface: #ffffff;
+  --c-surface-alt: #f6f7fa;
+  --c-border: #e2e6ee;
+  --c-split: #eef0f5;
+  --c-hover: #f3f6fd;
+  --c-success: #16a34a;
+  --c-warning: #d97706;
+  --c-error: #dc2626;
+  --c-radius: 8px;
+  --c-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.08);
+  --c-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+
+  /* The side panel. */
+  --sider-bg: #0d1a3a;
+  --sider-text: rgba(255, 255, 255, 0.7);
+  --sider-text-strong: #ffffff;
+  --sider-hover: rgba(255, 255, 255, 0.07);
+  --sider-active: rgba(255, 255, 255, 0.14);
+
+  /* The names the first stylesheet gave to its colours; a page not yet on the console's parts
+   * still styles itself with them. */
+  --text: var(--c-text);
+  --muted: var(--c-muted);
+  --background: var(--c-bg);
+  --surface: var(--c-surface);
+  --border: var(--c-border);
+  --accent: var(--c-accent);
+  --danger: var(--c-error);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #e8eaee;
-    --muted: #9aa3b2;
-    --background: #16181d;
-    --surface: #22252c;
-    --border: #3a3f4a;
-    --accent: #7aa2ff;
-    --danger: #ff8a80;
-  }
-}
-
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
+html,
 body {
   margin: 0;
-  font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: var(--text);
-  background: var(--background);
-  line-height: 1.6;
 }
 
-.console-header {
+body {
+  font-family: var(--c-font);
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--c-text);
+  background: var(--c-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  color: var(--c-text);
+}
+
+/* -- the frame around the pages --------------------------------------------- */
+
+/* The root carries the theme's values, so it paints itself with them: the page's body lies
+ * outside it and keeps the light ones. */
+.console-root {
+  min-height: 100vh;
+  background: var(--c-bg);
+  color: var(--c-text);
+}
+
+.console-shell {
+  display: flex;
+  align-items: stretch;
+  min-height: 100vh;
+}
+
+.console-sider {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 228px;
+  width: 228px;
+  height: 100vh;
+  background: var(--sider-bg);
+  color: var(--sider-text);
+  transition: flex-basis 0.2s ease, width 0.2s ease;
+}
+
+.console-sider.is-collapsed {
+  flex-basis: 68px;
+  width: 68px;
+}
+
+.console-brand {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  padding: 0.6rem 1rem;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-}
-
-.brand {
+  gap: 12px;
+  height: 64px;
+  padding: 0 20px;
+  color: var(--sider-text-strong);
+  font-size: 16px;
   font-weight: 600;
-  color: var(--text);
   text-decoration: none;
-  margin-right: 0.5rem;
+  white-space: nowrap;
 }
 
-.console-header nav {
+.console-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--c-accent);
+  color: #ffffff;
+  font-size: 18px;
+}
+
+.console-nav {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
 }
 
 .nav-link {
-  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--c-radius);
+  color: var(--sider-text);
   text-decoration: none;
-  padding: 0.2rem 0.5rem;
-  border-radius: 0.3rem;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.nav-link:hover {
+  background: var(--sider-hover);
+  color: var(--sider-text-strong);
 }
 
 .nav-link.is-active {
-  color: var(--accent);
+  background: var(--sider-active);
+  color: var(--sider-text-strong);
   font-weight: 600;
 }
 
-.nav-link:focus-visible,
-button:focus-visible,
-a:focus-visible,
-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+.nav-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  font-size: 16px;
 }
 
-.signed-in-user {
-  margin-left: auto;
-  color: var(--muted);
-}
-
-button {
-  font: inherit;
-  padding: 0.3rem 0.9rem;
-  border: 1px solid var(--border);
-  border-radius: 0.3rem;
-  background: var(--surface);
-  color: var(--text);
+.sider-toggle {
+  display: grid;
+  place-items: center;
+  align-self: flex-end;
+  width: 40px;
+  height: 40px;
+  margin: auto 14px 16px;
+  border: none;
+  border-radius: var(--c-radius);
+  background: transparent;
+  color: var(--sider-text);
+  font-size: 16px;
   cursor: pointer;
 }
 
-button:disabled {
-  cursor: default;
-  opacity: 0.6;
+.sider-toggle:hover {
+  background: var(--sider-hover);
+  color: var(--sider-text-strong);
+}
+
+.console-sider.is-collapsed .console-brand {
+  padding: 0 18px;
+}
+
+.console-sider.is-collapsed .console-brand-name,
+.console-sider.is-collapsed .nav-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.console-sider.is-collapsed .nav-link {
+  justify-content: center;
+  padding: 0;
+}
+
+.console-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.console-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  height: 64px;
+  padding: 0 24px;
+  background: var(--c-surface);
+  border-bottom: 1px solid var(--c-border);
 }
 
 .console-page {
-  max-width: 60rem;
+  width: 100%;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 1rem;
+  padding: 24px;
 }
 
+/* The scenario editor works on a canvas as wide as the window allows. */
+.console-page:has(.scenario-editor) {
+  max-width: none;
+}
+
+/* -- the sign-in page -------------------------------------------------------- */
+
 .sign-in {
-  max-width: 20rem;
-  margin: 3rem auto;
-  padding: 0 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 24px;
+  background:
+    radial-gradient(900px 520px at 8% -12%, rgba(37, 99, 235, 0.2) 0%, transparent 60%),
+    radial-gradient(760px 460px at 104% 112%, rgba(124, 58, 237, 0.16) 0%, transparent 58%),
+    var(--c-bg);
+}
+
+.console-root-dark .sign-in {
+  background:
+    radial-gradient(900px 520px at 8% -12%, rgba(37, 99, 235, 0.32) 0%, transparent 60%),
+    radial-gradient(760px 460px at 104% 112%, rgba(124, 58, 237, 0.22) 0%, transparent 58%),
+    var(--c-bg);
+}
+
+.sign-in-card {
+  width: 100%;
+  max-width: 408px;
+  padding: 36px 36px 32px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 16px;
+  box-shadow: 0 18px 48px rgba(16, 24, 40, 0.1);
+}
+
+.sign-in-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 28px;
+}
+
+.sign-in-brand .console-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  font-size: 24px;
+}
+
+.sign-in-console-name {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.sign-in h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.sign-in-lead {
+  margin: 6px 0 24px;
+  color: var(--c-muted);
 }
 
 .sign-in form {
   display: grid;
-  gap: 0.4rem;
-  margin-top: 1rem;
+  gap: 6px;
 }
 
-.sign-in form button {
-  margin-top: 0.6rem;
+.sign-in form label {
+  margin-top: 12px;
+  font-weight: 500;
 }
 
-input {
-  font: inherit;
-  padding: 0.35rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.3rem;
-  background: var(--surface);
-  color: var(--text);
+.sign-in form label:first-of-type {
+  margin-top: 0;
 }
 
-p[role="alert"] {
-  border: 1px solid var(--danger);
-  border-radius: 0.3rem;
-  padding: 0.4rem 0.7rem;
+.sign-in-form-button {
+  height: 40px;
+  margin-top: 12px;
+  font-size: 15px;
 }
+
+.sign-in form .ant-alert {
+  margin-top: 16px;
+}
+
+/* -- notices that stand alone ------------------------------------------------ */
 
 .gateway-unreachable,
+.not-found,
+.admin-only-notice,
+.placeholder,
 .connecting {
   max-width: 30rem;
-  margin: 3rem auto;
-  padding: 0 1rem;
-  text-align: center;
+  margin: 12vh auto 0;
+  padding: 32px 36px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  box-shadow: var(--c-shadow);
+  text-align: left;
+}
+
+.gateway-unreachable h1,
+.not-found h1,
+.admin-only-notice h1,
+.placeholder h1 {
+  margin: 0 0 8px;
+  font-size: 22px;
+}
+
+.gateway-unreachable p,
+.not-found p,
+.admin-only-notice p,
+.placeholder p {
+  margin: 0 0 8px;
+}
+
+.connecting {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 20rem;
+  margin: 40vh auto 0;
+  padding: 18px 24px;
+  color: var(--c-muted);
+}
+
+/* -- the element styles of pages not yet built from the console's parts ------
+ *
+ * Only an element of the console's own is styled here: an element the library draws carries one
+ * of the library's own class names and is left to it. The selectors carry no weight of their
+ * own, so a page's own class rule is always the one that holds. */
+
+:where(.console-root) button:where(:not([class*="ant-"])) {
+  font: inherit;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
+  background: var(--c-surface);
+  color: var(--c-text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+:where(.console-root) button:where(:not([class*="ant-"])):hover {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+}
+
+:where(.console-root) button:where(:not([class*="ant-"])):disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+:where(.console-root) :where(input, select, textarea):where(:not([class*="ant-"])) {
+  font: inherit;
+  padding: 5px 11px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
+  background: var(--c-surface);
+  color: var(--c-text);
+}
+
+:where(.console-root)
+  :where(input[type="checkbox"], input[type="radio"], input[type="file"]):where(
+    :not([class*="ant-"])
+  ) {
+  padding: 0;
+  border: none;
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
 }

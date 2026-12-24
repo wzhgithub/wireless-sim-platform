@@ -1,3 +1,6 @@
 node_modules/
 static/*.map
 *.log
+
+# What a run of the type check in build mode leaves behind.
+tsconfig.tsbuildinfo

@@ -10,11 +10,12 @@
 
 import { useCallback, useEffect, useState } from "react"
 import type { ReactElement } from "react"
-import { Link } from "react-router-dom"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
-import type { JobResource } from "./jobsApi"
+import { Button, DataTable, PageHeader, StatusTag, TextLink } from "../../ui/kit"
+import type { Tone } from "../../ui/kit"
+import type { JobResource, JobStatusJson } from "./jobsApi"
 import {
   fetchJobsPage,
   isActiveJob,
@@ -29,6 +30,15 @@ import "./jobs.css"
 
 /** How many jobs one page of the listing holds. */
 export const JOBS_PAGE_SIZE = 50
+
+/** The colour a job's state is shown in. */
+const TONE_OF_STATUS: Readonly<Record<JobStatusJson, Tone>> = {
+  pending: "warning",
+  running: "processing",
+  succeeded: "success",
+  failed: "error",
+  cancelled: "neutral",
+}
 
 /** How often the page asks again while a job is pending or running. */
 export const JOBS_REFRESH_INTERVAL_MS = 2000
@@ -95,35 +105,32 @@ export function JobsPage(): ReactElement {
 
   return (
     <section className="jobs-page">
-      <h1>作业</h1>
+      <PageHeader
+        title="作业"
+        description="您提交的每一次运行、试验和复现，最新的在前；有作业在排队或运行时，列表会自己刷新。"
+      />
       {error !== null && <ErrorNotice error={error} onRetry={() => void load()} />}
       {jobs === null && error === null && <LoadingNotice label="正在加载作业…" />}
       {jobs !== null && jobs.length === 0 && (
         <EmptyNotice title="还没有作业" hint="提交一个场景后，作业会出现在这里。" />
       )}
       {jobs !== null && jobs.length > 0 && (
-        <table className="data-table jobs-table">
-          <caption>作业</caption>
-          <thead>
-            <tr>
-              <th scope="col">类型</th>
-              <th scope="col">状态</th>
-              <th scope="col">场景</th>
-              <th scope="col">提交时间</th>
-              <th scope="col">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {jobs.map((job) => (
-              <JobRow key={job.job_id} job={job} />
-            ))}
-          </tbody>
-        </table>
+        <DataTable
+          caption="作业"
+          columns={["类型", "状态", "场景", "提交时间", "操作"]}
+          className="jobs-table"
+        >
+          {jobs.map((job) => (
+            <JobRow key={job.job_id} job={job} />
+          ))}
+        </DataTable>
       )}
       {hasMore && (
-        <button type="button" onClick={() => void loadMore()} disabled={loadingMore}>
-          {loadingMore ? "正在加载…" : "加载更多"}
-        </button>
+        <div className="page-actions">
+          <Button onClick={() => void loadMore()} disabled={loadingMore}>
+            {loadingMore ? "正在加载…" : "加载更多"}
+          </Button>
+        </div>
       )}
     </section>
   )
@@ -140,7 +147,7 @@ function JobRow({ job }: { job: JobResource }): ReactElement {
     <tr>
       <td>{jobKindLabel(job.job_kind)}</td>
       <td>
-        {jobStatusLabel(job.status)}
+        <StatusTag tone={TONE_OF_STATUS[job.status]}>{jobStatusLabel(job.status)}</StatusTag>
         {error !== null && (
           <p className="job-row-error">
             作业运行失败
@@ -152,9 +159,9 @@ function JobRow({ job }: { job: JobResource }): ReactElement {
       <td>{jobScenarioId(job) ?? "—"}</td>
       <td>{created}</td>
       <td>
-        <Link to={jobPagePath(job.job_id)} aria-label={`查看作业 ${job.job_id} 详情`}>
+        <TextLink to={jobPagePath(job.job_id)} aria-label={`查看作业 ${job.job_id} 详情`}>
           详情
-        </Link>
+        </TextLink>
       </td>
     </tr>
   )

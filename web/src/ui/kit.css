@@ -1,0 +1,255 @@
+/*
+ * The styles of the console's own parts (src/ui/kit.tsx). Their colours come from the theme as
+ * style variables, with a fallback for each; src/console.css sets the fallbacks.
+ */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* -- the page ------------------------------------------------------------------ */
+
+.page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px 24px;
+  flex-wrap: wrap;
+  margin: 0 0 20px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--c-text);
+}
+
+.page-description {
+  margin: 6px 0 0;
+  color: var(--c-muted);
+}
+
+.page-header-extra {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.panel-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--c-text);
+}
+
+.panel {
+  min-width: 0;
+}
+
+.panel + .panel {
+  margin-top: 16px;
+}
+
+/* -- the numbers a page leads with ---------------------------------------------- */
+
+.console-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin: 0 0 20px;
+}
+
+.stat-card .ant-card-body {
+  padding: 16px 20px;
+}
+
+.stat-label {
+  margin-bottom: 4px;
+  font-size: 13px;
+  color: var(--c-muted);
+}
+
+.stat-value {
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--c-text);
+  overflow-wrap: anywhere;
+}
+
+/* -- what a page lists ---------------------------------------------------------- */
+
+.console-table-wrap {
+  min-width: 0;
+}
+
+.console-table {
+  width: 100%;
+  border-spacing: 0;
+  border-collapse: separate;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
+  overflow: hidden;
+  font-size: 14px;
+}
+
+.console-table th {
+  text-align: left;
+  padding: 11px 16px;
+  background: var(--c-surface-alt);
+  border-bottom: 1px solid var(--c-border);
+  color: var(--c-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.console-table td {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--c-split);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.console-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.console-table tbody tr:hover td {
+  background: var(--c-hover);
+}
+
+.description-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px 24px;
+  margin: 0;
+}
+
+.description-list dt {
+  color: var(--c-muted);
+}
+
+.description-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.status-tag {
+  margin-inline-end: 0;
+}
+
+/* -- acting and going ----------------------------------------------------------- */
+
+.text-link {
+  color: var(--c-link);
+  text-decoration: none;
+}
+
+.text-link:hover {
+  color: var(--c-link);
+  text-decoration: underline;
+}
+
+.page-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.console-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.console-field-label {
+  color: var(--c-text);
+  font-weight: 500;
+}
+
+.console-field-hint {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: 13px;
+}
+
+/* A control fills its field, and a field's own sentence sits under it. */
+.console-field > .ant-input,
+.console-field > .ant-select,
+.console-field > .ant-picker,
+.console-field > .ant-input-number,
+.console-field > textarea,
+.console-field > input {
+  width: 100%;
+}
+
+.console-select {
+  position: relative;
+  display: inline-flex;
+  width: 100%;
+  vertical-align: middle;
+}
+
+.console-select select {
+  appearance: none;
+  width: 100%;
+  height: 32px;
+  padding: 0 30px 0 11px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
+  background: var(--c-surface);
+  color: var(--c-text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.console-select select:hover {
+  border-color: var(--c-accent);
+}
+
+.console-select select:focus,
+.console-select select:focus-visible {
+  outline: none;
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 2px var(--c-accent-soft);
+}
+
+.console-select select:disabled {
+  background: var(--c-surface-alt);
+  color: var(--c-faint);
+  cursor: not-allowed;
+}
+
+.console-select-arrow {
+  position: absolute;
+  top: 50%;
+  right: 11px;
+  transform: translateY(-50%);
+  color: var(--c-faint);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.console-field-error {
+  margin: 0;
+  color: var(--c-error);
+  font-size: 13px;
+}

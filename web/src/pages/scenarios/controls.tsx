@@ -1,15 +1,17 @@
 /**
  * Small labelled controls and section shells the 场景 page's panels share.
  *
- * Every control is one labelled form field. Text and number fields commit
- * their value as the user types — a number field commits whenever its draft
- * parses, and shows a sentence in text when it does not, so an invalid draft
- * is never silently dropped. The section shells are named regions, which the
- * tests use to address one panel's fields at a time.
+ * Every control is one labelled form field, drawn by the component library. Text and number
+ * fields commit their value as the user types — a number field commits whenever its draft
+ * parses, and shows a sentence in text when it does not, so an invalid draft is never silently
+ * dropped. The section shells are named regions, which the tests use to address one panel's
+ * fields at a time.
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
+import { Input } from "antd"
+import { Panel, SelectBox } from "../../ui/kit"
 
 export interface SelectOption {
   readonly value: string
@@ -32,21 +34,15 @@ export function readTextFile(file: File): Promise<string> {
 
 /** A named card of the page: one panel with its heading. */
 export function Card({ label, children }: { label: string; children: ReactNode }): ReactElement {
-  return (
-    <section aria-label={label} className="scenario-card">
-      <h2>{label}</h2>
-      {children}
-    </section>
-  )
+  return <Panel label={label}>{children}</Panel>
 }
 
 /** A named group inside a card, for the two halves of an edit panel. */
 export function SubCard({ label, children }: { label: string; children: ReactNode }): ReactElement {
   return (
-    <section aria-label={label} className="scenario-subcard">
-      <h3>{label}</h3>
+    <Panel label={label} level={3} className="scenario-subcard">
       {children}
-    </section>
+    </Panel>
   )
 }
 
@@ -65,10 +61,14 @@ export function TextField({
   onCommit?(value: string): void
   disabled?: boolean
 }): ReactElement {
+  const id = useId()
   return (
-    <label className="scenario-field">
-      <span>{label}</span>
-      <input
+    <div className="console-field">
+      <label className="console-field-label" htmlFor={id}>
+        {label}
+      </label>
+      <Input
+        id={id}
         type="text"
         value={value}
         disabled={disabled}
@@ -78,7 +78,7 @@ export function TextField({
           }
         }}
       />
-    </label>
+    </div>
   )
 }
 
@@ -86,8 +86,8 @@ export function TextField({
  * A number field that commits whenever its draft is a number, and reports an
  * unparsable draft in text (`aria-invalid` plus one sentence).
  *
- * The error sentence sits beside the label, not inside it: a label's text must
- * stay stable so the field can be found by its label while the draft is invalid.
+ * The error sentence sits outside the label, which stays the same so that the field can be found
+ * by its label while the draft is invalid.
  */
 export function NumberField({
   label,
@@ -100,6 +100,7 @@ export function NumberField({
   onCommit(value: number): void
   disabled?: boolean
 }): ReactElement {
+  const id = useId()
   const [draft, setDraft] = useState(value === undefined ? "" : String(value))
   useEffect(() => {
     setDraft(value === undefined ? "" : String(value))
@@ -107,25 +108,27 @@ export function NumberField({
   const parsed = Number(draft)
   const valid = draft.trim() !== "" && Number.isFinite(parsed)
   return (
-    <div className="scenario-field">
-      <label>
-        <span>{label}</span>
-        <input
-          type="number"
-          step="any"
-          value={draft}
-          disabled={disabled}
-          aria-invalid={valid ? undefined : "true"}
-          onChange={(event) => {
-            setDraft(event.target.value)
-            const candidate = Number(event.target.value)
-            if (event.target.value.trim() !== "" && Number.isFinite(candidate)) {
-              onCommit(candidate)
-            }
-          }}
-        />
+    <div className="console-field">
+      <label className="console-field-label" htmlFor={id}>
+        {label}
       </label>
-      {valid ? null : <span className="scenario-field-error">请输入一个数字。</span>}
+      <Input
+        id={id}
+        type="number"
+        step="any"
+        value={draft}
+        disabled={disabled}
+        status={valid ? undefined : "error"}
+        aria-invalid={valid ? undefined : "true"}
+        onChange={(event) => {
+          setDraft(event.target.value)
+          const candidate = Number(event.target.value)
+          if (event.target.value.trim() !== "" && Number.isFinite(candidate)) {
+            onCommit(candidate)
+          }
+        }}
+      />
+      {valid ? null : <p className="console-field-error">请输入一个数字。</p>}
     </div>
   )
 }
@@ -146,15 +149,17 @@ export function SelectField({
   disabled?: boolean
   blankLabel?: string
 }): ReactElement {
+  const id = useId()
   return (
-    <label className="scenario-field">
-      <span>{label}</span>
-      <select
+    <div className="console-field">
+      <label className="console-field-label" htmlFor={id}>
+        {label}
+      </label>
+      <SelectBox
+        id={id}
         value={value}
         disabled={disabled}
-        onChange={(event) => {
-          onCommit(event.target.value)
-        }}
+        onChange={(event) => onCommit(event.target.value)}
       >
         {blankLabel !== undefined && <option value="">{blankLabel}</option>}
         {options.map((option) => (
@@ -162,7 +167,7 @@ export function SelectField({
             {option.label}
           </option>
         ))}
-      </select>
-    </label>
+      </SelectBox>
+    </div>
   )
 }

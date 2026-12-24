@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- The console's mark, as it stands in the side panel: a blue square with a radar's arcs. -->
+  <rect width="64" height="64" rx="15" fill="#2563eb"/>
+  <g fill="none" stroke="#ffffff" stroke-linecap="round">
+    <circle cx="27" cy="37" r="5" fill="#ffffff" stroke="none"/>
+    <path d="M27 21a16 16 0 0 1 16 16" stroke-width="5"/>
+    <path d="M27 9a28 28 0 0 1 28 28" stroke-width="5"/>
+  </g>
+</svg>

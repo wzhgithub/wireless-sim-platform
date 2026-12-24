@@ -19,6 +19,7 @@ import { SignInPage } from "./pages/SignInPage"
 import { CONSOLE_HOME_PATH, CONSOLE_PAGES } from "./pages/registry"
 import type { ConsolePage } from "./pages/registry"
 import { SessionProvider } from "./session/SessionContext"
+import { ConsoleThemeProvider } from "./ui/theme"
 
 function pageElement(page: ConsolePage): ReactElement {
   return page.adminOnly ? <RequireAdministrator>{page.element}</RequireAdministrator> : page.element
@@ -45,13 +46,15 @@ export interface AppProps {
   readonly fetch?: typeof fetch
 }
 
-/** The console as the browser opens it. */
+/** The console as the browser opens it: the theme around the router, the session around the pages. */
 export function App({ fetch: fetchImpl }: AppProps): ReactElement {
   return (
-    <BrowserRouter>
-      <SessionProvider fetch={fetchImpl}>
-        <ConsoleRoutes />
-      </SessionProvider>
-    </BrowserRouter>
+    <ConsoleThemeProvider>
+      <BrowserRouter>
+        <SessionProvider fetch={fetchImpl}>
+          <ConsoleRoutes />
+        </SessionProvider>
+      </BrowserRouter>
+    </ConsoleThemeProvider>
   )
 }

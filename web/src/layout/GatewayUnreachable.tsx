@@ -1,4 +1,5 @@
 import type { ReactElement } from "react"
+import { Button } from "../ui/kit"
 
 /**
  * What every page shows while the gateway cannot be reached: one notice that
@@ -8,10 +9,12 @@ import type { ReactElement } from "react"
 export function GatewayUnreachable({ onRetry }: { onRetry: () => void }): ReactElement {
   return (
     <main className="gateway-unreachable">
+      <h1>网关无法访问</h1>
       <p role="alert">无法连接网关，请检查网络后重试。</p>
-      <button type="button" onClick={onRetry}>
+      <p className="notice-hint">控制台通过网关提交仿真、读取结果；网关恢复后即可继续使用。</p>
+      <Button type="primary" onClick={onRetry}>
         重试
-      </button>
+      </Button>
     </main>
   )
 }

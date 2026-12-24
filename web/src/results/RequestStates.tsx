@@ -19,8 +19,11 @@
  * says what is on its way, and {@link EmptyNotice} says there is nothing to show.
  */
 
+import { ExclamationCircleFilled } from "@ant-design/icons"
+import { Empty, Spin } from "antd"
 import type { ReactElement } from "react"
 import { GatewayError, GatewayUnreachableError, NotSignedInError } from "../api/gatewayClient"
+import { Button } from "../ui/kit"
 import "./results.css"
 
 const UNREACHABLE_MESSAGE = "无法连接网关，请检查网络后重试。"
@@ -87,12 +90,19 @@ export function ErrorNotice({
   const message = errorMessageOf(error, notFoundMessage)
   return (
     <section className="request-error">
-      <p role="status">{headline === undefined ? message : `${headline}${message}`}</p>
-      {detail !== null && <p className="error-detail">网关返回：{detail}</p>}
+      <div className="notice">
+        <span className="notice-icon" aria-hidden="true">
+          <ExclamationCircleFilled />
+        </span>
+        <div className="notice-body">
+          <p role="status">{headline === undefined ? message : `${headline}${message}`}</p>
+          {detail !== null && <p className="error-detail">网关返回：{detail}</p>}
+        </div>
+      </div>
       {onRetry !== undefined && (
-        <button type="button" onClick={onRetry}>
+        <Button className="notice-action" onClick={onRetry}>
           重试
-        </button>
+        </Button>
       )}
     </section>
   )
@@ -102,6 +112,7 @@ export function ErrorNotice({
 export function LoadingNotice({ label }: { label: string }): ReactElement {
   return (
     <p role="status" className="loading-notice">
+      <Spin size="small" />
       {label}
     </p>
   )
@@ -118,6 +129,9 @@ export interface EmptyNoticeProps {
 export function EmptyNotice({ title, hint }: EmptyNoticeProps): ReactElement {
   return (
     <section className="empty-notice">
+      <div className="empty-image" aria-hidden="true">
+        {Empty.PRESENTED_IMAGE_SIMPLE}
+      </div>
       <h2>{title}</h2>
       {hint !== undefined && <p>{hint}</p>}
     </section>

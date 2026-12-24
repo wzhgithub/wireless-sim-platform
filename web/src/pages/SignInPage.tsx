@@ -1,7 +1,15 @@
+/**
+ * The page a visitor who is not signed in sees: the console's name, and a form
+ * for a username and a password.
+ */
+
 import { useState } from "react"
 import type { FormEvent, ReactElement } from "react"
 import { Navigate } from "react-router-dom"
-import { GatewayError, GatewayUnreachableError, NotSignedInError } from "../api/gatewayClient"
+import { LockOutlined, RadarChartOutlined, UserOutlined } from "@ant-design/icons"
+import { Alert, Input } from "antd"
+import { GatewayUnreachableError, NotSignedInError } from "../api/gatewayClient"
+import { Button } from "../ui/kit"
 import { CONSOLE_HOME_PATH } from "./registry"
 import { useSession } from "../session/SessionContext"
 
@@ -41,36 +49,61 @@ export function SignInPage(): ReactElement {
 
   return (
     <main className="sign-in">
-      <h1>登录</h1>
-      <p>请输入用户名和口令，进入无线仿真控制台。</p>
-      <form onSubmit={handleSubmit}>
-        <label htmlFor="sign-in-username">用户名</label>
-        <input
-          id="sign-in-username"
-          name="username"
-          type="text"
-          autoComplete="username"
-          value={username}
-          onChange={(event) => setUsername(event.target.value)}
-          disabled={sending}
-          required
-        />
-        <label htmlFor="sign-in-password">口令</label>
-        <input
-          id="sign-in-password"
-          name="password"
-          type="password"
-          autoComplete="current-password"
-          value={typedPassword}
-          onChange={(event) => setTypedPassword(event.target.value)}
-          disabled={sending}
-          required
-        />
-        <button type="submit" disabled={sending}>
-          {sending ? "正在登录…" : "登录"}
-        </button>
-        {error !== null && <p role="alert">{error}</p>}
-      </form>
+      <div className="sign-in-card">
+        <div className="sign-in-brand">
+          <span className="console-mark" aria-hidden="true">
+            <RadarChartOutlined />
+          </span>
+          <span className="sign-in-console-name">无线仿真控制台</span>
+        </div>
+        <h1>登录</h1>
+        <p className="sign-in-lead">请输入用户名和口令，进入无线仿真控制台。</p>
+        <form onSubmit={handleSubmit}>
+          <label htmlFor="sign-in-username">用户名</label>
+          <Input
+            id="sign-in-username"
+            name="username"
+            type="text"
+            autoComplete="username"
+            placeholder="请输入用户名"
+            prefix={
+              <span aria-hidden="true">
+                <UserOutlined />
+              </span>
+            }
+            value={username}
+            onChange={(event) => setUsername(event.target.value)}
+            disabled={sending}
+            required
+          />
+          <label htmlFor="sign-in-password">口令</label>
+          <Input.Password
+            id="sign-in-password"
+            name="password"
+            autoComplete="current-password"
+            placeholder="请输入口令"
+            prefix={
+              <span aria-hidden="true">
+                <LockOutlined />
+              </span>
+            }
+            value={typedPassword}
+            onChange={(event) => setTypedPassword(event.target.value)}
+            disabled={sending}
+            required
+          />
+          <Button
+            className="sign-in-form-button"
+            type="primary"
+            htmlType="submit"
+            block
+            disabled={sending}
+          >
+            {sending ? "正在登录…" : "登录"}
+          </Button>
+          {error !== null && <Alert type="error" showIcon message={error} />}
+        </form>
+      </div>
     </main>
   )
 }
@@ -82,9 +115,6 @@ function messageOf(caught: unknown): string {
   if (caught instanceof NotSignedInError) {
     // The gateway deliberately does not say which one was wrong.
     return REFUSED_MESSAGE
-  }
-  if (caught instanceof GatewayError) {
-    return FAILED_MESSAGE
   }
   return FAILED_MESSAGE
 }
