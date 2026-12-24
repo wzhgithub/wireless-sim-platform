@@ -10,6 +10,7 @@
 
 import { useEffect, useState } from "react"
 import type { ReactElement } from "react"
+import { Button } from "../../ui/kit"
 import { Card, NumberField, SelectField, SubCard, TextField } from "./controls"
 import { addJammer, interfaceIdsOf, removeJammer, updateEnvironment, updateJammer } from "./model"
 import type { JammerSpec, KnownBundle, ScenarioDocument } from "./model"
@@ -175,8 +176,8 @@ export function JammerSection({ doc, bundles, apply, selectedJammerId, onSelectJ
             nodeIds={nodeIds}
             interfaceIds={interfaceIdsOf(doc, bundles, addState.nodeId)}
           />
-          <button
-            type="button"
+          <Button
+            type="primary"
             disabled={addState.nodeId === ""}
             onClick={() => {
               const added = addJammer(doc, {
@@ -195,7 +196,7 @@ export function JammerSection({ doc, bundles, apply, selectedJammerId, onSelectJ
             }}
           >
             添加干扰机
-          </button>
+          </Button>
         </SubCard>
       )}
       {selected !== null && (
@@ -252,15 +253,17 @@ function SelectedJammerForm({
         nodeIds={Object.keys(doc.common.nodes ?? {})}
         interfaceIds={interfaceIdsOf(doc, bundles, state.nodeId)}
       />
-      <button
-        type="button"
-        onClick={() => {
-          apply(removeJammer(doc, jammer.jammer_id))
-          onDeleted()
-        }}
-      >
-        删除选中干扰机
-      </button>
+      <div className="scenario-actions">
+        <Button
+          danger
+          onClick={() => {
+            apply(removeJammer(doc, jammer.jammer_id))
+            onDeleted()
+          }}
+        >
+          删除选中干扰机
+        </Button>
+      </div>
     </SubCard>
   )
 }

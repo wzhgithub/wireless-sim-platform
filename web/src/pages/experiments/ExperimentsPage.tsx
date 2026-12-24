@@ -14,16 +14,22 @@
  * shows it as the document that will be submitted, has the gateway validate the
  * scenario first, and submits it. A refusal shows its reason; a success takes
  * the user to the experiment's page.
+ *
+ * The page is built from the console's shared parts: a header, a table of the
+ * records, two named panels for the two ways of submitting, and the fields and
+ * buttons the console draws everywhere.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement } from "react"
-import { Link, useNavigate } from "react-router-dom"
+import { useNavigate } from "react-router-dom"
+import { Input } from "antd"
 import { dump, load } from "js-yaml"
+import { Button, DataTable, FileField, LabeledField, NoticeFrame, PageHeader, Panel, StatusTag, TextLink } from "../../ui/kit"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
-import { readTextFile } from "../scenarios/controls"
+import { NumberField, readTextFile, SubCard, TextField } from "../scenarios/controls"
 import { parseScenarioDocument, toPlainObject } from "../scenarios/model"
 import { experimentPagePath } from "../jobs/jobsApi"
 import { useIntervalRefresh } from "../jobs/useIntervalRefresh"
@@ -33,6 +39,7 @@ import {
   experimentStatusLabel,
   fetchExperimentsPage,
   submitExperimentJob,
+  TONE_OF_EXPERIMENT_STATUS,
   validateScenario,
 } from "./experimentsApi"
 import "./experiments.css"
@@ -42,6 +49,20 @@ export const EXPERIMENTS_PAGE_SIZE = 50
 
 /** How often the page asks again while an experiment is still running. */
 export const EXPERIMENTS_REFRESH_INTERVAL_MS = 2000
+
+/** The listing's columns, in the order the rows give their cells. */
+const EXPERIMENT_COLUMNS: readonly string[] = [
+  "编号",
+  "状态",
+  "运行数",
+  "成功数",
+  "创建时间",
+  "结束时间",
+  "操作",
+]
+
+/** Which documents the file fields of the two submissions read. */
+const DOCUMENT_ACCEPT = ".yaml,.yml,.json,application/yaml,application/json,text/plain"
 
 /** Folds one fresh first page into the loaded list: updates in place, new rows on top. */
 function mergeExperiments(fresh: ExperimentSummaryJson[], previous: ExperimentSummaryJson[]): ExperimentSummaryJson[] {
@@ -105,37 +126,28 @@ export function ExperimentsPage(): ReactElement {
 
   return (
     <section className="experiments-page">
-      <h1>试验</h1>
+      <PageHeader
+        title="试验"
+        description="您发起的每一次试验，最新的在前；有试验在运行时，列表会自己刷新。"
+      />
       {error !== null && <ErrorNotice error={error} onRetry={() => void load()} />}
       {experiments === null && error === null && <LoadingNotice label="正在加载试验…" />}
       {experiments !== null && experiments.length === 0 && (
         <EmptyNotice title="还没有试验" hint="提交一个试验后，它会出现在这里。" />
       )}
       {experiments !== null && experiments.length > 0 && (
-        <table className="data-table experiments-table">
-          <caption>试验</caption>
-          <thead>
-            <tr>
-              <th scope="col">编号</th>
-              <th scope="col">状态</th>
-              <th scope="col">运行数</th>
-              <th scope="col">成功数</th>
-              <th scope="col">创建时间</th>
-              <th scope="col">结束时间</th>
-              <th scope="col">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {experiments.map((experiment) => (
-              <ExperimentRow key={experiment.experiment_id} experiment={experiment} />
-            ))}
-          </tbody>
-        </table>
+        <DataTable caption="试验" columns={EXPERIMENT_COLUMNS}>
+          {experiments.map((experiment) => (
+            <ExperimentRow key={experiment.experiment_id} experiment={experiment} />
+          ))}
+        </DataTable>
       )}
       {hasMore && (
-        <button type="button" onClick={() => void loadMore()} disabled={loadingMore}>
-          {loadingMore ? "正在加载…" : "加载更多"}
-        </button>
+        <div className="page-actions">
+          <Button onClick={() => void loadMore()} disabled={loadingMore}>
+            {loadingMore ? "正在加载…" : "加载更多"}
+          </Button>
+        </div>
       )}
 
       <ExperimentDocumentCard />
@@ -149,15 +161,19 @@ function ExperimentRow({ experiment }: { experiment: ExperimentSummaryJson }): R
   return (
     <tr>
       <td>{experiment.experiment_id}</td>
-      <td>{experimentStatusLabel(experiment.status)}</td>
+      <td>
+        <StatusTag tone={TONE_OF_EXPERIMENT_STATUS[experiment.status] ?? "neutral"}>
+          {experimentStatusLabel(experiment.status)}
+        </StatusTag>
+      </td>
       <td>{experiment.run_count}</td>
       <td>{experiment.succeeded_run_count}</td>
       <td>{formatUtcTime(experiment.created_at)}</td>
       <td>{experiment.finished_at === null ? "—" : formatUtcTime(experiment.finished_at)}</td>
       <td>
-        <Link to={experimentPagePath(experiment.experiment_id)} aria-label={`查看试验 ${experiment.experiment_id} 详情`}>
+        <TextLink to={experimentPagePath(experiment.experiment_id)} aria-label={`查看试验 ${experiment.experiment_id} 详情`}>
           详情
-        </Link>
+        </TextLink>
       </td>
     </tr>
   )
@@ -179,21 +195,33 @@ function parseExperimentDocument(text: string): { ok: true; document: Record<str
   return { ok: true, document: parsed as Record<string, unknown> }
 }
 
-/** The card that submits an uploaded or edited experiment document. */
+/** The panel that submits an uploaded or edited experiment document. */
 function ExperimentDocumentCard(): ReactElement {
   const client = useGatewayClient()
   const navigate = useNavigate()
   const [documentText, setDocumentText] = useState("")
   const [parseError, setParseError] = useState<string | null>(null)
+  const [chosenFileName, setChosenFileName] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<unknown>(null)
+  // Counts the picks the field has handed over, so a slow read that lands
+  // after a newer one writes nothing of the older pick into the form.
+  const readSequence = useRef(0)
 
   async function chooseFile(file: File): Promise<void> {
+    const pick = ++readSequence.current
     try {
       const text = await readTextFile(file)
+      if (pick !== readSequence.current) {
+        return
+      }
       setDocumentText(text)
       setParseError(null)
     } catch {
+      if (pick !== readSequence.current) {
+        return
+      }
+      setChosenFileName(null)
       setParseError("文件读不出来，请换一个文件试试。")
     }
   }
@@ -224,39 +252,37 @@ function ExperimentDocumentCard(): ReactElement {
   }
 
   return (
-    <section aria-label="提交试验文档" className="form-card">
-      <h2>提交试验文档</h2>
-      <p className="form-card-hint">上传或编辑一份试验规格文档（YAML 或 JSON），提交后按它扫描运行。</p>
-      <label className="form-field">
-        <span>选择试验规格文件（YAML 或 JSON）</span>
-        <input
-          type="file"
-          accept=".yaml,.yml,.json,application/yaml,application/json,text/plain"
-          onChange={(event) => {
-            const file = event.target.files?.[0]
-            if (file !== undefined) {
-              void chooseFile(file)
-            }
+    <Panel label="提交试验文档" className="submit-panel">
+      <div className="form-stack">
+        <p className="panel-hint">上传或编辑一份试验规格文档（YAML 或 JSON），提交后按它扫描运行。</p>
+        <FileField
+          label="选择试验规格文件（YAML 或 JSON）"
+          accept={DOCUMENT_ACCEPT}
+          fileName={chosenFileName}
+          onFile={(file) => {
+            setChosenFileName(file.name)
+            void chooseFile(file)
           }}
         />
-      </label>
-      <label className="form-field">
-        <span>试验规格文档（YAML 或 JSON）</span>
-        <textarea
-          rows={8}
-          value={documentText}
-          onChange={(event) => {
-            setDocumentText(event.target.value)
-            setParseError(null)
-          }}
-        />
-      </label>
-      {parseError !== null && <p className="form-error">{parseError}</p>}
-      {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
-      <button type="button" onClick={() => void submit()} disabled={submitting}>
-        {submitting ? "正在提交…" : "提交试验文档"}
-      </button>
-    </section>
+        <LabeledField label="试验规格文档（YAML 或 JSON）">
+          <Input.TextArea
+            rows={8}
+            value={documentText}
+            onChange={(event) => {
+              setDocumentText(event.target.value)
+              setParseError(null)
+            }}
+          />
+        </LabeledField>
+        {parseError !== null && <p className="form-error">{parseError}</p>}
+        {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
+        <div className="form-actions">
+          <Button type="primary" onClick={() => void submit()} disabled={submitting}>
+            {submitting ? "正在提交…" : "提交试验文档"}
+          </Button>
+        </div>
+      </div>
+    </Panel>
   )
 }
 
@@ -268,22 +294,31 @@ interface ParamRowDraft {
   valuesText: string
 }
 
-/** The card that builds an ExperimentSpec out of a scenario and the sweep form. */
+/** The panel that builds an ExperimentSpec out of a scenario and the sweep form. */
 function ScenarioSweepCard(): ReactElement {
   const client = useGatewayClient()
   const navigate = useNavigate()
   const [scenarioText, setScenarioText] = useState("")
   const [scenarioError, setScenarioError] = useState<string | null>(null)
+  const [chosenFileName, setChosenFileName] = useState<string | null>(null)
   const [experimentId, setExperimentId] = useState("")
   const nextParamRowId = useRef(2)
   const [params, setParams] = useState<ParamRowDraft[]>([{ id: 1, path: "", valuesText: "" }])
   const [seedsText, setSeedsText] = useState("42")
   const [maxCpuWorkers, setMaxCpuWorkers] = useState(4)
   const [gpuWorkerSlots, setGpuWorkerSlots] = useState(1)
+  // Whether the two number drafts settle to a value the form can send; an
+  // unsettled draft commits nothing, so the page refuses to send instead of
+  // sending the number the field last committed.
+  const [cpuDraftSettled, setCpuDraftSettled] = useState(true)
+  const [gpuDraftSettled, setGpuDraftSettled] = useState(true)
   const [formError, setFormError] = useState<string | null>(null)
   const [validationMessage, setValidationMessage] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<unknown>(null)
+  // Counts the picks the field has handed over, so a slow read that lands
+  // after a newer one writes nothing of the older pick into the form.
+  const readSequence = useRef(0)
 
   // The scenario as one plain specification object, or null when none parsed yet.
   const scenario = useMemo<{ scenario: Record<string, unknown> | null; error: string | null }>(() => {
@@ -309,11 +344,19 @@ function ScenarioSweepCard(): ReactElement {
   }, [scenario, experimentId, params, seedsText, maxCpuWorkers, gpuWorkerSlots])
 
   async function chooseFile(file: File): Promise<void> {
+    const pick = ++readSequence.current
     try {
       const text = await readTextFile(file)
+      if (pick !== readSequence.current) {
+        return
+      }
       setScenarioText(text)
       setScenarioError(null)
     } catch {
+      if (pick !== readSequence.current) {
+        return
+      }
+      setChosenFileName(null)
       setScenarioError("文件读不出来，请换一个文件试试。")
     }
   }
@@ -328,6 +371,10 @@ function ScenarioSweepCard(): ReactElement {
     }
     if (!built.ok) {
       setFormError(built.error)
+      return
+    }
+    if (!cpuDraftSettled || !gpuDraftSettled) {
+      setFormError("请把 CPU 工作进程上限和 GPU 推理槽位填写成不小于 1 的整数，再提交。")
       return
     }
     setSubmitting(true)
@@ -353,141 +400,125 @@ function ScenarioSweepCard(): ReactElement {
   }
 
   return (
-    <section aria-label="按场景填写扫描参数" className="form-card">
-      <h2>按场景填写扫描参数</h2>
-      <p className="form-card-hint">
-        提供一份场景文档，再填写要扫描的参数、各个取值和种子列表；页面生成试验规格并先请网关校验场景，然后提交。
-      </p>
-      <label className="form-field">
-        <span>选择场景文档文件（YAML 或 JSON）</span>
-        <input
-          type="file"
-          accept=".yaml,.yml,.json,application/yaml,application/json,text/plain"
-          onChange={(event) => {
-            const file = event.target.files?.[0]
-            if (file !== undefined) {
-              void chooseFile(file)
-            }
+    <Panel label="按场景填写扫描参数" className="submit-panel">
+      <div className="form-stack">
+        <p className="panel-hint">
+          提供一份场景文档，再填写要扫描的参数、各个取值和种子列表；页面生成试验规格并先请网关校验场景，然后提交。
+        </p>
+        <FileField
+          label="选择场景文档文件（YAML 或 JSON）"
+          accept={DOCUMENT_ACCEPT}
+          fileName={chosenFileName}
+          onFile={(file) => {
+            setChosenFileName(file.name)
+            void chooseFile(file)
           }}
         />
-      </label>
-      <label className="form-field">
-        <span>场景文档（YAML 或 JSON）</span>
-        <textarea
-          rows={8}
-          value={scenarioText}
-          onChange={(event) => {
-            setScenarioText(event.target.value)
-            setScenarioError(null)
-          }}
-        />
-      </label>
-      {scenario.error !== null && <p className="form-error">{scenario.error}</p>}
-      {scenarioError !== null && <p className="form-error">{scenarioError}</p>}
+        <LabeledField label="场景文档（YAML 或 JSON）">
+          <Input.TextArea
+            rows={8}
+            value={scenarioText}
+            onChange={(event) => {
+              setScenarioText(event.target.value)
+              setScenarioError(null)
+            }}
+          />
+        </LabeledField>
+        {scenario.error !== null && <p className="form-error">{scenario.error}</p>}
+        {scenarioError !== null && <p className="form-error">{scenarioError}</p>}
 
-      <label className="form-field">
-        <span>试验编号</span>
-        <input type="text" value={experimentId} onChange={(event) => setExperimentId(event.target.value)} />
-      </label>
+        <TextField label="试验编号" value={experimentId} onCommit={setExperimentId} />
 
-      <fieldset className="sweep-params">
-        <legend>扫描参数</legend>
-        {params.map((row, index) => (
-          <div key={row.id} className="sweep-param-row">
-            <label className="form-field">
-              <span>{`扫描参数 ${index + 1}：路径`}</span>
-              <input
-                type="text"
-                value={row.path}
-                placeholder="environment.propagation.params.exponent"
-                onChange={(event) => setParam(row.id, { path: event.target.value })}
-              />
-            </label>
-            <label className="form-field">
-              <span>{`扫描参数 ${index + 1}：取值`}</span>
-              <input
-                type="text"
-                value={row.valuesText}
-                onChange={(event) => setParam(row.id, { valuesText: event.target.value })}
-              />
-            </label>
-            {params.length > 1 && (
-              <button
-                type="button"
-                aria-label={`删除第 ${index + 1} 个扫描参数`}
-                onClick={() => setParams((rows) => rows.filter((candidate) => candidate.id !== row.id))}
+        <SubCard label="扫描参数">
+          <div className="form-stack">
+            {params.map((row, index) => (
+              <div key={row.id} className="sweep-param-row">
+                <LabeledField label={`扫描参数 ${index + 1}：路径`} className="sweep-param-field">
+                  <Input
+                    value={row.path}
+                    placeholder="environment.propagation.params.exponent"
+                    onChange={(event) => setParam(row.id, { path: event.target.value })}
+                  />
+                </LabeledField>
+                <LabeledField label={`扫描参数 ${index + 1}：取值`} className="sweep-param-field">
+                  <Input
+                    value={row.valuesText}
+                    onChange={(event) => setParam(row.id, { valuesText: event.target.value })}
+                  />
+                </LabeledField>
+                {params.length > 1 && (
+                  <Button
+                    className="sweep-param-remove"
+                    danger
+                    size="small"
+                    aria-label={`删除第 ${index + 1} 个扫描参数`}
+                    onClick={() => setParams((rows) => rows.filter((candidate) => candidate.id !== row.id))}
+                  >
+                    删除
+                  </Button>
+                )}
+              </div>
+            ))}
+            <div className="form-actions">
+              <Button
+                onClick={() => setParams((rows) => [...rows, { id: nextParamRowId.current++, path: "", valuesText: "" }])}
               >
-                删除
-              </button>
-            )}
+                添加扫描参数
+              </Button>
+            </div>
           </div>
-        ))}
-        <button
-          type="button"
-          onClick={() => setParams((rows) => [...rows, { id: nextParamRowId.current++, path: "", valuesText: "" }])}
-        >
-          添加扫描参数
-        </button>
-      </fieldset>
+        </SubCard>
 
-      <label className="form-field">
-        <span>种子列表（用逗号分隔）</span>
-        <input type="text" value={seedsText} onChange={(event) => setSeedsText(event.target.value)} />
-      </label>
-      <label className="form-field">
-        <span>CPU 工作进程上限</span>
-        <input
-          type="number"
-          min={1}
-          step={1}
+        <TextField label="种子列表（用逗号分隔）" value={seedsText} onCommit={setSeedsText} />
+        <NumberField
+          label="CPU 工作进程上限"
           value={maxCpuWorkers}
-          onChange={(event) => {
-            const parsed = Number(event.target.value)
-            if (Number.isFinite(parsed)) {
-              setMaxCpuWorkers(parsed)
-            }
-          }}
-        />
-      </label>
-      <label className="form-field">
-        <span>GPU 推理槽位</span>
-        <input
-          type="number"
+          onCommit={setMaxCpuWorkers}
           min={1}
           step={1}
-          value={gpuWorkerSlots}
-          onChange={(event) => {
-            const parsed = Number(event.target.value)
-            if (Number.isFinite(parsed)) {
-              setGpuWorkerSlots(parsed)
-            }
-          }}
+          onSettledChange={setCpuDraftSettled}
         />
-      </label>
+        <NumberField
+          label="GPU 推理槽位"
+          value={gpuWorkerSlots}
+          onCommit={setGpuWorkerSlots}
+          min={1}
+          step={1}
+          onSettledChange={setGpuDraftSettled}
+        />
 
-      {/* The document that will be submitted, recomputed as the form changes;
-          what the form is still missing is reported when the user submits. */}
-      <h3>提交的试验规格</h3>
-      {built.ok ? (
-        <pre aria-label="提交的试验规格" className="spec-preview">
-          {dump(built.spec, { lineWidth: 200, noRefs: true })}
-        </pre>
-      ) : (
-        <p className="form-card-hint">填写完场景和扫描参数后，这里会显示将要提交的试验规格。</p>
-      )}
+        {/* The document that will be submitted, recomputed as the form changes;
+            what the form is still missing is reported when the user submits.
+            While a number draft is unsettled, the field holds the document's
+            last committed number behind its error, so nothing shows here. */}
+        <h3 className="spec-heading">提交的试验规格</h3>
+        {built.ok && cpuDraftSettled && gpuDraftSettled ? (
+          <pre aria-label="提交的试验规格" className="spec-preview">
+            {dump(built.spec, { lineWidth: 200, noRefs: true })}
+          </pre>
+        ) : (
+          <p className="panel-hint">填写完场景和扫描参数后，这里会显示将要提交的试验规格。</p>
+        )}
 
-      {formError !== null && <p className="form-error">{formError}</p>}
-      {validationMessage !== null && (
-        <section className="request-error">
-          <p role="status">场景没有通过网关的校验，什么都没有提交。</p>
-          <p className="error-detail">网关返回：{validationMessage}</p>
-        </section>
-      )}
-      {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
-      <button type="button" onClick={() => void submit()} disabled={submitting}>
-        {submitting ? "正在提交…" : "提交试验"}
-      </button>
-    </section>
+        {formError !== null && <p className="form-error">{formError}</p>}
+        {validationMessage !== null && (
+          <section className="request-error">
+            <div className="notice">
+              <NoticeFrame>
+                <p role="status">场景没有通过网关的校验，什么都没有提交。</p>
+                <p className="error-detail">网关返回：{validationMessage}</p>
+              </NoticeFrame>
+            </div>
+          </section>
+        )}
+        {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
+        <div className="form-actions">
+          <Button type="primary" onClick={() => void submit()} disabled={submitting}>
+            {submitting ? "正在提交…" : "提交试验"}
+          </Button>
+        </div>
+      </div>
+    </Panel>
   )
 }
 

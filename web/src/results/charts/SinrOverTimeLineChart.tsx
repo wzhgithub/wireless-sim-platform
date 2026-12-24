@@ -7,13 +7,22 @@
  * of hops would make a per-point table unusable, so the table carries each
  * series' shape: how many points, over which span, and the smallest, largest
  * and mean SINR.) A run with no measured SINR shows an empty notice instead.
+ *
+ * The two series are told apart by the two hues the palette validator passes in
+ * both schemes — the theme's primary (its lighter step where the dark ground
+ * needs it, the same rule the theme applies to a link) and its error colour for
+ * the lost hops — never the good/bad pair green and red, which a colour-blind
+ * reader cannot tell apart. The text and the rules come from the theme
+ * (``theme.useToken``), so the drawing reads in the dark scheme too.
  */
 
 import { useMemo } from "react"
 import type { ReactElement } from "react"
+import { theme } from "antd"
+import { DataTable } from "../../ui/kit"
 import { EmptyNotice } from "../RequestStates"
-import { formatDb, formatSeconds } from "../metrics"
-import { EChartFigure } from "./EChartFigure"
+import { formatCount, formatDb, formatSeconds } from "../metrics"
+import { EChartFigure, readableMarkColour } from "./EChartFigure"
 
 /** One (time in seconds, effective SINR in dB) pair, exactly as the gateway sends it. */
 export type SinrSeriesPoint = readonly [number, number]
@@ -89,25 +98,42 @@ export function SinrOverTimeLineChart({
 }: SinrOverTimeLineChartProps): ReactElement {
   const title = caption ?? "SINR 随时间变化"
   const summaries = summarizeSinrSeries(data)
-  const option = useMemo(
-    () => ({
+  const { token } = theme.useToken()
+  const option = useMemo(() => {
+    const ink = token.colorTextSecondary
+    const deliveredColour = readableMarkColour(token.colorBgContainer, [
+      token.colorPrimary,
+      token.colorPrimaryHover,
+    ])
+    return {
       backgroundColor: "transparent",
+      color: [deliveredColour, token.colorError],
+      legend: { data: Object.values(SERIES_NAMES), top: 0, textStyle: { color: ink } },
+      tooltip: {
+        trigger: "axis",
+        backgroundColor: token.colorBgElevated,
+        borderColor: token.colorBorderSecondary,
+        textStyle: { color: token.colorText },
+        axisPointer: { type: "line", lineStyle: { color: token.colorBorder } },
+      },
       grid: { left: 56, right: 24, top: 32, bottom: 48 },
-      legend: { data: Object.values(SERIES_NAMES), textStyle: { color: "#8a8f98" } },
-      tooltip: { trigger: "axis" },
       xAxis: {
         type: "value",
         name: "时间 (s)",
-        nameTextStyle: { color: "#8a8f98" },
-        axisLabel: { color: "#8a8f98" },
-        axisLine: { lineStyle: { color: "#8a8f98" } },
+        nameTextStyle: { color: ink },
+        axisLabel: { color: ink },
+        axisLine: { lineStyle: { color: token.colorBorder } },
+        axisTick: { show: false },
+        // The time axis keeps its labels and its baseline; the grid is the value axis's
+        // horizontal hairlines alone, in both schemes at the theme's own quietness.
+        splitLine: { show: false },
       },
       yAxis: {
         type: "value",
         name: "有效 SINR (dB)",
-        nameTextStyle: { color: "#8a8f98" },
-        axisLabel: { color: "#8a8f98" },
-        splitLine: { lineStyle: { color: "#5b64724d" } },
+        nameTextStyle: { color: ink },
+        axisLabel: { color: ink },
+        splitLine: { lineStyle: { color: token.colorBorderSecondary, type: "solid", width: 1 } },
       },
       series: [
         {
@@ -115,19 +141,24 @@ export function SinrOverTimeLineChart({
           type: "line",
           data: data.delivered.map((point) => [point[0], point[1]]),
           showSymbol: false,
-          itemStyle: { color: "#1d4ed8" },
+          symbol: "circle",
+          symbolSize: 8,
+          lineStyle: { color: deliveredColour, width: 2, cap: "round", join: "round" },
+          itemStyle: { color: deliveredColour },
         },
         {
           name: SERIES_NAMES.lost,
           type: "line",
           data: data.lost.map((point) => [point[0], point[1]]),
           showSymbol: false,
-          itemStyle: { color: "#b42318" },
+          symbol: "circle",
+          symbolSize: 8,
+          lineStyle: { color: token.colorError, width: 2, cap: "round", join: "round" },
+          itemStyle: { color: token.colorError },
         },
       ],
-    }),
-    [data],
-  )
+    }
+  }, [data, token])
 
   const hasPoints = data.delivered.length > 0 || data.lost.length > 0
   if (!hasPoints) {
@@ -135,36 +166,24 @@ export function SinrOverTimeLineChart({
   }
 
   return (
-    <figure className="chart-figure">
+    <figure className="chart-plot">
       <EChartFigure option={option} ariaLabel="SINR 随时间变化折线图" />
-      <table className="chart-data-table">
-        <caption>{title}</caption>
-        <thead>
-          <tr>
-            <th scope="col">分组</th>
-            <th scope="col">点数</th>
-            <th scope="col">起始时间</th>
-            <th scope="col">结束时间</th>
-            <th scope="col">最小 SINR</th>
-            <th scope="col">最大 SINR</th>
-            <th scope="col">平均 SINR</th>
+      <DataTable
+        caption={title}
+        columns={["分组", "点数", "起始时间", "结束时间", "最小 SINR", "最大 SINR", "平均 SINR"]}
+      >
+        {summaries.map((summary) => (
+          <tr key={summary.key}>
+            <td>{summary.name}</td>
+            <td>{formatCount(summary.points)}</td>
+            <td>{summary.firstTimeS === null ? "—" : formatSeconds(summary.firstTimeS)}</td>
+            <td>{summary.lastTimeS === null ? "—" : formatSeconds(summary.lastTimeS)}</td>
+            <td>{formatDb(summary.minSinrDb)}</td>
+            <td>{formatDb(summary.maxSinrDb)}</td>
+            <td>{formatDb(summary.meanSinrDb)}</td>
           </tr>
-        </thead>
-        <tbody>
-          {summaries.map((summary) => (
-            <tr key={summary.key}>
-              <td>{summary.name}</td>
-              <td>{summary.points}</td>
-              <td>{summary.firstTimeS === null ? "—" : formatSeconds(summary.firstTimeS)}</td>
-              <td>{summary.lastTimeS === null ? "—" : formatSeconds(summary.lastTimeS)}</td>
-              <td>{formatDb(summary.minSinrDb)}</td>
-              <td>{formatDb(summary.maxSinrDb)}</td>
-              <td>{formatDb(summary.meanSinrDb)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <figcaption className="visually-hidden">{title}</figcaption>
+        ))}
+      </DataTable>
     </figure>
   )
 }

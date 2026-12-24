@@ -14,8 +14,7 @@ import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestSt
 import { formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
 import { Button, DataTable, PageHeader, StatusTag, TextLink } from "../../ui/kit"
-import type { Tone } from "../../ui/kit"
-import type { JobResource, JobStatusJson } from "./jobsApi"
+import type { JobResource } from "./jobsApi"
 import {
   fetchJobsPage,
   isActiveJob,
@@ -24,21 +23,13 @@ import {
   jobPagePath,
   jobScenarioId,
   jobStatusLabel,
+  TONE_OF_JOB_STATUS,
 } from "./jobsApi"
 import { useIntervalRefresh } from "./useIntervalRefresh"
 import "./jobs.css"
 
 /** How many jobs one page of the listing holds. */
 export const JOBS_PAGE_SIZE = 50
-
-/** The colour a job's state is shown in. */
-const TONE_OF_STATUS: Readonly<Record<JobStatusJson, Tone>> = {
-  pending: "warning",
-  running: "processing",
-  succeeded: "success",
-  failed: "error",
-  cancelled: "neutral",
-}
 
 /** How often the page asks again while a job is pending or running. */
 export const JOBS_REFRESH_INTERVAL_MS = 2000
@@ -147,7 +138,7 @@ function JobRow({ job }: { job: JobResource }): ReactElement {
     <tr>
       <td>{jobKindLabel(job.job_kind)}</td>
       <td>
-        <StatusTag tone={TONE_OF_STATUS[job.status]}>{jobStatusLabel(job.status)}</StatusTag>
+        <StatusTag tone={TONE_OF_JOB_STATUS[job.status]}>{jobStatusLabel(job.status)}</StatusTag>
         {error !== null && (
           <p className="job-row-error">
             作业运行失败

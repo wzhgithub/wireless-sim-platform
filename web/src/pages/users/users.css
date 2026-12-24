@@ -1,181 +1,186 @@
 /*
  * The 用户 page's own styles, shared with the 访问令牌 page and the token
- * panel: plain tables, the action panels an open action adds beneath a row,
- * and the one-time box a fresh token is shown in.
+ * panel: how the account table's action cells, the panel an open action adds
+ * beneath a row, the one-time box a fresh token is shown in, and the two forms
+ * sit. Colours come from the theme's variables, so the page reads as well in
+ * the dark scheme as in the light one.
  */
 
-.users-table,
-.token-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 0.75rem 0;
+/* -- what a page says between its parts ----------------------------------------
+ *
+ * These carry the page's own scoping: the names are general ones, and an unscoped rule here
+ * would leak through the console's one bundled stylesheet onto other pages. The 访问令牌 page
+ * and this page's token panels are the other users of them. */
+
+.users-page .page-notice,
+.access-tokens-page .page-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
 }
 
-.users-table th,
-.users-table td,
-.token-table th,
-.token-table td {
-  text-align: left;
-  padding: 0.35rem 0.5rem;
-  border-bottom: 1px solid var(--border);
-  vertical-align: top;
+.users-page .page-alert,
+.access-tokens-page .page-alert {
+  margin: 0;
+  color: var(--c-error-text);
+  font-size: 13px;
 }
 
-.users-table th,
-.token-table th {
-  color: var(--muted);
-  font-weight: 600;
-  white-space: nowrap;
+.users-page .error-detail,
+.access-tokens-page .error-detail {
+  display: block;
+  color: var(--c-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
+
+/* -- the actions inside a table row --------------------------------------------- */
 
 .user-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.3rem;
+  gap: 8px;
 }
 
-.user-panel-row td {
-  background: var(--surface);
-}
+/* -- the panel an open action adds beneath a row -------------------------------- */
 
 .user-panel {
-  padding: 0.5rem 0.25rem;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
 }
 
-.panel-warning {
-  color: var(--danger);
+.user-panel-action {
+  display: grid;
+  gap: 12px;
+  max-width: 460px;
 }
 
-.user-panel button,
-.token-confirm button {
-  margin-right: 0.5rem;
+.user-panel p {
+  margin: 0;
 }
 
-.user-create {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 0.4rem;
-  padding: 0.75rem 1rem;
-  margin-top: 1.25rem;
+.users-page .panel-warning {
+  color: var(--c-error-text);
 }
 
-.user-create h2 {
-  margin: 0 0 0.25rem;
-  font-size: 1.1rem;
+.user-panel-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
+
+.user-panel-field {
+  width: 320px;
+  max-width: 100%;
+}
+
+.user-panel-field .ant-input,
+.user-panel-field .ant-input-affix-wrapper {
+  width: 100%;
+}
+
+/* -- the create-user form -------------------------------------------------------- */
 
 .user-create-note {
-  color: var(--muted);
-  font-size: 0.9rem;
-  margin: 0 0 0.75rem;
+  margin: 0;
+  color: var(--c-muted);
 }
 
 .user-create-fields {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 0.75rem;
+  gap: 12px 16px;
+  margin-top: 16px;
 }
 
-.user-create .field {
-  display: grid;
-  gap: 0.2rem;
+.user-create-field {
+  width: 220px;
 }
 
-.user-create label {
-  color: var(--muted);
-  font-size: 0.9rem;
+.user-create-field .ant-input,
+.user-create-field .ant-input-affix-wrapper {
+  width: 100%;
 }
 
-.checkbox-field {
-  display: flex !important;
-  align-items: center;
-  gap: 0.35rem !important;
+.users-page .form-error,
+.access-tokens-page .form-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--c-error-text);
+  font-size: 13px;
 }
 
-.checkbox-field label {
-  color: var(--text);
-}
+/* -- the token panel -------------------------------------------------------------- */
 
 .user-tokens {
-  border: 1px solid var(--border);
-  border-radius: 0.4rem;
-  padding: 0.75rem 1rem;
-  margin: 0.5rem 0 1rem;
+  min-width: 0;
 }
 
 .user-tokens-title {
-  margin: 0;
-  font-size: 1rem;
+  margin: 0 0 4px;
+  font-weight: 600;
 }
 
-.user-tokens-note,
-.user-tokens-empty {
-  color: var(--muted);
-  font-size: 0.9rem;
+.user-tokens-note {
+  margin: 0 0 12px;
+  color: var(--c-muted);
 }
+
+.user-tokens-empty {
+  margin: 0;
+  color: var(--c-muted);
+}
+
+/* -- the one-time box a fresh token is shown in ----------------------------------- */
 
 .token-reveal {
-  border: 2px solid var(--accent);
-  border-radius: 0.4rem;
-  padding: 0.6rem 0.9rem;
-  margin: 0.75rem 0;
-  background: var(--surface);
+  max-width: 560px;
+  padding: 16px;
+  border: 1px solid var(--c-focus);
+  border-radius: var(--c-radius);
+  background: var(--c-accent-soft);
 }
 
 .token-reveal h4 {
-  margin: 0 0 0.3rem;
+  margin: 0 0 8px;
 }
 
 .token-reveal p {
-  margin: 0.2rem 0;
-  font-size: 0.95rem;
+  margin: 2px 0;
 }
 
 .token-value {
   display: block;
+  margin: 8px 0;
+  padding: 8px 12px;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 0.95rem;
-  padding: 0.4rem 0.5rem;
-  margin: 0.5rem 0;
-  border: 1px solid var(--border);
-  border-radius: 0.3rem;
+  font-size: 13px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
+  background: var(--c-surface);
   overflow-wrap: anywhere;
   user-select: all;
 }
 
-.token-confirm p {
-  margin: 0.2rem 0;
-}
+/* -- the create-token form --------------------------------------------------------- */
 
 .token-create {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
+  align-items: flex-end;
+  gap: 12px 16px;
+  margin-top: 16px;
 }
 
-.token-create label {
-  color: var(--muted);
+.token-create-field {
+  width: 240px;
 }
 
-.error-detail {
-  display: block;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.access-tokens-intro {
-  color: var(--muted);
-}
-
-.users-page p[role="alert"] button,
-.users-page p[role="status"] button {
-  margin-left: 0.6rem;
-}
-
-.notice-dismiss {
-  font-size: 0.85rem;
-  padding: 0.1rem 0.5rem;
+.token-create-field .ant-input,
+.token-create-field .ant-input-affix-wrapper {
+  width: 100%;
 }

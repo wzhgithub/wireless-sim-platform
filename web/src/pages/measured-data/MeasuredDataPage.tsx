@@ -6,19 +6,38 @@
  * to download its canonical Parquet file — and the form that uploads one raw
  * export: the file, the adapter (chosen from the gateway's names, each with a
  * sentence on what it reads), the asset id and version, the Binding Map as
- * JSON, and optionally an alignment policy. The upload is a multipart request,
- * which the JSON-only gateway client cannot send, so the page sends it through
- * its own module with the same credentials and CSRF header; the gateway's
- * refusals — a malformed export, a file too large, an id and version that
- * already exist — are shown in Chinese with the gateway's detail.
+ * JSON, and optionally an alignment policy.
+ *
+ * The page is built from the console's parts: its heading, a panel for the
+ * listing and a panel for the upload form, the fields with their labels, the
+ * browser's own drop-down list drawn as the console draws an input, the shared
+ * loading, empty and refusal notices, and a status for what a SINR trace can
+ * use. The upload is a multipart request, which the JSON-only gateway client
+ * cannot send, so the page sends it through its own module with the same
+ * credentials and CSRF header; the gateway's refusals — a malformed export, a
+ * file too large, an id and version that already exist — are shown in Chinese
+ * with the gateway's detail.
  */
 
 import { useCallback, useEffect, useState } from "react"
 import type { ReactElement } from "react"
-import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
+import { Input } from "antd"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
+import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
+import {
+  Button,
+  DataTable,
+  FileField,
+  LabeledField,
+  NoticeFrame,
+  PageHeader,
+  Panel,
+  SelectBox,
+  StatusTag,
+  TextAnchor,
+} from "../../ui/kit"
 import type { AssetSummaryJson, AssetUploadDraft } from "./measuredDataApi"
 import {
   ADAPTER_OPTIONS,
@@ -52,43 +71,33 @@ export function MeasuredDataPage(): ReactElement {
 
   return (
     <section className="measured-data-page">
-      <h1>实测数据</h1>
+      <PageHeader
+        title="实测数据"
+        description="您导入的实测数据资产，以及把一份采集数据导入为您自己的资产。"
+      />
       {error !== null && <ErrorNotice error={error} onRetry={() => void load()} />}
       {assets === null && error === null && <LoadingNotice label="正在加载实测数据…" />}
       {assets !== null && assets.length === 0 && (
         <EmptyNotice title="还没有实测数据" hint="上传一个实测数据文件并导入后，它会出现在这里。" />
       )}
-      {assets !== null && assets.length > 0 && <AssetTable assets={assets} />}
-      <UploadCard onIngested={() => void load()} />
+      {assets !== null && assets.length > 0 && (
+        <Panel label="数据资产">
+          <DataTable
+            caption="实测数据"
+            columns={["编号", "版本", "类型", "导入时间", "可用于实测 SINR 回放", "操作"]}
+          >
+            {assets.map((asset) => (
+              <AssetRow key={`${asset.asset_id}@${asset.version}`} asset={asset} />
+            ))}
+          </DataTable>
+        </Panel>
+      )}
+      <UploadPanel onIngested={() => void load()} />
     </section>
   )
 }
 
-/** The assets as one table: what each is, what a SINR trace can do with it, and its file. */
-function AssetTable({ assets }: { assets: AssetSummaryJson[] }): ReactElement {
-  return (
-    <table className="data-table assets-table">
-      <caption>实测数据</caption>
-      <thead>
-        <tr>
-          <th scope="col">编号</th>
-          <th scope="col">版本</th>
-          <th scope="col">类型</th>
-          <th scope="col">导入时间</th>
-          <th scope="col">可用于实测 SINR 回放</th>
-          <th scope="col">操作</th>
-        </tr>
-      </thead>
-      <tbody>
-        {assets.map((asset) => (
-          <AssetRow key={`${asset.asset_id}@${asset.version}`} asset={asset} />
-        ))}
-      </tbody>
-    </table>
-  )
-}
-
-/** One row of the assets listing. */
+/** One row of the assets listing: what each is, what a SINR trace can do with it, and its file. */
 function AssetRow({ asset }: { asset: AssetSummaryJson }): ReactElement {
   return (
     <tr>
@@ -96,22 +105,26 @@ function AssetRow({ asset }: { asset: AssetSummaryJson }): ReactElement {
       <td>{asset.version}</td>
       <td>{adapterOptionOf(asset.kind).label}</td>
       <td>{formatUtcTime(asset.created_at)}</td>
-      <td>{asset.usable_as_measured_sinr_trace ? "是" : "否"}</td>
       <td>
-        <a
+        <StatusTag tone={asset.usable_as_measured_sinr_trace ? "success" : "neutral"}>
+          {asset.usable_as_measured_sinr_trace ? "是" : "否"}
+        </StatusTag>
+      </td>
+      <td>
+        <TextAnchor
           href={assetDownloadPath(asset.asset_id, asset.version)}
           download
           aria-label={`下载 ${asset.asset_id} ${asset.version} 的数据文件`}
         >
           下载
-        </a>
+        </TextAnchor>
       </td>
     </tr>
   )
 }
 
 /** The upload form: one raw export in, one of the user's assets out. */
-function UploadCard({ onIngested }: { onIngested: () => void }): ReactElement {
+function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
   const [file, setFile] = useState<File | null>(null)
   const [adapter, setAdapter] = useState(ADAPTER_OPTIONS[0]?.value ?? "trajectory_attitude")
   const [assetId, setAssetId] = useState("")
@@ -155,74 +168,74 @@ function UploadCard({ onIngested }: { onIngested: () => void }): ReactElement {
   const chosenAdapter = adapterOptionOf(adapter)
 
   return (
-    <section aria-label="上传实测数据" className="form-card">
-      <h2>上传实测数据</h2>
-      <p className="form-card-hint">
+    <Panel label="上传实测数据">
+      <p className="upload-hint">
         上传一份采集数据（原始导出），选好读取它的适配器，导入为你自己的数据资产；导入的数据只归你使用。
       </p>
-      <p className="form-card-hint">单个文件最大 256 MiB，超过上限的文件会被网关拒绝。</p>
-      <label className="form-field">
-        <span>实测数据文件（CSV、JSON 或 Parquet）</span>
-        <input
-          type="file"
+      <p className="upload-hint">单个文件最大 256 MiB，超过上限的文件会被网关拒绝。</p>
+      <div className="upload-fields">
+        <FileField
+          label="实测数据文件（CSV、JSON 或 Parquet）"
           accept=".csv,.json,.parquet,text/csv,application/json,application/octet-stream"
-          onChange={(event) => {
-            setFile(event.target.files?.[0] ?? null)
+          className="upload-field-wide"
+          fileName={file === null ? null : file.name}
+          onFile={(file) => {
+            setFile(file)
             setDraftError(null)
           }}
         />
-      </label>
-      <label className="form-field">
-        <span>数据适配器</span>
-        <select
-          value={adapter}
-          onChange={(event) => {
-            setAdapter(event.target.value)
-          }}
+        <LabeledField
+          label="数据适配器"
+          className="upload-field-wide"
+          hint={chosenAdapter.purpose === "" ? undefined : chosenAdapter.purpose}
         >
-          {ADAPTER_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {chosenAdapter.purpose !== "" && (
-        <p className="form-card-hint" role="note">
-          {chosenAdapter.purpose}
+          <SelectBox value={adapter} onChange={(event) => setAdapter(event.target.value)}>
+            {ADAPTER_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </SelectBox>
+        </LabeledField>
+        <LabeledField label="数据资产编号">
+          <Input
+            type="text"
+            value={assetId}
+            placeholder="例如 my-link-loss"
+            onChange={(event) => setAssetId(event.target.value)}
+          />
+        </LabeledField>
+        <LabeledField label="版本">
+          <Input type="text" value={version} onChange={(event) => setVersion(event.target.value)} />
+        </LabeledField>
+        <LabeledField label="绑定映射（JSON）" className="upload-field-wide">
+          <Input.TextArea
+            rows={3}
+            value={bindingMapJson}
+            onChange={(event) => setBindingMapJson(event.target.value)}
+          />
+        </LabeledField>
+        <LabeledField label="对齐策略（JSON，可选）" className="upload-field-wide">
+          <Input.TextArea
+            rows={3}
+            value={alignmentJson}
+            onChange={(event) => setAlignmentJson(event.target.value)}
+          />
+        </LabeledField>
+      </div>
+      {draftError !== null && <p className="upload-error">{draftError}</p>}
+      {ingested && (
+        <p role="status" className="upload-ok">
+          导入成功。
         </p>
       )}
-      <label className="form-field">
-        <span>数据资产编号</span>
-        <input type="text" value={assetId} onChange={(event) => setAssetId(event.target.value)} />
-      </label>
-      <label className="form-field">
-        <span>版本</span>
-        <input type="text" value={version} onChange={(event) => setVersion(event.target.value)} />
-      </label>
-      <label className="form-field">
-        <span>绑定映射（JSON）</span>
-        <textarea
-          rows={3}
-          value={bindingMapJson}
-          onChange={(event) => setBindingMapJson(event.target.value)}
-        />
-      </label>
-      <label className="form-field">
-        <span>对齐策略（JSON，可选）</span>
-        <textarea
-          rows={3}
-          value={alignmentJson}
-          onChange={(event) => setAlignmentJson(event.target.value)}
-        />
-      </label>
-      {draftError !== null && <p className="form-error">{draftError}</p>}
-      {ingested && <p role="status">导入成功。</p>}
       {uploadError !== null && <UploadErrorNotice error={uploadError} onRetry={() => void submit()} />}
-      <button type="button" onClick={() => void submit()} disabled={uploading}>
-        {uploading ? "正在导入…" : "上传并导入"}
-      </button>
-    </section>
+      <div className="page-actions">
+        <Button type="primary" onClick={() => void submit()} disabled={uploading}>
+          {uploading ? "正在导入…" : "上传并导入"}
+        </Button>
+      </div>
+    </Panel>
   )
 }
 
@@ -239,11 +252,15 @@ function UploadErrorNotice({ error, onRetry }: { error: unknown; onRetry: () => 
   const detail = error instanceof GatewayError && error.message !== "" ? error.message : null
   return (
     <section className="request-error">
-      <p role="status">{uploadRefusalMessage(error)}</p>
-      {detail !== null && <p className="error-detail">网关返回：{detail}</p>}
-      <button type="button" onClick={onRetry}>
+      <div className="notice">
+        <NoticeFrame>
+          <p role="status">{uploadRefusalMessage(error)}</p>
+          {detail !== null && <p className="error-detail">网关返回：{detail}</p>}
+        </NoticeFrame>
+      </div>
+      <Button className="notice-action" onClick={onRetry}>
         重试
-      </button>
+      </Button>
     </section>
   )
 }

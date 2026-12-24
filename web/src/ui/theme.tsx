@@ -20,8 +20,15 @@ import zhCN from "antd/locale/zh_CN"
 
 const DARK_SCHEME = "(prefers-color-scheme: dark)"
 
-/** The side panel's colour: a deep blue in either scheme, as the console's own mark. */
-export const SIDER_BACKGROUND = "#0d1a3a"
+/**
+ * The text steps of the scheme's error and success colours, for sentences a page
+ * reports in. The algorithm's own `colorError` / `colorSuccess` are marks' colours:
+ * on the page's ground they read at barely 3:1 (light `colorSuccess` under 2.3:1),
+ * while the palette's darker step keeps the hue and reads as text. On the dark
+ * scheme the algorithm's hover step is the lighter one, and it reads.
+ */
+const LIGHT_ERROR_TEXT = "#cf1322" // the palette's red-7: 5.6:1 on white, 5.1:1 on the page's ground
+const LIGHT_SUCCESS_TEXT = "#237804" // the palette's green-8: 5.6:1 on white, 5.1:1 on the page's ground
 
 /** The console's colours and measures, on top of what the scheme's own algorithm derives. */
 function consoleTheme(dark: boolean): ThemeConfig {
@@ -30,10 +37,8 @@ function consoleTheme(dark: boolean): ThemeConfig {
       colorPrimary: "#2563eb",
       colorInfo: "#2563eb",
       borderRadius: 8,
+      // The page's ground: a quieter grey than the algorithm's, in either scheme.
       colorBgLayout: dark ? "#0f1115" : "#f3f5fa",
-    },
-    components: {
-      Layout: { siderBg: SIDER_BACKGROUND },
     },
   }
 }
@@ -54,14 +59,16 @@ function useDarkScheme(): boolean {
 }
 
 /** Holds the console and carries the theme's values as style variables for its own stylesheet. */
-function ThemeRoot({ children }: { children: ReactElement }): ReactElement {
+function ThemeRoot({ dark, children }: { dark: boolean; children: ReactElement }): ReactElement {
   const { token } = theme.useToken()
-  const dark = useDarkScheme()
   const variables = {
     "--c-accent": token.colorPrimary,
     // A link's colour has to read on the scheme's own ground: the primary colour is a step too
     // dark on the dark one, where its hover colour is the lighter step.
     "--c-link": dark ? token.colorPrimaryHover : token.colorPrimary,
+    // The keyboard's outline and the drawn inputs' hover and focus borders read the same way:
+    // the quiet step the ground needs on the dark scheme is the primary colour's hover step.
+    "--c-focus": dark ? token.colorPrimaryHover : token.colorPrimary,
     "--c-accent-soft": token.colorPrimaryBg,
     "--c-text": token.colorText,
     "--c-muted": token.colorTextSecondary,
@@ -73,8 +80,12 @@ function ThemeRoot({ children }: { children: ReactElement }): ReactElement {
     "--c-split": token.colorSplit,
     "--c-hover": token.controlItemBgHover,
     "--c-success": token.colorSuccess,
+    // The steps that carry a sentence: `colorSuccess`/`colorError` themselves stay for the
+    // marks (a status tag's ground, a notice's rule) that only ask 3:1 of their colour.
+    "--c-success-text": dark ? token.colorSuccess : LIGHT_SUCCESS_TEXT,
     "--c-warning": token.colorWarning,
     "--c-error": token.colorError,
+    "--c-error-text": dark ? token.colorErrorHover : LIGHT_ERROR_TEXT,
     "--c-radius": `${token.borderRadius}px`,
     "--c-shadow": token.boxShadowTertiary,
     "--c-font": token.fontFamily,
@@ -105,7 +116,8 @@ export function ConsoleThemeProvider({ children }: { children: ReactElement }): 
       button={{ autoInsertSpace: false }}
     >
       <AntApp>
-        <ThemeRoot>{children}</ThemeRoot>
+        {/* The scheme is asked once, here; the root that carries the variables takes it as a prop. */}
+        <ThemeRoot dark={dark}>{children}</ThemeRoot>
       </AntApp>
     </ConfigProvider>
   )

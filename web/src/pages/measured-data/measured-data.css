@@ -1,58 +1,45 @@
 /*
- * The 实测数据 page's styles: the upload card and its fields. The table and the
- * notices come from the console's and the shared result views' stylesheets.
+ * The 实测数据 page's own styles: the upload form's field grid and its messages.
+ * The heading, the listing panel and its table, the fields themselves and the
+ * loading, empty and refusal notices are drawn by the console's parts.
  */
 
-.measured-data-page .form-card {
-  border: 1px solid var(--border);
-  border-radius: 0.4rem;
-  padding: 0.75rem 1rem;
-  margin: 1rem 0;
-  background: var(--surface);
-  max-width: 46rem;
+.upload-hint {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: 13px;
 }
 
-.measured-data-page .form-card h2 {
-  font-size: 1.05rem;
-  margin: 0 0 0.25rem;
+.upload-hint + .upload-hint {
+  margin-top: 4px;
 }
 
-.measured-data-page .form-card-hint {
-  color: var(--muted);
-  font-size: 0.92rem;
-  margin: 0 0 0.5rem;
+/* The form's fields: the file, the adapter and the two JSON texts span the
+ * form; the asset id and its version sit side by side. */
+.upload-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  max-width: 640px;
+  margin: 16px 0 0;
 }
 
-.measured-data-page .form-field {
-  display: block;
-  margin: 0.5rem 0;
+.upload-field-wide {
+  grid-column: 1 / -1;
 }
 
-.measured-data-page .form-field > span {
-  display: block;
-  font-size: 0.92rem;
-  margin-bottom: 0.15rem;
+@media (max-width: 720px) {
+  .upload-fields {
+    grid-template-columns: 1fr;
+  }
 }
 
-.measured-data-page .form-field input[type="text"],
-.measured-data-page .form-field select,
-.measured-data-page .form-field textarea {
-  width: 100%;
-  max-width: 34rem;
-  font: inherit;
-  padding: 0.25rem 0.4rem;
-  border: 1px solid var(--border);
-  border-radius: 0.25rem;
-  background: var(--background);
-  color: var(--text);
+.upload-error {
+  margin: 12px 0 0;
+  color: var(--c-error-text);
 }
 
-.measured-data-page .form-field textarea {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.88rem;
-}
-
-.measured-data-page .form-error {
-  color: var(--danger);
-  margin: 0.5rem 0;
+.upload-ok {
+  margin: 12px 0 0;
+  color: var(--c-success-text);
 }

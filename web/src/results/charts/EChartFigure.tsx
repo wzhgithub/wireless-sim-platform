@@ -23,6 +23,53 @@ import type { EChartsCoreOption } from "echarts/core"
 // the security policy (nothing here reaches for eval or another origin).
 echarts.use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
+/**
+ * Reads one colour's contrast against another, on the WCAG 2 ratio — the measure
+ * behind the theme's own choice of a link colour: on the dark ground the primary
+ * colour is a step too quiet, and its hover step reads. Answers null when a
+ * colour is not a plain `#rrggbb` (a theme colour may be an `rgba()`), so the
+ * caller keeps the theme's plain choice rather than guessing.
+ */
+export function hexContrast(first: string, second: string): number | null {
+  const luminanceOf = (colour: string): number | null => {
+    if (!/^#[0-9a-fA-F]{6}$/.test(colour)) {
+      return null
+    }
+    const channels = [1, 3, 5].map((index) =>
+      Number.parseInt(colour.slice(index, index + 2), 16) / 255,
+    )
+    const [r = 0, g = 0, b = 0] = channels.map((channel) =>
+      channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4),
+    )
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const firstLuminance = luminanceOf(first)
+  const secondLuminance = luminanceOf(second)
+  if (firstLuminance === null || secondLuminance === null) {
+    return null
+  }
+  const [lighter, darker] =
+    firstLuminance >= secondLuminance ? [firstLuminance, secondLuminance] : [secondLuminance, firstLuminance]
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
+/**
+ * Picks from the theme the first colour that reads as a mark on the surface the
+ * chart draws on (3:1, the least a mark asks), with the theme's own fallback
+ * rule for a dark ground: the primary colour's hover step is the lighter one.
+ * The candidates are in the theme's own order, so a colour is never picked by
+ * rank — only the first one the surface lets read is taken.
+ */
+export function readableMarkColour(surface: string, candidates: readonly string[]): string {
+  for (const candidate of candidates) {
+    const ratio = hexContrast(candidate, surface)
+    if (ratio === null || ratio >= 3) {
+      return candidate
+    }
+  }
+  return candidates[candidates.length - 1] ?? ""
+}
+
 export interface EChartFigureProps {
   /** The chart's option, in ECharts' own shape. */
   readonly option: EChartsCoreOption

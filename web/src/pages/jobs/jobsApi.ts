@@ -8,6 +8,7 @@
  */
 
 import type { GatewayClient } from "../../api/gatewayClient"
+import type { Tone } from "../../ui/kit"
 
 export type JobKindJson = "single_run" | "experiment" | "reproduce"
 export type JobStatusJson = "pending" | "running" | "succeeded" | "failed" | "cancelled"
@@ -199,6 +200,15 @@ export function jobStatusLabel(status: JobStatusJson): string {
     cancelled: "已取消",
   }
   return labels[status]
+}
+
+/** The colour a job's state is shown in — the listing's and the detail page's, so a status reads the same on both. */
+export const TONE_OF_JOB_STATUS: Readonly<Record<JobStatusJson, Tone>> = {
+  pending: "warning",
+  running: "processing",
+  succeeded: "success",
+  failed: "error",
+  cancelled: "neutral",
 }
 
 /** The Chinese name of a replay mode. */

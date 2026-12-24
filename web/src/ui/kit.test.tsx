@@ -9,12 +9,16 @@ import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
 import { MemoryRouter } from "react-router-dom"
 import {
+  AlertNotice,
   Button,
+  CheckField,
   DataTable,
   DescriptionList,
+  FileField,
   LabeledField,
   PageHeader,
   Panel,
+  RadioChoice,
   StatCard,
   StatGrid,
   SelectBox,
@@ -104,5 +108,105 @@ describe("the console's parts", () => {
     await user.selectOptions(field, "free")
 
     expect(chosen).toBe("free")
+  })
+
+  it("a choice among a few is a group named by its legend, its radios named by their labels", async () => {
+    const user = userEvent.setup()
+    let chosen: "log" | "live" = "log"
+    render(
+      <RadioChoice<"log" | "live">
+        legend="复现方式"
+        name="replay-mode"
+        value={chosen}
+        onChange={(value) => (chosen = value)}
+        options={[
+          { value: "log", label: "按记录回放控制决策" },
+          { value: "live", label: "重新执行仿真" },
+        ]}
+        hint="按记录回放直接重放运行记录下的控制决策。"
+      />,
+    )
+    const group = screen.getByRole("group", { name: "复现方式" })
+    expect(within(group).getByRole("radio", { name: "按记录回放控制决策" })).toBeDefined()
+    expect(within(group).getByRole("radio", { name: "重新执行仿真" })).toBeDefined()
+    expect(screen.getByText("按记录回放直接重放运行记录下的控制决策。")).toBeDefined()
+
+    await user.click(within(group).getByRole("radio", { name: "重新执行仿真" }))
+
+    expect(chosen).toBe("live")
+  })
+
+  it("a yes-or-no choice is one checkbox named by its text, and can be disabled", async () => {
+    const user = userEvent.setup()
+    let checked = false
+    const view = render(
+      <CheckField label="加入一个干扰机" checked={checked} onChange={(value) => (checked = value)} />,
+    )
+    const box = screen.getByRole("checkbox", { name: "加入一个干扰机" })
+
+    await user.click(box)
+
+    expect(checked).toBe(true)
+
+    view.rerender(<CheckField label="加入一个干扰机" checked={false} onChange={() => {}} disabled />)
+    expect((screen.getByRole("checkbox", { name: "加入一个干扰机" }) as HTMLInputElement).disabled).toBe(true)
+  })
+
+  it("a file field names the browser's own input by its label and says what was chosen", async () => {
+    const user = userEvent.setup()
+    const received: { file: File | null } = { file: null }
+    render(
+      <FileField label="场景文件" accept=".yaml,.yml,.json" onFile={(file) => (received.file = file)} />,
+    )
+
+    const input = screen.getByLabelText("场景文件") as HTMLInputElement
+    expect(input.getAttribute("type")).toBe("file")
+    expect(input.getAttribute("accept")).toBe(".yaml,.yml,.json")
+    // The chooser's own input is out of the tab order: the Button is the
+    // keyboard's way in, so no invisible tab stop sits before it.
+    expect(input.getAttribute("tabindex")).toBe("-1")
+    await user.upload(input, new File(["内容"], "plan.yaml", { type: "application/yaml" }))
+
+    expect(received.file?.name).toBe("plan.yaml")
+    expect(screen.getByText("已选择：plan.yaml")).toBeDefined()
+    expect(screen.getByRole("button", { name: "选择文件…" })).toBeDefined()
+  })
+
+  it("a file field shows the name the page owns, and nothing once the page takes it back", async () => {
+    const user = userEvent.setup()
+    const received: { file: File | null } = { file: null }
+    const view = render(<FileField label="场景文件" onFile={(file) => (received.file = file)} fileName={null} />)
+    expect(screen.queryByText(/已选择：/)).toBeNull()
+
+    // The page owns the name, so its `null` stands even after a chooser pick:
+    // a pick the page then refuses leaves no stale name behind.
+    await user.upload(screen.getByLabelText("场景文件") as HTMLInputElement, new File(["内容"], "plan.yaml", { type: "application/yaml" }))
+    expect(received.file?.name).toBe("plan.yaml")
+    expect(screen.queryByText(/已选择：/)).toBeNull()
+
+    view.rerender(<FileField label="场景文件" onFile={(file) => (received.file = file)} fileName="plan.yaml" />)
+    expect(screen.getByText("已选择：plan.yaml")).toBeDefined()
+
+    // Left out again, the field keeps its own record of the chooser's pick.
+    view.rerender(<FileField label="场景文件" onFile={(file) => (received.file = file)} />)
+    expect(screen.getByText("已选择：plan.yaml")).toBeDefined()
+  })
+
+  it("a refused request is one alert carrying the page's sentence and its 重试", async () => {
+    const user = userEvent.setup()
+    let retried = 0
+    render(
+      <AlertNotice onRetry={() => (retried += 1)}>
+        <p>审计记录加载失败。the store is locked</p>
+      </AlertNotice>,
+    )
+
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("审计记录加载失败。")
+    expect(alert.textContent).toContain("the store is locked")
+
+    await user.click(within(alert).getByRole("button", { name: "重试" }))
+
+    expect(retried).toBe(1)
   })
 })

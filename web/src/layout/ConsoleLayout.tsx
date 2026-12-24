@@ -71,13 +71,16 @@ export function ConsoleLayout(): ReactElement {
           <span className="console-mark" aria-hidden="true">
             <RadarChartOutlined />
           </span>
-          <span className="console-brand-name">无线仿真控制台</span>
+          <span className={folded ? "console-brand-name visually-hidden" : "console-brand-name"}>
+            无线仿真控制台
+          </span>
         </Link>
-        <nav aria-label="控制台页面" className="console-nav">
+        <nav id="console-nav" aria-label="控制台页面" className="console-nav">
           {pages.map((page) => (
             <NavLink
               key={page.path}
               to={page.path}
+              title={folded ? page.title : undefined}
               className={({ isActive }) => (isActive ? "nav-link is-active" : "nav-link")}
             >
               {PAGE_ICONS[page.path] !== undefined && (
@@ -85,7 +88,7 @@ export function ConsoleLayout(): ReactElement {
                   {PAGE_ICONS[page.path]}
                 </span>
               )}
-              <span className="nav-label">{page.title}</span>
+              <span className={folded ? "nav-label visually-hidden" : "nav-label"}>{page.title}</span>
             </NavLink>
           ))}
         </nav>
@@ -94,6 +97,7 @@ export function ConsoleLayout(): ReactElement {
           className="sider-toggle"
           aria-label={folded ? "展开导航" : "收起导航"}
           aria-expanded={folded ? "false" : "true"}
+          aria-controls="console-nav"
           onClick={() => setFolded((previous) => !previous)}
         >
           {folded ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}

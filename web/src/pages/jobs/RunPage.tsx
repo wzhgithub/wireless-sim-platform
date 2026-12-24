@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import type { ReactElement } from "react"
-import { Link, useParams } from "react-router-dom"
+import { useParams } from "react-router-dom"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { FailureReasonBarChart } from "../../results/charts/FailureReasonBarChart"
 import { SinrOverTimeLineChart } from "../../results/charts/SinrOverTimeLineChart"
@@ -27,6 +27,19 @@ import {
   runArtifactDownloadPath,
 } from "../../results/runData"
 import { useGatewayClient } from "../../session/SessionContext"
+import {
+  Button,
+  DataTable,
+  DescriptionList,
+  PageHeader,
+  Panel,
+  StatCard,
+  StatGrid,
+  StatusTag,
+  TextAnchor,
+  TextLink,
+} from "../../ui/kit"
+import type { DescriptionItem } from "../../ui/kit"
 import { runPagePath } from "./jobsApi"
 import "./jobs.css"
 
@@ -140,18 +153,17 @@ export function RunPage(): ReactElement {
 
   return (
     <section className="run-page">
-      <h1>运行 {runId}</h1>
+      <PageHeader
+        title={`运行 ${runId}`}
+        description="一次运行读到了什么：它的结果数字、两张图、控制策略的决定，和可以下载的原始文件。"
+        extra={<TextLink to="/jobs">返回作业列表</TextLink>}
+      />
       {error !== null && (
-        <>
-          <ErrorNotice
-            error={error}
-            onRetry={() => void load()}
-            notFoundMessage="未找到该运行：它可能不存在，或不属于当前用户。"
-          />
-          <p>
-            <Link to="/jobs">返回作业列表</Link>
-          </p>
-        </>
+        <ErrorNotice
+          error={error}
+          onRetry={() => void load()}
+          notFoundMessage="未找到该运行：它可能不存在，或不属于当前用户。"
+        />
       )}
       {manifest === null && error === null && <LoadingNotice label="正在加载运行结果…" />}
       {manifest !== null && (
@@ -173,9 +185,6 @@ export function RunPage(): ReactElement {
             onLoadMore={() => void loadMoreDecisions()}
           />
           <DownloadsSection runId={runId} manifest={manifest} checksums={checksums} />
-          <p>
-            <Link to="/jobs">返回作业列表</Link>
-          </p>
         </>
       )}
     </section>
@@ -192,40 +201,45 @@ function SummarySection({
   metrics: RunMetricsJson | null
   summary: RunManifestJson["metrics_summary"] | null
 }): ReactElement {
+  const identity: DescriptionItem[] = [
+    {
+      label: "置信级别",
+      content: confidenceLevelLabel(metrics?.confidence_level ?? manifest.confidence_level),
+    },
+    { label: "终止原因", content: manifest.termination_reason },
+    { label: "场景", content: manifest.scenario_id },
+    { label: "复现方式", content: runReplayModeLabel(manifest.replay_mode) },
+    { label: "基础种子", content: formatCount(manifest.base_seed) },
+  ]
+  if (manifest.parent_run_id !== null) {
+    identity.splice(4, 0, {
+      label: "父运行",
+      content: (
+        <TextLink to={runPagePath(manifest.parent_run_id)}>
+          查看父运行 {manifest.parent_run_id}
+        </TextLink>
+      ),
+    })
+  }
   return (
-    <section aria-label="运行概要" className="result-section">
-      <h2>运行概要</h2>
-      <dl className="stat-grid">
-        <dt>发送的数据包</dt>
-        <dd>{summary === null ? "—" : formatCount(summary.total_e2e_packets_sent)}</dd>
-        <dt>送达的数据包</dt>
-        <dd>{summary === null ? "—" : formatCount(summary.total_e2e_packets_delivered)}</dd>
-        <dt>端到端送达率</dt>
-        <dd>{summary === null ? "—" : formatRatio(summary.e2e_delivery_ratio)}</dd>
-        <dt>平均 SINR</dt>
-        <dd>{formatDb(summary?.mean_sinr_db ?? null)}</dd>
-        <dt>置信级别</dt>
-        <dd>{confidenceLevelLabel(metrics?.confidence_level ?? manifest.confidence_level)}</dd>
-        <dt>终止原因</dt>
-        <dd>{manifest.termination_reason}</dd>
-        <dt>场景</dt>
-        <dd>{manifest.scenario_id}</dd>
-        <dt>复现方式</dt>
-        <dd>{runReplayModeLabel(manifest.replay_mode)}</dd>
-        {manifest.parent_run_id !== null && (
-          <>
-            <dt>父运行</dt>
-            <dd>
-              <Link to={runPagePath(manifest.parent_run_id)}>
-                查看父运行 {manifest.parent_run_id}
-              </Link>
-            </dd>
-          </>
-        )}
-        <dt>基础种子</dt>
-        <dd>{formatCount(manifest.base_seed)}</dd>
-      </dl>
-    </section>
+    <Panel label="运行概要">
+      <StatGrid>
+        <StatCard
+          label="发送的数据包"
+          value={summary === null ? "—" : formatCount(summary.total_e2e_packets_sent)}
+        />
+        <StatCard
+          label="送达的数据包"
+          value={summary === null ? "—" : formatCount(summary.total_e2e_packets_delivered)}
+        />
+        <StatCard
+          label="端到端送达率"
+          value={summary === null ? "—" : formatRatio(summary.e2e_delivery_ratio)}
+        />
+        <StatCard label="平均 SINR" value={formatDb(summary?.mean_sinr_db ?? null)} />
+      </StatGrid>
+      <DescriptionList items={identity} />
+    </Panel>
   )
 }
 
@@ -242,12 +256,15 @@ function ChartsSection({
   onRetry: () => void
 }): ReactElement {
   return (
-    <section aria-label="结果图表" className="result-section">
-      <h2>结果图表</h2>
+    <Panel label="结果图表">
       {charts !== null && (
         <>
-          <FailureReasonBarChart data={charts.failure_reasons} />
-          <SinrOverTimeLineChart data={charts.sinr_over_time} />
+          <Panel level={3} label="失败原因分布">
+            <FailureReasonBarChart data={charts.failure_reasons} />
+          </Panel>
+          <Panel level={3} label="SINR 随时间变化">
+            <SinrOverTimeLineChart data={charts.sinr_over_time} />
+          </Panel>
         </>
       )}
       {charts === null && absent && (
@@ -256,7 +273,7 @@ function ChartsSection({
       {charts === null && !absent && error !== null && (
         <ErrorNotice error={error} onRetry={onRetry} />
       )}
-    </section>
+    </Panel>
   )
 }
 
@@ -279,32 +296,24 @@ function DecisionsSection({
   onLoadMore: () => void
 }): ReactElement {
   return (
-    <section aria-label="控制策略决定" className="result-section">
-      <h2>控制策略决定</h2>
+    <Panel label="控制策略决定">
       {page !== null && (
         <>
-          <table className="data-table decisions-table">
-            <caption>控制策略决定</caption>
-            <thead>
-              <tr>
-                <th scope="col">时间</th>
-                <th scope="col">阶段</th>
-                <th scope="col">实例</th>
-                <th scope="col">目标</th>
-                <th scope="col">写入的旋钮</th>
-                <th scope="col">回退</th>
-              </tr>
-            </thead>
-            <tbody>
-              {entries.map((entry, index) => (
-                <DecisionsRow key={index} entry={entry} />
-              ))}
-            </tbody>
-          </table>
+          <DataTable
+            caption="控制策略决定"
+            columns={["时间", "阶段", "实例", "目标", "写入的旋钮", "回退"]}
+            className="decisions-table"
+          >
+            {entries.map((entry, index) => (
+              <DecisionsRow key={index} entry={entry} />
+            ))}
+          </DataTable>
           {entries.length < page.total && (
-            <button type="button" onClick={onLoadMore} disabled={loading}>
-              {loading ? "正在加载…" : "加载更多决定"}
-            </button>
+            <div className="page-actions">
+              <Button onClick={onLoadMore} disabled={loading}>
+                {loading ? "正在加载…" : "加载更多决定"}
+              </Button>
+            </div>
           )}
         </>
       )}
@@ -312,7 +321,7 @@ function DecisionsSection({
         <EmptyNotice title="没有控制策略决定" hint="本次运行没有控制策略决定。" />
       )}
       {page === null && !absent && error !== null && <ErrorNotice error={error} onRetry={onRetry} />}
-    </section>
+    </Panel>
   )
 }
 
@@ -328,20 +337,23 @@ function DecisionsRow({ entry }: { entry: ControlDecisionsPageJson["entries"][nu
       <td>
         {entry.actions.length === 0
           ? "—"
-          : entry.actions.map((action, index) => (
-              <p key={index} className="knob-writes">
-                {Object.entries(action.knob_writes)
-                  .map(([knob, value]) => `${knob} = ${formatKnobValue(value)}`)
-                  .join("；")}
-              </p>
-            ))}
+          : entry.actions.map((action, index) => {
+              const writes = Object.entries(action.knob_writes)
+                .map(([knob, value]) => `${knob} = ${formatKnobValue(value)}`)
+                .join("；")
+              return (
+                <p key={index} className="knob-writes">
+                  {writes}
+                </p>
+              )
+            })}
       </td>
       <td>
         {entry.fallback_triggered ? (
           <>
-            是
+            <StatusTag tone="warning">是</StatusTag>
             {entry.fallback_reason !== "" && (
-              <span className="error-detail">回退原因：{entry.fallback_reason}</span>
+              <span className="row-detail">回退原因：{entry.fallback_reason}</span>
             )}
           </>
         ) : (
@@ -400,37 +412,30 @@ function DownloadsSection({
   })
 
   return (
-    <section aria-label="下载原始文件" className="result-section">
-      <h2>下载原始文件</h2>
-      <table className="data-table downloads-table">
-        <caption>原始结果文件</caption>
-        <thead>
-          <tr>
-            <th scope="col">文件</th>
-            <th scope="col">文件名</th>
-            <th scope="col">校验和 (sha256)</th>
+    <Panel label="下载原始文件">
+      <DataTable
+        caption="原始结果文件"
+        columns={["文件", "文件名", "校验和 (sha256)"]}
+        className="downloads-table"
+      >
+        {rows.map((row) => (
+          <tr key={row.artifact}>
+            <td>
+              {/* A link the browser follows on the gateway's own origin: the session
+                  cookie travels with it, and the gateway answers an attachment. */}
+              <TextAnchor href={runArtifactDownloadPath(runId, row.artifact)} download>
+                {row.label}
+              </TextAnchor>
+            </td>
+            <td>
+              <code>{row.filename}</code>
+            </td>
+            <td>
+              <code>{row.checksum ?? "—"}</code>
+            </td>
           </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.artifact}>
-              <td>
-                {/* A link the browser follows on the gateway's own origin: the session
-                    cookie travels with it, and the gateway answers an attachment. */}
-                <a href={runArtifactDownloadPath(runId, row.artifact)} download>
-                  {row.label}
-                </a>
-              </td>
-              <td>
-                <code>{row.filename}</code>
-              </td>
-              <td>
-                <code>{row.checksum ?? "—"}</code>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
+        ))}
+      </DataTable>
+    </Panel>
   )
 }

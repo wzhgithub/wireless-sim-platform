@@ -1,105 +1,137 @@
 /*
- * The 试验 page's styles: the two submission cards and their fields, the sweep
- * parameter rows, and the preview of the document that will be submitted. The
- * tables and notices come from the console's and the shared result views'
- * stylesheets.
+ * The 试验 pages' own styles: the rhythm of the two submission panels' forms,
+ * the sweep parameter rows, the preview of the document that will be submitted,
+ * and the row of a failed run beside its status. The tables, the summary cards,
+ * the fields (the file field among them) and the notices come from the console's
+ * shared parts and the shared result views' stylesheet. Every colour is one of
+ * the theme's variables, so the pages read as well on the dark scheme as on the
+ * light one.
  */
 
-.form-card {
-  border: 1px solid var(--border);
-  border-radius: 0.4rem;
-  padding: 0.75rem 1rem;
-  margin: 1rem 0;
-  background: var(--surface);
+/* The listing spans the page; the two submission panels hold a form each. */
+.experiments-page > .submit-panel {
   max-width: 46rem;
+  margin-top: 24px;
 }
 
-.form-card h2 {
-  font-size: 1.05rem;
-  margin: 0 0 0.25rem;
+.experiments-page > .submit-panel + .submit-panel {
+  margin-top: 16px;
 }
 
-.form-card h3 {
-  font-size: 0.95rem;
-  margin: 0.75rem 0 0.25rem;
+/* A form's parts, one after another. */
+.experiments-page .form-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+  min-width: 0;
 }
 
-.form-card-hint {
-  color: var(--muted);
-  font-size: 0.92rem;
-  margin: 0 0 0.5rem;
-}
-
-.form-field {
-  display: block;
-  margin: 0.5rem 0;
-}
-
-.form-field > span {
-  display: block;
-  font-size: 0.92rem;
-  margin-bottom: 0.15rem;
-}
-
-.form-field input[type="text"],
-.form-field input[type="number"],
-.form-field textarea {
+.experiments-page .form-stack > .console-field {
   width: 100%;
   max-width: 34rem;
-  font: inherit;
-  padding: 0.25rem 0.4rem;
-  border: 1px solid var(--border);
-  border-radius: 0.25rem;
-  background: var(--background);
-  color: var(--text);
 }
 
-.form-field textarea {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.88rem;
-}
-
-.form-error {
-  color: var(--danger);
-  margin: 0.5rem 0;
-}
-
-.sweep-params {
-  border: 1px dashed var(--border);
-  border-radius: 0.4rem;
-  margin: 0.75rem 0;
-  padding: 0.5rem 0.75rem;
-}
-
-.sweep-params legend {
-  font-size: 0.92rem;
-  padding: 0 0.3rem;
-}
-
-.sweep-param-row {
+.experiments-page .form-actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 0 1rem;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
 }
 
-.sweep-param-row .form-field {
-  flex: 1 1 16rem;
+/* A refusal the page carries stands in the form's rhythm like any other part. */
+.experiments-page .form-stack .request-error {
+  margin: 0;
 }
 
-.sweep-param-row button {
-  margin-top: 1.4rem;
+/* A sentence under a panel's heading, or where content would be. */
+.experiments-page .panel-hint {
+  margin: 0;
+  color: var(--c-muted);
 }
 
-.spec-preview {
-  max-width: 34rem;
+/* One row of the sweep: a path and its values, and the way to take it away. */
+.experiments-page .sweep-param-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.experiments-page .sweep-param-row .sweep-param-field {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.experiments-page .sweep-param-row .sweep-param-remove {
+  flex: none;
+  margin-bottom: 1px;
+}
+
+.experiments-page .sweep-param-row + .sweep-param-row {
+  margin-top: 12px;
+}
+
+/* A problem of the form's own, before any request went out. */
+.experiments-page .form-error {
+  margin: 0;
+  color: var(--c-error-text);
+}
+
+/* The document that will be submitted, as the form builds it. */
+.experiments-page .spec-heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.experiments-page .spec-preview {
+  max-width: 100%;
   max-height: 20rem;
   overflow: auto;
+  margin: 0;
+  padding: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.85rem;
-  background: var(--background);
-  border: 1px solid var(--border);
-  border-radius: 0.25rem;
-  padding: 0.5rem;
-  margin: 0.25rem 0 0.5rem;
+  font-size: 13px;
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
+}
+
+/* A run that failed: its reason beside its status. */
+.experiments-page .variant-row-error {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.experiments-page .variant-row-error code {
+  margin-left: 6px;
+  overflow-wrap: anywhere;
+}
+
+.experiments-page .variant-row-error .error-detail {
+  display: block;
+  color: var(--c-muted);
+  overflow-wrap: anywhere;
+}
+
+/* The comparison chart's two choices, and the table of the values it draws. */
+.experiments-page .chart-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.experiments-page .chart-controls .console-field {
+  flex: 1 1 260px;
+}
+
+.experiments-page .chart-table {
+  margin-top: 16px;
+}
+
+/* The way to a record sits at the end of its row, on one line. */
+.experiments-page .console-table td:last-child {
+  white-space: nowrap;
 }

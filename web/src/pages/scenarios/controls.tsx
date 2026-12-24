@@ -83,22 +83,57 @@ export function TextField({
 }
 
 /**
- * A number field that commits whenever its draft is a number, and reports an
- * unparsable draft in text (`aria-invalid` plus one sentence).
+ * A number field that commits whenever its draft settles to a number it can
+ * vouch for, and reports a draft it cannot in text (`aria-invalid` plus one
+ * sentence).
+ *
+ * An empty draft of a field the document gives no value for reads as untouched:
+ * the panel opens looking fillable, not invalid. A draft that will not commit
+ * otherwise — text that is no number, a number below `min`, or an emptied
+ * field the document still gives a value for — is reported.
+ *
+ * A page that must refuse to send while a field is unsettled listens to
+ * `onSettledChange`: an unsettled field commits nothing, so the page's own
+ * state still holds the last committed number and would send it behind the
+ * field's error unless the page refuses on its own.
  *
  * The error sentence sits outside the label, which stays the same so that the field can be found
  * by its label while the draft is invalid.
  */
+/**
+ * Whether a draft settles to a number the field can vouch for: a finite number
+ * at or above `min`, and a whole number when a whole-number `step` asks one.
+ * One rule for the field's settled state and for what a keystroke commits.
+ */
+function settlesToNumber(text: string, min: number | undefined, wholeStep: boolean): boolean {
+  const candidate = Number(text)
+  return (
+    text.trim() !== "" &&
+    Number.isFinite(candidate) &&
+    (min === undefined || candidate >= min) &&
+    (!wholeStep || Number.isInteger(candidate))
+  )
+}
+
 export function NumberField({
   label,
   value,
   onCommit,
   disabled,
+  min,
+  step,
+  onSettledChange,
 }: {
   label: string
   value: number | undefined
   onCommit(value: number): void
   disabled?: boolean
+  /** The least value the field accepts; a smaller draft is reported and commits nothing. */
+  min?: number
+  /** The input's step; a whole-number step also asks for a whole number. */
+  step?: number
+  /** Reports whether the draft settles to a value the form can send. */
+  onSettledChange?(settled: boolean): void
 }): ReactElement {
   const id = useId()
   const [draft, setDraft] = useState(value === undefined ? "" : String(value))
@@ -106,7 +141,25 @@ export function NumberField({
     setDraft(value === undefined ? "" : String(value))
   }, [value])
   const parsed = Number(draft)
-  const valid = draft.trim() !== "" && Number.isFinite(parsed)
+  const empty = draft.trim() === ""
+  const untouched = empty && value === undefined
+  const wholeStep = step !== undefined && Number.isInteger(step)
+  const finite = Number.isFinite(parsed)
+  const inRange = min === undefined || parsed >= min
+  const valid = settlesToNumber(draft, min, wholeStep)
+  const settled = valid || untouched
+  useEffect(() => {
+    onSettledChange?.(settled)
+    // What is reported is `settled` alone: a callback the parent re-makes each
+    // render is called again with the same boolean, which changes nothing.
+  }, [settled, onSettledChange])
+  const message = empty || !finite
+    ? "请输入一个数字。"
+    : !inRange
+      ? wholeStep
+        ? `请输入不小于 ${min} 的整数。`
+        : `请输入不小于 ${min} 的数字。`
+      : "请输入一个整数。"
   return (
     <div className="console-field">
       <label className="console-field-label" htmlFor={id}>
@@ -115,20 +168,20 @@ export function NumberField({
       <Input
         id={id}
         type="number"
-        step="any"
+        min={min}
+        step={step !== undefined ? step : "any"}
         value={draft}
         disabled={disabled}
-        status={valid ? undefined : "error"}
-        aria-invalid={valid ? undefined : "true"}
+        status={settled ? undefined : "error"}
+        aria-invalid={settled ? undefined : "true"}
         onChange={(event) => {
           setDraft(event.target.value)
-          const candidate = Number(event.target.value)
-          if (event.target.value.trim() !== "" && Number.isFinite(candidate)) {
-            onCommit(candidate)
+          if (settlesToNumber(event.target.value, min, wholeStep)) {
+            onCommit(Number(event.target.value))
           }
         }}
       />
-      {valid ? null : <p className="console-field-error">请输入一个数字。</p>}
+      {settled ? null : <p className="console-field-error">{message}</p>}
     </div>
   )
 }

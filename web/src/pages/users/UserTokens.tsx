@@ -1,7 +1,10 @@
 import { Fragment, useCallback, useEffect, useState } from "react"
 import type { FormEvent, ReactElement } from "react"
+import { Input } from "antd"
 import { GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
 import { useGatewayClient } from "../../session/SessionContext"
+import { Button, DataTable, LabeledField, StatusTag } from "../../ui/kit"
+import { LoadingNotice } from "../../results/RequestStates"
 import { formatTimestamp } from "../audit/timeFormat"
 import {
   createAccessToken,
@@ -111,77 +114,75 @@ export function UserTokens({ userId }: UserTokensProps): ReactElement {
       <p className="user-tokens-title">访问令牌</p>
       <p className="user-tokens-note">访问令牌用于命令行：请在命令行中通过环境变量 WSIM_GATEWAY_TOKEN 提供令牌。</p>
       {loadError !== null && (
-        <p role="alert">
+        <p role="alert" className="page-alert">
           {loadError.text}
           {loadError.detail !== null && <span className="error-detail">{loadError.detail}</span>}
-          <button type="button" onClick={() => void load()}>
+          <Button size="small" onClick={() => void load()}>
             重试
-          </button>
+          </Button>
         </p>
       )}
-      {initial && loadError === null && <p role="status">正在加载访问令牌…</p>}
+      {initial && loadError === null && <LoadingNotice label="正在加载访问令牌…" />}
       {revealed !== null && (
         <div className="token-reveal">
           <h4>请立即复制此访问令牌</h4>
           <p>此令牌只显示这一次，关闭后将无法再次查看。</p>
           <p>请在命令行中通过环境变量 WSIM_GATEWAY_TOKEN 使用它。</p>
           <code className="token-value">{revealed.value}</code>
-          <button type="button" onClick={() => setRevealed(null)}>
-            关闭
-          </button>
+          <div className="user-panel-buttons">
+            <Button onClick={() => setRevealed(null)}>关闭</Button>
+          </div>
         </div>
       )}
       {tokens !== null && tokens.length === 0 && <p className="user-tokens-empty">没有访问令牌。</p>}
       {tokens !== null && tokens.length > 0 && (
-        <table className="token-table">
-          <thead>
-            <tr>
-              <th scope="col">名称</th>
-              <th scope="col">创建时间</th>
-              <th scope="col">最近使用</th>
-              <th scope="col">状态</th>
-              <th scope="col">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {tokens.map((token) => {
-              const confirming = confirmId === token.token_id
-              return token.revoked_at === null ? (
-                <Fragment key={token.token_id}>
-                  <tr>
-                    <td>{token.name}</td>
-                    <td>{formatTimestamp(token.created_at)}</td>
-                    <td>{token.last_used_at === null ? "从未使用" : formatTimestamp(token.last_used_at)}</td>
-                    <td>生效中</td>
-                    <td>
-                      <button
-                        type="button"
-                        aria-expanded={confirming}
-                        onClick={() => {
-                          setConfirmId(confirming ? null : token.token_id)
-                          setRevokeError(null)
-                        }}
-                      >
-                        撤销
-                      </button>
-                    </td>
-                  </tr>
-                  {confirming && (
-                    <tr className="token-confirm-row">
-                      <td colSpan={5}>
-                        <div className="token-confirm">
-                          <p>撤销后该令牌立即失效，使用它的命令行请求将被拒绝。</p>
-                          {revokeError !== null && (
-                            <p role="alert">
-                              {revokeError.text}
-                              {revokeError.detail !== null && <span className="error-detail">{revokeError.detail}</span>}
-                            </p>
-                          )}
-                          <button type="button" disabled={revoking} onClick={() => void handleRevoke(token.token_id)}>
+        <DataTable caption="访问令牌" columns={["名称", "创建时间", "最近使用", "状态", "操作"]}>
+          {tokens.map((token) => {
+            const confirming = confirmId === token.token_id
+            return token.revoked_at === null ? (
+              <Fragment key={token.token_id}>
+                <tr>
+                  <td>{token.name}</td>
+                  <td>{formatTimestamp(token.created_at)}</td>
+                  <td>{token.last_used_at === null ? "从未使用" : formatTimestamp(token.last_used_at)}</td>
+                  <td>
+                    <StatusTag tone="success">生效中</StatusTag>
+                  </td>
+                  <td className="user-actions">
+                    <Button
+                      size="small"
+                      danger
+                      aria-expanded={confirming}
+                      onClick={() => {
+                        setConfirmId(confirming ? null : token.token_id)
+                        setRevokeError(null)
+                      }}
+                    >
+                      撤销
+                    </Button>
+                  </td>
+                </tr>
+                {confirming && (
+                  <tr className="token-confirm-row">
+                    <td colSpan={5}>
+                      <div className="token-confirm">
+                        <p>撤销后该令牌立即失效，使用它的命令行请求将被拒绝。</p>
+                        {revokeError !== null && (
+                          <p role="alert" className="page-alert">
+                            {revokeError.text}
+                            {revokeError.detail !== null && <span className="error-detail">{revokeError.detail}</span>}
+                          </p>
+                        )}
+                        <div className="user-panel-buttons">
+                          <Button
+                            type="primary"
+                            danger
+                            disabled={revoking}
+                            onClick={() => void handleRevoke(token.token_id)}
+                          >
                             {revoking ? "正在撤销…" : "确认撤销"}
-                          </button>
-                          <button
-                            type="button"
+                          </Button>
+                          <Button
                             disabled={revoking}
                             onClick={() => {
                               setConfirmId(null)
@@ -189,38 +190,40 @@ export function UserTokens({ userId }: UserTokensProps): ReactElement {
                             }}
                           >
                             取消
-                          </button>
+                          </Button>
                         </div>
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              ) : (
-                <tr key={token.token_id}>
-                  <td>{token.name}</td>
-                  <td>{formatTimestamp(token.created_at)}</td>
-                  <td>{token.last_used_at === null ? "从未使用" : formatTimestamp(token.last_used_at)}</td>
-                  <td>已撤销</td>
-                  <td />
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ) : (
+              <tr key={token.token_id}>
+                <td>{token.name}</td>
+                <td>{formatTimestamp(token.created_at)}</td>
+                <td>{token.last_used_at === null ? "从未使用" : formatTimestamp(token.last_used_at)}</td>
+                <td>
+                  <StatusTag tone="neutral">已撤销</StatusTag>
+                </td>
+                <td />
+              </tr>
+            )
+          })}
+        </DataTable>
       )}
       <form className="token-create" onSubmit={(event) => void handleCreate(event)}>
-        <label htmlFor={`token-name-${userId}`}>令牌名称</label>
-        <input
-          id={`token-name-${userId}`}
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          disabled={creating}
-        />
-        <button type="submit" disabled={creating}>
+        <LabeledField label="令牌名称" className="token-create-field">
+          <Input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            disabled={creating}
+          />
+        </LabeledField>
+        <Button type="primary" htmlType="submit" disabled={creating}>
           {creating ? "正在创建…" : "创建令牌"}
-        </button>
+        </Button>
         {createError !== null && (
-          <p role="alert">
+          <p role="alert" className="form-error">
             {createError.text}
             {createError.detail !== null && <span className="error-detail">{createError.detail}</span>}
           </p>

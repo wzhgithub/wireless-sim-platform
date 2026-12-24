@@ -4,16 +4,17 @@
  * elements). No style and no font arrives from a network address; the typefaces are the system's.
  *
  * Most of what a page shows is drawn by the component library (Ant Design) in the colours of the
- * theme (src/ui/theme.tsx). This file draws what is the console's own: the frame around the pages
- * — the side panel, the bar above the content — the sign-in page, and the element styles of the
- * pages that are not yet built from the console's parts (src/ui/kit.tsx).
+ * theme (src/ui/theme.tsx), and the pages themselves are built from the console's parts
+ * (src/ui/kit.tsx). This file draws what is the console's own: the frame around the pages — the
+ * side panel, the bar above the content — the sign-in page, and the notices that stand alone.
  */
 
 :root {
   /* The theme's values. The theme sets them on the console's root; these are the light ones, for
-   * a page rendered without the theme. */
+   * the page's body and a portal, which lie outside the console's root. */
   --c-accent: #2563eb;
   --c-link: #2563eb;
+  --c-focus: #2563eb;
   --c-accent-soft: #eaf0ff;
   --c-text: #1b2333;
   --c-muted: #5b6577;
@@ -25,8 +26,10 @@
   --c-split: #eef0f5;
   --c-hover: #f3f6fd;
   --c-success: #16a34a;
+  --c-success-text: #237804;
   --c-warning: #d97706;
   --c-error: #dc2626;
+  --c-error-text: #cf1322;
   --c-radius: 8px;
   --c-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.08);
   --c-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
@@ -38,16 +41,36 @@
   --sider-text-strong: #ffffff;
   --sider-hover: rgba(255, 255, 255, 0.07);
   --sider-active: rgba(255, 255, 255, 0.14);
+}
 
-  /* The names the first stylesheet gave to its colours; a page not yet on the console's parts
-   * still styles itself with them. */
-  --text: var(--c-text);
-  --muted: var(--c-muted);
-  --background: var(--c-bg);
-  --surface: var(--c-surface);
-  --border: var(--c-border);
-  --accent: var(--c-accent);
-  --danger: var(--c-error);
+/* The scheme's dark values for everything outside the console's root: the page's body keeps its
+ * ground under the scheme (the rubber band of an overscroll, the scrollbars), and a portal the
+ * library mounts on the body reads the same colours the console's root carries. They answer the
+ * values the theme's own algorithm derives on the dark scheme (src/ui/theme.tsx). */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    background-color: var(--c-bg);
+    --c-accent: #2257cb;
+    --c-link: #497ee0;
+    --c-focus: #497ee0;
+    --c-accent-soft: #192c55;
+    --c-text: rgba(255, 255, 255, 0.85);
+    --c-muted: rgba(255, 255, 255, 0.65);
+    --c-faint: rgba(255, 255, 255, 0.45);
+    --c-bg: #0f1115;
+    --c-surface: #141414;
+    --c-surface-alt: rgba(255, 255, 255, 0.04);
+    --c-border: #303030;
+    --c-split: rgba(253, 253, 253, 0.12);
+    --c-hover: rgba(255, 255, 255, 0.08);
+    --c-success: #49aa19;
+    --c-success-text: #49aa19;
+    --c-warning: #d89614;
+    --c-error: #dc4446;
+    --c-error-text: #e86e6b;
+    --c-shadow: none;
+  }
 }
 
 *,
@@ -79,8 +102,9 @@ h4 {
 
 /* -- the frame around the pages --------------------------------------------- */
 
-/* The root carries the theme's values, so it paints itself with them: the page's body lies
- * outside it and keeps the light ones. */
+/* The root carries the theme's values, so it paints itself with them. The body lies outside it:
+ * the light values at the top of this file are its fallback, and the dark block answers them
+ * with the same values the theme's algorithm derives, so the scheme never shows a light ground. */
 .console-root {
   min-height: 100vh;
   background: var(--c-bg);
@@ -101,6 +125,8 @@ h4 {
   flex: 0 0 228px;
   width: 228px;
   height: 100vh;
+  /* A short window scrolls the navigation instead of clipping its bottom. */
+  overflow-y: auto;
   background: var(--sider-bg);
   color: var(--sider-text);
   transition: flex-basis 0.2s ease, width 0.2s ease;
@@ -199,18 +225,8 @@ h4 {
   padding: 0 18px;
 }
 
-.console-sider.is-collapsed .console-brand-name,
-.console-sider.is-collapsed .nav-label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
-}
+/* When the panel folds, each link's name leaves the layout as the kit's visually-hidden
+ * pattern (the classes the layout puts on), so only the icons remain. */
 
 .console-sider.is-collapsed .nav-link {
   justify-content: center;
@@ -236,6 +252,11 @@ h4 {
   padding: 0 24px;
   background: var(--c-surface);
   border-bottom: 1px solid var(--c-border);
+}
+
+.signed-in-user {
+  color: var(--c-muted);
+  font-size: 13px;
 }
 
 .console-page {
@@ -340,9 +361,6 @@ h4 {
 /* -- notices that stand alone ------------------------------------------------ */
 
 .gateway-unreachable,
-.not-found,
-.admin-only-notice,
-.placeholder,
 .connecting {
   max-width: 30rem;
   margin: 12vh auto 0;
@@ -354,19 +372,19 @@ h4 {
   text-align: left;
 }
 
-.gateway-unreachable h1,
-.not-found h1,
-.admin-only-notice h1,
-.placeholder h1 {
+.gateway-unreachable h1 {
   margin: 0 0 8px;
   font-size: 22px;
 }
 
 .gateway-unreachable p,
-.not-found p,
-.admin-only-notice p,
-.placeholder p {
+.connecting p {
   margin: 0 0 8px;
+}
+
+.gateway-unreachable .notice-hint {
+  margin-bottom: 0;
+  color: var(--c-muted);
 }
 
 .connecting {
@@ -379,53 +397,10 @@ h4 {
   color: var(--c-muted);
 }
 
-/* -- the element styles of pages not yet built from the console's parts ------
- *
- * Only an element of the console's own is styled here: an element the library draws carries one
- * of the library's own class names and is left to it. The selectors carry no weight of their
- * own, so a page's own class rule is always the one that holds. */
-
-:where(.console-root) button:where(:not([class*="ant-"])) {
-  font: inherit;
-  height: 32px;
-  padding: 0 14px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--c-radius);
-  background: var(--c-surface);
-  color: var(--c-text);
-  cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease;
-}
-
-:where(.console-root) button:where(:not([class*="ant-"])):hover {
-  border-color: var(--c-accent);
-  color: var(--c-accent);
-}
-
-:where(.console-root) button:where(:not([class*="ant-"])):disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
-:where(.console-root) :where(input, select, textarea):where(:not([class*="ant-"])) {
-  font: inherit;
-  padding: 5px 11px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--c-radius);
-  background: var(--c-surface);
-  color: var(--c-text);
-}
-
-:where(.console-root)
-  :where(input[type="checkbox"], input[type="radio"], input[type="file"]):where(
-    :not([class*="ant-"])
-  ) {
-  padding: 0;
-  border: none;
-}
+/* -- the focus the keyboard asks for ------------------------------------------ */
 
 button:focus-visible,
 a:focus-visible {
-  outline: 2px solid var(--c-accent);
+  outline: 2px solid var(--c-focus);
   outline-offset: 2px;
 }

@@ -4,10 +4,17 @@
  * the same values as a table beside it — the text alternative a reader without
  * the picture needs, and what the tests read, since the simulated browser draws
  * nothing. A run that lost no hop shows an empty notice instead of a blank area.
+ *
+ * The reasons have no order a colour could carry, so every bar wears the one
+ * colour the failures wear — the theme's error colour — and the counts live in
+ * the bar length alone. The chart's text and rules come from the theme
+ * (``theme.useToken``), so the drawing reads in the dark scheme too.
  */
 
 import { useMemo } from "react"
 import type { ReactElement } from "react"
+import { theme } from "antd"
+import { DataTable } from "../../ui/kit"
 import { EmptyNotice } from "../RequestStates"
 import { formatCount } from "../metrics"
 import { EChartFigure } from "./EChartFigure"
@@ -49,30 +56,40 @@ export interface FailureReasonBarChartProps {
 /** The failure-reason bar chart with its table of the same values. */
 export function FailureReasonBarChart({ data, caption }: FailureReasonBarChartProps): ReactElement {
   const title = caption ?? "失败原因分布"
+  const { token } = theme.useToken()
   const option = useMemo(
     () => ({
       backgroundColor: "transparent",
+      tooltip: {
+        trigger: "axis",
+        backgroundColor: token.colorBgElevated,
+        borderColor: token.colorBorderSecondary,
+        textStyle: { color: token.colorText },
+        axisPointer: { type: "shadow", shadowStyle: { color: token.colorFillQuaternary } },
+      },
       grid: { left: 48, right: 24, top: 24, bottom: 48 },
       xAxis: {
         type: "category",
         data: data.map((item) => failureReasonLabel(item.reason)),
-        axisLabel: { color: "#8a8f98", interval: 0, rotate: data.length > 4 ? 20 : 0 },
-        axisLine: { lineStyle: { color: "#8a8f98" } },
+        axisLabel: { color: token.colorTextSecondary, interval: 0, rotate: data.length > 4 ? 20 : 0 },
+        axisLine: { lineStyle: { color: token.colorBorder } },
+        axisTick: { show: false },
       },
       yAxis: {
         type: "value",
-        axisLabel: { color: "#8a8f98" },
-        splitLine: { lineStyle: { color: "#5b64724d" } },
+        axisLabel: { color: token.colorTextSecondary },
+        splitLine: { lineStyle: { color: token.colorBorderSecondary, type: "solid", width: 1 } },
       },
       series: [
         {
           type: "bar",
           data: data.map((item) => item.count),
-          itemStyle: { color: "#b42318" },
+          itemStyle: { color: token.colorError, borderRadius: [4, 4, 0, 0] },
+          barMaxWidth: 24,
         },
       ],
     }),
-    [data],
+    [data, token],
   )
 
   if (data.length === 0) {
@@ -80,26 +97,16 @@ export function FailureReasonBarChart({ data, caption }: FailureReasonBarChartPr
   }
 
   return (
-    <figure className="chart-figure">
+    <figure className="chart-plot">
       <EChartFigure option={option} ariaLabel="失败原因分布柱状图" />
-      <table className="chart-data-table">
-        <caption>{title}</caption>
-        <thead>
-          <tr>
-            <th scope="col">失败原因</th>
-            <th scope="col">次数</th>
+      <DataTable caption={title} columns={["失败原因", "次数"]}>
+        {data.map((item) => (
+          <tr key={item.reason}>
+            <td>{failureReasonLabel(item.reason)}</td>
+            <td>{formatCount(item.count)}</td>
           </tr>
-        </thead>
-        <tbody>
-          {data.map((item) => (
-            <tr key={item.reason}>
-              <td>{failureReasonLabel(item.reason)}</td>
-              <td>{formatCount(item.count)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <figcaption className="visually-hidden">{title}</figcaption>
+        ))}
+      </DataTable>
     </figure>
   )
 }

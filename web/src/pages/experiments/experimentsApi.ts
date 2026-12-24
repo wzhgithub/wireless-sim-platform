@@ -10,6 +10,7 @@
  */
 
 import type { GatewayClient } from "../../api/gatewayClient"
+import type { Tone } from "../../ui/kit"
 import { formatCount, formatDb, formatKnobValue, formatRatio } from "../../results/metrics"
 import type { SimulationMetricsSummaryJson } from "../../results/runData"
 import type { ErrorEnvelopeJson, JobResource } from "../jobs/jobsApi"
@@ -304,6 +305,13 @@ export function experimentStatusLabel(status: string): string {
     failed: "失败",
   }
   return labels[status] ?? status
+}
+
+/** The colour an experiment's state is shown in — the listing's and the detail page's, so a status reads the same on both. */
+export const TONE_OF_EXPERIMENT_STATUS: Readonly<Record<string, Tone>> = {
+  running: "processing",
+  succeeded: "success",
+  failed: "error",
 }
 
 /** The Chinese name of one variant run's status; an unknown name passes through. */

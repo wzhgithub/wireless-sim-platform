@@ -275,6 +275,50 @@ describe("submitting an experiment from a scenario and the sweep form", () => {
     expect(served.jobs).toHaveLength(0)
   })
 
+  it("refuses to submit while a number draft does not settle, and sends nothing", async () => {
+    const user = userEvent.setup()
+    const gateway = new FakeGateway(fakeUser())
+    const served = serveValidateAndSubmit(gateway, true)
+    await fillSweepForm(user, gateway)
+
+    const card = screen.getByRole("region", { name: "按场景填写扫描参数" })
+    const cpu = within(card).getByLabelText("CPU 工作进程上限") as HTMLInputElement
+    // Clearing the field commits nothing, so the page still holds the last
+    // committed 4 behind it: the preview stands down and submit refuses
+    // instead of sending that number.
+    await user.clear(cpu)
+    expect(screen.queryByLabelText("提交的试验规格")).toBeNull()
+    await user.click(within(card).getByRole("button", { name: "提交试验" }))
+
+    expect(screen.getByText("请把 CPU 工作进程上限和 GPU 推理槽位填写成不小于 1 的整数，再提交。")).toBeDefined()
+    expect(served.validate).toHaveLength(0)
+    expect(served.jobs).toHaveLength(0)
+
+    // Below the field's least value reads the same way, with the field's own
+    // sentence, and still sends nothing.
+    await user.type(cpu, "0")
+    expect(screen.getByText("请输入不小于 1 的整数。")).toBeDefined()
+    await user.click(within(card).getByRole("button", { name: "提交试验" }))
+    expect(served.validate).toHaveLength(0)
+    expect(served.jobs).toHaveLength(0)
+
+    // A number the field can vouch for settles it again: the preview returns
+    // and the form submits the freshly committed value.
+    gateway.answer("GET", "/api/v1/experiments/exp-sweep-1", () => ({
+      status: 200,
+      body: experimentDetailFixture({ experiment_id: "exp-sweep-1" }),
+    }))
+    await user.clear(cpu)
+    await user.type(cpu, "2")
+    expect(screen.getByLabelText("提交的试验规格")).toBeDefined()
+    await user.click(within(card).getByRole("button", { name: "提交试验" }))
+    expect(await screen.findByRole("heading", { name: "试验 exp-sweep-1" })).toBeDefined()
+    const submission = served.jobs[0]
+    expect(submission).toBeDefined()
+    const body = submission!.body as { experiment: Record<string, unknown> }
+    expect(body.experiment["max_cpu_workers"]).toBe(2)
+  })
+
   it("lists the experiments once they exist, beside the submission forms", async () => {
     const gateway = new FakeGateway(fakeUser())
     gateway.answer("GET", "/api/v1/experiments", () => ({

@@ -10,10 +10,12 @@
  * the notes the panel shows.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { ReactElement } from "react"
+import { Input } from "antd"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import { useGatewayClient } from "../../session/SessionContext"
+import { Button, FileField, LabeledField } from "../../ui/kit"
 import { Card, SelectField, SubCard, readTextFile } from "./controls"
 import { addPresetRef, parseBundleDocument, removePresetRef } from "./model"
 import type { KnownBundle, ScenarioDocument } from "./model"
@@ -86,24 +88,45 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
   const [pasteText, setPasteText] = useState("")
   const [pasteError, setPasteError] = useState<string | null>(null)
   const [pasteNotice, setPasteNotice] = useState<string | null>(null)
+  const [bundleFileName, setBundleFileName] = useState<string | null>(null)
+  // Counts the picks the field has handed over, so a slow read that lands
+  // after a newer one writes nothing of the older pick into the panel.
+  const readSequence = useRef(0)
 
-  const addBundleText = (text: string, label: string): void => {
+  const addBundleText = (text: string, label: string): boolean => {
     setPasteError(null)
     setPasteNotice(null)
     const parsed = parseBundleDocument(text, label)
     if (!parsed.ok) {
       setPasteError(parsed.error)
-      return
+      return false
     }
     const bundle: KnownBundle = { ...parsed.bundle, label: `预设包 ${parsed.bundle.presetId}` }
     setBundles([...bundles.filter((candidate) => candidate.presetId !== bundle.presetId || candidate.version !== bundle.version), bundle])
     setPasteNotice(`已添加预设包：${bundle.label}（${bundle.presetId}@${bundle.version}）。`)
     setPasteText("")
+    return true
   }
 
   const readBundleFile = async (file: File): Promise<void> => {
-    const text = await readTextFile(file)
-    addBundleText(text, file.name)
+    const pick = ++readSequence.current
+    let text: string
+    try {
+      text = await readTextFile(file)
+    } catch {
+      if (pick !== readSequence.current) {
+        return
+      }
+      setBundleFileName(null)
+      setPasteError("文件读不出来，请换一个文件试试。")
+      return
+    }
+    if (pick !== readSequence.current) {
+      return
+    }
+    if (!addBundleText(text, file.name)) {
+      setBundleFileName(null)
+    }
   }
 
   const isRegistered = (bundle: KnownBundle): boolean =>
@@ -125,9 +148,9 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
         <p>网关上已注册 {registered.length} 个预设包版本。</p>
       )}
       {registeredFailed && (
-        <button type="button" onClick={readRegistered}>
+        <Button onClick={readRegistered}>
           重试
-        </button>
+        </Button>
       )}
       {bundles.map((bundle) => (
         <SubCard key={`${bundle.presetId}@${bundle.version}`} label={bundle.label}>
@@ -135,13 +158,12 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
             {bundle.presetId} · 版本 {bundle.version}
           </p>
           <p>{isRegistered(bundle) ? "已注册" : "尚未注册"}</p>
-          <button
-            type="button"
+          <Button
             disabled={registeringLabel !== null}
             onClick={() => void registerBundle(bundle)}
           >
             {registeringLabel === bundle.label ? "正在注册…" : "注册此预设包"}
-          </button>
+          </Button>
           {registerError?.label === bundle.label && (
             <>
               <p role="alert">预设包注册失败。</p>
@@ -153,33 +175,27 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
         </SubCard>
       ))}
       <SubCard label="添加自有预设包">
-        <label className="scenario-field">
-          <span>预设包文件</span>
-          <input
-            type="file"
-            accept=".yaml,.yml,.json,application/json,text/plain"
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              if (file !== undefined) {
-                void readBundleFile(file)
-                event.target.value = ""
-              }
-            }}
-          />
-        </label>
-        <label className="scenario-field">
-          <span>预设包文档</span>
-          <textarea
+        <FileField
+          label="预设包文件"
+          accept=".yaml,.yml,.json,application/json,text/plain"
+          fileName={bundleFileName}
+          onFile={(file) => {
+            setBundleFileName(file.name)
+            void readBundleFile(file)
+          }}
+        />
+        <LabeledField label="预设包文档">
+          <Input.TextArea
             className="scenario-paste"
             value={pasteText}
             rows={8}
             spellCheck={false}
             onChange={(event) => setPasteText(event.target.value)}
           />
-        </label>
-        <button type="button" disabled={pasteText.trim() === ""} onClick={() => addBundleText(pasteText, "粘贴的文档")}>
+        </LabeledField>
+        <Button type="primary" disabled={pasteText.trim() === ""} onClick={() => addBundleText(pasteText, "粘贴的文档")}>
           解析预设包文档
-        </button>
+        </Button>
         {pasteError !== null && <p role="alert">{pasteError}</p>}
         {pasteNotice !== null && <p role="status">{pasteNotice}</p>}
       </SubCard>
@@ -187,16 +203,13 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
         {refs.length === 0 ? (
           <p className="scenario-hint">场景还没有引用任何预设包。</p>
         ) : (
-          <ul>
+          <ul className="scenario-ref-list">
             {refs.map((ref) => (
               <li key={`${ref.preset_id}@${ref.version}`}>
                 {ref.preset_id}@{ref.version}
-                <button
-                  type="button"
-                  onClick={() => apply(removePresetRef(doc, ref))}
-                >
+                <Button danger size="small" onClick={() => apply(removePresetRef(doc, ref))}>
                   删除引用
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
@@ -212,8 +225,8 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
             blankLabel="（未选择）"
             onCommit={setRefChoice}
           />
-          <button
-            type="button"
+          <Button
+            type="primary"
             disabled={refChoice === ""}
             onClick={() => {
               const [presetId, version] = refChoice.split("@")
@@ -224,7 +237,7 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
             }}
           >
             添加引用
-          </button>
+          </Button>
         </div>
       </SubCard>
       <p className="scenario-hint">

@@ -8,9 +8,17 @@
 // A JavaScript runtime reads the zone when a `Date` is made, so the variable itself has to be
 // set: the test runner's own way of replacing an environment variable keeps the change for the
 // whole run, without a Node.js type in a project whose pages run only in a browser.
+import { configure } from "@testing-library/react"
 import { vi } from "vitest"
 
 vi.stubEnv("TZ", "Asia/Shanghai")
+
+// A test waits for a page to show something, and the wait ends as soon as it is there. The wait
+// is given up after one second by default, which a page drawn by the component library does not
+// always meet on a machine that is busy with other work: the same test then fails here and passes
+// on a quiet one. A test that waits is given five seconds; one whose page is there sooner is not
+// held up by this.
+configure({ asyncUtilTimeout: 5000 })
 
 // The component library asks the browser which colour scheme and which width the window has
 // before it draws a page (a panel that folds on a narrow window; the scheme a person prefers). The

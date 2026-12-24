@@ -7,6 +7,7 @@
 
 import { useState } from "react"
 import type { ReactElement } from "react"
+import { Button } from "../../ui/kit"
 import { Card, NumberField, SelectField, SubCard, TextField } from "./controls"
 import {
   CHANNEL_MODES,
@@ -62,8 +63,8 @@ export function ProfileSection({ doc, bundles, apply, selectedProfileId, onSelec
           blankLabel="（未选择画像）"
           onCommit={(value) => onSelectProfile(value === "" ? null : value)}
         />
-        <button
-          type="button"
+        <Button
+          type="primary"
           onClick={() => {
             const id = uniqueId(Object.keys(ownProfiles), "profile-")
             apply(addProfile(doc, defaultProfile(id)))
@@ -71,7 +72,7 @@ export function ProfileSection({ doc, bundles, apply, selectedProfileId, onSelec
           }}
         >
           新增画像
-        </button>
+        </Button>
       </div>
       {selected !== null && <ProfileForm doc={doc} apply={apply} profileId={selected.profile_id} profile={selected} />}
       <SubCard label="复制预设包画像">
@@ -86,8 +87,7 @@ export function ProfileSection({ doc, bundles, apply, selectedProfileId, onSelec
               blankLabel="（未选择）"
               onCommit={setCopyChoice}
             />
-            <button
-              type="button"
+            <Button
               disabled={copyChoice === ""}
               onClick={() => {
                 const [bundleKey, profileId] = copyChoice.split("|")
@@ -105,7 +105,7 @@ export function ProfileSection({ doc, bundles, apply, selectedProfileId, onSelec
               }}
             >
               复制为自有画像
-            </button>
+            </Button>
           </div>
         )}
         <p className="scenario-hint">预设包带来的画像是只读的：复制一份成为自己的画像后才能修改。</p>
@@ -131,7 +131,7 @@ function InterfaceFields({
     apply(updateProfileInterface(doc, profileId, index, changes))
   }
   return (
-    <fieldset>
+    <fieldset className="scenario-interface">
       <legend>
         接口 {index + 1}（{iface.interface_id}）
       </legend>
@@ -163,9 +163,11 @@ function InterfaceFields({
           onCommit={(version) => edit({ protocol_stack: { ...iface.protocol_stack, version } })}
         />
       </div>
-      <button type="button" onClick={() => apply(removeProfileInterface(doc, profileId, index))}>
-        删除此接口
-      </button>
+      <div className="scenario-actions">
+        <Button danger onClick={() => apply(removeProfileInterface(doc, profileId, index))}>
+          删除此接口
+        </Button>
+      </div>
     </fieldset>
   )
 }
@@ -205,13 +207,13 @@ function ProfileForm({
       {profile.interfaces.map((iface, index) => (
         <InterfaceFields key={`${profileId}-${index}`} doc={doc} apply={apply} profileId={profileId} index={index} iface={iface} />
       ))}
-      <div className="scenario-form-grid">
-        <button type="button" onClick={() => apply(addProfileInterface(doc, profileId))}>
+      <div className="scenario-actions">
+        <Button type="primary" onClick={() => apply(addProfileInterface(doc, profileId))}>
           添加接口
-        </button>
-        <button type="button" onClick={() => apply(removeProfile(doc, profileId))}>
+        </Button>
+        <Button danger onClick={() => apply(removeProfile(doc, profileId))}>
           删除画像
-        </button>
+        </Button>
       </div>
     </SubCard>
   )

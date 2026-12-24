@@ -213,6 +213,27 @@ describe("the 实测数据 page's upload", () => {
     expect(requests.length).toBeGreaterThanOrEqual(2) // the listing was asked again
   })
 
+  it("takes back the file's name from the field once the upload succeeded", async () => {
+    vi.stubGlobal("fetch", (async () => { throw new Error("replaced below") }) as typeof fetch)
+    const gateway = new FakeGateway(fakeUser())
+    serveUpload(gateway)
+    const requests = serveAssets(gateway)
+    requests.answerWith([])
+    renderPageAt(gateway, "/measured-data")
+    await screen.findByRole("heading", { name: "还没有实测数据" })
+    vi.stubGlobal("fetch", gateway.fetch)
+
+    const user = userEvent.setup()
+    await fillUploadForm(user)
+    expect(screen.getByText("已选择：vendor-export.csv")).toBeDefined()
+    await user.click(screen.getByRole("button", { name: "上传并导入" }))
+
+    // The page owns the field's name and takes it back on success: the form
+    // stands ready for the next file, with no stale 已选择 line above it.
+    expect(await screen.findByText("导入成功。")).toBeDefined()
+    expect(screen.queryByText(/已选择：/)).toBeNull()
+  })
+
   it("sends the alignment policy when the user fills one", async () => {
     const gateway = new FakeGateway(fakeUser())
     const upload = serveUpload(gateway)

@@ -1,21 +1,10 @@
 /*
  * The shared result views' styles: the notices every page keeps (loading, empty,
- * error), the chart figures and their text-alternative tables, and the summary
- * grids the run and experiment pages lay their numbers out in. Imported by the
- * pages that use the views, never by the console's own stylesheet.
+ * error — the refusal's notice frame itself lives beside the console's parts in
+ * src/ui/kit.css), the chart figures, and the details a table row carries under
+ * its main word. Imported by the pages that use the views, never by the
+ * console's own stylesheet.
  */
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
-}
 
 .loading-notice {
   display: flex;
@@ -56,39 +45,12 @@
   color: var(--c-muted);
 }
 
-/* A refusal: its sentence on a panel edged in red, the gateway's own words beneath it, and the
- * way to try again. */
+/* A refusal: its sentence on the notice frame the console's parts draw, the gateway's own words
+ * beneath it, and the way to try again. The top margin keeps a gap when it stands directly
+ * beneath content (a form's fields, a panel's heading); a form's own stack gives the rhythm
+ * and sets it back to 0. */
 .request-error {
-  margin: 0 0 16px;
-}
-
-.notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 12px 16px;
-  background: var(--c-surface);
-  border: 1px solid var(--c-border);
-  border-inline-start: 3px solid var(--c-error);
-  border-radius: var(--c-radius);
-}
-
-.notice-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  margin-top: 2px;
-  color: var(--c-error);
-  font-size: 16px;
-}
-
-.notice-body {
-  min-width: 0;
-}
-
-.notice-body p[role="status"] {
-  margin: 0;
-  color: var(--c-text);
+  margin: 12px 0 16px;
 }
 
 .request-error .error-detail {
@@ -102,12 +64,11 @@
   margin-top: 12px;
 }
 
-.chart-figure {
-  margin: 1rem 0;
-  border: 1px solid var(--border);
-  border-radius: 0.4rem;
-  padding: 0.75rem;
-  background: var(--surface);
+/* A chart and its text-alternative table inside one of the kit's panels: the panel is the
+ * frame, the figure only holds the drawing and the table together. */
+.chart-plot {
+  margin: 0;
+  min-width: 0;
 }
 
 .chart-canvas {
@@ -115,77 +76,31 @@
   height: 320px;
 }
 
-.chart-data-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin-top: 0.5rem;
-  font-size: 0.92rem;
-}
-
-.chart-data-table caption {
-  text-align: left;
-  color: var(--muted);
-  padding-bottom: 0.25rem;
-}
-
-.chart-data-table th,
-.chart-data-table td {
-  border: 1px solid var(--border);
-  padding: 0.25rem 0.5rem;
-  text-align: left;
-}
-
-.chart-data-table thead th {
-  background: var(--background);
-}
-
-/* A definition list the summary numbers sit in: term left, value right. */
-.stat-grid {
-  display: grid;
-  grid-template-columns: minmax(9rem, auto) 1fr;
-  gap: 0.25rem 1rem;
-  margin: 0.75rem 0;
-}
-
-.stat-grid dt {
-  color: var(--muted);
-}
-
-.stat-grid dd {
-  margin: 0;
+/* A sentence a table cell carries under its main word — the reason a decision fell back. */
+.row-detail {
+  display: block;
+  margin-top: 2px;
+  color: var(--c-muted);
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
-/* A run page section: one heading, one block of content. */
-.result-section {
-  margin: 1.25rem 0;
+/* The decisions' clock and stage read as one word each: the long identifiers beside them
+ * take the wrapping, not these. */
+.decisions-table td:nth-child(1),
+.decisions-table td:nth-child(2) {
+  white-space: nowrap;
 }
 
-.result-section > h2 {
-  font-size: 1.1rem;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 0.25rem;
+/* The instance and knob columns keep their tokens whole wherever a break point exists —
+ * only a token longer than the column itself breaks, and never mid-word while room remains. */
+.decisions-table td:nth-child(3),
+.decisions-table td:nth-child(5) {
+  overflow-wrap: break-word;
 }
 
-/* Plain data tables (decisions, downloads, listings). */
-.data-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.92rem;
-}
-
-.data-table th,
-.data-table td {
-  border: 1px solid var(--border);
-  padding: 0.3rem 0.5rem;
-  text-align: left;
-  vertical-align: top;
-}
-
-.data-table thead th {
-  background: var(--background);
-}
-
-.data-table code {
-  overflow-wrap: anywhere;
+/* A file's name in the table of downloads reads as one word; its long file name and its checksum
+ * beside it take the wrapping. */
+.downloads-table td:first-child {
+  white-space: nowrap;
 }

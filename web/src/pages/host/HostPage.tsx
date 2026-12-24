@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { ReactElement } from "react"
 import { GatewayError, GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
+import { LoadingNotice } from "../../results/RequestStates"
 import { useGatewayClient } from "../../session/SessionContext"
+import { AlertNotice, DescriptionList, PageHeader, Panel, StatusTag } from "../../ui/kit"
+import type { Tone } from "../../ui/kit"
 import { HOST_REFRESH_INTERVAL_MS, loadHostStatus } from "./hostApi"
 import type { HostStatus } from "./hostApi"
 import "./host.css"
@@ -12,10 +15,13 @@ import "./host.css"
  * It asks `GET /api/v1/host/status` once when it opens and then again every few
  * seconds, so a user who leaves it open watches the host work. Every number is
  * one the gateway keeps — jobs it holds, limits it enforces, inference slots it
- * hands out. The platform measures nothing about the accelerator device itself,
- * and the page says so: no utilisation and no memory is shown, and what the
- * gateway cannot tell (an unnamed GPU model, uncountable slots) reads 未知 rather
- * than an invented number.
+ * hands out. The page is built from the console's parts: its heading, and three
+ * panels side by side — what the host is, what it is doing (with its state as a
+ * status), and what it allows at the same time — each a description list. The
+ * platform measures nothing about the accelerator device itself, and the page
+ * says so: no utilisation and no memory is shown, and what the gateway cannot
+ * tell (an unnamed GPU model, uncountable slots) reads 未知 rather than an
+ * invented number.
  */
 
 interface HostPageProps {
@@ -67,50 +73,73 @@ export function HostPage({ refreshIntervalMs = HOST_REFRESH_INTERVAL_MS }: HostP
 
   return (
     <section className="host-page">
-      <h1>计算主机</h1>
-      {status === null && loading && <p role="status">正在加载主机状态…</p>}
+      <PageHeader
+        title="计算主机"
+        description="网关所在的主机此刻的状态：它是什么，正在做什么，允许同时做多少。"
+      />
+      {status === null && loading && <LoadingNotice label="正在加载主机状态…" />}
       {error !== null && (
-        <p role="alert">
-          {error}
-          <button type="button" onClick={() => void load()}>
-            重试
-          </button>
-        </p>
+        <AlertNotice onRetry={() => void load()}>
+          <p>{error}</p>
+        </AlertNotice>
       )}
       {status !== null && (
-        <>
-          <dl className="host-stats">
-            <div className="host-stat">
-              <dt>主机架构</dt>
-              <dd>{status.host_arch}</dd>
-            </div>
-            <div className="host-stat">
-              <dt>GPU 型号</dt>
-              <dd>{status.gpu_model ?? "未知"}</dd>
-            </div>
-            <div className="host-stat">
-              <dt>排队中的作业</dt>
-              <dd>{status.jobs_pending}</dd>
-            </div>
-            <div className="host-stat">
-              <dt>正在运行的作业</dt>
-              <dd>{status.jobs_running}</dd>
-            </div>
-            <div className="host-stat">
-              <dt>同时执行的作业数上限</dt>
-              <dd>{status.max_job_workers}</dd>
-            </div>
-            <div className="host-stat">
-              <dt>GPU 推理槽位</dt>
-              <dd>
-                在用 {status.gpu_slots_in_use === null ? "未知" : status.gpu_slots_in_use}／共 {status.gpu_worker_slots}
-              </dd>
-            </div>
-          </dl>
-          <p className="host-note">平台不测量加速器本身的利用率与显存占用，因此这里不显示这些信息。</p>
-          <p className="host-note">页面每隔几秒自动刷新一次。</p>
-        </>
+        <div className="host-panels">
+          <Panel label="主机">
+            <DescriptionList
+              className="host-stats"
+              items={[
+                { label: "主机架构", content: status.host_arch },
+                { label: "GPU 型号", content: status.gpu_model ?? "未知" },
+              ]}
+            />
+          </Panel>
+          <Panel label="作业" extra={<WorkStateTag status={status} />}>
+            <DescriptionList
+              className="host-stats"
+              items={[
+                { label: "排队中的作业", content: status.jobs_pending },
+                { label: "正在运行的作业", content: status.jobs_running },
+              ]}
+            />
+          </Panel>
+          <Panel label="容量">
+            <DescriptionList
+              className="host-stats"
+              items={[
+                { label: "同时执行的作业数上限", content: status.max_job_workers },
+                {
+                  label: "GPU 推理槽位",
+                  content: `在用 ${
+                    status.gpu_slots_in_use === null ? "未知" : status.gpu_slots_in_use
+                  }／共 ${status.gpu_worker_slots}`,
+                },
+              ]}
+            />
+            <p className="host-note">
+              平台不测量加速器本身的利用率与显存占用，因此这里不显示这些信息。
+            </p>
+          </Panel>
+        </div>
       )}
+      {status !== null && <p className="host-note">页面每隔几秒自动刷新一次。</p>}
     </section>
   )
+}
+
+/** The host's state in a word, read from what it holds right now. */
+function hostStateOf(status: HostStatus): { readonly tone: Tone; readonly label: string } {
+  if (status.jobs_running > 0) {
+    return { tone: "processing", label: "正在运行作业" }
+  }
+  if (status.jobs_pending > 0) {
+    return { tone: "warning", label: "作业排队中" }
+  }
+  return { tone: "neutral", label: "空闲" }
+}
+
+/** The state of the host's work, at the end of the 作业 panel's heading line. */
+function WorkStateTag({ status }: { readonly status: HostStatus }): ReactElement {
+  const state = hostStateOf(status)
+  return <StatusTag tone={state.tone}>{state.label}</StatusTag>
 }

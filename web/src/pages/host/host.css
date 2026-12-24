@@ -1,40 +1,34 @@
 /*
- * The 计算主机 page's own styles: the stats read as a plain list of names and
- * numbers, on the console's own surfaces.
+ * The 计算主机 page's own styles: the three state panels in one row, and the
+ * page's notes. The numbers themselves are drawn by the console's description
+ * list, the refused-request alert by the console's parts.
  */
 
-.host-stats {
+.host-panels {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-  gap: 0.75rem;
-  margin: 1rem 0;
-  padding: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+  margin: 0 0 16px;
 }
 
-.host-stat {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 0.4rem;
-  padding: 0.6rem 0.9rem;
+/* The panels share one row, so the stack margin the parts add does not apply. */
+.host-panels .panel + .panel {
+  margin-top: 0;
 }
 
-.host-stat dt {
-  color: var(--muted);
-  font-size: 0.9rem;
-}
-
-.host-stat dd {
-  margin: 0.2rem 0 0;
-  font-size: 1.3rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+@media (max-width: 900px) {
+  .host-panels {
+    grid-template-columns: 1fr;
+  }
 }
 
 .host-note {
-  color: var(--muted);
-  font-size: 0.9rem;
+  margin: 0;
+  color: var(--c-muted);
+  font-size: 13px;
 }
 
-.host-page p[role="alert"] button {
-  margin-left: 0.6rem;
+.host-panels .host-note {
+  margin-top: 12px;
 }

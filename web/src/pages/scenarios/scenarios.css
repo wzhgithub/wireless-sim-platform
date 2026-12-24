@@ -2,57 +2,35 @@
  * The 场景 page's own styles, imported by the page and bundled with the
  * console's other own files: the gateway's policy loads styles only from this
  * origin. The page is wider than the console's default column because the
- * editor holds the canvas and the text view side by side.
+ * editor holds the canvas, the side panels and the text view side by side —
+ * the frame gives a page carrying the class `scenario-editor` the whole width.
+ *
+ * Every colour here is a theme variable (--c-…, published by src/ui/theme.tsx
+ * with light fallbacks in src/console.css), so the page reads as well in the
+ * dark scheme as in the light one. No colour is written out.
  */
 
 .scenario-page {
-  max-width: none;
-  padding: 1rem 1.5rem 2rem;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 16px;
 }
 
-.scenario-page h1 {
-  margin: 0;
-  font-size: 1.3rem;
-}
+/* -- the editor's two rows ----------------------------------------------------- */
 
-.scenario-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 0.4rem;
-  padding: 0.75rem;
-}
-
-.scenario-card h2 {
-  margin: 0 0 0.5rem;
-  font-size: 1rem;
-}
-
-.scenario-subcard {
-  border: 1px solid var(--border);
-  border-radius: 0.3rem;
-  padding: 0.5rem 0.75rem;
-  margin: 0.5rem 0;
-}
-
-.scenario-subcard h3 {
-  margin: 0 0 0.4rem;
-  font-size: 0.9rem;
-}
-
+/* The start row: the basics, the validation, the submission, side by side. */
 .scenario-toprow {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
-  gap: 1rem;
+  gap: 16px;
   align-items: stretch;
 }
 
+/* The editor's columns: canvas and text on the left, the panels on the right. */
 .scenario-columns {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: 1rem;
+  gap: 16px;
   align-items: start;
 }
 
@@ -65,121 +43,117 @@
 .scenario-column {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 16px;
   min-width: 0;
 }
+
+/* A group inside a panel: the smaller card a side panel keeps for one form. */
+.scenario-subcard .panel-title {
+  font-size: 14px;
+}
+
+.scenario-subcard .ant-card-body {
+  padding-top: 12px;
+}
+
+/* -- forms ---------------------------------------------------------------------- */
 
 .scenario-form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
-  gap: 0.5rem 0.75rem;
+  gap: 12px;
   align-items: end;
-  margin: 0.35rem 0;
+  margin: 4px 0;
 }
 
-.scenario-field {
+.scenario-generator-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 12px;
+  margin: 8px 0;
+}
+
+/* A row of actions, or of one action beside a choice. */
+.scenario-actions {
   display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  font-size: 0.85rem;
-  min-width: 0;
-}
-
-/* The number field wraps its label in a .scenario-field div so the error
-   sentence can sit beside the label without joining the label's text. */
-.scenario-field > label {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  min-width: 0;
-}
-
-.scenario-field > span,
-.scenario-field > label > span {
-  color: var(--muted);
-}
-
-.scenario-field-error {
-  color: var(--danger);
-  font-size: 0.8rem;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
 }
 
 .scenario-hint {
-  color: var(--muted);
-  font-size: 0.85rem;
-  margin: 0.3rem 0;
+  margin: 4px 0;
+  color: var(--c-muted);
+  font-size: 13px;
 }
 
 .scenario-detail {
-  font-size: 0.85rem;
-  margin: 0.2rem 0 0.3rem;
+  margin: 4px 0 8px;
+  font-size: 13px;
   word-break: break-word;
 }
+
+/* A group of interface fields inside the profile's form, named by its legend. */
+.scenario-interface {
+  margin: 8px 0 0;
+  padding: 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
+}
+
+.scenario-interface legend {
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--c-muted);
+}
+
+/* -- the start screen's examples ------------------------------------------------ */
 
 .scenario-example-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-  gap: 0.75rem;
+  gap: 12px;
 }
 
 .scenario-example {
-  border: 1px solid var(--border);
-  border-radius: 0.3rem;
-  padding: 0.5rem 0.75rem;
+  padding: 12px 14px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
+  background: var(--c-surface-alt);
 }
 
 .scenario-example h3 {
-  margin: 0 0 0.2rem;
-  font-size: 0.95rem;
+  margin: 0 0 4px;
+  font-size: 14px;
+  color: var(--c-text);
 }
 
 .scenario-example p {
-  font-size: 0.85rem;
-  color: var(--muted);
-  margin: 0.2rem 0;
+  margin: 4px 0 8px;
+  font-size: 13px;
+  color: var(--c-muted);
+  overflow-wrap: anywhere;
 }
 
-/* The canvas: an explicit height, as React Flow requires. */
+/* -- the topology canvas ---------------------------------------------------------
+ *
+ * The canvas library's own pieces (its background, its connection points) take
+ * their colours from these theme variables. */
+
 .scenario-canvas {
   height: 26rem;
-  border: 1px solid var(--border);
-  border-radius: 0.3rem;
-  background: var(--background);
+  border: 1px solid var(--c-border);
+  border-radius: var(--c-radius);
+  background: var(--c-bg);
 }
 
-/*
- * A node on the canvas: a mark at the node's position, with its name beside it.
- *
- * The canvas is the scenario's top view, so a node's mark sits exactly where the scenario puts
- * it, and two nodes of a dense network can be a few metres — a few pixels — apart. The mark is
- * therefore small, and the name is drawn beside it rather than around it, so that a dense
- * network keeps its shape instead of turning into one block of overlapping boxes.
- */
-/*
- * A link of the scenario: a line from one node to the other. Its thickness does not grow with
- * the canvas, so that an enlarged canvas does not show one thick line where there were two.
- */
-.scenario-link {
-  stroke: var(--muted);
-  stroke-width: calc(1px * var(--canvas-text-scale, 1));
-}
-
-.scenario-link.is-selected {
-  stroke: var(--accent);
-  stroke-width: calc(2px * var(--canvas-text-scale, 1));
-}
-
-/* The length of a link, written beside its middle: the size of text, whatever the zoom. */
-.scenario-link-length {
-  position: absolute;
-  padding: 0.05rem 0.3rem;
-  border-radius: 0.2rem;
-  background: color-mix(in srgb, var(--surface) 85%, transparent);
-  color: var(--muted);
-  font-size: 0.65rem;
-  line-height: 1;
-  white-space: nowrap;
-  pointer-events: none;
+.scenario-canvas .react-flow {
+  --xy-background-pattern-color-props: var(--c-faint);
+  --xy-handle-background-color: var(--c-faint);
+  --xy-handle-border-color: var(--c-surface);
+  --xy-connectionline-stroke: var(--c-accent);
 }
 
 /*
@@ -200,7 +174,7 @@
   display: flex;
   align-items: center;
   gap: calc(0.3rem * var(--s));
-  color: var(--text);
+  color: var(--c-text);
   font-size: calc(0.75rem * var(--s));
   line-height: 1;
   white-space: nowrap;
@@ -211,9 +185,9 @@
   /* The mark's size at a zoom of one: about ten pixels. */
   width: 0.65rem;
   height: 0.65rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--c-border);
   border-radius: 50%;
-  background: var(--surface);
+  background: var(--c-surface);
   /* The canvas enlarges the mark with everything else; this scale brings it back, so that the
      mark is the same size on the screen whatever the zoom. A box may not be thinner than two
      pixels, so the scale is applied as a transform and not as a width: a width below that
@@ -227,23 +201,50 @@
 }
 
 .scenario-node.is-selected .scenario-node-mark {
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2px var(--c-accent);
 }
 
 .scenario-node-name {
   padding: calc(0.05rem * var(--s)) calc(0.25rem * var(--s));
   border-radius: calc(0.2rem * var(--s));
-  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  background: color-mix(in srgb, var(--c-surface) 80%, transparent);
 }
 
 .scenario-node.is-selected .scenario-node-name {
-  background: var(--surface);
-  outline: calc(1px * var(--s)) solid var(--accent);
+  background: var(--c-surface);
+  outline: calc(1px * var(--s)) solid var(--c-accent);
 }
 
 .scenario-node-role {
-  color: var(--muted);
+  color: var(--c-muted);
   font-size: calc(0.65rem * var(--s));
+}
+
+/*
+ * A link of the scenario: a line from one node to the other. Its thickness does not grow with
+ * the canvas, so that an enlarged canvas does not show one thick line where there were two.
+ */
+.scenario-link {
+  stroke: var(--c-muted);
+  stroke-width: calc(1px * var(--canvas-text-scale, 1));
+}
+
+.scenario-link.is-selected {
+  stroke: var(--c-accent);
+  stroke-width: calc(2px * var(--canvas-text-scale, 1));
+}
+
+/* The length of a link, written beside its middle: the size of text, whatever the zoom. */
+.scenario-link-length {
+  position: absolute;
+  padding: 0.05rem 0.3rem;
+  border-radius: 0.2rem;
+  background: color-mix(in srgb, var(--c-surface) 85%, transparent);
+  color: var(--c-muted);
+  font-size: 0.65rem;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 /*
@@ -262,22 +263,39 @@
   min-height: 0;
 }
 
+/* -- the two monospaced texts ------------------------------------------------------ */
+
 /* The text view: the whole document, monospaced and preformatted. */
-.scenario-text {
+textarea.scenario-text {
   width: 100%;
   min-height: 26rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.8rem;
+  font-size: 13px;
   line-height: 1.45;
   white-space: pre;
-  overflow: auto;
   resize: vertical;
 }
 
-.scenario-paste {
+textarea.scenario-paste {
   width: 100%;
   min-height: 8rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.8rem;
+  font-size: 13px;
   white-space: pre;
+}
+
+/* The list of preset references, one entry with its removal beside it. */
+.scenario-ref-list {
+  margin: 8px 0;
+  padding-inline-start: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scenario-ref-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }

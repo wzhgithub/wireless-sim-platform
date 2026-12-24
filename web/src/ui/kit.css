@@ -217,18 +217,19 @@
   border-radius: var(--c-radius);
   background: var(--c-surface);
   color: var(--c-text);
+  font: inherit;
   cursor: pointer;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .console-select select:hover {
-  border-color: var(--c-accent);
+  border-color: var(--c-focus);
 }
 
 .console-select select:focus,
 .console-select select:focus-visible {
   outline: none;
-  border-color: var(--c-accent);
+  border-color: var(--c-focus);
   box-shadow: 0 0 0 2px var(--c-accent-soft);
 }
 
@@ -250,6 +251,122 @@
 
 .console-field-error {
   margin: 0;
-  color: var(--c-error);
+  color: var(--c-error-text);
   font-size: 13px;
+}
+
+/* -- the small choices a form asks ---------------------------------------------- */
+
+/* A choice among a few: the library's radios, one per line, named by the
+ * legend above them. */
+.radio-choice {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+.radio-choice legend {
+  padding: 0;
+}
+
+.radio-choice .ant-radio-wrapper {
+  display: flex;
+  align-items: center;
+  margin-inline-start: 0;
+}
+
+.radio-choice .ant-radio-wrapper + .ant-radio-wrapper {
+  margin-top: 8px;
+}
+
+.radio-choice .console-field-hint {
+  margin-top: 6px;
+}
+
+/* -- the file a user uploads ------------------------------------------------------ */
+
+/* The chooser's own input: kept in the layout and named by its label, out of
+ * sight behind the button that opens it. */
+.console-field > .file-field-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.file-field-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.file-field-name {
+  font-size: 13px;
+  color: var(--c-muted);
+  overflow-wrap: anywhere;
+}
+
+/* -- what a page says when a request was refused ----------------------------------
+ *
+ * The notice frame the console's refusals wear; ErrorNotice
+ * (src/results/RequestStates) dresses the same frame. */
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-inline-start: 3px solid var(--c-error);
+  border-radius: var(--c-radius);
+}
+
+.notice-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin-top: 2px;
+  color: var(--c-error);
+  font-size: 16px;
+}
+
+.notice-body {
+  /* The body takes the row's width, so an alert's 重试 stands at its end. */
+  flex: 1;
+  min-width: 0;
+}
+
+.notice-body p[role="status"] {
+  margin: 0;
+  color: var(--c-text);
+}
+
+/* The alert itself: the page's sentences, and its 重试 at the end of the row.
+ * The top margin keeps a gap when it stands directly beneath a panel's content. */
+.alert-notice {
+  margin: 12px 0 16px;
+}
+
+.alert-notice .notice-body p {
+  margin: 0;
+}
+
+.alert-notice .error-detail {
+  display: block;
+  margin-top: 4px;
+  color: var(--c-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.alert-notice-action {
+  flex: none;
 }

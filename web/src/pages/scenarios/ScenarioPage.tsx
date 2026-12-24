@@ -11,9 +11,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement } from "react"
+import { Input } from "antd"
 import { useNavigate } from "react-router-dom"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
+import { LoadingNotice } from "../../results/RequestStates"
 import { useGatewayClient } from "../../session/SessionContext"
+import { Button, CheckField, FileField, LabeledField, PageHeader, StatusTag } from "../../ui/kit"
 import { Card, NumberField, SelectField, SubCard, TextField, readTextFile } from "./controls"
 import { EnvironmentSection, JammerSection } from "./environmentPanel"
 import { LinkSection, FlowSection, NodeSection } from "./panels"
@@ -57,6 +60,10 @@ function parseShippedBundles(): KnownBundle[] {
 
 function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): ReactElement {
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [chosenFileName, setChosenFileName] = useState<string | null>(null)
+  // Counts the picks the field has handed over, so a slow read that lands after
+  // a newer one writes nothing of the older pick into the start screen.
+  const readSequence = useRef(0)
   const startExample = (example: ExampleScenario): void => {
     const parsed = parseScenarioDocument(example.text)
     if (parsed.ok) {
@@ -64,54 +71,64 @@ function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): Rea
     }
   }
   const startUpload = async (file: File): Promise<void> => {
+    const pick = ++readSequence.current
     setUploadError(null)
-    const parsed = parseScenarioDocument(await readTextFile(file))
+    let text: string
+    try {
+      text = await readTextFile(file)
+    } catch {
+      if (pick !== readSequence.current) {
+        return
+      }
+      setChosenFileName(null)
+      setUploadError("文件读不出来，请换一个文件试试。")
+      return
+    }
+    if (pick !== readSequence.current) {
+      return
+    }
+    const parsed = parseScenarioDocument(text)
     if (parsed.ok) {
       onStart(parsed.document)
     } else {
+      setChosenFileName(null)
       setUploadError(`无法使用上传的文件：${parsed.error}`)
     }
   }
   return (
     <div className="scenario-page">
-      <h1>场景</h1>
-      <p>选择一种方式开始编辑场景。</p>
+      <PageHeader title="场景" description="选择一种方式开始编辑场景。" />
       <Card label="空白场景">
-        <p>从一张空画布开始：自己添加画像、节点、链路和业务流。</p>
-        <button type="button" onClick={() => onStart(emptyScenario())}>
+        <p className="scenario-hint">从一张空画布开始：自己添加画像、节点、链路和业务流。</p>
+        <Button type="primary" onClick={() => onStart(emptyScenario())}>
           空白场景
-        </button>
+        </Button>
       </Card>
       <Card label="示例场景">
-        <p>仓库里自带的示例场景，装载后可以随意修改。</p>
+        <p className="scenario-hint">仓库里自带的示例场景，装载后可以随意修改。</p>
         <div className="scenario-example-list">
           {EXAMPLE_SCENARIOS.map((example) => (
             <div key={example.id} className="scenario-example">
               <h3>{example.label}</h3>
               <p>{example.description}</p>
-              <button type="button" aria-label={example.label} onClick={() => startExample(example)}>
+              <Button aria-label={example.label} onClick={() => startExample(example)}>
                 使用这个示例
-              </button>
+              </Button>
             </div>
           ))}
         </div>
       </Card>
       <Card label="上传场景文件">
-        <p>上传已有的场景规格文件（YAML 或 JSON），装载后进入编辑器，可以继续修改。</p>
-        <label className="scenario-field">
-          <span>场景文件</span>
-          <input
-            type="file"
-            accept=".yaml,.yml,.json,application/json,text/plain"
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              if (file !== undefined) {
-                void startUpload(file)
-                event.target.value = ""
-              }
-            }}
-          />
-        </label>
+        <p className="scenario-hint">上传已有的场景规格文件（YAML 或 JSON），装载后进入编辑器，可以继续修改。</p>
+        <FileField
+          label="场景文件"
+          accept=".yaml,.yml,.json,application/json,text/plain"
+          fileName={chosenFileName}
+          onFile={(file) => {
+            setChosenFileName(file.name)
+            void startUpload(file)
+          }}
+        />
         {uploadError !== null && <p role="alert">{uploadError}</p>}
       </Card>
       <GenerateCard onStart={onStart} />
@@ -197,9 +214,8 @@ function GenerateCard({ onStart }: { onStart(doc: ScenarioDocument): void }): Re
       </p>
       <div className="scenario-generator-fields">
         {GENERATOR_FIELDS.map((field) => (
-          <label key={field.name} className="scenario-field">
-            <span>{field.label}</span>
-            <input
+          <LabeledField key={field.name} label={field.label}>
+            <Input
               type="number"
               inputMode="decimal"
               step={field.step ?? 1}
@@ -208,20 +224,15 @@ function GenerateCard({ onStart }: { onStart(doc: ScenarioDocument): void }): Re
                 setValues((previous) => ({ ...previous, [field.name]: event.target.value }))
               }
             />
-          </label>
+          </LabeledField>
         ))}
       </div>
-      <label className="scenario-check">
-        <input
-          type="checkbox"
-          checked={withJammer}
-          onChange={(event) => setWithJammer(event.target.checked)}
-        />
-        <span>加入一个干扰机</span>
-      </label>
-      <button type="button" disabled={generating} onClick={() => void generate()}>
-        {generating ? "正在生成…" : "生成网络"}
-      </button>
+      <div className="scenario-actions">
+        <CheckField label="加入一个干扰机" checked={withJammer} onChange={setWithJammer} />
+        <Button type="primary" disabled={generating} onClick={() => void generate()}>
+          {generating ? "正在生成…" : "生成网络"}
+        </Button>
+      </div>
       {refusal !== null && <p role="alert">{refusal}</p>}
     </Card>
   )
@@ -410,8 +421,11 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
   }
 
   return (
-    <div className="scenario-page">
-      <h1>场景</h1>
+    <div className="scenario-page scenario-editor">
+      <PageHeader
+        title="场景"
+        description="在画布和侧栏表单里编辑场景，或直接改文档文本；改动会自动校验，通过后可作为作业提交。"
+      />
       <div className="scenario-toprow">
         <Card label="基本设置">
           <div className="scenario-form-grid">
@@ -424,10 +438,12 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
           </div>
         </Card>
         <Card label="校验">
-          {validation.kind === "validating" && <p role="status">正在校验…</p>}
+          {validation.kind === "validating" && <LoadingNotice label="正在校验…" />}
           {validation.kind === "valid" && (
             <>
-              <p role="status">校验通过。</p>
+              <p role="status">
+                <StatusTag tone="success">校验通过。</StatusTag>
+              </p>
               {validation.confidence !== null && (
                 <p>置信级别：{CONFIDENCE_LABELS[validation.confidence] ?? validation.confidence}。</p>
               )}
@@ -435,7 +451,9 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
           )}
           {validation.kind === "invalid" && (
             <>
-              <p role="alert">场景未通过校验。</p>
+              <p role="alert">
+                <StatusTag tone="error">场景未通过校验。</StatusTag>
+              </p>
               <p className="scenario-detail">
                 原因（{validation.code}）：{validation.message}
               </p>
@@ -443,7 +461,9 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
           )}
           {validation.kind === "refused" && (
             <>
-              <p role="alert">校验请求失败。</p>
+              <p role="alert">
+                <StatusTag tone="error">校验请求失败。</StatusTag>
+              </p>
               <p className="scenario-detail">
                 原因（{validation.code}）：{validation.message}
               </p>
@@ -451,23 +471,21 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
           )}
           {/* An unreachable gateway is the layout's notice to answer, not this page's. */}
           {validation.kind === "idle" && <p className="scenario-hint">文档改动后会自动校验，也可以在这里立即校验。</p>}
-          <button
-            type="button"
-            disabled={validation.kind === "validating"}
-            onClick={() => void runValidation(doc)}
-          >
-            重新校验
-          </button>
+          <div className="scenario-actions">
+            <Button disabled={validation.kind === "validating"} onClick={() => void runValidation(doc)}>
+              重新校验
+            </Button>
+          </div>
         </Card>
         <Card label="提交作业">
           <p className="scenario-hint">把这个场景作为一个作业提交（single_run），完成后在「作业」页面查看。</p>
-          <button
-            type="button"
+          <Button
+            type="primary"
             disabled={submitState.kind === "submitting"}
             onClick={() => void submitJob(doc)}
           >
             {submitState.kind === "submitting" ? "正在提交…" : "提交作业"}
-          </button>
+          </Button>
           {submitState.kind === "refused" && (
             <>
               <p role="alert">作业被网关拒绝。</p>
@@ -491,9 +509,9 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
                   blankLabel="（先选择一个画像）"
                   onCommit={setPaletteKey}
                 />
-                <button type="button" disabled={paletteKey === ""} onClick={addFromPalette}>
+                <Button type="primary" disabled={paletteKey === ""} onClick={addFromPalette}>
                   添加节点
-                </button>
+                </Button>
               </div>
             </SubCard>
             {nodeCount === 0 ? (
@@ -527,16 +545,15 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
             <p className="scenario-hint">
               整个场景文档（YAML 或 JSON）。画布和各个表单没有覆盖的部分——故障、干扰剪裁策略、数据绑定、插件绑定、remove_ids、输出级别——也在这里编辑，两边的修改互相跟随。
             </p>
-            <label className="scenario-field">
-              <span>场景文档</span>
-              <textarea
+            <LabeledField label="场景文档">
+              <Input.TextArea
                 className="scenario-text"
                 value={text}
                 rows={22}
                 spellCheck={false}
                 onChange={(event) => onTextChange(event.target.value)}
               />
-            </label>
+            </LabeledField>
             {textError !== null && <p role="alert">{textError}</p>}
           </Card>
         </div>

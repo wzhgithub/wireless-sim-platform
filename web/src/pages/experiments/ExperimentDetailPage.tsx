@@ -10,16 +10,34 @@
  * a gateway job) is said to have no comparison — the summary stands alone
  * instead of an empty table. The page asks again every couple of seconds while
  * the experiment is still running (design summary 8.4).
+ *
+ * The page is built from the console's shared parts: a header, a summary panel
+ * that leads with the experiment's numbers, a table of its runs, and a chart
+ * panel whose two choices are the console's own drop-down lists.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import type { ReactElement } from "react"
-import { Link, useParams } from "react-router-dom"
-import { EChartFigure } from "../../results/charts/EChartFigure"
+import { useParams } from "react-router-dom"
+import { theme } from "antd"
+import { EChartFigure, readableMarkColour } from "../../results/charts/EChartFigure"
 import type { EChartsCoreOption } from "echarts/core"
 import { ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatCount, formatDb, formatKnobValue, formatRatio, formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
+import {
+  DataTable,
+  DescriptionList,
+  LabeledField,
+  PageHeader,
+  Panel,
+  SelectBox,
+  StatCard,
+  StatGrid,
+  StatusTag,
+  TextLink,
+} from "../../ui/kit"
+import type { Tone } from "../../ui/kit"
 import { runPagePath } from "../jobs/jobsApi"
 import { useIntervalRefresh } from "../jobs/useIntervalRefresh"
 import type { ExperimentDetailJson, ExperimentVariantJson } from "./experimentsApi"
@@ -30,6 +48,7 @@ import {
   fetchExperiment,
   formatSweepValues,
   sweepParamPathsOf,
+  TONE_OF_EXPERIMENT_STATUS,
   variantStatusLabel,
 } from "./experimentsApi"
 import "./experiments.css"
@@ -39,6 +58,27 @@ export const EXPERIMENT_REFRESH_INTERVAL_MS = 2000
 
 /** How a number the chart cannot use shows up in the table: as a dash. */
 const DASH = "—"
+
+/** The colour one run's state is shown in. */
+const TONE_OF_VARIANT_STATUS: Readonly<Record<string, Tone>> = {
+  pending: "warning",
+  running: "processing",
+  succeeded: "success",
+  failed: "error",
+  cancelled: "neutral",
+}
+
+/** The comparison table's columns, in the order the rows give their cells. */
+const VARIANT_COLUMNS: readonly string[] = [
+  "扫描参数取值",
+  "种子",
+  "状态",
+  "送达包数",
+  "送达率",
+  "平均 SINR",
+  "平均时延",
+  "操作",
+]
 
 /** The page of one experiment. */
 export function ExperimentDetailPage(): ReactElement {
@@ -75,7 +115,7 @@ export function ExperimentDetailPage(): ReactElement {
   if (error !== null) {
     return (
       <section className="experiments-page">
-        <h1>试验</h1>
+        <PageHeader title="试验" />
         <ErrorNotice error={error} notFoundMessage="没有这个试验，或者它不属于当前用户。" onRetry={() => void load()} />
       </section>
     )
@@ -83,7 +123,7 @@ export function ExperimentDetailPage(): ReactElement {
   if (detail === null) {
     return (
       <section className="experiments-page">
-        <h1>试验</h1>
+        <PageHeader title="试验" />
         <LoadingNotice label="正在加载试验…" />
       </section>
     )
@@ -112,55 +152,45 @@ function ExperimentDetail({
 
   return (
     <section className="experiments-page">
-      <h1>试验 {detail.experiment_id}</h1>
-      <section aria-label="试验概要" className="result-section">
-        <h2>概要</h2>
-        <dl className="stat-grid">
-          <dt>状态</dt>
-          <dd>{experimentStatusLabel(detail.status)}</dd>
-          <dt>场景</dt>
-          <dd>{detail.scenario_id}</dd>
-          <dt>运行数</dt>
-          <dd>{detail.run_count}</dd>
-          <dt>成功数</dt>
-          <dd>{detail.succeeded_run_count}</dd>
-          <dt>创建时间</dt>
-          <dd>{formatUtcTime(detail.created_at)}</dd>
-          <dt>结束时间</dt>
-          <dd>{detail.finished_at === null ? DASH : formatUtcTime(detail.finished_at)}</dd>
-        </dl>
-      </section>
+      <PageHeader
+        title={`试验 ${detail.experiment_id}`}
+        description="这次试验各次运行的对比：扫描参数取值、种子、状态和主要指标。"
+      />
+      <Panel label="试验概要">
+        <StatGrid>
+          <StatCard label="运行数" value={String(detail.run_count)} />
+          <StatCard label="成功数" value={String(detail.succeeded_run_count)} />
+        </StatGrid>
+        <DescriptionList
+          items={[
+            {
+              label: "状态",
+              content: (
+                <StatusTag tone={TONE_OF_EXPERIMENT_STATUS[detail.status] ?? "neutral"}>
+                  {experimentStatusLabel(detail.status)}
+                </StatusTag>
+              ),
+            },
+            { label: "场景", content: detail.scenario_id },
+            { label: "创建时间", content: formatUtcTime(detail.created_at) },
+            { label: "结束时间", content: detail.finished_at === null ? DASH : formatUtcTime(detail.finished_at) },
+          ]}
+        />
+      </Panel>
 
       {detail.variants.length === 0 ? (
-        <section aria-label="对比" className="result-section">
-          <h2>对比</h2>
-          <p>网关不知道这次试验各次运行的扫描参数，因此没有可对比的运行记录。</p>
-        </section>
+        <Panel label="对比">
+          <p className="panel-hint">网关不知道这次试验各次运行的扫描参数，因此没有可对比的运行记录。</p>
+        </Panel>
       ) : (
         <>
-          <section aria-label="运行对比" className="result-section">
-            <h2>运行对比</h2>
-            <table className="data-table experiment-variants-table">
-              <caption>运行对比</caption>
-              <thead>
-                <tr>
-                  <th scope="col">扫描参数取值</th>
-                  <th scope="col">种子</th>
-                  <th scope="col">状态</th>
-                  <th scope="col">送达包数</th>
-                  <th scope="col">送达率</th>
-                  <th scope="col">平均 SINR</th>
-                  <th scope="col">平均时延</th>
-                  <th scope="col">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {detail.variants.map((variant) => (
-                  <VariantRow key={variant.variant_id} variant={variant} />
-                ))}
-              </tbody>
-            </table>
-          </section>
+          <Panel label="运行对比">
+            <DataTable caption="运行对比" columns={VARIANT_COLUMNS}>
+              {detail.variants.map((variant) => (
+                <VariantRow key={variant.variant_id} variant={variant} />
+              ))}
+            </DataTable>
+          </Panel>
           <ComparisonChart
             variants={detail.variants}
             paramPaths={paramPaths}
@@ -183,7 +213,9 @@ function VariantRow({ variant }: { variant: ExperimentVariantJson }): ReactEleme
       <td>{formatSweepValues(variant.sweep_values)}</td>
       <td>{variant.seed}</td>
       <td>
-        {variantStatusLabel(variant.status)}
+        <StatusTag tone={TONE_OF_VARIANT_STATUS[variant.status] ?? "neutral"}>
+          {variantStatusLabel(variant.status)}
+        </StatusTag>
         {variant.error !== null && (
           <>
             <p className="variant-row-error">
@@ -200,9 +232,9 @@ function VariantRow({ variant }: { variant: ExperimentVariantJson }): ReactEleme
       <td>{metrics === null ? DASH : `${Number(metrics.mean_e2e_delay_ms.toFixed(2))} ms`}</td>
       <td>
         {variant.run_id !== null && (
-          <Link to={runPagePath(variant.run_id)} aria-label={`查看运行 ${variant.run_id} 详情`}>
+          <TextLink to={runPagePath(variant.run_id)} aria-label={`查看运行 ${variant.run_id} 详情`}>
             运行详情
-          </Link>
+          </TextLink>
         )}
       </td>
     </tr>
@@ -234,6 +266,9 @@ function ComparisonChart({
   metricKey,
   onMetricKey,
 }: ComparisonChartProps): ReactElement {
+  // The drawing's colours come from the component library's theme, so the chart
+  // reads as well on the dark scheme as on the light one.
+  const { token } = theme.useToken()
   const metric = comparisonMetricOf(metricKey)
   const points = useMemo<ComparisonPoint[]>(() => {
     const rows: ComparisonPoint[] = []
@@ -250,22 +285,38 @@ function ComparisonChart({
   }, [variants, paramPath, metricKey])
 
   const option = useMemo<EChartsCoreOption>(() => {
+    const axisTextColour = token.colorTextSecondary
+    const gridLine = { lineStyle: { color: token.colorSplit } }
+    // The line has to read on the chart's ground, dark scheme included,
+    // where the plain primary colour falls under a mark's 3:1.
+    const lineColour = readableMarkColour(token.colorBgContainer, [
+      token.colorPrimary,
+      token.colorPrimaryHover,
+    ])
     const numeric = points.every((point) => typeof point.paramValue === "number")
     const xAxis =
       numeric || points.length === 0
-        ? { type: "value", name: paramPath, nameTextStyle: { color: "#8a8f98" }, axisLabel: { color: "#8a8f98" } }
-        : { type: "category", data: points.map((point) => String(point.paramValue)), name: paramPath, nameTextStyle: { color: "#8a8f98" }, axisLabel: { color: "#8a8f98" } }
+        ? { type: "value", name: paramPath, nameTextStyle: { color: axisTextColour }, axisLabel: { color: axisTextColour }, splitLine: gridLine }
+        : { type: "category", data: points.map((point) => String(point.paramValue)), name: paramPath, nameTextStyle: { color: axisTextColour }, axisLabel: { color: axisTextColour }, splitLine: gridLine }
     return {
       backgroundColor: "transparent",
       grid: { left: 64, right: 24, top: 32, bottom: 64 },
-      tooltip: { trigger: "axis" },
+      // The tooltip reads the theme's own colours, as the run page's charts draw theirs,
+      // so it reads as well on the dark scheme as on the light one.
+      tooltip: {
+        trigger: "axis",
+        backgroundColor: token.colorBgElevated,
+        borderColor: token.colorBorderSecondary,
+        textStyle: { color: token.colorText },
+        axisPointer: { type: "line", lineStyle: { color: token.colorBorder } },
+      },
       xAxis,
       yAxis: {
         type: "value",
         name: metric.label,
-        nameTextStyle: { color: "#8a8f98" },
-        axisLabel: { color: "#8a8f98" },
-        splitLine: { lineStyle: { color: "#5b64724d" } },
+        nameTextStyle: { color: axisTextColour },
+        axisLabel: { color: axisTextColour },
+        splitLine: { lineStyle: { color: token.colorSplit } },
       },
       series: [
         {
@@ -273,64 +324,53 @@ function ComparisonChart({
           type: "line",
           data: points.map((point) => [point.paramValue, point.metricValue]),
           showSymbol: true,
-          itemStyle: { color: "#1d4ed8" },
+          lineStyle: { color: lineColour, width: 2, cap: "round", join: "round" },
+          itemStyle: { color: lineColour },
         },
       ],
     }
-  }, [points, paramPath, metric])
+  }, [points, paramPath, metric, token])
 
   const caption = `${metric.label}随 ${paramPath} 变化`
 
   return (
-    <section aria-label="对比图" className="result-section">
-      <h2>对比图</h2>
-      <label className="form-field">
-        <span>指标</span>
-        <select value={metricKey} onChange={(event) => onMetricKey(event.target.value)}>
-          {COMPARISON_METRICS.map((candidate) => (
-            <option key={candidate.key} value={candidate.key}>
-              {candidate.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="form-field">
-        <span>扫描参数</span>
-        <select value={paramPath} onChange={(event) => onParamPath(event.target.value)}>
-          {paramPaths.map((path) => (
-            <option key={path} value={path}>
-              {path}
-            </option>
-          ))}
-        </select>
-      </label>
+    <Panel label="对比图">
+      <div className="chart-controls">
+        <LabeledField label="指标">
+          <SelectBox value={metricKey} onChange={(event) => onMetricKey(event.target.value)}>
+            {COMPARISON_METRICS.map((candidate) => (
+              <option key={candidate.key} value={candidate.key}>
+                {candidate.label}
+              </option>
+            ))}
+          </SelectBox>
+        </LabeledField>
+        <LabeledField label="扫描参数">
+          <SelectBox value={paramPath} onChange={(event) => onParamPath(event.target.value)}>
+            {paramPaths.map((path) => (
+              <option key={path} value={path}>
+                {path}
+              </option>
+            ))}
+          </SelectBox>
+        </LabeledField>
+      </div>
       {points.length === 0 ? (
-        <p>所选指标在这些运行里没有可画的值。</p>
+        <p className="panel-hint">所选指标在这些运行里没有可画的值。</p>
       ) : (
-        <figure className="chart-figure">
+        <figure className="chart-plot">
           <EChartFigure option={option} ariaLabel="对比折线图" />
-          <table className="chart-data-table">
-            <caption>{caption}</caption>
-            <thead>
-              <tr>
-                <th scope="col">运行</th>
-                <th scope="col">{paramPath}</th>
-                <th scope="col">{metric.label}</th>
+          <DataTable caption={caption} columns={["运行", paramPath, metric.label]} className="chart-table">
+            {points.map((point) => (
+              <tr key={point.variantId}>
+                <td>{point.variantId}</td>
+                <td>{formatKnobValue(point.paramValue)}</td>
+                <td>{metric.format(point.metricValue)}</td>
               </tr>
-            </thead>
-            <tbody>
-              {points.map((point) => (
-                <tr key={point.variantId}>
-                  <td>{point.variantId}</td>
-                  <td>{formatKnobValue(point.paramValue)}</td>
-                  <td>{metric.format(point.metricValue)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <figcaption className="visually-hidden">{caption}</figcaption>
+            ))}
+          </DataTable>
         </figure>
       )}
-    </section>
+    </Panel>
   )
 }

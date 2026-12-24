@@ -2,7 +2,19 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react"
 import type { ReactElement } from "react"
 import { GatewayError, GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
 import type { SignedInUser } from "../../api/gatewayClient"
+import { EmptyNotice, LoadingNotice } from "../../results/RequestStates"
 import { useGatewayClient } from "../../session/SessionContext"
+import {
+  AlertNotice,
+  Button,
+  DataTable,
+  DescriptionList,
+  LabeledField,
+  PageHeader,
+  Panel,
+  SelectBox,
+  StatusTag,
+} from "../../ui/kit"
 import {
   AUDIT_ACTIONS,
   actionLabel,
@@ -22,6 +34,13 @@ import "./audit.css"
  * pages through the older records the way the gateway pages — by the previous
  * page's last record id. The records are append-only: the page offers no
  * export and nothing that changes or removes a record, and it says so.
+ *
+ * The page is built from the console's parts: its heading, one panel holding
+ * the filters, the table and the way to page, the shared loading and empty
+ * notices, and a status for each record's outcome. A refused request keeps its
+ * own `role="alert"` — the page's sentence and the gateway's detail in one
+ * alert, with the 重试 inside it — because this page, not the console shell,
+ * is what the user must hear from.
  */
 
 const DEFAULT_PAGE_SIZE = 50
@@ -153,130 +172,141 @@ export function AuditPage({ pageSize = DEFAULT_PAGE_SIZE }: AuditPageProps): Rea
 
   return (
     <section className="audit-page">
-      <h1>审计记录</h1>
-      <p className="audit-intro">记录按时间倒序显示。审计记录只允许追加，任何人都不能在这里修改或删除记录。</p>
-      <div className="audit-filters">
-        <label htmlFor="audit-user">操作人</label>
-        <select
-          id="audit-user"
-          value={userId}
-          onChange={(event) => setUserId(event.target.value)}
-        >
-          <option value="">全部用户</option>
-          {(users ?? []).map((user) => (
-            <option key={user.user_id} value={user.user_id}>
-              {user.username}
-            </option>
-          ))}
-        </select>
-        <label htmlFor="audit-action">操作类型</label>
-        <select
-          id="audit-action"
-          value={action}
-          onChange={(event) => setAction(event.target.value)}
-        >
-          <option value="">全部操作</option>
-          {AUDIT_ACTIONS.map((entry) => (
-            <option key={entry.id} value={entry.id}>
-              {entry.label}
-            </option>
-          ))}
-        </select>
-        <button type="button" onClick={() => void loadFirstPage()}>
-          重新加载
-        </button>
-      </div>
-      {usersFailed && <p className="audit-note">用户名单加载失败，操作人将以其标识显示。</p>}
-      {error !== null && (
-        <p role="alert">
-          {error}
-          <button type="button" onClick={retry}>
-            重试
-          </button>
-        </p>
-      )}
-      {initial && <p role="status">正在加载审计记录…</p>}
-      {!initial && !failed && records.length === 0 && <p>没有符合条件的审计记录。</p>}
-      {records.length > 0 && (
-        <>
-          <table className="audit-table">
-            <thead>
-              <tr>
-                <th scope="col">时间</th>
-                <th scope="col">操作人</th>
-                <th scope="col">操作</th>
-                <th scope="col">结果</th>
-                <th scope="col">明细</th>
-              </tr>
-            </thead>
-            <tbody>
-              {records.map((record) => {
-                const open = openId === record.record_id
-                return (
-                  <Fragment key={record.record_id}>
-                    <tr>
-                      <td>{formatTimestamp(record.occurred_at)}</td>
-                      <td>{usernameOf(record.user_id)}</td>
-                      <td>{actionLabel(record.action)}</td>
-                      <td>{outcomeLabel(record.outcome)}</td>
-                      <td>
-                        <button
-                          type="button"
-                          aria-expanded={open}
-                          aria-controls={`audit-detail-${record.record_id}`}
-                          onClick={() => setOpenId(open ? null : record.record_id)}
-                        >
-                          {open ? "收起" : "查看"}
-                        </button>
-                      </td>
-                    </tr>
-                    {open && (
-                      <tr className="audit-detail-row">
-                        <td colSpan={5}>
-                          <dl className="audit-detail" id={`audit-detail-${record.record_id}`}>
-                            <div>
-                              <dt>记录编号</dt>
-                              <dd>{record.record_id}</dd>
-                            </div>
-                            <div>
-                              <dt>操作标识</dt>
-                              <dd>{record.action}</dd>
-                            </div>
-                            <div>
-                              <dt>结果标识</dt>
-                              <dd>{record.outcome}</dd>
-                            </div>
-                            <div>
-                              <dt>操作人标识</dt>
-                              <dd>{record.user_id ?? "（无）"}</dd>
-                            </div>
-                            {Object.entries(record.detail).map(([key, value]) => (
-                              <div key={key}>
-                                <dt>{detailKeyLabel(key)}</dt>
-                                <dd>{detailValueText(value)}</dd>
-                              </div>
-                            ))}
-                          </dl>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                )
-              })}
-            </tbody>
-          </table>
-          {hasMore && (
-            <button
-              type="button"
-              className="audit-older"
-              onClick={() => void loadOlder()}
-              disabled={loadingMore}
+      <PageHeader
+        title="审计记录"
+        description="记录按时间倒序显示。审计记录只允许追加，任何人都不能在这里修改或删除记录。"
+      />
+      <Panel label="记录列表" extra={<Button onClick={() => void loadFirstPage()}>重新加载</Button>}>
+        <div className="audit-filters">
+          <LabeledField label="操作人">
+            <SelectBox value={userId} onChange={(event) => setUserId(event.target.value)}>
+              <option value="">全部用户</option>
+              {(users ?? []).map((user) => (
+                <option key={user.user_id} value={user.user_id}>
+                  {user.username}
+                </option>
+              ))}
+            </SelectBox>
+          </LabeledField>
+          <LabeledField label="操作类型">
+            <SelectBox value={action} onChange={(event) => setAction(event.target.value)}>
+              <option value="">全部操作</option>
+              {AUDIT_ACTIONS.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.label}
+                </option>
+              ))}
+            </SelectBox>
+          </LabeledField>
+        </div>
+        {usersFailed && <p className="audit-note">用户名单加载失败，操作人将以其标识显示。</p>}
+        {error !== null && (
+          <AlertNotice onRetry={retry}>
+            <p>{error}</p>
+          </AlertNotice>
+        )}
+        {initial && <LoadingNotice label="正在加载审计记录…" />}
+        {!initial && !failed && records.length === 0 && (
+          <EmptyNotice title="没有符合条件的审计记录。" />
+        )}
+        {records.length > 0 && (
+          <>
+            <DataTable
+              caption="审计记录"
+              columns={["时间", "操作人", "操作", "结果", "明细"]}
+              className="audit-table"
             >
-              {loadingMore ? "正在加载…" : "加载更早的记录"}
-            </button>
-          )}
-        </>
-      )}
+              {records.map((record) => (
+                <AuditRecordRow
+                  key={record.record_id}
+                  record={record}
+                  open={openId === record.record_id}
+                  operator={usernameOf(record.user_id)}
+                  onToggle={() => setOpenId(openId === record.record_id ? null : record.record_id)}
+                />
+              ))}
+            </DataTable>
+            {hasMore && (
+              <div className="page-actions">
+                <Button onClick={() => void loadOlder()} disabled={loadingMore}>
+                  {loadingMore ? "正在加载…" : "加载更早的记录"}
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </Panel>
     </section>
+  )
+}
+
+/** The colour a record's outcome is shown in; an identifier the console does not know stays neutral. */
+function outcomeToneOf(outcome: string): "success" | "error" | "neutral" {
+  if (outcome === "success") {
+    return "success"
+  }
+  if (outcome === "failure") {
+    return "error"
+  }
+  return "neutral"
+}
+
+/** One record of the listing: its row, and the detail it opens beneath itself. */
+function AuditRecordRow({
+  record,
+  open,
+  operator,
+  onToggle,
+}: {
+  readonly record: AuditRecord
+  readonly open: boolean
+  readonly operator: string
+  readonly onToggle: () => void
+}): ReactElement {
+  return (
+    <Fragment>
+      <tr>
+        <td>{formatTimestamp(record.occurred_at)}</td>
+        <td>{operator}</td>
+        <td>{actionLabel(record.action)}</td>
+        <td>
+          <StatusTag tone={outcomeToneOf(record.outcome)}>{outcomeLabel(record.outcome)}</StatusTag>
+        </td>
+        <td>
+          <Button
+            size="small"
+            aria-expanded={open}
+            aria-controls={`audit-detail-${record.record_id}`}
+            onClick={onToggle}
+          >
+            {open ? "收起" : "查看"}
+          </Button>
+        </td>
+      </tr>
+      {open && (
+        <tr className="audit-detail-row">
+          <td colSpan={5}>
+            <div id={`audit-detail-${record.record_id}`}>
+              <DescriptionList
+                className="audit-detail"
+                items={[
+                  { label: "记录编号", content: record.record_id },
+                  { label: "操作标识", content: record.action },
+                  { label: "结果标识", content: record.outcome },
+                  { label: "操作人标识", content: record.user_id ?? "（无）" },
+                  // Each detail row carries its record's own key: two of the record's
+                  // keys can wear the same label, and the label alone would collide.
+                  ...Object.entries(record.detail).map(([key, value]) => ({
+                    key: `detail:${key}`,
+                    label: detailKeyLabel(key),
+                    content: detailValueText(value),
+                  })),
+                ]}
+              />
+            </div>
+          </td>
+        </tr>
+      )}
+    </Fragment>
   )
 }

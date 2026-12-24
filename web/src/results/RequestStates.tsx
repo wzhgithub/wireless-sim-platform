@@ -19,11 +19,10 @@
  * says what is on its way, and {@link EmptyNotice} says there is nothing to show.
  */
 
-import { ExclamationCircleFilled } from "@ant-design/icons"
 import { Empty, Spin } from "antd"
 import type { ReactElement } from "react"
 import { GatewayError, GatewayUnreachableError, NotSignedInError } from "../api/gatewayClient"
-import { Button } from "../ui/kit"
+import { Button, NoticeFrame } from "../ui/kit"
 import "./results.css"
 
 const UNREACHABLE_MESSAGE = "无法连接网关，请检查网络后重试。"
@@ -91,13 +90,10 @@ export function ErrorNotice({
   return (
     <section className="request-error">
       <div className="notice">
-        <span className="notice-icon" aria-hidden="true">
-          <ExclamationCircleFilled />
-        </span>
-        <div className="notice-body">
+        <NoticeFrame>
           <p role="status">{headline === undefined ? message : `${headline}${message}`}</p>
           {detail !== null && <p className="error-detail">网关返回：{detail}</p>}
-        </div>
+        </NoticeFrame>
       </div>
       {onRetry !== undefined && (
         <Button className="notice-action" onClick={onRetry}>
@@ -108,13 +104,16 @@ export function ErrorNotice({
   )
 }
 
-/** One sentence saying what the page is waiting for; reads to screen readers as it changes. */
+/** One sentence saying what the page is waiting for; reads to screen readers as it changes.
+ *
+ * A `div`, not a `p`: the waiting mark the library draws is itself a `div`, and a `div`
+ * inside a `p` is not HTML a browser agrees on. */
 export function LoadingNotice({ label }: { label: string }): ReactElement {
   return (
-    <p role="status" className="loading-notice">
+    <div role="status" className="loading-notice">
       <Spin size="small" />
       {label}
-    </p>
+    </div>
   )
 }
 

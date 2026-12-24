@@ -49,16 +49,23 @@ the repository already carries. After changing anything under `src/`, run `npm r
   route and its element; the navigation and the routes both follow it, and `adminOnly` keeps a
   page out of an ordinary user's navigation and behind a plain notice. A new page is added by
   adding one entry there.
+- **The console's parts sit on Ant Design.** The pages are built from the console's own parts
+  (`src/ui/kit.tsx`, drawn by `src/ui/kit.css`) on top of the Ant Design component library, which
+  is themed once for the whole console in `src/ui/theme.tsx` — the light and the dark scheme
+  included: the theme follows the system's setting and publishes its values as the `--c-…` style
+  variables the console's own stylesheets read. A part more than one page needs lives in the kit,
+  and a page writes no colour of its own, only the theme's variables.
 - **Never an empty page.** While the session is being determined, the console says so; while the
   gateway cannot be reached, the layout replaces the page with its notice and a 重试 button, and a
   page renders nothing of its own for that case (its `src/results/RequestStates.tsx` notices render
   nothing for a `GatewayUnreachableError`); an unknown address has a notice and a way back; a page
   not yet implemented says 此页面尚未实现.
-- **Accessibility.** Every control is reachable with the keyboard, every field has a label, errors
-  are reported in text and announced — a page's own refusal notices as polite live regions
-  (`role="status"`, with a 重试 button), and the layout's unreachable notice as the console's one
-  assertive `role="alert"` — and colour is never the only sign of a state; every chart carries the
-  same values as a table beside it.
+- **Accessibility.** Every control is reachable with the keyboard, every field has a label (and a
+  hint it carries as its description), errors are reported in text and announced — a page's own
+  refusal as the kit's alert (`AlertNotice`, `role="alert"`, with a 重试 button), the shared request
+  notices' sentence as a polite live region (`role="status"`), and the layout's unreachable notice
+  as the console's one assertive `role="alert"` — and colour is never the only sign of a state;
+  every chart carries the same values as a table beside it.
 
 ## Testing
 

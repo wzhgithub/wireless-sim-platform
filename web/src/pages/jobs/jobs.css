@@ -1,7 +1,8 @@
 /*
- * The 作业 pages' own styles: the listing table and the failure a row carries,
- * the reproduce form, and the section rhythm the job and run pages share. The
- * shared result views' styles live beside the views in src/results/results.css.
+ * The 作业 pages' own styles: the way the listing's failed row carries its
+ * error. The pages themselves are built from the console's parts
+ * (src/ui/kit.tsx), which carry their own styles; the shared result views'
+ * styles live beside the views in src/results/results.css.
  */
 
 .jobs-table td {
@@ -20,41 +21,6 @@
 
 .job-row-error .error-detail {
   display: block;
-  color: var(--muted);
+  color: var(--c-muted);
   overflow-wrap: anywhere;
-}
-
-.jobs-page > button,
-.job-detail > button,
-.run-page > button {
-  margin-top: 0.5rem;
-}
-
-/* A page of one job or one run: its sections one after another. */
-.job-detail h1,
-.run-page h1 {
-  font-size: 1.2rem;
-}
-
-.reproduce-form {
-  border: 1px solid var(--border);
-  border-radius: 0.4rem;
-  padding: 0.75rem 1rem;
-  margin: 0.75rem 0;
-}
-
-.reproduce-form legend {
-  font-weight: 600;
-  padding: 0 0.35rem;
-}
-
-.reproduce-form label {
-  display: block;
-  margin: 0.25rem 0;
-}
-
-.reproduce-form .replay-mode-hint {
-  color: var(--muted);
-  font-size: 0.9rem;
-  margin: 0.25rem 0 0.5rem;
 }

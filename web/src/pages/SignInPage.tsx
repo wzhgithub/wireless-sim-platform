@@ -101,7 +101,7 @@ export function SignInPage(): ReactElement {
           >
             {sending ? "正在登录…" : "登录"}
           </Button>
-          {error !== null && <Alert type="error" showIcon message={error} />}
+          {error !== null && <Alert type="error" showIcon title={error} />}
         </form>
       </div>
     </main>

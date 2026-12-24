@@ -9,10 +9,20 @@
 
 import { useCallback, useEffect, useState } from "react"
 import type { ReactElement } from "react"
-import { Link, useNavigate, useParams } from "react-router-dom"
+import { useNavigate, useParams } from "react-router-dom"
 import { ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
+import {
+  AlertNotice,
+  Button,
+  DescriptionList,
+  PageHeader,
+  Panel,
+  RadioChoice,
+  StatusTag,
+  TextLink,
+} from "../../ui/kit"
 import type { JobResource, ReplayModeJson } from "./jobsApi"
 import {
   fetchJob,
@@ -27,6 +37,7 @@ import {
   jobStatusLabel,
   runPagePath,
   submitReproduction,
+  TONE_OF_JOB_STATUS,
 } from "./jobsApi"
 import { useIntervalRefresh } from "./useIntervalRefresh"
 import "./jobs.css"
@@ -67,39 +78,28 @@ export function JobDetailPage(): ReactElement {
     job !== null && isActiveJob(job) ? JOB_REFRESH_INTERVAL_MS : null,
   )
 
-  if (error !== null) {
-    return (
-      <section className="job-detail">
-        <h1>作业</h1>
+  return (
+    <section className="job-detail">
+      <PageHeader
+        title={job === null ? "作业" : `作业 ${job.job_id}`}
+        description="这次提交是什么、走到了哪一步，以及它产出的运行和复现它的方式。"
+        extra={<TextLink to="/jobs">返回作业列表</TextLink>}
+      />
+      {error !== null && (
         <ErrorNotice
           error={error}
           onRetry={() => void load()}
           notFoundMessage="未找到该作业：它可能不存在，或不属于当前用户。"
         />
-        <p>
-          <Link to="/jobs">返回作业列表</Link>
-        </p>
-      </section>
-    )
-  }
-  if (job === null) {
-    return (
-      <section className="job-detail">
-        <h1>作业</h1>
-        <LoadingNotice label="正在加载作业…" />
-      </section>
-    )
-  }
-
-  return (
-    <section className="job-detail">
-      <h1>作业 {job.job_id}</h1>
-      <JobSummary job={job} />
-      <JobProduct job={job} />
-      <ReproduceForm runId={jobRunId(job)} />
-      <p>
-        <Link to="/jobs">返回作业列表</Link>
-      </p>
+      )}
+      {job === null && error === null && <LoadingNotice label="正在加载作业…" />}
+      {job !== null && (
+        <>
+          <JobSummary job={job} />
+          <JobProduct job={job} />
+          <ReproduceForm runId={jobRunId(job)} />
+        </>
+      )}
     </section>
   )
 }
@@ -108,27 +108,33 @@ export function JobDetailPage(): ReactElement {
 function JobSummary({ job }: { job: JobResource }): ReactElement {
   const error = job.status === "failed" ? jobError(job) : null
   return (
-    <section aria-label="作业信息" className="result-section">
-      <h2>作业信息</h2>
-      <dl className="stat-grid">
-        <dt>类型</dt>
-        <dd>{jobKindLabel(job.job_kind)}</dd>
-        <dt>状态</dt>
-        <dd>{jobStatusLabel(job.status)}</dd>
-        <dt>场景</dt>
-        <dd>{jobScenarioId(job) ?? "—"}</dd>
-        <dt>提交时间</dt>
-        <dd>{job.created_at === undefined ? "—" : formatUtcTime(job.created_at)}</dd>
-        <dt>目标</dt>
-        <dd>{job.target_ref_id === "" ? "—" : job.target_ref_id}</dd>
-      </dl>
+    <Panel label="作业信息">
+      <DescriptionList
+        items={[
+          { label: "类型", content: jobKindLabel(job.job_kind) },
+          {
+            label: "状态",
+            content: (
+              <StatusTag tone={TONE_OF_JOB_STATUS[job.status]}>{jobStatusLabel(job.status)}</StatusTag>
+            ),
+          },
+          { label: "场景", content: jobScenarioId(job) ?? "—" },
+          {
+            label: "提交时间",
+            content: job.created_at === undefined ? "—" : formatUtcTime(job.created_at),
+          },
+          { label: "目标", content: job.target_ref_id === "" ? "—" : job.target_ref_id },
+        ]}
+      />
       {error !== null && (
-        <p role="alert">
-          作业运行失败：<code>{error.error_code}</code>
-          <span className="error-detail">网关返回：{error.message}</span>
-        </p>
+        <AlertNotice>
+          <p>
+            作业运行失败：<code>{error.error_code}</code>
+          </p>
+          <p className="error-detail">网关返回：{error.message}</p>
+        </AlertNotice>
       )}
-    </section>
+    </Panel>
   )
 }
 
@@ -142,28 +148,26 @@ function JobProduct({ job }: { job: JobResource }): ReactElement {
   const summary = jobExperimentSummary(job)
   if (runId !== null) {
     return (
-      <section aria-label="运行产物" className="result-section">
-        <h2>运行产物</h2>
+      <Panel label="运行产物">
         <p>
-          这次作业完成了一次运行。<Link to={runPagePath(runId)}>查看运行结果</Link>
+          这次作业完成了一次运行。<TextLink to={runPagePath(runId)}>查看运行结果</TextLink>
         </p>
-      </section>
+      </Panel>
     )
   }
   if (experimentId !== null) {
     return (
-      <section aria-label="试验产物" className="result-section">
-        <h2>试验产物</h2>
+      <Panel label="试验产物">
         <p>
           这次作业完成了一个试验。
-          <Link to={`/experiments/${experimentId}`}>查看试验结果</Link>
+          <TextLink to={`/experiments/${experimentId}`}>查看试验结果</TextLink>
           {summary !== null && (
             <span>
               （{summary.run_count} 次运行，成功 {summary.succeeded} 次。）
             </span>
           )}
         </p>
-      </section>
+      </Panel>
     )
   }
   return <></>
@@ -198,46 +202,31 @@ function ReproduceForm({ runId }: { runId: string | null }): ReactElement {
   }
 
   return (
-    <section aria-label="复现此运行" className="result-section">
-      <h2>复现此运行</h2>
-      <fieldset className="reproduce-form">
-        <legend>复现方式</legend>
-        <label>
-          <input
-            type="radio"
-            name="replay-mode"
-            value="action_log_replay"
-            checked={replayMode === "action_log_replay"}
-            onChange={() => setReplayMode("action_log_replay")}
-            disabled={sending}
-          />{" "}
-          按记录回放控制决策
-        </label>
-        <label>
-          <input
-            type="radio"
-            name="replay-mode"
-            value="live_reexec"
-            checked={replayMode === "live_reexec"}
-            onChange={() => setReplayMode("live_reexec")}
-            disabled={sending}
-          />{" "}
-          重新执行仿真
-        </label>
-        <p className="replay-mode-hint">
-          按记录回放直接重放运行记录下的控制决策，不重新运行插件；重新执行则完整重跑一次仿真。
-        </p>
-        <button type="button" onClick={() => void submit()} disabled={sending}>
+    <Panel label="复现此运行">
+      <RadioChoice<ReplayModeJson>
+        legend="复现方式"
+        name="replay-mode"
+        value={replayMode}
+        onChange={setReplayMode}
+        options={[
+          { value: "action_log_replay", label: "按记录回放控制决策" },
+          { value: "live_reexec", label: "重新执行仿真" },
+        ]}
+        hint="按记录回放直接重放运行记录下的控制决策，不重新运行插件；重新执行则完整重跑一次仿真。"
+        disabled={sending}
+      />
+      <div className="page-actions">
+        <Button type="primary" onClick={() => void submit()} disabled={sending}>
           {sending ? "正在提交…" : "提交复现作业"}
-        </button>
-        {error !== null && (
-          <ErrorNotice
-            error={error}
-            headline="无法提交复现作业："
-            notFoundMessage="未找到要复现的运行：它可能不存在，或不属于当前用户。"
-          />
-        )}
-      </fieldset>
-    </section>
+        </Button>
+      </div>
+      {error !== null && (
+        <ErrorNotice
+          error={error}
+          headline="无法提交复现作业："
+          notFoundMessage="未找到要复现的运行：它可能不存在，或不属于当前用户。"
+        />
+      )}
+    </Panel>
   )
 }

@@ -10,6 +10,7 @@
 
 import { useEffect, useState } from "react"
 import type { ReactElement } from "react"
+import { Button } from "../../ui/kit"
 import { Card, NumberField, SelectField, SubCard, TextField } from "./controls"
 import {
   LINK_ROLES,
@@ -95,9 +96,9 @@ export function NodeSection({ doc, bundles, apply, selectedNodeId, onSelectNode 
         <SubCard label="选中节点">
           <div className="scenario-form-grid">
             <TextField label="节点编号" value={renameDraft} onCommit={setRenameDraft} />
-            <button type="button" onClick={commitRename}>
+            <Button type="primary" onClick={commitRename}>
               重命名
-            </button>
+            </Button>
             <SelectField
               label="节点画像"
               value={profileChoices(doc, bundles).find((choice) => choice.profileId === selected.profile_id)?.key ?? ""}
@@ -131,9 +132,11 @@ export function NodeSection({ doc, bundles, apply, selectedNodeId, onSelectNode 
             />
           </div>
           {renameError !== null && <p role="alert">{renameError}</p>}
-          <button type="button" onClick={() => { apply(removeNode(doc, selected.node_id)); onSelectNode(null) }}>
-            删除节点
-          </button>
+          <div className="scenario-actions">
+            <Button danger onClick={() => { apply(removeNode(doc, selected.node_id)); onSelectNode(null) }}>
+              删除节点
+            </Button>
+          </div>
         </SubCard>
       )}
     </Card>
@@ -194,8 +197,8 @@ export function LinkSection({ doc, bundles, apply, selectedLinkId, onSelectLink 
           />
           <SelectField label="角色" value={addRole} options={roleOptions} onCommit={setAddRole} />
         </div>
-        <button
-          type="button"
+        <Button
+          type="primary"
           disabled={addSrc === "" || addDst === "" || addSrc === addDst}
           onClick={() => {
             const added = addLink(doc, {
@@ -210,7 +213,7 @@ export function LinkSection({ doc, bundles, apply, selectedLinkId, onSelectLink 
           }}
         >
           添加链路
-        </button>
+        </Button>
       </SubCard>
       {selected !== null && (
         <SubCard label="选中链路">
@@ -237,15 +240,17 @@ export function LinkSection({ doc, bundles, apply, selectedLinkId, onSelectLink 
               onCommit={(iface) => apply(updateLink(doc, selected.link_id, { dstInterfaceId: iface }))}
             />
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              apply(removeLink(doc, selected.link_id))
-              onSelectLink(null)
-            }}
-          >
-            删除选中链路
-          </button>
+          <div className="scenario-actions">
+            <Button
+              danger
+              onClick={() => {
+                apply(removeLink(doc, selected.link_id))
+                onSelectLink(null)
+              }}
+            >
+              删除选中链路
+            </Button>
+          </div>
         </SubCard>
       )}
     </Card>
@@ -293,8 +298,8 @@ export function FlowSection({ doc, apply, selectedFlowId, onSelectFlow }: FlowSe
           <NumberField label="MCS" value={addMcs} onCommit={setAddMcs} />
           <NumberField label="数据包大小（字节）" value={addSize} onCommit={setAddSize} />
         </div>
-        <button
-          type="button"
+        <Button
+          type="primary"
           disabled={addSrc === "" || addDst === ""}
           onClick={() => {
             const added = addFlow(doc, {
@@ -311,7 +316,7 @@ export function FlowSection({ doc, apply, selectedFlowId, onSelectFlow }: FlowSe
           }}
         >
           添加业务流
-        </button>
+        </Button>
       </SubCard>
       {selected !== null && (
         <SubCard label="选中业务流">
@@ -354,15 +359,17 @@ export function FlowSection({ doc, apply, selectedFlowId, onSelectFlow }: FlowSe
               onCommit={(size) => apply(updateFlow(doc, selected.flow_id, { packetSizeBytes: size }))}
             />
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              apply(removeFlow(doc, selected.flow_id))
-              onSelectFlow(null)
-            }}
-          >
-            删除选中业务流
-          </button>
+          <div className="scenario-actions">
+            <Button
+              danger
+              onClick={() => {
+                apply(removeFlow(doc, selected.flow_id))
+                onSelectFlow(null)
+              }}
+            >
+              删除选中业务流
+            </Button>
+          </div>
         </SubCard>
       )}
     </Card>
