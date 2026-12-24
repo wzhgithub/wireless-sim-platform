@@ -1,6 +1,8 @@
 /*
- * The run and experiment pages' own styles: what a table of decisions or of downloads keeps
- * whole, and the chart figure. The notices every page keeps carry their look themselves
+ * The run page's own styles: the frame a chart's figure and its table sit in,
+ * the way the decisions list keeps its heading in view while it scrolls and
+ * keeps the identifiers it holds whole, and the way the downloads' long names
+ * and checksums wrap. The notices every page keeps carry their look themselves
  * (src/ui/notice.tsx).
  */
 
@@ -16,31 +18,91 @@
   height: 320px;
 }
 
-/* A sentence a table cell carries under its main word — the reason a decision fell back. */
-.row-detail {
-  display: block;
-  margin-top: 2px;
-  color: var(--c-muted);
-  font-size: 13px;
-  overflow-wrap: anywhere;
+/*
+ * The tables of the run page live inside the kit's panels, not in cards of their own — the
+ * panel is the card. Their headings wear the same tint the kit's table cards wear, and carry
+ * the rule under the heading with them: the decisions' heading stays painted while its rows
+ * pass beneath it.
+ */
+.chart-plot table th,
+.decisions-table th,
+.downloads-table th {
+  background-color: color-mix(in srgb, var(--muted) 60%, var(--card));
+  box-shadow: 0 1px 0 var(--border);
 }
 
-/* The decisions' clock and stage read as one word each: the long identifiers beside them
- * take the wrapping, not these. */
-.decisions-table td:nth-child(1),
-.decisions-table td:nth-child(2) {
+/* A chart's table of values keeps every cell on one line — a count or a measure and its unit
+ * never split — with a step smaller between the columns, so the SINR summary fits its panel;
+ * when the panel is narrower still, the whole table scrolls sideways. (The downloads' table
+ * shares the chart table's shape but not this rule: its long names and checksums wrap.) */
+.chart-plot .chart-table th,
+.chart-plot .chart-table td {
+  padding-inline: 12px;
   white-space: nowrap;
 }
 
-/* The instance and knob columns keep their tokens whole wherever a break point exists —
- * only a token longer than the column itself breaks, and never mid-word while room remains. */
-.decisions-table td:nth-child(3),
+/* The decisions' list scrolls inside its panel, and its heading stays in view while it does. */
+.decisions-scroll {
+  max-height: 30rem;
+  overflow: auto;
+}
+
+/* The table gives up the sideways scroll of the wrapper it sits in: this box scrolls it both
+ * ways, and it is this box's edge the heading sticks to. */
+.decisions-scroll > div {
+  overflow: visible;
+}
+
+.decisions-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+/* The decisions' clock, stage and instance read as one word each: the identifiers beside
+ * them take the wrapping, whole wherever the column lets them. */
+.decisions-table td:nth-child(1),
+.decisions-table td:nth-child(2),
+.decisions-table td:nth-child(3) {
+  white-space: nowrap;
+}
+
+/* The targets and the knob writes wrap between their tokens; a token longer than the column
+ * itself breaks, and never a word while room remains. */
+.decisions-table td:nth-child(4),
 .decisions-table td:nth-child(5) {
   overflow-wrap: break-word;
 }
 
-/* A file's name in the table of downloads reads as one word; its long file name and its checksum
- * beside it take the wrapping. */
-.downloads-table td:first-child {
+/* One decision may write a batch of knobs: each write is a row of its own. */
+.knob-writes {
+  margin: 0;
+}
+
+.knob-writes + .knob-writes {
+  margin-top: 4px;
+}
+
+/* A sentence a table cell carries under its main word — the reason a decision fell back. */
+.row-detail {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+/* A file's name and the way to it read as one word each; the long file name and the checksum
+ * beside them take the wrapping — a checksum has no word to keep whole. */
+.downloads-table td:nth-child(1) {
   white-space: nowrap;
+}
+
+.downloads-table td:nth-child(2) {
+  overflow-wrap: break-word;
+}
+
+.downloads-table td:nth-child(3) {
+  overflow-wrap: anywhere;
 }

@@ -96,7 +96,7 @@ export function NodeSection({ doc, bundles, apply, selectedNodeId, onSelectNode 
         <SubCard label="选中节点">
           <div className="scenario-form-grid">
             <TextField label="节点编号" value={renameDraft} onCommit={setRenameDraft} />
-            <Button onClick={commitRename}>
+            <Button variant="outline" onClick={commitRename}>
               重命名
             </Button>
             <SelectField
@@ -198,6 +198,7 @@ export function LinkSection({ doc, bundles, apply, selectedLinkId, onSelectLink 
           <SelectField label="角色" value={addRole} options={roleOptions} onCommit={setAddRole} />
         </div>
         <Button
+          variant="outline"
           disabled={addSrc === "" || addDst === "" || addSrc === addDst}
           onClick={() => {
             const added = addLink(doc, {
@@ -297,6 +298,7 @@ export function FlowSection({ doc, apply, selectedFlowId, onSelectFlow }: FlowSe
           <NumberField label="数据包大小（字节）" value={addSize} onCommit={setAddSize} />
         </div>
         <Button
+          variant="outline"
           disabled={addSrc === "" || addDst === ""}
           onClick={() => {
             const added = addFlow(doc, {

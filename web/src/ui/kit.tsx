@@ -52,8 +52,10 @@ import {
   StatGrid,
 } from "./surface"
 export type {
-  DescriptionItem,
+  DataTableColumn,
+  DataTableColumnLike,
   DataTableProps,
+  DescriptionItem,
   PageHeaderProps,
   PanelProps,
   StatCardProps,

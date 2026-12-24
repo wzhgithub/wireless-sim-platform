@@ -1,9 +1,10 @@
 /**
- * The figure every chart of the console draws into: one labelled region that
+ * The plumbing every chart of the console draws with: one labelled region that
  * ECharts takes over and renders into a canvas element it creates itself —
  * never markup the gateway's content security policy would refuse (no inline
  * script, nothing from another origin; a canvas drawn by the console's own
- * script is exactly what the policy allows).
+ * script is exactly what the policy allows) — and the bare table a chart is
+ * read from without the picture.
  *
  * A browser that cannot draw (the tests' simulated browser among them) gets no
  * canvas and no error: the figure stays an empty labelled region, and every
@@ -12,12 +13,13 @@
  */
 
 import { useEffect, useRef } from "react"
-import type { ReactElement } from "react"
+import type { ReactElement, ReactNode } from "react"
 import * as echarts from "echarts/core"
 import { BarChart, LineChart } from "echarts/charts"
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components"
 import { CanvasRenderer } from "echarts/renderers"
 import type { EChartsCoreOption } from "echarts/core"
+import { cn } from "../../lib/utils"
 
 // Only the pieces the console's charts use, so the bundle stays small and keeps
 // the security policy (nothing here reaches for eval or another origin).
@@ -87,12 +89,30 @@ export function EChartFigure({ option, ariaLabel }: EChartFigureProps): ReactEle
       return
     }
     let chart: ReturnType<typeof echarts.init> | null = null
+    let observer: ResizeObserver | null = null
     try {
       chart = echarts.init(element, undefined, { renderer: "canvas" })
       chart.setOption(option)
+      // The drawing follows the panel it sits in: a window the reader makes
+      // wider or narrower redraws at the new size.
+      if (typeof ResizeObserver === "function") {
+        observer = new ResizeObserver(() => {
+          try {
+            chart?.resize()
+          } catch {
+            // already gone
+          }
+        })
+        observer.observe(element)
+      }
     } catch {
       // No canvas to draw on (a simulated browser, say): the table beside the
       // figure carries the values, so the reader loses the picture, not the data.
+      try {
+        observer?.disconnect()
+      } catch {
+        // nothing to undo
+      }
       try {
         chart?.dispose()
       } catch {
@@ -102,6 +122,11 @@ export function EChartFigure({ option, ariaLabel }: EChartFigureProps): ReactEle
     }
     return () => {
       try {
+        observer?.disconnect()
+      } catch {
+        // already gone
+      }
+      try {
         chart?.dispose()
       } catch {
         // already gone
@@ -110,4 +135,42 @@ export function EChartFigure({ option, ariaLabel }: EChartFigureProps): ReactEle
   }, [option])
 
   return <div ref={holder} role="img" aria-label={ariaLabel} className="chart-canvas" />
+}
+
+export interface ChartTableProps {
+  /** The table's name: read in place of a caption. */
+  readonly caption: string
+  /** The names of the columns, in order; the chart gives the rows. */
+  readonly columns: readonly string[]
+  readonly className?: string
+  /** The rows, each a `tr` of as many cells as there are columns. */
+  readonly children: ReactNode
+}
+
+/**
+ * The table a chart's values are read from: the kit's DataTable in shape, but
+ * without a card of its own — a chart's figure already sits in a named panel,
+ * and a surface inside a surface would draw one hairline too many. Its cells
+ * keep one line each (`.chart-table`), and the whole table scrolls sideways
+ * when the panel is narrower than its columns. (A part to bring into the kit,
+ * beside DataTable.)
+ */
+export function ChartTable({ caption, columns, className, children }: ChartTableProps): ReactElement {
+  return (
+    <div className={cn("chart-table min-w-0 overflow-x-auto", className)}>
+      <table className="console-table w-full border-collapse text-left">
+        <caption className="visually-hidden">{caption}</caption>
+        <thead>
+          <tr>
+            {columns.map((column, index) => (
+              <th key={`${index}-${column}`} scope="col">
+                {column}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border">{children}</tbody>
+      </table>
+    </div>
+  )
 }

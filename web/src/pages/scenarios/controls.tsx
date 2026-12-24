@@ -10,8 +10,7 @@
 
 import { useEffect, useId, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
-import { Input } from "../../ui/kit"
-import { Panel, SelectBox } from "../../ui/kit"
+import { Input, LabeledField, Panel, SelectBox } from "../../ui/kit"
 
 export interface SelectOption {
   readonly value: string
@@ -33,16 +32,35 @@ export function readTextFile(file: File): Promise<string> {
 }
 
 /** A named card of the page: one panel with its heading. */
-export function Card({ label, children }: { label: string; children: ReactNode }): ReactElement {
-  return <Panel label={label}>{children}</Panel>
-}
-
-/** A named group inside a card, for the two halves of an edit panel. */
-export function SubCard({ label, children }: { label: string; children: ReactNode }): ReactElement {
+export function Card({
+  label,
+  className,
+  children,
+}: {
+  label: string
+  className?: string
+  children: ReactNode
+}): ReactElement {
   return (
-    <Panel label={label} level={3} className="scenario-subcard">
+    <Panel label={label} className={className}>
       {children}
     </Panel>
+  )
+}
+
+/**
+ * A group inside a card: a plain card — one hairline, its name written inside it — not a card
+ * with a second title bar. It stays a named region, which the tests address one panel at a time.
+ */
+export function SubCard({ label, children }: { label: string; children: ReactNode }): ReactElement {
+  return (
+    <section
+      aria-label={label}
+      className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-muted/40 p-4"
+    >
+      <h3 className="text-xs leading-5 font-semibold text-muted-foreground">{label}</h3>
+      {children}
+    </section>
   )
 }
 
@@ -61,14 +79,9 @@ export function TextField({
   onCommit?(value: string): void
   disabled?: boolean
 }): ReactElement {
-  const id = useId()
   return (
-    <div className="console-field">
-      <label className="console-field-label" htmlFor={id}>
-        {label}
-      </label>
+    <LabeledField label={label}>
       <Input
-        id={id}
         type="text"
         value={value}
         disabled={disabled}
@@ -78,7 +91,7 @@ export function TextField({
           }
         }}
       />
-    </div>
+    </LabeledField>
   )
 }
 
@@ -161,8 +174,8 @@ export function NumberField({
         : `请输入不小于 ${min} 的数字。`
       : "请输入一个整数。"
   return (
-    <div className="console-field">
-      <label className="console-field-label" htmlFor={id}>
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <label className="text-sm font-medium text-foreground" htmlFor={id}>
         {label}
       </label>
       <Input
@@ -181,7 +194,7 @@ export function NumberField({
           }
         }}
       />
-      {settled ? null : <p className="console-field-error">{message}</p>}
+      {settled ? null : <p className="text-xs leading-5 text-destructive">{message}</p>}
     </div>
   )
 }
@@ -202,14 +215,9 @@ export function SelectField({
   disabled?: boolean
   blankLabel?: string
 }): ReactElement {
-  const id = useId()
   return (
-    <div className="console-field">
-      <label className="console-field-label" htmlFor={id}>
-        {label}
-      </label>
+    <LabeledField label={label}>
       <SelectBox
-        id={id}
         value={value}
         disabled={disabled}
         onChange={(event) => onCommit(event.target.value)}
@@ -221,6 +229,6 @@ export function SelectField({
           </option>
         ))}
       </SelectBox>
-    </div>
+    </LabeledField>
   )
 }

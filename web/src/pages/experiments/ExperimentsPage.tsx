@@ -6,28 +6,33 @@
  * cursor, and the page asks the gateway again every couple of seconds while an
  * experiment is still running (design summary 8.4).
  *
- * Submitting an experiment has the design's two ways beside the list (design
- * summary 3.4): an experiment document, uploaded or edited as YAML/JSON text,
- * submitted as one experiment job; or a scenario provided as a document, with a
- * form of the sweep — each swept parameter's dotted path into the scenario and
- * its values, and the seeds — out of which the page builds the ExperimentSpec,
- * shows it as the document that will be submitted, has the gateway validate the
- * scenario first, and submits it. A refusal shows its reason; a success takes
- * the user to the experiment's page.
+ * Submitting an experiment has the design's two ways under the list (design
+ * summary 3.4), side by side on a wide window, each in a panel with its own
+ * mark and one sentence on what it is for: an experiment document, uploaded or
+ * edited as YAML/JSON text, submitted as one experiment job; or a scenario
+ * provided as a document, with a form of the sweep — each swept parameter's
+ * dotted path into the scenario and its values, and the seeds — out of which
+ * the page builds the ExperimentSpec, shows it as the document that will be
+ * submitted, has the gateway validate the scenario first, and submits it. A
+ * refusal shows its reason; a success takes the user to the experiment's page.
  *
  * The page is built from the console's shared parts: a header, a table of the
- * records, two named panels for the two ways of submitting, and the fields and
- * buttons the console draws everywhere.
+ * records, and two named panels for the two ways of submitting. The panel with
+ * a mark before its name is built here of the kit's card, for the kit's panel
+ * carries no mark of its own.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { ReactElement } from "react"
+import type { ReactElement, ReactNode } from "react"
 import { useNavigate } from "react-router-dom"
+import { FileText, FlaskConical, Plus, Activity, CircleCheck, CircleX, Layers } from "lucide-react"
 import { Input, TextArea } from "../../ui/kit"
 import { dump, load } from "js-yaml"
-import { Button, DataTable, FileField, LabeledField, NoticeFrame, PageHeader, Panel, StatusTag, TextLink } from "../../ui/kit"
+import { Button, DataTable, FileField, LabeledField, PageHeader, StatCard, StatGrid, StatusTag, TextLink } from "../../ui/kit"
+import type { DataTableColumnLike } from "../../ui/kit"
+import { NoticeFrame, politeNoticeClasses } from "../../ui/notice"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
-import { formatUtcTime } from "../../results/metrics"
+import { formatCount, formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
 import { NumberField, readTextFile, SubCard, TextField } from "../scenarios/controls"
 import { parseScenarioDocument, toPlainObject } from "../scenarios/model"
@@ -50,16 +55,38 @@ export const EXPERIMENTS_PAGE_SIZE = 50
 /** How often the page asks again while an experiment is still running. */
 export const EXPERIMENTS_REFRESH_INTERVAL_MS = 2000
 
-/** The listing's columns, in the order the rows give their cells. */
-const EXPERIMENT_COLUMNS: readonly string[] = [
-  "编号",
-  "状态",
-  "运行数",
-  "成功数",
-  "创建时间",
-  "结束时间",
-  "操作",
+/** The listing's columns, in the order the rows give their cells; the widths keep the
+ * times and the counts the room they need instead of stretching every column alike. */
+const EXPERIMENT_COLUMNS: readonly DataTableColumnLike[] = [
+  { label: "编号" },
+  { label: "状态", className: "w-28" },
+  { label: "运行数", className: "w-20 text-right" },
+  { label: "成功数", className: "w-20 text-right" },
+  { label: "创建时间", className: "w-44" },
+  { label: "结束时间", className: "w-44" },
+  { label: "操作", className: "w-20" },
 ]
+
+/** The numbers the page leads with, counted from the loaded listing. */
+function ExperimentStats({ experiments }: { experiments: ExperimentSummaryJson[] }): ReactElement {
+  const counts = useMemo(() => {
+    const tally = { running: 0, succeeded: 0, failed: 0 }
+    for (const experiment of experiments) {
+      if (experiment.status in tally) {
+        tally[experiment.status as keyof typeof tally] += 1
+      }
+    }
+    return tally
+  }, [experiments])
+  return (
+    <StatGrid>
+      <StatCard label="全部试验" value={formatCount(experiments.length)} icon={<Layers />} tone="neutral" />
+      <StatCard label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
+      <StatCard label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
+      <StatCard label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
+    </StatGrid>
+  )
+}
 
 /** Which documents the file fields of the two submissions read. */
 const DOCUMENT_ACCEPT = ".yaml,.yml,.json,application/yaml,application/json,text/plain"
@@ -68,6 +95,44 @@ const DOCUMENT_ACCEPT = ".yaml,.yml,.json,application/yaml,application/json,text
 function mergeExperiments(fresh: ExperimentSummaryJson[], previous: ExperimentSummaryJson[]): ExperimentSummaryJson[] {
   const freshIds = new Set(fresh.map((experiment) => experiment.experiment_id))
   return [...fresh, ...previous.filter((experiment) => !freshIds.has(experiment.experiment_id))]
+}
+
+/**
+ * A named form panel: the kit's card with a mark of its own before its name and
+ * one sentence under it. The kit's panel carries no mark, and the two ways of
+ * submitting are the page's two offers, so each says what it is with one.
+ */
+function SubmitPanel({
+  icon,
+  label,
+  description,
+  children,
+}: {
+  readonly icon: ReactNode
+  readonly label: string
+  readonly description: string
+  readonly children: ReactNode
+}): ReactElement {
+  return (
+    <section
+      aria-label={label}
+      className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card"
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-5 py-3.5">
+        <span
+          aria-hidden="true"
+          className="flex size-9 shrink-0 items-center justify-center rounded-md bg-link-soft text-link [&_svg]:size-[18px]"
+        >
+          {icon}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <h2 className="text-sm leading-5 font-semibold text-foreground">{label}</h2>
+          <p className="text-xs leading-5 text-muted-foreground">{description}</p>
+        </div>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-4 p-5">{children}</div>
+    </section>
+  )
 }
 
 /** The 试验 page. */
@@ -136,22 +201,27 @@ export function ExperimentsPage(): ReactElement {
         <EmptyNotice title="还没有试验" hint="提交一个试验后，它会出现在这里。" />
       )}
       {experiments !== null && experiments.length > 0 && (
-        <DataTable caption="试验" columns={EXPERIMENT_COLUMNS}>
-          {experiments.map((experiment) => (
-            <ExperimentRow key={experiment.experiment_id} experiment={experiment} />
-          ))}
-        </DataTable>
+        <>
+          <ExperimentStats experiments={experiments} />
+          <DataTable caption="试验" columns={EXPERIMENT_COLUMNS}>
+            {experiments.map((experiment) => (
+              <ExperimentRow key={experiment.experiment_id} experiment={experiment} />
+            ))}
+          </DataTable>
+        </>
       )}
       {hasMore && (
         <div className="page-actions">
-          <Button onClick={() => void loadMore()} disabled={loadingMore}>
+          <Button variant="outline" loading={loadingMore} onClick={() => void loadMore()}>
             {loadingMore ? "正在加载…" : "加载更多"}
           </Button>
         </div>
       )}
 
-      <ExperimentDocumentCard />
-      <ScenarioSweepCard />
+      <div className="grid items-start gap-4 xl:grid-cols-2">
+        <ExperimentDocumentCard />
+        <ScenarioSweepCard />
+      </div>
     </section>
   )
 }
@@ -160,16 +230,16 @@ export function ExperimentsPage(): ReactElement {
 function ExperimentRow({ experiment }: { experiment: ExperimentSummaryJson }): ReactElement {
   return (
     <tr>
-      <td>{experiment.experiment_id}</td>
+      <td className="cell-code">{experiment.experiment_id}</td>
       <td>
         <StatusTag tone={TONE_OF_EXPERIMENT_STATUS[experiment.status] ?? "neutral"}>
           {experimentStatusLabel(experiment.status)}
         </StatusTag>
       </td>
-      <td>{experiment.run_count}</td>
-      <td>{experiment.succeeded_run_count}</td>
-      <td>{formatUtcTime(experiment.created_at)}</td>
-      <td>{experiment.finished_at === null ? "—" : formatUtcTime(experiment.finished_at)}</td>
+      <td className="cell-number">{experiment.run_count}</td>
+      <td className="cell-number">{experiment.succeeded_run_count}</td>
+      <td className="cell-time">{formatUtcTime(experiment.created_at)}</td>
+      <td className="cell-time">{experiment.finished_at === null ? "—" : formatUtcTime(experiment.finished_at)}</td>
       <td>
         <TextLink to={experimentPagePath(experiment.experiment_id)} aria-label={`查看试验 ${experiment.experiment_id} 详情`}>
           详情
@@ -252,37 +322,39 @@ function ExperimentDocumentCard(): ReactElement {
   }
 
   return (
-    <Panel label="提交试验文档" className="submit-panel">
-      <div className="form-stack">
-        <p className="panel-hint">上传或编辑一份试验规格文档（YAML 或 JSON），提交后按它扫描运行。</p>
-        <FileField
-          label="选择试验规格文件（YAML 或 JSON）"
-          accept={DOCUMENT_ACCEPT}
-          fileName={chosenFileName}
-          onFile={(file) => {
-            setChosenFileName(file.name)
-            void chooseFile(file)
+    <SubmitPanel
+      icon={<FileText />}
+      label="提交试验文档"
+      description="上传或编辑一份试验规格文档（YAML 或 JSON），提交后按它扫描运行。"
+    >
+      <FileField
+        label="选择试验规格文件（YAML 或 JSON）"
+        accept={DOCUMENT_ACCEPT}
+        fileName={chosenFileName}
+        onFile={(file) => {
+          setChosenFileName(file.name)
+          void chooseFile(file)
+        }}
+      />
+      <LabeledField label="试验规格文档（YAML 或 JSON）">
+        <TextArea
+          lines={12}
+          className="font-mono text-[13px] leading-5"
+          value={documentText}
+          onChange={(event) => {
+            setDocumentText(event.target.value)
+            setParseError(null)
           }}
         />
-        <LabeledField label="试验规格文档（YAML 或 JSON）">
-          <TextArea
-            rows={8}
-            value={documentText}
-            onChange={(event) => {
-              setDocumentText(event.target.value)
-              setParseError(null)
-            }}
-          />
-        </LabeledField>
-        {parseError !== null && <p className="form-error">{parseError}</p>}
-        {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
-        <div className="form-actions">
-          <Button onClick={() => void submit()} disabled={submitting}>
-            {submitting ? "正在提交…" : "提交试验文档"}
-          </Button>
-        </div>
+      </LabeledField>
+      {parseError !== null && <p className="form-error">{parseError}</p>}
+      {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
+      <div className="form-actions">
+        <Button loading={submitting} onClick={() => void submit()}>
+          提交试验文档
+        </Button>
       </div>
-    </Panel>
+    </SubmitPanel>
   )
 }
 
@@ -400,75 +472,77 @@ function ScenarioSweepCard(): ReactElement {
   }
 
   return (
-    <Panel label="按场景填写扫描参数" className="submit-panel">
-      <div className="form-stack">
-        <p className="panel-hint">
-          提供一份场景文档，再填写要扫描的参数、各个取值和种子列表；页面生成试验规格并先请网关校验场景，然后提交。
-        </p>
-        <FileField
-          label="选择场景文档文件（YAML 或 JSON）"
-          accept={DOCUMENT_ACCEPT}
-          fileName={chosenFileName}
-          onFile={(file) => {
-            setChosenFileName(file.name)
-            void chooseFile(file)
+    <SubmitPanel
+      icon={<FlaskConical />}
+      label="按场景填写扫描参数"
+      description="提供一份场景文档，再填写要扫描的参数、各个取值和种子列表；页面生成试验规格并先请网关校验场景，然后提交。"
+    >
+      <FileField
+        label="选择场景文档文件（YAML 或 JSON）"
+        accept={DOCUMENT_ACCEPT}
+        fileName={chosenFileName}
+        onFile={(file) => {
+          setChosenFileName(file.name)
+          void chooseFile(file)
+        }}
+      />
+      <LabeledField label="场景文档（YAML 或 JSON）">
+        <TextArea
+          lines={10}
+          className="font-mono text-[13px] leading-5"
+          value={scenarioText}
+          onChange={(event) => {
+            setScenarioText(event.target.value)
+            setScenarioError(null)
           }}
         />
-        <LabeledField label="场景文档（YAML 或 JSON）">
-          <TextArea
-            rows={8}
-            value={scenarioText}
-            onChange={(event) => {
-              setScenarioText(event.target.value)
-              setScenarioError(null)
-            }}
-          />
-        </LabeledField>
-        {scenario.error !== null && <p className="form-error">{scenario.error}</p>}
-        {scenarioError !== null && <p className="form-error">{scenarioError}</p>}
+      </LabeledField>
+      {scenario.error !== null && <p className="form-error">{scenario.error}</p>}
+      {scenarioError !== null && <p className="form-error">{scenarioError}</p>}
 
+      <div className="field-pair">
         <TextField label="试验编号" value={experimentId} onCommit={setExperimentId} />
-
-        <SubCard label="扫描参数">
-          <div className="form-stack">
-            {params.map((row, index) => (
-              <div key={row.id} className="sweep-param-row">
-                <LabeledField label={`扫描参数 ${index + 1}：路径`} className="sweep-param-field">
-                  <Input
-                    value={row.path}
-                    placeholder="environment.propagation.params.exponent"
-                    onChange={(event) => setParam(row.id, { path: event.target.value })}
-                  />
-                </LabeledField>
-                <LabeledField label={`扫描参数 ${index + 1}：取值`} className="sweep-param-field">
-                  <Input
-                    value={row.valuesText}
-                    onChange={(event) => setParam(row.id, { valuesText: event.target.value })}
-                  />
-                </LabeledField>
-                {params.length > 1 && (
-                  <Button
-                    className="sweep-param-remove" variant="destructive"
-                    size="sm"
-                    aria-label={`删除第 ${index + 1} 个扫描参数`}
-                    onClick={() => setParams((rows) => rows.filter((candidate) => candidate.id !== row.id))}
-                  >
-                    删除
-                  </Button>
-                )}
-              </div>
-            ))}
-            <div className="form-actions">
-              <Button
-                onClick={() => setParams((rows) => [...rows, { id: nextParamRowId.current++, path: "", valuesText: "" }])}
-              >
-                添加扫描参数
-              </Button>
-            </div>
-          </div>
-        </SubCard>
-
         <TextField label="种子列表（用逗号分隔）" value={seedsText} onCommit={setSeedsText} />
+      </div>
+
+      <SubCard label="扫描参数">
+        {params.map((row, index) => (
+          <div key={row.id} className="sweep-param-row">
+            <LabeledField label={`扫描参数 ${index + 1}：路径`} className="sweep-param-field">
+              <Input
+                value={row.path}
+                placeholder="environment.propagation.params.exponent"
+                onChange={(event) => setParam(row.id, { path: event.target.value })}
+              />
+            </LabeledField>
+            <LabeledField label={`扫描参数 ${index + 1}：取值`} className="sweep-param-field">
+              <Input
+                value={row.valuesText}
+                onChange={(event) => setParam(row.id, { valuesText: event.target.value })}
+              />
+            </LabeledField>
+            {params.length > 1 && (
+              <Button
+                className="sweep-param-remove" variant="destructive"
+                size="sm"
+                aria-label={`删除第 ${index + 1} 个扫描参数`}
+                onClick={() => setParams((rows) => rows.filter((candidate) => candidate.id !== row.id))}
+              >
+                删除
+              </Button>
+            )}
+          </div>
+        ))}
+        <Button
+          icon={<Plus />}
+          variant="outline"
+          onClick={() => setParams((rows) => [...rows, { id: nextParamRowId.current++, path: "", valuesText: "" }])}
+        >
+          添加扫描参数
+        </Button>
+      </SubCard>
+
+      <div className="field-pair">
         <NumberField
           label="CPU 工作进程上限"
           value={maxCpuWorkers}
@@ -485,39 +559,41 @@ function ScenarioSweepCard(): ReactElement {
           step={1}
           onSettledChange={setGpuDraftSettled}
         />
-
-        {/* The document that will be submitted, recomputed as the form changes;
-            what the form is still missing is reported when the user submits.
-            While a number draft is unsettled, the field holds the document's
-            last committed number behind its error, so nothing shows here. */}
-        <h3 className="spec-heading">提交的试验规格</h3>
-        {built.ok && cpuDraftSettled && gpuDraftSettled ? (
-          <pre aria-label="提交的试验规格" className="spec-preview">
-            {dump(built.spec, { lineWidth: 200, noRefs: true })}
-          </pre>
-        ) : (
-          <p className="panel-hint">填写完场景和扫描参数后，这里会显示将要提交的试验规格。</p>
-        )}
-
-        {formError !== null && <p className="form-error">{formError}</p>}
-        {validationMessage !== null && (
-          <section className="request-error">
-            <div className="notice">
-              <NoticeFrame>
-                <p role="status">场景没有通过网关的校验，什么都没有提交。</p>
-                <p className="error-detail">网关返回：{validationMessage}</p>
-              </NoticeFrame>
-            </div>
-          </section>
-        )}
-        {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
-        <div className="form-actions">
-          <Button onClick={() => void submit()} disabled={submitting}>
-            {submitting ? "正在提交…" : "提交试验"}
-          </Button>
-        </div>
       </div>
-    </Panel>
+
+      {/* The document that will be submitted, recomputed as the form changes;
+          what the form is still missing is reported when the user submits.
+          While a number draft is unsettled, the field holds the document's
+          last committed number behind its error, so nothing shows here. */}
+      <h3 className="spec-heading">提交的试验规格</h3>
+      {built.ok && cpuDraftSettled && gpuDraftSettled ? (
+        <pre aria-label="提交的试验规格" className="spec-preview">
+          {dump(built.spec, { lineWidth: 200, noRefs: true })}
+        </pre>
+      ) : (
+        <p className="panel-hint">填写完场景和扫描参数后，这里会显示将要提交的试验规格。</p>
+      )}
+
+      {formError !== null && <p className="form-error">{formError}</p>}
+      {validationMessage !== null && (
+        <section className="request-error">
+          <div className={politeNoticeClasses}>
+            <NoticeFrame>
+              <p role="status">场景没有通过网关的校验，什么都没有提交。</p>
+              <p className="error-detail mt-1 text-xs leading-5 break-words text-muted-foreground">
+                网关返回：{validationMessage}
+              </p>
+            </NoticeFrame>
+          </div>
+        </section>
+      )}
+      {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
+      <div className="form-actions">
+        <Button loading={submitting} onClick={() => void submit()}>
+          提交试验
+        </Button>
+      </div>
+    </SubmitPanel>
   )
 }
 

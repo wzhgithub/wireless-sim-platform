@@ -1,26 +1,36 @@
 /*
  * The 作业 pages' own styles: the way the listing's failed row carries its
- * error. The pages themselves are built from the console's parts
- * (src/ui/kit.tsx), which carry their own styles; the shared result views'
- * styles live beside the views in src/results/results.css.
+ * reason under its state. The pages themselves are built from the console's
+ * parts (src/ui/kit.tsx), which carry their own styles; the shared result
+ * views' styles live beside the views in src/results/results.css.
  */
 
-.jobs-table td {
-  vertical-align: top;
+/* A failed job's reason, set under its state in the listing. */
+.job-row-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 18px;
 }
 
-.job-row-error {
-  margin: 0.2rem 0 0;
-  font-size: 0.88rem;
+/* The columns after the first stay as wide as their words: the scenario's name, the row's
+ * main one, takes the room left over. */
+.jobs-table td:nth-child(2),
+.jobs-table td:nth-child(3),
+.jobs-table td:nth-child(4),
+.jobs-table td:last-child {
+  white-space: nowrap;
 }
 
 .job-row-error code {
-  margin-left: 0.35rem;
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--destructive);
   overflow-wrap: anywhere;
 }
 
 .job-row-error .error-detail {
   display: block;
-  color: var(--c-muted);
+  margin-top: 2px;
+  color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }

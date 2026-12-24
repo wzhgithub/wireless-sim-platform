@@ -1,36 +1,63 @@
 /*
- * The 审计记录 page's own styles: the filter fields above the records, and the
- * detail one record opens beneath its row. The heading, the panel, the records
- * table, the refused-request alert and the loading and empty notices are drawn
- * by the console's parts.
+ * The 审计记录 page's own styles: the bar of the two filters and the way to
+ * reload above the records, and the card of detail one record opens beneath its
+ * row. The heading, the records table, the refused-request alert and the
+ * loading and empty notices are drawn by the console's parts.
  */
 
-.audit-filters {
+/* -- the bar above the table: the two filters and the way to reload ---------------- */
+
+.audit-bar {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-end;
   gap: 12px 16px;
-  margin: 0 0 16px;
 }
 
-.audit-filters .console-field {
+.audit-bar .audit-filter {
   flex: 1 1 220px;
   max-width: 320px;
 }
 
+.audit-bar .audit-reload {
+  margin-left: auto;
+}
+
 .audit-note {
-  margin: 0 0 12px;
-  color: var(--c-muted);
+  margin: 0;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 
-/* The detail of one record opens beneath its row: the record's fields as the
- * console's description list, a size smaller inside the table. */
+.audit-time {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* -- the detail one record opens beneath its row ------------------------------------
+ *
+ * The record's fields as the console's description list, on a card over the row's
+ * quiet ground, two fields to a line: the list's one term-and-value pair becomes two
+ * pairs, and the left column's value keeps its distance from the next field's name. */
+
 .audit-detail-row > td {
-  background: var(--c-surface-alt);
+  padding: 12px 16px 16px;
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
 }
 
 .audit-detail {
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  column-gap: 12px;
   row-gap: 8px;
-  column-gap: 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
   font-size: 13px;
+}
+
+.audit-detail dd:nth-of-type(odd) {
+  margin-right: 28px;
 }

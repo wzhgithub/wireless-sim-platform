@@ -1,19 +1,23 @@
 /**
  * The 作业 page: every job the signed-in user may see, newest first, one row per
- * job with its kind, its status, the scenario it ran and a link to the job's own
- * page. While a job is pending or running, the page asks the gateway again every
- * few seconds (design summary 8.4), so a user who stays here sees the job
- * finish; older pages load behind the first one through the listing's cursor.
- * The page keeps its loading, empty and error states, and a failed job shows the
- * error it stopped on beside its status.
+ * job — the scenario it ran as the row's main word, its kind as a quiet badge,
+ * its status as a state tag, the time it was submitted (a faint dash until the
+ * gateway answers one) and a link to the job's own page at the end of the row.
+ * A failed job carries the reason it stopped on under its state. While a job is
+ * pending or running, the page asks the gateway again every few seconds (design
+ * summary 8.4), so a user who stays here sees the job finish; older pages load
+ * behind the first one through the listing's cursor. The page keeps its
+ * loading, empty and error states.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import type { ReactElement } from "react"
+import { Activity, CircleCheck, CircleX, Hourglass } from "lucide-react"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
-import { formatUtcTime } from "../../results/metrics"
+import { formatCount, formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
-import { Button, DataTable, PageHeader, StatusTag, TextLink } from "../../ui/kit"
+import { Badge, Button, DataTable, PageHeader, StatCard, StatGrid, StatusTag, TextLink } from "../../ui/kit"
+import type { DataTableColumnLike } from "../../ui/kit"
 import type { JobResource } from "./jobsApi"
 import {
   fetchJobsPage,
@@ -33,6 +37,42 @@ export const JOBS_PAGE_SIZE = 50
 
 /** How often the page asks again while a job is pending or running. */
 export const JOBS_REFRESH_INTERVAL_MS = 2000
+
+/** The listing's columns, in the order the rows give their cells; the widths keep the
+ * scenario's name the widest word of the row and the other columns the room they need. */
+const JOB_COLUMNS: readonly DataTableColumnLike[] = [
+  { label: "场景" },
+  { label: "类型", className: "w-24" },
+  { label: "状态", className: "w-32" },
+  { label: "提交时间", className: "w-44" },
+  { label: "操作", className: "w-20" },
+]
+
+/** The numbers the page leads with, counted from the loaded listing. */
+function JobStats({ jobs }: { jobs: JobResource[] }): ReactElement {
+  const counts = useMemo(() => {
+    const tally = { running: 0, pending: 0, succeeded: 0, failed: 0 }
+    for (const job of jobs) {
+      if (job.status in tally) {
+        tally[job.status as keyof typeof tally] += 1
+      }
+    }
+    return tally
+  }, [jobs])
+  return (
+    <StatGrid>
+      <StatCard label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
+      <StatCard label="排队中" value={formatCount(counts.pending)} icon={<Hourglass />} tone="warning" />
+      <StatCard label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
+      <StatCard label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
+    </StatGrid>
+  )
+}
+
+/** The faint dash a cell shows while the gateway answers nothing for it yet. */
+function FaintDash(): ReactElement {
+  return <span className="text-muted-foreground/60">—</span>
+}
 
 /** Folds one fresh first page into the loaded list: updates in place, new jobs on top. */
 function mergeJobs(fresh: JobResource[], previous: JobResource[]): JobResource[] {
@@ -95,7 +135,7 @@ export function JobsPage(): ReactElement {
   }
 
   return (
-    <section className="jobs-page">
+    <section className="jobs-page flex flex-col gap-6">
       <PageHeader
         title="作业"
         description="您提交的每一次运行、试验和复现，最新的在前；有作业在排队或运行时，列表会自己刷新。"
@@ -103,23 +143,26 @@ export function JobsPage(): ReactElement {
       {error !== null && <ErrorNotice error={error} onRetry={() => void load()} />}
       {jobs === null && error === null && <LoadingNotice label="正在加载作业…" />}
       {jobs !== null && jobs.length === 0 && (
-        <EmptyNotice title="还没有作业" hint="提交一个场景后，作业会出现在这里。" />
+        <EmptyNotice
+          title="还没有作业"
+          hint="提交一个场景后，作业会出现在这里。"
+          action={<TextLink to="/scenarios">前往场景提交</TextLink>}
+        />
       )}
       {jobs !== null && jobs.length > 0 && (
-        <DataTable
-          caption="作业"
-          columns={["类型", "状态", "场景", "提交时间", "操作"]}
-          className="jobs-table"
-        >
-          {jobs.map((job) => (
-            <JobRow key={job.job_id} job={job} />
-          ))}
-        </DataTable>
+        <>
+          <JobStats jobs={jobs} />
+          <DataTable caption="作业" columns={JOB_COLUMNS} className="jobs-table">
+            {jobs.map((job) => (
+              <JobRow key={job.job_id} job={job} />
+            ))}
+          </DataTable>
+        </>
       )}
       {hasMore && (
-        <div className="page-actions">
-          <Button onClick={() => void loadMore()} disabled={loadingMore}>
-            {loadingMore ? "正在加载…" : "加载更多"}
+        <div className="flex">
+          <Button variant="outline" size="sm" loading={loadingMore} onClick={() => void loadMore()}>
+            加载更多
           </Button>
         </div>
       )}
@@ -130,25 +173,29 @@ export function JobsPage(): ReactElement {
 /** One row of the listing: the job as the user scans it, its error when it failed. */
 function JobRow({ job }: { job: JobResource }): ReactElement {
   const error = job.status === "failed" ? jobError(job) : null
-  const created =
-    job.created_at === undefined
-      ? "—" // the gateway's listing does not carry the creation time yet
-      : formatUtcTime(job.created_at)
+  const scenario = jobScenarioId(job)
   return (
     <tr>
-      <td>{jobKindLabel(job.job_kind)}</td>
+      <td className={scenario === null ? undefined : "font-medium"}>
+        {scenario === null ? <FaintDash /> : scenario}
+      </td>
+      <td>
+        <Badge tone="outline">{jobKindLabel(job.job_kind)}</Badge>
+      </td>
       <td>
         <StatusTag tone={TONE_OF_JOB_STATUS[job.status]}>{jobStatusLabel(job.status)}</StatusTag>
         {error !== null && (
           <p className="job-row-error">
-            作业运行失败
+            <span className="font-medium text-destructive">作业运行失败</span>
             <code>{error.error_code}</code>
             <span className="error-detail">网关返回：{error.message}</span>
           </p>
         )}
       </td>
-      <td>{jobScenarioId(job) ?? "—"}</td>
-      <td>{created}</td>
+      <td>
+        {/* The gateway's listing does not carry the creation time yet: a faint dash, not a word. */}
+        {job.created_at === undefined ? <FaintDash /> : formatUtcTime(job.created_at)}
+      </td>
       <td>
         <TextLink to={jobPagePath(job.job_id)} aria-label={`查看作业 ${job.job_id} 详情`}>
           详情

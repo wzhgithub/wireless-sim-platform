@@ -1,10 +1,12 @@
 /**
- * The page of one experiment: the experiment's summary, then the comparison of
- * its runs — one row per variant with the swept values it got, its seed, its
- * status, its main metrics in the shared formatting, and the way to the run's
- * own page (design summary 4.2) — and a line chart of one chosen metric against
- * one chosen sweep parameter, both chosen by the user, drawn with the shared
- * chart figure and readable as a table of the same values beside it.
+ * The page of one experiment: the experiment's numbers first (its runs, those
+ * that succeeded, those that failed, each as a card with its mark, and the
+ * state as a tag), then the comparison of its runs — one row per variant with
+ * the swept values it got, its seed, its status, its main metrics in the
+ * shared formatting, and the way to the run's own page (design summary 4.2) —
+ * and a line chart of one chosen metric against one chosen sweep parameter,
+ * both chosen at the chart card's top right, drawn with the shared chart
+ * figure and readable as a table of the same values under it.
  *
  * An experiment whose variants the gateway does not know (one archived without
  * a gateway job) is said to have no comparison — the summary stands alone
@@ -19,10 +21,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import type { ReactElement } from "react"
 import { useParams } from "react-router-dom"
+import { CircleCheck, CircleX, Layers } from "lucide-react"
 import { useChartTheme } from "../../ui/chartTheme"
 import { EChartFigure, readableMarkColour } from "../../results/charts/EChartFigure"
 import type { EChartsCoreOption } from "echarts/core"
-import { ErrorNotice, LoadingNotice } from "../../results/RequestStates"
+import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatCount, formatDb, formatKnobValue, formatRatio, formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
 import {
@@ -149,17 +152,27 @@ function ExperimentDetail({
 }: ExperimentDetailProps): ReactElement {
   const paramPaths = useMemo(() => sweepParamPathsOf(detail.variants), [detail.variants])
   const paramPath = paramPathChoice === "" ? (paramPaths[0] ?? "") : paramPathChoice
+  // The runs the gateway knows to have failed; where it knows no variants at
+  // all, the card has no number to give and shows a dash.
+  const failedRuns = detail.variants.filter((variant) => variant.status === "failed").length
 
   return (
     <section className="experiments-page">
       <PageHeader
         title={`试验 ${detail.experiment_id}`}
         description="这次试验各次运行的对比：扫描参数取值、种子、状态和主要指标。"
+        extra={<TextLink to="/experiments">返回试验列表</TextLink>}
       />
       <Panel label="试验概要">
-        <StatGrid>
-          <StatCard label="运行数" value={String(detail.run_count)} />
-          <StatCard label="成功数" value={String(detail.succeeded_run_count)} />
+        <StatGrid className="md:grid-cols-3">
+          <StatCard label="运行数" value={String(detail.run_count)} icon={<Layers />} />
+          <StatCard label="成功数" value={String(detail.succeeded_run_count)} icon={<CircleCheck />} tone="success" />
+          <StatCard
+            label="失败数"
+            value={detail.variants.length === 0 ? DASH : String(failedRuns)}
+            icon={<CircleX />}
+            tone="error"
+          />
         </StatGrid>
         <DescriptionList
           items={[
@@ -171,7 +184,7 @@ function ExperimentDetail({
                 </StatusTag>
               ),
             },
-            { label: "场景", content: detail.scenario_id },
+            { label: "场景", content: <code>{detail.scenario_id}</code> },
             { label: "创建时间", content: formatUtcTime(detail.created_at) },
             { label: "结束时间", content: detail.finished_at === null ? DASH : formatUtcTime(detail.finished_at) },
           ]}
@@ -179,8 +192,11 @@ function ExperimentDetail({
       </Panel>
 
       {detail.variants.length === 0 ? (
-        <Panel label="对比">
-          <p className="panel-hint">网关不知道这次试验各次运行的扫描参数，因此没有可对比的运行记录。</p>
+        <Panel label="运行对比">
+          <EmptyNotice
+            title="没有可对比的运行"
+            hint="网关不知道这次试验各次运行的扫描参数，因此没有可对比的运行记录。"
+          />
         </Panel>
       ) : (
         <>
@@ -210,8 +226,8 @@ function VariantRow({ variant }: { variant: ExperimentVariantJson }): ReactEleme
   const metrics = variant.metrics
   return (
     <tr>
-      <td>{formatSweepValues(variant.sweep_values)}</td>
-      <td>{variant.seed}</td>
+      <td className="cell-code">{formatSweepValues(variant.sweep_values)}</td>
+      <td className="cell-number">{variant.seed}</td>
       <td>
         <StatusTag tone={TONE_OF_VARIANT_STATUS[variant.status] ?? "neutral"}>
           {variantStatusLabel(variant.status)}
@@ -226,10 +242,10 @@ function VariantRow({ variant }: { variant: ExperimentVariantJson }): ReactEleme
           </>
         )}
       </td>
-      <td>{metrics === null ? DASH : formatCount(metrics.total_e2e_packets_delivered)}</td>
-      <td>{metrics === null ? DASH : formatRatio(metrics.e2e_delivery_ratio)}</td>
-      <td>{metrics === null ? DASH : formatDb(metrics.mean_sinr_db)}</td>
-      <td>{metrics === null ? DASH : `${Number(metrics.mean_e2e_delay_ms.toFixed(2))} ms`}</td>
+      <td className="cell-number">{metrics === null ? DASH : formatCount(metrics.total_e2e_packets_delivered)}</td>
+      <td className="cell-number">{metrics === null ? DASH : formatRatio(metrics.e2e_delivery_ratio)}</td>
+      <td className="cell-number">{metrics === null ? DASH : formatDb(metrics.mean_sinr_db)}</td>
+      <td className="cell-number">{metrics === null ? DASH : `${Number(metrics.mean_e2e_delay_ms.toFixed(2))} ms`}</td>
       <td>
         {variant.run_id !== null && (
           <TextLink to={runPagePath(variant.run_id)} aria-label={`查看运行 ${variant.run_id} 详情`}>
@@ -286,7 +302,9 @@ function ComparisonChart({
 
   const option = useMemo<EChartsCoreOption>(() => {
     const axisTextColour = chart.mutedText
-    const gridLine = { lineStyle: { color: chart.grid } }
+    // The chart is measured on hairlines one step off its ground, solid, never
+    // dashed; the axes' names and their scales wear the quiet ink.
+    const hairline = { lineStyle: { color: chart.grid, type: "solid", width: 1 } }
     // The line has to read on the chart's ground, dark scheme included,
     // where the plain primary colour falls under a mark's 3:1.
     const lineColour = readableMarkColour(chart.surface, [
@@ -294,13 +312,37 @@ function ComparisonChart({
       chart.palette[5],
     ])
     const numeric = points.every((point) => typeof point.paramValue === "number")
+    // The scale starts where the numbers are, not at a zero the data never
+    // touches; the axes themselves stay out of the way.
     const xAxis =
       numeric || points.length === 0
-        ? { type: "value", name: paramPath, nameTextStyle: { color: axisTextColour }, axisLabel: { color: axisTextColour }, splitLine: gridLine }
-        : { type: "category", data: points.map((point) => String(point.paramValue)), name: paramPath, nameTextStyle: { color: axisTextColour }, axisLabel: { color: axisTextColour }, splitLine: gridLine }
+        ? {
+            type: "value",
+            name: paramPath,
+            nameLocation: "middle",
+            nameGap: 28,
+            nameTextStyle: { color: axisTextColour },
+            axisLabel: { color: axisTextColour },
+            axisLine: { show: false },
+            axisTick: { show: false },
+            splitLine: { show: false },
+            scale: true,
+          }
+        : {
+            type: "category",
+            data: points.map((point) => String(point.paramValue)),
+            name: paramPath,
+            nameLocation: "middle",
+            nameGap: 28,
+            nameTextStyle: { color: axisTextColour },
+            axisLabel: { color: axisTextColour },
+            axisLine: { lineStyle: { color: chart.grid } },
+            axisTick: { show: false },
+            splitLine: { show: false },
+          }
     return {
       backgroundColor: "transparent",
-      grid: { left: 64, right: 24, top: 32, bottom: 64 },
+      grid: { left: 16, right: 32, top: 40, bottom: 40, containLabel: true },
       // The tooltip reads the theme's own colours, as the run page's charts draw theirs,
       // so it reads as well on the dark scheme as on the light one.
       tooltip: {
@@ -316,7 +358,10 @@ function ComparisonChart({
         name: metric.label,
         nameTextStyle: { color: axisTextColour },
         axisLabel: { color: axisTextColour },
-        splitLine: { lineStyle: { color: chart.grid } },
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: hairline,
+        scale: true,
       },
       series: [
         {
@@ -324,8 +369,12 @@ function ComparisonChart({
           type: "line",
           data: points.map((point) => [point.paramValue, point.metricValue]),
           showSymbol: true,
+          symbol: "circle",
+          // A dot one can point at, ringed in the ground's colour where it
+          // crosses the line, so the mark stays one piece.
+          symbolSize: 10,
           lineStyle: { color: lineColour, width: 2, cap: "round", join: "round" },
-          itemStyle: { color: lineColour },
+          itemStyle: { color: lineColour, borderColor: chart.surface, borderWidth: 2 },
         },
       ],
     }
@@ -334,38 +383,42 @@ function ComparisonChart({
   const caption = `${metric.label}随 ${paramPath} 变化`
 
   return (
-    <Panel label="对比图">
-      <div className="chart-controls">
-        <LabeledField label="指标">
-          <SelectBox value={metricKey} onChange={(event) => onMetricKey(event.target.value)}>
-            {COMPARISON_METRICS.map((candidate) => (
-              <option key={candidate.key} value={candidate.key}>
-                {candidate.label}
-              </option>
-            ))}
-          </SelectBox>
-        </LabeledField>
-        <LabeledField label="扫描参数">
-          <SelectBox value={paramPath} onChange={(event) => onParamPath(event.target.value)}>
-            {paramPaths.map((path) => (
-              <option key={path} value={path}>
-                {path}
-              </option>
-            ))}
-          </SelectBox>
-        </LabeledField>
-      </div>
+    <Panel
+      label="对比图"
+      extra={
+        <>
+          <LabeledField label="指标" className="w-44">
+            <SelectBox value={metricKey} onChange={(event) => onMetricKey(event.target.value)}>
+              {COMPARISON_METRICS.map((candidate) => (
+                <option key={candidate.key} value={candidate.key}>
+                  {candidate.label}
+                </option>
+              ))}
+            </SelectBox>
+          </LabeledField>
+          <LabeledField label="扫描参数" className="w-64 max-w-full">
+            <SelectBox value={paramPath} onChange={(event) => onParamPath(event.target.value)}>
+              {paramPaths.map((path) => (
+                <option key={path} value={path}>
+                  {path}
+                </option>
+              ))}
+            </SelectBox>
+          </LabeledField>
+        </>
+      }
+    >
       {points.length === 0 ? (
-        <p className="panel-hint">所选指标在这些运行里没有可画的值。</p>
+        <EmptyNotice title="没有可画的值" hint="所选指标在这些运行里没有可画的值。" />
       ) : (
         <figure className="chart-plot">
           <EChartFigure option={option} ariaLabel="对比折线图" />
           <DataTable caption={caption} columns={["运行", paramPath, metric.label]} className="chart-table">
             {points.map((point) => (
               <tr key={point.variantId}>
-                <td>{point.variantId}</td>
-                <td>{formatKnobValue(point.paramValue)}</td>
-                <td>{metric.format(point.metricValue)}</td>
+                <td className="cell-code">{point.variantId}</td>
+                <td className="cell-number">{formatKnobValue(point.paramValue)}</td>
+                <td className="cell-number">{metric.format(point.metricValue)}</td>
               </tr>
             ))}
           </DataTable>

@@ -15,6 +15,7 @@ import { formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
 import {
   AlertNotice,
+  Badge,
   Button,
   DescriptionList,
   PageHeader,
@@ -44,6 +45,11 @@ import "./jobs.css"
 
 /** How often the page asks again while its job is pending or running. */
 export const JOB_REFRESH_INTERVAL_MS = 2000
+
+/** The faint dash a field shows while the gateway answers nothing for it yet. */
+function FaintDash(): ReactElement {
+  return <span className="text-muted-foreground/60">—</span>
+}
 
 /** The 作业 page's one-job view, at /jobs/{job_id}. */
 export function JobDetailPage(): ReactElement {
@@ -79,7 +85,7 @@ export function JobDetailPage(): ReactElement {
   )
 
   return (
-    <section className="job-detail">
+    <section className="job-detail flex flex-col gap-6">
       <PageHeader
         title={job === null ? "作业" : `作业 ${job.job_id}`}
         description="这次提交是什么、走到了哪一步，以及它产出的运行和复现它的方式。"
@@ -107,23 +113,31 @@ export function JobDetailPage(): ReactElement {
 /** The job's own facts: its kind, its status, its scenario, and its error when it failed. */
 function JobSummary({ job }: { job: JobResource }): ReactElement {
   const error = job.status === "failed" ? jobError(job) : null
+  const scenario = jobScenarioId(job)
   return (
     <Panel label="作业信息">
       <DescriptionList
         items={[
-          { label: "类型", content: jobKindLabel(job.job_kind) },
+          { label: "类型", content: <Badge tone="outline">{jobKindLabel(job.job_kind)}</Badge> },
           {
             label: "状态",
             content: (
               <StatusTag tone={TONE_OF_JOB_STATUS[job.status]}>{jobStatusLabel(job.status)}</StatusTag>
             ),
           },
-          { label: "场景", content: jobScenarioId(job) ?? "—" },
+          {
+            label: "场景",
+            content: scenario === null ? <FaintDash /> : <code>{scenario}</code>,
+          },
           {
             label: "提交时间",
-            content: job.created_at === undefined ? "—" : formatUtcTime(job.created_at),
+            content:
+              job.created_at === undefined ? <FaintDash /> : formatUtcTime(job.created_at),
           },
-          { label: "目标", content: job.target_ref_id === "" ? "—" : job.target_ref_id },
+          {
+            label: "目标",
+            content: job.target_ref_id === "" ? <FaintDash /> : <code>{job.target_ref_id}</code>,
+          },
         ]}
       />
       {error !== null && (
@@ -131,7 +145,9 @@ function JobSummary({ job }: { job: JobResource }): ReactElement {
           <p>
             作业运行失败：<code>{error.error_code}</code>
           </p>
-          <p className="error-detail">网关返回：{error.message}</p>
+          <p className="mt-1 break-words text-xs leading-5 text-muted-foreground">
+            网关返回：{error.message}
+          </p>
         </AlertNotice>
       )}
     </Panel>
@@ -149,24 +165,30 @@ function JobProduct({ job }: { job: JobResource }): ReactElement {
   if (runId !== null) {
     return (
       <Panel label="运行产物">
-        <p>
-          这次作业完成了一次运行。<TextLink to={runPagePath(runId)}>查看运行结果</TextLink>
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+          <p className="text-sm text-muted-foreground">
+            这次作业完成了运行 <code className="text-xs">{runId}</code>
+            ，结果里有它的数字、两张图和控制策略的决定。
+          </p>
+          <TextLink to={runPagePath(runId)}>查看运行结果</TextLink>
+        </div>
       </Panel>
     )
   }
   if (experimentId !== null) {
     return (
       <Panel label="试验产物">
-        <p>
-          这次作业完成了一个试验。
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+          <p className="text-sm text-muted-foreground">
+            这次作业完成了一个试验。
+            {summary !== null && (
+              <span>
+                （{summary.run_count} 次运行，成功 {summary.succeeded} 次。）
+              </span>
+            )}
+          </p>
           <TextLink to={`/experiments/${experimentId}`}>查看试验结果</TextLink>
-          {summary !== null && (
-            <span>
-              （{summary.run_count} 次运行，成功 {summary.succeeded} 次。）
-            </span>
-          )}
-        </p>
+        </div>
       </Panel>
     )
   }
@@ -215,11 +237,6 @@ function ReproduceForm({ runId }: { runId: string | null }): ReactElement {
         hint="按记录回放直接重放运行记录下的控制决策，不重新运行插件；重新执行则完整重跑一次仿真。"
         disabled={sending}
       />
-      <div className="page-actions">
-        <Button onClick={() => void submit()} disabled={sending}>
-          {sending ? "正在提交…" : "提交复现作业"}
-        </Button>
-      </div>
       {error !== null && (
         <ErrorNotice
           error={error}
@@ -227,6 +244,11 @@ function ReproduceForm({ runId }: { runId: string | null }): ReactElement {
           notFoundMessage="未找到要复现的运行：它可能不存在，或不属于当前用户。"
         />
       )}
+      <div className="flex justify-end">
+        <Button onClick={() => void submit()} loading={sending}>
+          提交复现作业
+        </Button>
+      </div>
     </Panel>
   )
 }

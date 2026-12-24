@@ -11,7 +11,6 @@ import {
   DescriptionList,
   LabeledField,
   PageHeader,
-  Panel,
   SelectBox,
   StatusTag,
 } from "../../ui/kit"
@@ -35,10 +34,10 @@ import "./audit.css"
  * page's last record id. The records are append-only: the page offers no
  * export and nothing that changes or removes a record, and it says so.
  *
- * The page is built from the console's parts: its heading, one panel holding
- * the filters, the table and the way to page, the shared loading and empty
- * notices, and a status for each record's outcome. A refused request keeps its
- * own `role="alert"` — the page's sentence and the gateway's detail in one
+ * The page is built from the console's parts: its heading, one bar above the
+ * table that holds the two filters and the way to reload, the shared loading
+ * and empty notices, and a status for each record's outcome. A refused request
+ * keeps its own `role="alert"` — the page's sentence and the gateway's detail in one
  * alert, with the 重试 inside it — because this page, not the console shell,
  * is what the user must hear from.
  */
@@ -176,66 +175,73 @@ export function AuditPage({ pageSize = DEFAULT_PAGE_SIZE }: AuditPageProps): Rea
         title="审计记录"
         description="记录按时间倒序显示。审计记录只允许追加，任何人都不能在这里修改或删除记录。"
       />
-      <Panel label="记录列表" extra={<Button onClick={() => void loadFirstPage()}>重新加载</Button>}>
-        <div className="audit-filters">
-          <LabeledField label="操作人">
-            <SelectBox value={userId} onChange={(event) => setUserId(event.target.value)}>
-              <option value="">全部用户</option>
-              {(users ?? []).map((user) => (
-                <option key={user.user_id} value={user.user_id}>
-                  {user.username}
-                </option>
-              ))}
-            </SelectBox>
-          </LabeledField>
-          <LabeledField label="操作类型">
-            <SelectBox value={action} onChange={(event) => setAction(event.target.value)}>
-              <option value="">全部操作</option>
-              {AUDIT_ACTIONS.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.label}
-                </option>
-              ))}
-            </SelectBox>
-          </LabeledField>
-        </div>
-        {usersFailed && <p className="audit-note">用户名单加载失败，操作人将以其标识显示。</p>}
-        {error !== null && (
-          <AlertNotice onRetry={retry}>
-            <p>{error}</p>
-          </AlertNotice>
-        )}
-        {initial && <LoadingNotice label="正在加载审计记录…" />}
-        {!initial && !failed && records.length === 0 && (
-          <EmptyNotice title="没有符合条件的审计记录。" />
-        )}
-        {records.length > 0 && (
-          <>
-            <DataTable
-              caption="审计记录"
-              columns={["时间", "操作人", "操作", "结果", "明细"]}
-              className="audit-table"
-            >
-              {records.map((record) => (
-                <AuditRecordRow
-                  key={record.record_id}
-                  record={record}
-                  open={openId === record.record_id}
-                  operator={usernameOf(record.user_id)}
-                  onToggle={() => setOpenId(openId === record.record_id ? null : record.record_id)}
-                />
-              ))}
-            </DataTable>
-            {hasMore && (
-              <div className="page-actions">
-                <Button onClick={() => void loadOlder()} disabled={loadingMore}>
-                  {loadingMore ? "正在加载…" : "加载更早的记录"}
-                </Button>
-              </div>
-            )}
-          </>
-        )}
-      </Panel>
+      <div className="audit-bar">
+        <LabeledField label="操作人" className="audit-filter">
+          <SelectBox value={userId} onChange={(event) => setUserId(event.target.value)}>
+            <option value="">全部用户</option>
+            {(users ?? []).map((user) => (
+              <option key={user.user_id} value={user.user_id}>
+                {user.username}
+              </option>
+            ))}
+          </SelectBox>
+        </LabeledField>
+        <LabeledField label="操作类型" className="audit-filter">
+          <SelectBox value={action} onChange={(event) => setAction(event.target.value)}>
+            <option value="">全部操作</option>
+            {AUDIT_ACTIONS.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {entry.label}
+              </option>
+            ))}
+          </SelectBox>
+        </LabeledField>
+        <Button variant="outline" className="audit-reload" onClick={() => void loadFirstPage()}>
+          重新加载
+        </Button>
+      </div>
+      {usersFailed && <p className="audit-note">用户名单加载失败，操作人将以其标识显示。</p>}
+      {error !== null && (
+        <AlertNotice onRetry={retry}>
+          <p>{error}</p>
+        </AlertNotice>
+      )}
+      {initial && <LoadingNotice label="正在加载审计记录…" />}
+      {!initial && !failed && records.length === 0 && (
+        <EmptyNotice title="没有符合条件的审计记录。" hint="换一个操作人或操作类型，再重新加载。" />
+      )}
+      {records.length > 0 && (
+        <>
+          <DataTable
+            caption="审计记录"
+            columns={[
+              { label: "时间", className: "w-44" },
+              { label: "操作人", className: "w-28" },
+              { label: "操作", className: "w-36" },
+              { label: "结果", className: "w-24" },
+              { label: "明细", className: "w-20" },
+            ]}
+            className="audit-table"
+          >
+            {records.map((record) => (
+              <AuditRecordRow
+                key={record.record_id}
+                record={record}
+                open={openId === record.record_id}
+                operator={usernameOf(record.user_id)}
+                onToggle={() => setOpenId(openId === record.record_id ? null : record.record_id)}
+              />
+            ))}
+          </DataTable>
+          {hasMore && (
+            <div className="page-actions">
+              <Button onClick={() => void loadOlder()} disabled={loadingMore}>
+                {loadingMore ? "正在加载…" : "加载更早的记录"}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
     </section>
   )
 }
@@ -266,7 +272,7 @@ function AuditRecordRow({
   return (
     <Fragment>
       <tr>
-        <td>{formatTimestamp(record.occurred_at)}</td>
+        <td className="audit-time">{formatTimestamp(record.occurred_at)}</td>
         <td>{operator}</td>
         <td>{actionLabel(record.action)}</td>
         <td>
@@ -275,6 +281,7 @@ function AuditRecordRow({
         <td>
           <Button
             size="sm"
+            variant="outline"
             aria-expanded={open}
             aria-controls={`audit-detail-${record.record_id}`}
             onClick={onToggle}

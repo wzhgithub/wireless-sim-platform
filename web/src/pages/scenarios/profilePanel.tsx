@@ -64,6 +64,7 @@ export function ProfileSection({ doc, bundles, apply, selectedProfileId, onSelec
           onCommit={(value) => onSelectProfile(value === "" ? null : value)}
         />
         <Button
+          variant="outline"
           onClick={() => {
             const id = uniqueId(Object.keys(ownProfiles), "profile-")
             apply(addProfile(doc, defaultProfile(id)))
@@ -87,6 +88,7 @@ export function ProfileSection({ doc, bundles, apply, selectedProfileId, onSelec
               onCommit={setCopyChoice}
             />
             <Button
+              variant="outline"
               disabled={copyChoice === ""}
               onClick={() => {
                 const [bundleKey, profileId] = copyChoice.split("|")
@@ -207,7 +209,7 @@ function ProfileForm({
         <InterfaceFields key={`${profileId}-${index}`} doc={doc} apply={apply} profileId={profileId} index={index} iface={iface} />
       ))}
       <div className="scenario-actions">
-        <Button onClick={() => apply(addProfileInterface(doc, profileId))}>
+        <Button variant="outline" onClick={() => apply(addProfileInterface(doc, profileId))}>
           添加接口
         </Button>
         <Button variant="destructive" onClick={() => apply(removeProfile(doc, profileId))}>

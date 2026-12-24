@@ -1,18 +1,23 @@
 /**
- * The page of one run: its summary (what was sent and delivered, the delivery
- * ratio, the mean SINR, the confidence level, the termination reason), the two
- * charts the host computed from its packet trace, the control policies'
- * decisions as a paged table, and the run's raw files offered for download —
- * each with its checksum — as same-origin links the browser follows with the
- * session cookie. The console never shows the packet records themselves: the
- * raw files are what a user analyses offline.
+ * The page of one run: it leads with the four numbers the run measured (the
+ * packets sent, the packets delivered, the end-to-end delivery ratio and the
+ * mean SINR) as statistic cards, then the run's identity in the same card; the
+ * two charts the host computed from its packet trace stand side by side on a
+ * wide window, each with the table of its numbers under it; then the control
+ * policies' decisions as a paged list whose heading stays in view while it
+ * scrolls, and the run's raw files offered for download — each with its
+ * checksum — as same-origin links the browser follows with the session cookie.
+ * The console never shows the packet records themselves: the raw files are what
+ * a user analyses offline.
  */
 
 import { useCallback, useEffect, useState } from "react"
 import type { ReactElement } from "react"
+import { Activity, CircleCheck, Download, Send, TrendingUp } from "lucide-react"
 import { useParams } from "react-router-dom"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { FailureReasonBarChart } from "../../results/charts/FailureReasonBarChart"
+import { ChartTable } from "../../results/charts/EChartFigure"
 import { SinrOverTimeLineChart } from "../../results/charts/SinrOverTimeLineChart"
 import { formatCount, formatDb, formatKnobValue, formatRatio, formatSeconds } from "../../results/metrics"
 import { confidenceLevelLabel, isNotFound, runReplayModeLabel } from "../../results/runData"
@@ -29,10 +34,10 @@ import {
 import { useGatewayClient } from "../../session/SessionContext"
 import {
   Button,
-  DataTable,
   DescriptionList,
   PageHeader,
   Panel,
+  Separator,
   StatCard,
   StatGrid,
   StatusTag,
@@ -48,6 +53,11 @@ export const CONTROL_DECISIONS_PAGE_SIZE = 20
 
 /** The checksums the manifest does not carry, read from the download responses' ETags. */
 type ProbedChecksums = { readonly "run-manifest": string | null; readonly archive: string | null }
+
+/** The faint dash a field shows while the gateway answers nothing for it yet. */
+function FaintDash(): ReactElement {
+  return <span className="text-muted-foreground/60">—</span>
+}
 
 /** The page of one run, at /runs/{run_id}. */
 export function RunPage(): ReactElement {
@@ -152,7 +162,7 @@ export function RunPage(): ReactElement {
   const summary = metrics?.metrics ?? manifest?.metrics_summary ?? null
 
   return (
-    <section className="run-page">
+    <section className="run-page flex flex-col gap-6">
       <PageHeader
         title={`运行 ${runId}`}
         description="一次运行读到了什么：它的结果数字、两张图、控制策略的决定，和可以下载的原始文件。"
@@ -206,8 +216,8 @@ function SummarySection({
       label: "置信级别",
       content: confidenceLevelLabel(metrics?.confidence_level ?? manifest.confidence_level),
     },
-    { label: "终止原因", content: manifest.termination_reason },
-    { label: "场景", content: manifest.scenario_id },
+    { label: "终止原因", content: <code>{manifest.termination_reason}</code> },
+    { label: "场景", content: <code>{manifest.scenario_id}</code> },
     { label: "复现方式", content: runReplayModeLabel(manifest.replay_mode) },
     { label: "基础种子", content: formatCount(manifest.base_seed) },
   ]
@@ -223,21 +233,33 @@ function SummarySection({
   }
   return (
     <Panel label="运行概要">
-      <StatGrid>
+      <StatGrid className="md:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="发送的数据包"
           value={summary === null ? "—" : formatCount(summary.total_e2e_packets_sent)}
+          icon={<Send />}
+          tone="neutral"
         />
         <StatCard
           label="送达的数据包"
           value={summary === null ? "—" : formatCount(summary.total_e2e_packets_delivered)}
+          icon={<CircleCheck />}
+          tone="success"
         />
         <StatCard
           label="端到端送达率"
           value={summary === null ? "—" : formatRatio(summary.e2e_delivery_ratio)}
+          icon={<TrendingUp />}
+          tone="success"
         />
-        <StatCard label="平均 SINR" value={formatDb(summary?.mean_sinr_db ?? null)} />
+        <StatCard
+          label="平均 SINR"
+          value={formatDb(summary?.mean_sinr_db ?? null)}
+          icon={<Activity />}
+          tone="processing"
+        />
       </StatGrid>
+      <Separator />
       <DescriptionList items={identity} />
     </Panel>
   )
@@ -258,14 +280,14 @@ function ChartsSection({
   return (
     <Panel label="结果图表">
       {charts !== null && (
-        <>
-          <Panel level={3} label="失败原因分布">
+        <div className="grid items-start gap-4 xl:grid-cols-2">
+          <Panel level={3} label="失败原因分布" className="min-w-0">
             <FailureReasonBarChart data={charts.failure_reasons} />
           </Panel>
-          <Panel level={3} label="SINR 随时间变化">
+          <Panel level={3} label="SINR 随时间变化" className="min-w-0">
             <SinrOverTimeLineChart data={charts.sinr_over_time} />
           </Panel>
-        </>
+        </div>
       )}
       {charts === null && absent && (
         <EmptyNotice title="没有图表数据" hint="本次运行没有图表数据。" />
@@ -296,10 +318,16 @@ function DecisionsSection({
   onLoadMore: () => void
 }): ReactElement {
   return (
-    <Panel label="控制策略决定">
+    <Panel
+      label="控制策略决定"
+      flush={page !== null}
+      description={
+        page === null ? undefined : `按仿真时间先后列出，每页 ${CONTROL_DECISIONS_PAGE_SIZE} 条，共 ${page.total} 条。`
+      }
+    >
       {page !== null && (
-        <>
-          <DataTable
+        <div className="decisions-scroll">
+          <ChartTable
             caption="控制策略决定"
             columns={["时间", "阶段", "实例", "目标", "写入的旋钮", "回退"]}
             className="decisions-table"
@@ -307,15 +335,15 @@ function DecisionsSection({
             {entries.map((entry, index) => (
               <DecisionsRow key={index} entry={entry} />
             ))}
-          </DataTable>
+          </ChartTable>
           {entries.length < page.total && (
-            <div className="page-actions">
-              <Button onClick={onLoadMore} disabled={loading}>
-                {loading ? "正在加载…" : "加载更多决定"}
+            <div className="sticky bottom-0 flex border-t border-border bg-card px-5 py-3">
+              <Button variant="outline" size="sm" loading={loading} onClick={onLoadMore}>
+                加载更多决定
               </Button>
             </div>
           )}
-        </>
+        </div>
       )}
       {page === null && absent && (
         <EmptyNotice title="没有控制策略决定" hint="本次运行没有控制策略决定。" />
@@ -327,16 +355,16 @@ function DecisionsSection({
 
 /** One decision: when, where, to whom, what was written, and whether it fell back. */
 function DecisionsRow({ entry }: { entry: ControlDecisionsPageJson["entries"][number] }): ReactElement {
-  const targets = entry.target_ids.length === 0 ? "—" : entry.target_ids.join(", ")
+  const targets = entry.target_ids.length === 0 ? null : entry.target_ids.join(", ")
   return (
     <tr>
       <td>{formatSeconds(entry.sim_time_s)}</td>
       <td>{entry.stage_name}</td>
-      <td>{entry.instance_id}</td>
-      <td>{targets}</td>
+      <td className="cell-code">{entry.instance_id}</td>
+      <td>{targets === null ? <FaintDash /> : targets}</td>
       <td>
         {entry.actions.length === 0
-          ? "—"
+          ? <FaintDash />
           : entry.actions.map((action, index) => {
               const writes = Object.entries(action.knob_writes)
                 .map(([knob, value]) => `${knob} = ${formatKnobValue(value)}`)
@@ -357,7 +385,7 @@ function DecisionsRow({ entry }: { entry: ControlDecisionsPageJson["entries"][nu
             )}
           </>
         ) : (
-          "否"
+          <span className="text-muted-foreground">否</span>
         )}
       </td>
     </tr>
@@ -412,18 +440,15 @@ function DownloadsSection({
   })
 
   return (
-    <Panel label="下载原始文件">
-      <DataTable
-        caption="原始结果文件"
-        columns={["文件", "文件名", "校验和 (sha256)"]}
-        className="downloads-table"
-      >
+    <Panel label="下载原始文件" flush description="每次运行的原始记录，按校验和完整保存，浏览器直接下载。">
+      <ChartTable caption="原始结果文件" columns={["文件", "文件名", "校验和 (sha256)"]} className="downloads-table">
         {rows.map((row) => (
           <tr key={row.artifact}>
             <td>
               {/* A link the browser follows on the gateway's own origin: the session
                   cookie travels with it, and the gateway answers an attachment. */}
-              <TextAnchor href={runArtifactDownloadPath(runId, row.artifact)} download>
+              <TextAnchor href={runArtifactDownloadPath(runId, row.artifact)} download className="inline-flex items-center gap-1.5">
+                <Download aria-hidden="true" className="size-3.5" />
                 {row.label}
               </TextAnchor>
             </td>
@@ -431,11 +456,11 @@ function DownloadsSection({
               <code>{row.filename}</code>
             </td>
             <td>
-              <code>{row.checksum ?? "—"}</code>
+              <code>{row.checksum ?? <FaintDash />}</code>
             </td>
           </tr>
         ))}
-      </DataTable>
+      </ChartTable>
     </Panel>
   )
 }

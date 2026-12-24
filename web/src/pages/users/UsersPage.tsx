@@ -1,10 +1,21 @@
 import { Fragment, useCallback, useEffect, useState } from "react"
 import type { FormEvent, ReactElement } from "react"
+import { CircleCheck } from "lucide-react"
 import { Input, PasswordInput } from "../../ui/kit"
 import type { SignedInUser } from "../../api/gatewayClient"
 import { GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
 import { useGatewayClient } from "../../session/SessionContext"
-import { Button, CheckField, DataTable, LabeledField, PageHeader, Panel, StatusTag } from "../../ui/kit"
+import {
+  AlertNotice,
+  Badge,
+  Button,
+  CheckField,
+  DataTable,
+  LabeledField,
+  PageHeader,
+  Panel,
+  StatusTag,
+} from "../../ui/kit"
 import { LoadingNotice } from "../../results/RequestStates"
 import { formatTimestamp } from "../audit/timeFormat"
 import { UserTokens } from "./UserTokens"
@@ -14,12 +25,12 @@ import "./users.css"
 
 /**
  * The 用户 page, an administrator's alone: every account as a table (its name,
- * whether it administrates, whether it is active, when it was created), the
- * form that opens an account, and, on each row, the actions that reset a
- * password, deactivate or reactivate, grant or revoke the administrator role — each
- * one behind a confirmation that says what it will also do, since resetting a
- * password or deactivating ends that user's sessions and revokes their tokens — and,
- * below each row, the account's access tokens. The gateway refuses an
+ * whether it administrates, whether it is active, when it was created), and,
+ * beside it on a wide window, the form that opens an account. On each row, the
+ * actions that reset a password, deactivate or reactivate, grant or revoke the administrator
+ * role — each one behind a confirmation that says what it will also do, since
+ * resetting a password or deactivating ends that user's sessions and revokes their tokens —
+ * and, beneath a row, the account's access tokens. The gateway refuses an
  * administrator who would remove their own role; the page shows that refusal
  * and keeps the account as it was.
  */
@@ -121,73 +132,87 @@ export function UsersPage(): ReactElement {
       />
       {notice !== null && (
         <p role="status" className="page-notice">
-          {notice}
-          <Button size="sm" onClick={() => setNotice(null)}>
+          <CircleCheck aria-hidden="true" className="page-notice-icon" />
+          <span className="page-notice-text">{notice}</span>
+          <Button size="sm" variant="ghost" onClick={() => setNotice(null)}>
             知道了
           </Button>
         </p>
       )}
-      {loadError !== null && (
-        <p role="alert" className="page-alert">
-          {loadError.text}
-          {loadError.detail !== null && <span className="error-detail">{loadError.detail}</span>}
-          <Button size="sm" onClick={() => void load()}>
-            重试
-          </Button>
-        </p>
-      )}
-      {initial && loadError === null && <LoadingNotice label="正在加载用户名单…" />}
-      {users !== null && (
-        <DataTable caption="用户" columns={["用户名", "管理员", "状态", "创建时间", "操作"]}>
-          {users.map((account) => (
-            <UserRow key={account.user_id} user={account} onChanged={userChanged} />
-          ))}
-        </DataTable>
-      )}
-      <Panel label="创建用户" className="user-create">
-        <p className="user-create-note">账号由管理员创建，不开放自行注册。口令至少 8 个字符。</p>
-        <form className="user-create-fields" onSubmit={(event) => void handleCreate(event)}>
-          <LabeledField label="用户名" className="user-create-field">
-            <Input
-              autoComplete="off"
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-              disabled={creating}
-            />
-          </LabeledField>
-          <LabeledField label="口令" className="user-create-field">
-            <PasswordInput
-              autoComplete="new-password"
-              value={typedPassword}
-              onChange={(event) => setTypedPassword(event.target.value)}
-              disabled={creating}
-            />
-          </LabeledField>
-          <LabeledField label="确认口令" className="user-create-field">
-            <PasswordInput
-              autoComplete="new-password"
-              value={confirmedPassword}
-              onChange={(event) => setConfirmedPassword(event.target.value)}
-              disabled={creating}
-            />
-          </LabeledField>
-          <CheckField
-            label="设为管理员"
-            checked={isAdmin}
-            onChange={setIsAdmin}
-            disabled={creating}
-          />
-          <Button type="submit" disabled={creating}>
-            {creating ? "正在创建…" : "创建用户"}
-          </Button>
-          {formError !== null && (
-            <p role="alert" className="form-error">
-              {formError.text}
-              {formError.detail !== null && <span className="error-detail">{formError.detail}</span>}
-            </p>
+      <div className="users-layout">
+        <div className="users-listing">
+          {loadError !== null && (
+            <AlertNotice onRetry={() => void load()}>
+              <p>{loadError.text}</p>
+              {loadError.detail !== null && <span className="error-detail">{loadError.detail}</span>}
+            </AlertNotice>
           )}
-        </form>
-      </Panel>
+          {initial && loadError === null && <LoadingNotice label="正在加载用户名单…" />}
+          {users !== null && (
+            <DataTable
+              caption="用户"
+              columns={[
+                { label: "用户名" },
+                { label: "管理员", className: "w-20" },
+                { label: "状态", className: "w-24" },
+                { label: "创建时间", className: "w-44" },
+                { label: "操作", className: "w-0 min-w-80" },
+              ]}
+            >
+              {users.map((account) => (
+                <UserRow key={account.user_id} user={account} onChanged={userChanged} />
+              ))}
+            </DataTable>
+          )}
+        </div>
+        <Panel
+          label="创建用户"
+          className="user-create"
+          description="账号由管理员创建，不开放自行注册。口令至少 8 个字符。"
+        >
+          <form className="user-create-fields" onSubmit={(event) => void handleCreate(event)}>
+            <LabeledField label="用户名" className="user-create-field">
+              <Input
+                autoComplete="off"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                disabled={creating}
+              />
+            </LabeledField>
+            <LabeledField label="口令" className="user-create-field">
+              <PasswordInput
+                autoComplete="new-password"
+                value={typedPassword}
+                onChange={(event) => setTypedPassword(event.target.value)}
+                disabled={creating}
+              />
+            </LabeledField>
+            <LabeledField label="确认口令" className="user-create-field">
+              <PasswordInput
+                autoComplete="new-password"
+                value={confirmedPassword}
+                onChange={(event) => setConfirmedPassword(event.target.value)}
+                disabled={creating}
+              />
+            </LabeledField>
+            <CheckField
+              label="设为管理员"
+              checked={isAdmin}
+              onChange={setIsAdmin}
+              disabled={creating}
+            />
+            <Button type="submit" disabled={creating} className="user-create-submit">
+              {creating ? "正在创建…" : "创建用户"}
+            </Button>
+            {formError !== null && (
+              <p role="alert" className="form-error">
+                {formError.text}
+                {formError.detail !== null && <span className="error-detail">{formError.detail}</span>}
+              </p>
+            )}
+          </form>
+        </Panel>
+      </div>
     </section>
   )
 }
@@ -196,6 +221,11 @@ interface UserRowProps {
   readonly user: SignedInUser
   /** The user changed: the page says so and reads the list again. */
   readonly onChanged: (message: string) => void
+}
+
+/** The round mark a row leads with: the first letter of the user's name. */
+function initialOf(username: string): string {
+  return username.trim().charAt(0).toUpperCase() || "?"
 }
 
 function UserRow({ user, onChanged }: UserRowProps): ReactElement {
@@ -264,37 +294,35 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
   return (
     <Fragment>
       <tr>
-        <td>{user.username}</td>
-        <td>{user.is_admin ? "是" : "否"}</td>
+        <td>
+          <span className="user-cell">
+            <span aria-hidden="true" className="user-avatar" data-initial={initialOf(user.username)} />
+            <span className="user-name">{user.username}</span>
+          </span>
+        </td>
+        <td>
+          <Badge tone="outline">{user.is_admin ? "是" : "否"}</Badge>
+        </td>
         <td>
           <StatusTag tone={user.is_active ? "success" : "neutral"}>{user.is_active ? "启用" : "停用"}</StatusTag>
         </td>
-        <td>{formatTimestamp(user.created_at)}</td>
+        <td className="user-created">{formatTimestamp(user.created_at)}</td>
         <td className="user-actions">
           <Button
             size="sm"
+            variant="outline"
             aria-expanded={open === "reset-password"}
             onClick={() => toggle("reset-password")}
           >
             重置口令
           </Button>
-          <Button
-            size="sm"
-            variant={user.is_active ? "destructive" : "outline"}
-            aria-expanded={open === "active"}
-            onClick={() => toggle("active")}
-          >
+          <Button size="sm" variant="outline" aria-expanded={open === "active"} onClick={() => toggle("active")}>
             {stateButton}
           </Button>
-          <Button
-            size="sm"
-            variant={user.is_admin ? "destructive" : "outline"}
-            aria-expanded={open === "admin"}
-            onClick={() => toggle("admin")}
-          >
+          <Button size="sm" variant="outline" aria-expanded={open === "admin"} onClick={() => toggle("admin")}>
             {roleButton}
           </Button>
-          <Button size="sm" aria-expanded={open === "tokens"} onClick={() => toggle("tokens")}>
+          <Button size="sm" variant="outline" aria-expanded={open === "tokens"} onClick={() => toggle("tokens")}>
             访问令牌
           </Button>
         </td>
@@ -318,7 +346,7 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                     <Button disabled={sending} onClick={() => void confirmReset()}>
                       {sending ? "正在重置…" : "确认重置"}
                     </Button>
-                    <Button disabled={sending} onClick={() => toggle("reset-password")}>
+                    <Button disabled={sending} variant="outline" onClick={() => toggle("reset-password")}>
                       取消
                     </Button>
                   </div>
@@ -335,7 +363,7 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                       >
                         {sending ? "正在处理…" : "确认停用"}
                       </Button>
-                      <Button disabled={sending} onClick={() => toggle("active")}>
+                      <Button disabled={sending} variant="outline" onClick={() => toggle("active")}>
                         取消
                       </Button>
                     </div>
@@ -350,7 +378,7 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                       >
                         {sending ? "正在处理…" : "确认启用"}
                       </Button>
-                      <Button disabled={sending} onClick={() => toggle("active")}>
+                      <Button disabled={sending} variant="outline" onClick={() => toggle("active")}>
                         取消
                       </Button>
                     </div>
@@ -367,7 +395,7 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                       >
                         {sending ? "正在处理…" : "确认撤销"}
                       </Button>
-                      <Button disabled={sending} onClick={() => toggle("admin")}>
+                      <Button disabled={sending} variant="outline" onClick={() => toggle("admin")}>
                         取消
                       </Button>
                     </div>
@@ -382,7 +410,7 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                       >
                         {sending ? "正在处理…" : "确认授予"}
                       </Button>
-                      <Button disabled={sending} onClick={() => toggle("admin")}>
+                      <Button disabled={sending} variant="outline" onClick={() => toggle("admin")}>
                         取消
                       </Button>
                     </div>
@@ -390,10 +418,10 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
                 ))}
               {open === "tokens" && <UserTokens userId={user.user_id} />}
               {actionError !== null && (
-                <p role="alert" className="page-alert">
-                  {actionError.text}
+                <AlertNotice>
+                  <p>{actionError.text}</p>
                   {actionError.detail !== null && <span className="error-detail">{actionError.detail}</span>}
-                </p>
+                </AlertNotice>
               )}
             </div>
           </td>

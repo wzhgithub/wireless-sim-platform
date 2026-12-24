@@ -1,19 +1,19 @@
 /**
- * The 实测数据 page: the signed-in user's ingested assets as a table — each with
- * its id, its version, its kind, when it was ingested, whether a measured SINR
- * trace can use it (it carries a reference signal power and a noise floor or a
- * full PSD — the evidence a MEASURED_SINR_TRACE interface needs), and the way
- * to download its canonical Parquet file — and the form that uploads one raw
- * export: the file, the adapter (chosen from the gateway's names, each with a
- * sentence on what it reads), the asset id and version, the Binding Map as
- * JSON, and optionally an alignment policy.
+ * The 实测数据 page: the form that uploads one raw export and turns it into one
+ * of the user's assets, and the signed-in user's ingested assets under it as a
+ * table — each with its id, its version, its kind (as a quiet badge), when it
+ * was ingested, whether a measured SINR trace can use it (it carries a
+ * reference signal power and a noise floor or a full PSD — the evidence a
+ * MEASURED_SINR_TRACE interface needs), and the way to download its canonical
+ * Parquet file.
  *
  * The page is built from the console's parts: its heading, a panel for the
- * listing and a panel for the upload form, the fields with their labels, the
- * browser's own drop-down list drawn as the console draws an input, the shared
- * loading, empty and refusal notices, and a status for what a SINR trace can
- * use. The upload is a multipart request, which the JSON-only gateway client
- * cannot send, so the page sends it through its own module with the same
+ * upload form with its short fields side by side and its main action at the
+ * bottom right, a panel for the listing and its table, the fields with their
+ * labels, the browser's own drop-down list drawn as the console draws an input,
+ * the shared loading, empty and refusal notices, and a status for what a SINR
+ * trace can use. The upload is a multipart request, which the JSON-only gateway
+ * client cannot send, so the page sends it through its own module with the same
  * credentials and CSRF header; the gateway's refusals — a malformed export, a
  * file too large, an id and version that already exist — are shown in Chinese
  * with the gateway's detail.
@@ -27,11 +27,12 @@ import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestSt
 import { formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
 import {
+  AlertNotice,
+  Badge,
   Button,
   DataTable,
   FileField,
   LabeledField,
-  NoticeFrame,
   PageHeader,
   Panel,
   SelectBox,
@@ -48,7 +49,6 @@ import {
   uploadDraftError,
   uploadRefusalMessage,
 } from "./measuredDataApi"
-import "./measured-data.css"
 
 /** The 实测数据 page. */
 export function MeasuredDataPage(): ReactElement {
@@ -70,21 +70,30 @@ export function MeasuredDataPage(): ReactElement {
   }, [load])
 
   return (
-    <section className="measured-data-page">
+    <section className="flex min-w-0 flex-col gap-6">
       <PageHeader
         title="实测数据"
-        description="您导入的实测数据资产，以及把一份采集数据导入为您自己的资产。"
+        description="把一份采集数据导入为您自己的数据资产，以及查看您已导入的实测数据。"
       />
       {error !== null && <ErrorNotice error={error} onRetry={() => void load()} />}
       {assets === null && error === null && <LoadingNotice label="正在加载实测数据…" />}
+      <UploadPanel onIngested={() => void load()} />
       {assets !== null && assets.length === 0 && (
         <EmptyNotice title="还没有实测数据" hint="上传一个实测数据文件并导入后，它会出现在这里。" />
       )}
       {assets !== null && assets.length > 0 && (
-        <Panel label="数据资产">
+        <Panel label="数据资产" flush>
           <DataTable
+            bare
             caption="实测数据"
-            columns={["编号", "版本", "类型", "导入时间", "可用于实测 SINR 回放", "操作"]}
+            columns={[
+              { label: "编号" },
+              { label: "版本", className: "w-24" },
+              { label: "类型", className: "w-44" },
+              { label: "导入时间", className: "w-44" },
+              { label: "可用于实测 SINR 回放", className: "w-52" },
+              { label: "操作", className: "w-24" },
+            ]}
           >
             {assets.map((asset) => (
               <AssetRow key={`${asset.asset_id}@${asset.version}`} asset={asset} />
@@ -92,7 +101,6 @@ export function MeasuredDataPage(): ReactElement {
           </DataTable>
         </Panel>
       )}
-      <UploadPanel onIngested={() => void load()} />
     </section>
   )
 }
@@ -101,9 +109,11 @@ export function MeasuredDataPage(): ReactElement {
 function AssetRow({ asset }: { asset: AssetSummaryJson }): ReactElement {
   return (
     <tr>
-      <td>{asset.asset_id}</td>
-      <td>{asset.version}</td>
-      <td>{adapterOptionOf(asset.kind).label}</td>
+      <td className="cell-code">{asset.asset_id}</td>
+      <td className="cell-code">{asset.version}</td>
+      <td>
+        <Badge tone="outline">{adapterOptionOf(asset.kind).label}</Badge>
+      </td>
       <td>{formatUtcTime(asset.created_at)}</td>
       <td>
         <StatusTag tone={asset.usable_as_measured_sinr_trace ? "success" : "neutral"}>
@@ -169,15 +179,19 @@ function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
 
   return (
     <Panel label="上传实测数据">
-      <p className="upload-hint">
-        上传一份采集数据（原始导出），选好读取它的适配器，导入为你自己的数据资产；导入的数据只归你使用。
-      </p>
-      <p className="upload-hint">单个文件最大 256 MiB，超过上限的文件会被网关拒绝。</p>
-      <div className="upload-fields">
+      <div className="flex max-w-2xl flex-col gap-1">
+        <p className="text-sm leading-6 text-muted-foreground">
+          上传一份采集数据（原始导出），选好读取它的适配器，导入为你自己的数据资产；导入的数据只归你使用。
+        </p>
+        <p className="text-sm leading-6 text-muted-foreground">
+          单个文件最大 256 MiB，超过上限的文件会被网关拒绝。
+        </p>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
         <FileField
           label="实测数据文件（CSV、JSON 或 Parquet）"
           accept=".csv,.json,.parquet,text/csv,application/json,application/octet-stream"
-          className="upload-field-wide"
+          className="sm:col-span-2"
           fileName={file === null ? null : file.name}
           onFile={(file) => {
             setFile(file)
@@ -186,7 +200,7 @@ function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
         />
         <LabeledField
           label="数据适配器"
-          className="upload-field-wide"
+          className="sm:col-span-2"
           hint={chosenAdapter.purpose === "" ? undefined : chosenAdapter.purpose}
         >
           <SelectBox value={adapter} onChange={(event) => setAdapter(event.target.value)}>
@@ -208,29 +222,25 @@ function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
         <LabeledField label="版本">
           <Input type="text" value={version} onChange={(event) => setVersion(event.target.value)} />
         </LabeledField>
-        <LabeledField label="绑定映射（JSON）" className="upload-field-wide">
-          <TextArea
-            rows={3}
-            value={bindingMapJson}
-            onChange={(event) => setBindingMapJson(event.target.value)}
-          />
+        <LabeledField label="绑定映射（JSON）" className="sm:col-span-2">
+          <TextArea lines={3} value={bindingMapJson} onChange={(event) => setBindingMapJson(event.target.value)} />
         </LabeledField>
-        <LabeledField label="对齐策略（JSON，可选）" className="upload-field-wide">
+        <LabeledField label="对齐策略（JSON，可选）" className="sm:col-span-2">
           <TextArea
-            rows={3}
+            lines={3}
             value={alignmentJson}
             onChange={(event) => setAlignmentJson(event.target.value)}
           />
         </LabeledField>
       </div>
-      {draftError !== null && <p className="upload-error">{draftError}</p>}
+      {draftError !== null && <p className="text-sm text-destructive">{draftError}</p>}
       {ingested && (
-        <p role="status" className="upload-ok">
+        <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">
           导入成功。
         </p>
       )}
       {uploadError !== null && <UploadErrorNotice error={uploadError} onRetry={() => void submit()} />}
-      <div className="page-actions">
+      <div className="flex justify-end">
         <Button onClick={() => void submit()} disabled={uploading}>
           {uploading ? "正在导入…" : "上传并导入"}
         </Button>
@@ -242,8 +252,9 @@ function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
 /**
  * What the page shows when an upload was refused: the page's own sentence for
  * the reason (each refusal of an upload names one), the gateway's message as
- * detail, and a way to try again. A dead network renders nothing of its own —
- * the layout's notice is the way back.
+ * detail, and a way to try again — the console's alert, as every page's own
+ * refusal. A dead network renders nothing of its own — the layout's notice is
+ * the way back.
  */
 function UploadErrorNotice({ error, onRetry }: { error: unknown; onRetry: () => void }): ReactElement {
   if (error instanceof GatewayUnreachableError) {
@@ -251,16 +262,11 @@ function UploadErrorNotice({ error, onRetry }: { error: unknown; onRetry: () => 
   }
   const detail = error instanceof GatewayError && error.message !== "" ? error.message : null
   return (
-    <section className="request-error">
-      <div className="notice">
-        <NoticeFrame>
-          <p role="status">{uploadRefusalMessage(error)}</p>
-          {detail !== null && <p className="error-detail">网关返回：{detail}</p>}
-        </NoticeFrame>
-      </div>
-      <Button className="notice-action" onClick={onRetry}>
-        重试
-      </Button>
-    </section>
+    <AlertNotice onRetry={onRetry}>
+      <p>{uploadRefusalMessage(error)}</p>
+      {detail !== null && (
+        <p className="mt-1 text-xs leading-5 break-words text-muted-foreground">网关返回：{detail}</p>
+      )}
+    </AlertNotice>
   )
 }

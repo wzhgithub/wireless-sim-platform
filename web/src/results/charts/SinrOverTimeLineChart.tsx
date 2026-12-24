@@ -1,7 +1,7 @@
 /**
  * SINR over the course of one run, drawn from the gateway's chart data
  * (GET /api/v1/runs/{run_id}/charts, ``sinr_over_time``) as a line chart of the
- * delivered and the lost hops, with the same values summarized as a table beside
+ * delivered and the lost hops, with the same values summarized as a table under
  * it — the text alternative a reader without the picture needs, and what the
  * tests read, since the simulated browser draws nothing. (A run with thousands
  * of hops would make a per-point table unusable, so the table carries each
@@ -12,17 +12,18 @@
  * both schemes — the theme's primary (its lighter step where the dark ground
  * needs it, the same rule the theme applies to a link) and its error colour for
  * the lost hops — never the good/bad pair green and red, which a colour-blind
- * reader cannot tell apart. The text and the rules come from the theme
- * (``theme.useToken``), so the drawing reads in the dark scheme too.
+ * reader cannot tell apart. A legend names the two series, the lines are 2px
+ * with round caps, and a hover dot carries a ring of the surface colour so it
+ * stays legible where the series cross. The text and the rules come from the
+ * theme, so the drawing reads in the dark scheme too.
  */
 
 import { useMemo } from "react"
 import type { ReactElement } from "react"
 import { useChartTheme } from "../../ui/chartTheme"
-import { DataTable } from "../../ui/kit"
+import { ChartTable, EChartFigure, readableMarkColour } from "./EChartFigure"
 import { EmptyNotice } from "../RequestStates"
 import { formatCount, formatDb, formatSeconds } from "../metrics"
-import { EChartFigure, readableMarkColour } from "./EChartFigure"
 
 /** One (time in seconds, effective SINR in dB) pair, exactly as the gateway sends it. */
 export type SinrSeriesPoint = readonly [number, number]
@@ -144,7 +145,8 @@ export function SinrOverTimeLineChart({
           symbol: "circle",
           symbolSize: 8,
           lineStyle: { color: deliveredColour, width: 2, cap: "round", join: "round" },
-          itemStyle: { color: deliveredColour },
+          itemStyle: { color: deliveredColour, borderColor: chart.surface, borderWidth: 2 },
+          emphasis: { focus: "series" },
         },
         {
           name: SERIES_NAMES.lost,
@@ -154,7 +156,8 @@ export function SinrOverTimeLineChart({
           symbol: "circle",
           symbolSize: 8,
           lineStyle: { color: chart.error, width: 2, cap: "round", join: "round" },
-          itemStyle: { color: chart.error },
+          itemStyle: { color: chart.error, borderColor: chart.surface, borderWidth: 2 },
+          emphasis: { focus: "series" },
         },
       ],
     }
@@ -168,22 +171,26 @@ export function SinrOverTimeLineChart({
   return (
     <figure className="chart-plot">
       <EChartFigure option={option} ariaLabel="SINR 随时间变化折线图" />
-      <DataTable
+      <ChartTable
         caption={title}
         columns={["分组", "点数", "起始时间", "结束时间", "最小 SINR", "最大 SINR", "平均 SINR"]}
       >
         {summaries.map((summary) => (
           <tr key={summary.key}>
             <td>{summary.name}</td>
-            <td>{formatCount(summary.points)}</td>
-            <td>{summary.firstTimeS === null ? "—" : formatSeconds(summary.firstTimeS)}</td>
-            <td>{summary.lastTimeS === null ? "—" : formatSeconds(summary.lastTimeS)}</td>
-            <td>{formatDb(summary.minSinrDb)}</td>
-            <td>{formatDb(summary.maxSinrDb)}</td>
-            <td>{formatDb(summary.meanSinrDb)}</td>
+            <td className="cell-number">{formatCount(summary.points)}</td>
+            <td className="cell-number">
+              {summary.firstTimeS === null ? "—" : formatSeconds(summary.firstTimeS)}
+            </td>
+            <td className="cell-number">
+              {summary.lastTimeS === null ? "—" : formatSeconds(summary.lastTimeS)}
+            </td>
+            <td className="cell-number">{formatDb(summary.minSinrDb)}</td>
+            <td className="cell-number">{formatDb(summary.maxSinrDb)}</td>
+            <td className="cell-number">{formatDb(summary.meanSinrDb)}</td>
           </tr>
         ))}
-      </DataTable>
+      </ChartTable>
     </figure>
   )
 }

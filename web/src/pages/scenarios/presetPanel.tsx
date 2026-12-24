@@ -15,7 +15,7 @@ import type { ReactElement } from "react"
 import { TextArea } from "../../ui/kit"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import { useGatewayClient } from "../../session/SessionContext"
-import { Button, FileField, LabeledField } from "../../ui/kit"
+import { Button, FileField, LabeledField, StatusTag } from "../../ui/kit"
 import { Card, SelectField, SubCard, readTextFile } from "./controls"
 import { addPresetRef, parseBundleDocument, removePresetRef } from "./model"
 import type { KnownBundle, ScenarioDocument } from "./model"
@@ -148,22 +148,29 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
         <p>网关上已注册 {registered.length} 个预设包版本。</p>
       )}
       {registeredFailed && (
-        <Button onClick={readRegistered}>
+        <Button variant="outline" onClick={readRegistered}>
           重试
         </Button>
       )}
       {bundles.map((bundle) => (
         <SubCard key={`${bundle.presetId}@${bundle.version}`} label={bundle.label}>
-          <p>
+          <p className="font-mono text-xs text-muted-foreground">
             {bundle.presetId} · 版本 {bundle.version}
           </p>
-          <p>{isRegistered(bundle) ? "已注册" : "尚未注册"}</p>
-          <Button
-            disabled={registeringLabel !== null}
-            onClick={() => void registerBundle(bundle)}
-          >
-            {registeringLabel === bundle.label ? "正在注册…" : "注册此预设包"}
-          </Button>
+          <p>
+            <StatusTag tone={isRegistered(bundle) ? "success" : "neutral"}>
+              {isRegistered(bundle) ? "已注册" : "尚未注册"}
+            </StatusTag>
+          </p>
+          <div>
+            <Button
+              variant="outline"
+              disabled={registeringLabel !== null}
+              onClick={() => void registerBundle(bundle)}
+            >
+              {registeringLabel === bundle.label ? "正在注册…" : "注册此预设包"}
+            </Button>
+          </div>
           {registerError?.label === bundle.label && (
             <>
               <p role="alert">预设包注册失败。</p>
@@ -193,7 +200,7 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
             onChange={(event) => setPasteText(event.target.value)}
           />
         </LabeledField>
-        <Button disabled={pasteText.trim() === ""} onClick={() => addBundleText(pasteText, "粘贴的文档")}>
+        <Button variant="outline" disabled={pasteText.trim() === ""} onClick={() => addBundleText(pasteText, "粘贴的文档")}>
           解析预设包文档
         </Button>
         {pasteError !== null && <p role="alert">{pasteError}</p>}
@@ -203,10 +210,10 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
         {refs.length === 0 ? (
           <p className="scenario-hint">场景还没有引用任何预设包。</p>
         ) : (
-          <ul className="scenario-ref-list">
+          <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
             {refs.map((ref) => (
-              <li key={`${ref.preset_id}@${ref.version}`}>
-                {ref.preset_id}@{ref.version}
+              <li key={`${ref.preset_id}@${ref.version}`} className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-sm">{ref.preset_id}@{ref.version}</span>
                 <Button variant="destructive" size="sm" onClick={() => apply(removePresetRef(doc, ref))}>
                   删除引用
                 </Button>
@@ -226,6 +233,7 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
             onCommit={setRefChoice}
           />
           <Button
+            variant="outline"
             disabled={refChoice === ""}
             onClick={() => {
               const [presetId, version] = refChoice.split("@")

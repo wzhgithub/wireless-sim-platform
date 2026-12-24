@@ -38,7 +38,9 @@ export interface PanelProps {
   readonly children: ReactNode
 }
 
-/** A named panel of a page: a card with its name on a line of its own. */
+/** A named panel of a page: a card with its name on a line of its own. A third-level
+ * panel inside another one stays quiet — a heading and its content, no card of its own —
+ * so that a page never draws a card inside a card inside a card. */
 export function Panel({
   label,
   level = 2,
@@ -49,24 +51,33 @@ export function Panel({
   children,
 }: PanelProps): ReactElement {
   const Heading = level === 3 ? "h3" : "h2"
+  const quiet = level === 3
   return (
     <section
       aria-label={label}
       className={cn(
-        "flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card",
+        "flex min-w-0 flex-col overflow-hidden",
+        quiet ? "gap-3" : "rounded-xl border border-border bg-card shadow-card",
         className,
       )}
     >
-      <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-5 py-3">
+      <div
+        className={cn(
+          "flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2",
+          quiet ? "pr-1" : "border-b border-border px-5 py-3",
+        )}
+      >
         <div className="flex min-w-0 flex-col gap-0.5">
-          <Heading className="text-sm leading-5 font-semibold text-foreground">{label}</Heading>
+          <Heading className={cn("text-sm leading-5 font-semibold text-foreground", quiet && "pt-1")}>
+            {label}
+          </Heading>
           {description !== undefined && (
             <p className="text-xs leading-5 text-muted-foreground">{description}</p>
           )}
         </div>
         {extra !== undefined && <div className="flex flex-wrap items-center gap-2">{extra}</div>}
       </div>
-      <div className={cn("flex min-w-0 flex-1 flex-col gap-4", !flush && "p-5")}>{children}</div>
+      <div className={cn("flex min-w-0 flex-1 flex-col gap-4", !flush && !quiet && "p-5")}>{children}</div>
     </section>
   )
 }
@@ -167,31 +178,54 @@ export function StatCard({ label, value, icon, tone = "neutral" }: StatCardProps
   )
 }
 
+export interface DataTableColumn {
+  /** The column's name, as the header shows it. */
+  readonly label: string
+  /** Classes for the column's header cell — a width hint, an alignment. */
+  readonly className?: string
+}
+
+/** One column: its name alone, or its name with the classes its header carries. */
+export type DataTableColumnLike = string | DataTableColumn
+
 export interface DataTableProps {
   /** The table's name: read in place of a caption. */
   readonly caption: string
   /** The names of the columns, in order; the page gives the rows. */
-  readonly columns: readonly string[]
+  readonly columns: readonly DataTableColumnLike[]
   readonly className?: string
+  /** The table sits edge-to-edge inside a panel that already draws the hairline:
+   * no card of its own. */
+  readonly bare?: boolean
   /** The rows, each a `tr` of as many cells as there are columns. */
   readonly children: ReactNode
 }
 
 /** A table of records: its columns named once, its rows given by the page. */
-export function DataTable({ caption, columns, className, children }: DataTableProps): ReactElement {
+export function DataTable({ caption, columns, className, bare = false, children }: DataTableProps): ReactElement {
   return (
-    <div className="min-w-0 overflow-x-auto rounded-xl border border-border bg-card shadow-card">
+    <div
+      className={cn(
+        "min-w-0 overflow-x-auto",
+        !bare && "rounded-xl border border-border bg-card shadow-card",
+        className,
+      )}
+    >
       <table className={cn("console-table w-full border-collapse text-left", className)}>
         <caption className="visually-hidden">{caption}</caption>
-        <thead className="bg-muted/60">
+        <thead>
           <tr className="border-b border-border">
-            {columns.map((column, index) => (
-              // The column's place goes into the key: a table may name two columns alike, and
-              // React keeps duplicates apart by the key alone.
-              <th key={`${index}-${column}`} scope="col">
-                {column}
-              </th>
-            ))}
+            {columns.map((column, index) => {
+              const label = typeof column === "string" ? column : column.label
+              const classes = typeof column === "string" ? undefined : column.className
+              return (
+                // The column's place goes into the key: a table may name two columns alike, and
+                // React keeps duplicates apart by the key alone.
+                <th key={`${index}-${label}`} scope="col" className={classes}>
+                  {label}
+                </th>
+              )
+            })}
           </tr>
         </thead>
         <tbody className="divide-y divide-border">{children}</tbody>

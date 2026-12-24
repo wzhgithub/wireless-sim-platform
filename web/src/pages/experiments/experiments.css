@@ -1,21 +1,17 @@
 /*
  * The 试验 pages' own styles: the rhythm of the two submission panels' forms,
  * the sweep parameter rows, the preview of the document that will be submitted,
- * and the row of a failed run beside its status. The tables, the summary cards,
- * the fields (the file field among them) and the notices come from the console's
- * shared parts and the shared result views' stylesheet. Every colour is one of
- * the theme's variables, so the pages read as well on the dark scheme as on the
- * light one.
+ * and the row of a failed run beside its status. The panels, the tables, the
+ * summary cards, the fields (the file field among them) and the notices come
+ * from the console's shared parts; what is left here is only what those parts
+ * do not carry. Every colour is one of the design system's variables, so the
+ * pages read as well on the dark scheme as on the light one.
  */
 
-/* The listing spans the page; the two submission panels hold a form each. */
-.experiments-page > .submit-panel {
-  max-width: 46rem;
-  margin-top: 24px;
-}
-
-.experiments-page > .submit-panel + .submit-panel {
-  margin-top: 16px;
+/* A way to a further action sits at its line's end. */
+.experiments-page .page-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 /* A form's parts, one after another. */
@@ -27,14 +23,46 @@
   min-width: 0;
 }
 
-.experiments-page .form-stack > .console-field {
-  width: 100%;
-  max-width: 34rem;
+/* Two short fields of one form stand side by side; they stack on a narrow window. */
+.experiments-page .field-pair {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 640px) {
+  .experiments-page .field-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* The scenario page's own fields, as this page draws them: a label above its control,
+ * and the field's own error sentence under it. */
+.experiments-page .console-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.experiments-page .console-field-label {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.experiments-page .console-field-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--destructive);
 }
 
 .experiments-page .form-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   width: 100%;
 }
@@ -47,18 +75,19 @@
 /* A sentence under a panel's heading, or where content would be. */
 .experiments-page .panel-hint {
   margin: 0;
-  color: var(--c-muted);
+  color: var(--muted-foreground);
 }
 
 /* One row of the sweep: a path and its values, and the way to take it away. */
 .experiments-page .sweep-param-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 12px;
 }
 
 .experiments-page .sweep-param-row .sweep-param-field {
-  flex: 1 1 220px;
+  flex: 1 1 200px;
   min-width: 0;
 }
 
@@ -67,22 +96,21 @@
   margin-bottom: 1px;
 }
 
-.experiments-page .sweep-param-row + .sweep-param-row {
-  margin-top: 12px;
-}
-
 /* A problem of the form's own, before any request went out. */
 .experiments-page .form-error {
   margin: 0;
-  color: var(--c-error-text);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--destructive);
 }
 
 /* The document that will be submitted, as the form builds it. */
 .experiments-page .spec-heading {
   margin: 0;
   font-size: 14px;
+  line-height: 20px;
   font-weight: 600;
-  color: var(--c-text);
+  color: var(--foreground);
 }
 
 .experiments-page .spec-preview {
@@ -91,11 +119,22 @@
   overflow: auto;
   margin: 0;
   padding: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
-  background: var(--c-surface-alt);
-  border: 1px solid var(--c-border);
-  border-radius: var(--c-radius);
+  line-height: 20px;
+  color: var(--foreground);
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+}
+
+/* A name a machine gave keeps whole wherever room allows, and a time reads as one word. */
+.experiments-page .cell-code {
+  overflow-wrap: anywhere;
+}
+
+.experiments-page .cell-time {
+  white-space: nowrap;
 }
 
 /* A run that failed: its reason beside its status. */
@@ -111,24 +150,15 @@
 
 .experiments-page .variant-row-error .error-detail {
   display: block;
-  color: var(--c-muted);
+  color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
 
-/* The comparison chart's two choices, and the table of the values it draws. */
-.experiments-page .chart-controls {
+/* The comparison drawing and the table of its values, one over the other. */
+.experiments-page figure.chart-plot {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 16px;
-  margin-bottom: 16px;
-}
-
-.experiments-page .chart-controls .console-field {
-  flex: 1 1 260px;
-}
-
-.experiments-page .chart-table {
-  margin-top: 16px;
 }
 
 /* The way to a record sits at the end of its row, on one line. */

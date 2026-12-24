@@ -1,23 +1,24 @@
 /**
  * The distribution of one run's failed hops, drawn from the gateway's chart data
  * (GET /api/v1/runs/{run_id}/charts, ``failure_reasons``) as a bar chart, with
- * the same values as a table beside it — the text alternative a reader without
+ * the same values as a table under it — the text alternative a reader without
  * the picture needs, and what the tests read, since the simulated browser draws
  * nothing. A run that lost no hop shows an empty notice instead of a blank area.
  *
  * The reasons have no order a colour could carry, so every bar wears the one
- * colour the failures wear — the theme's error colour — and the counts live in
- * the bar length alone. The chart's text and rules come from the theme
- * (``theme.useToken``), so the drawing reads in the dark scheme too.
+ * colour the failures wear — the theme's error colour, a state colour that
+ * means "lost", never a rank — and the counts live in the bar length alone.
+ * The bars are capped at 24px, rounded at the data end and square at the
+ * baseline, and the chart's text and rules come from the theme, so the drawing
+ * reads in the dark scheme too.
  */
 
 import { useMemo } from "react"
 import type { ReactElement } from "react"
 import { useChartTheme } from "../../ui/chartTheme"
-import { DataTable } from "../../ui/kit"
+import { ChartTable, EChartFigure } from "./EChartFigure"
 import { EmptyNotice } from "../RequestStates"
 import { formatCount } from "../metrics"
-import { EChartFigure } from "./EChartFigure"
 
 /** One failure reason and how many hops failed for it, as the gateway counts them. */
 export interface FailureReasonDatum {
@@ -77,6 +78,7 @@ export function FailureReasonBarChart({ data, caption }: FailureReasonBarChartPr
       },
       yAxis: {
         type: "value",
+        minInterval: 1,
         axisLabel: { color: chart.mutedText },
         splitLine: { lineStyle: { color: chart.grid, type: "solid", width: 1 } },
       },
@@ -99,14 +101,14 @@ export function FailureReasonBarChart({ data, caption }: FailureReasonBarChartPr
   return (
     <figure className="chart-plot">
       <EChartFigure option={option} ariaLabel="失败原因分布柱状图" />
-      <DataTable caption={title} columns={["失败原因", "次数"]}>
+      <ChartTable caption={title} columns={["失败原因", "次数"]}>
         {data.map((item) => (
           <tr key={item.reason}>
             <td>{failureReasonLabel(item.reason)}</td>
-            <td>{formatCount(item.count)}</td>
+            <td className="cell-number">{formatCount(item.count)}</td>
           </tr>
         ))}
-      </DataTable>
+      </ChartTable>
     </figure>
   )
 }

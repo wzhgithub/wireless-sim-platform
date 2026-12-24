@@ -55,18 +55,24 @@ const GROUPS: readonly { readonly label: string; readonly paths: readonly string
   { label: "管理", paths: ["/users", "/audit"] },
 ]
 
-/** The page a way leads to, in the order of the bar above the content: its section, then itself. */
+/** The page a way leads to, in the order of the bar above the content: its section, then itself.
+ * A detail way (one job, one run, one experiment) takes its section's name and its own. */
 function trailOf(pathname: string): readonly string[] {
   const section = pathname.split("/")[1] ?? ""
-  const name = CONSOLE_PAGES.find((page) => page.path === `/${section}`)?.title
-  if (name === undefined) {
+  // A run's page is reached from a job's page, and the navigation keeps it there.
+  const sectionName = section === "runs" ? "作业" : CONSOLE_PAGES.find((page) => page.path === `/${section}`)?.title
+  if (sectionName === undefined) {
     return ["控制台"]
   }
-  if (pathname === `/${section}`) {
-    return [name]
+  const page = CONSOLE_PAGES.find(
+    (candidate) =>
+      candidate.path === pathname ||
+      (candidate.path.startsWith(`/${section}/`) && pathname.startsWith(candidate.path.split("/:")[0] ?? "")),
+  )
+  if (page === undefined || pathname === page.path) {
+    return [sectionName]
   }
-  const detail = section === "runs" ? "运行详情" : `${name}详情`
-  return [name, detail]
+  return [sectionName, page.title]
 }
 
 /** The button that changes the scheme the page is drawn in. */
@@ -138,7 +144,7 @@ export function ConsoleLayout(): ReactElement {
           <Link to="/" className={cn("flex min-w-0 items-center gap-2.5 rounded-md", folded && "md:px-1")} title="无线仿真控制台">
             <span
               aria-hidden="true"
-              className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-linear-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-white shadow-[0_4px_12px_-2px_rgb(99_102_241/0.5)] [&_svg]:size-[18px]"
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white [&_svg]:size-[18px]"
             >
               <Radar />
             </span>
@@ -180,8 +186,8 @@ export function ConsoleLayout(): ReactElement {
                           cn(
                             "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
                             isActive
-                              ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[0_1px_2px_rgb(0_0_0/0.05)] ring-1 ring-sidebar-border"
-                              : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                              ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                              : "text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
                             folded && "md:justify-center md:px-0",
                           )
                         }
@@ -210,7 +216,7 @@ export function ConsoleLayout(): ReactElement {
         >
           <span
             aria-hidden="true"
-            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-indigo-500 to-fuchsia-500 text-xs font-semibold text-white"
+            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-indigo-500/10 text-xs font-semibold text-indigo-600 ring-1 ring-indigo-500/25 ring-inset dark:text-indigo-300"
           >
             {initial}
           </span>

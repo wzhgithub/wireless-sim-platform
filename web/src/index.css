@@ -64,7 +64,7 @@
 }
 
 :root {
-  --background: #ffffff;
+  --background: #fafafa;
   --foreground: #09090b;
   --card: #ffffff;
   --card-foreground: #09090b;
@@ -82,9 +82,9 @@
   --destructive-foreground: #fafafa;
   --link: #4338ca;
   --link-soft: #eef2ff;
-  --sidebar: #fafafa;
+  --sidebar: #ffffff;
   --sidebar-foreground: #52525b;
-  --sidebar-accent: #ffffff;
+  --sidebar-accent: #f4f4f5;
   --sidebar-accent-foreground: #18181b;
   --sidebar-border: #e4e4e7;
   --ring: #6366f1;
@@ -185,7 +185,20 @@
   }
 
   .console-table td {
-    @apply px-4 py-3 align-top text-sm text-foreground;
+    @apply px-4 py-3 align-top text-sm text-foreground transition-colors;
+  }
+
+  .console-table tbody tr:hover td {
+    @apply bg-muted/50;
+  }
+
+  /* What a row holds that is a number, or a name a machine gave: the page says so of a cell. */
+  .console-table td.cell-number {
+    @apply text-right tabular-nums;
+  }
+
+  .console-table td.cell-code {
+    @apply font-mono text-xs leading-5;
   }
 
   .console-table tbody tr:last-child td {

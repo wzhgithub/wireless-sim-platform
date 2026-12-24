@@ -1,12 +1,13 @@
 /*
- * The 用户 page's own styles, shared with the 访问令牌 page and the token
- * panel: how the account table's action cells, the panel an open action adds
- * beneath a row, the one-time box a fresh token is shown in, and the two forms
- * sit. Colours come from the theme's variables, so the page reads as well in
- * the dark scheme as in the light one.
+ * The 用户 page's own styles, shared with the 访问令牌 page: how the account
+ * table and the form that opens an account sit beside each other on a wide
+ * window, the round mark a row leads with, the panel an open action adds
+ * beneath a row, the one-time box a fresh token is shown in, and the offer that
+ * creates a token. Colours come from the theme's variables, so the pages read
+ * as well in the dark scheme as in the light one.
  */
 
-/* -- what a page says between its parts ----------------------------------------
+/* -- what a page says when it succeeds -------------------------------------------
  *
  * These carry the page's own scoping: the names are general ones, and an unscoped rule here
  * would leak through the console's one bundled stylesheet onto other pages. The 访问令牌 page
@@ -15,36 +16,117 @@
 .users-page .page-notice,
 .access-tokens-page .page-notice {
   display: flex;
-  align-items: center;
-  gap: 12px;
   flex-wrap: wrap;
-  margin: 0 0 16px;
+  align-items: center;
+  gap: 8px 10px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+  font-size: 14px;
 }
 
-.users-page .page-alert,
-.access-tokens-page .page-alert {
-  margin: 0;
-  color: var(--c-error-text);
-  font-size: 13px;
+.page-notice-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--success);
+}
+
+.page-notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .users-page .error-detail,
 .access-tokens-page .error-detail {
   display: block;
-  color: var(--c-muted);
+  margin-top: 2px;
+  color: var(--muted-foreground);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
 
-/* -- the actions inside a table row --------------------------------------------- */
+/* -- the account table and the create form, beside each other on a wide window ---- */
+
+.users-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (min-width: 1280px) {
+  .users-layout {
+    grid-template-columns: minmax(0, 1fr) 340px;
+  }
+}
+
+.users-listing {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* -- one row of the account table -------------------------------------------------- */
+
+.user-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.user-avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  background: var(--link-soft);
+  color: var(--link);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* The letter is the mark's own, drawn by the stylesheet from the name's first
+ * letter: the cell's text stays the name alone, which a screen reader and the
+ * tests read. */
+.user-avatar::before {
+  content: attr(data-initial);
+}
+
+.user-name {
+  min-width: 0;
+  font-weight: 500;
+}
+
+.user-created {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 .user-actions {
   display: flex;
-  flex-wrap: wrap;
+  /* One row of actions: the column reserves its width through its header cell
+   * (min-width), and the buttons do not fold into a second row. */
+  flex-wrap: nowrap;
   gap: 8px;
 }
 
-/* -- the panel an open action adds beneath a row -------------------------------- */
+/* -- the panel an open action adds beneath a row ----------------------------------- */
+
+.user-panel-row > td {
+  padding: 12px 16px 16px;
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
+}
 
 .user-panel {
   display: grid;
@@ -63,7 +145,7 @@
 }
 
 .users-page .panel-warning {
-  color: var(--c-error-text);
+  color: var(--destructive);
 }
 
 .user-panel-buttons {
@@ -77,110 +159,172 @@
   max-width: 100%;
 }
 
-.user-panel-field .ant-input,
-.user-panel-field .ant-input-affix-wrapper {
-  width: 100%;
-}
-
-/* -- the create-user form -------------------------------------------------------- */
-
-.user-create-note {
-  margin: 0;
-  color: var(--c-muted);
-}
+/* -- the create-user form -----------------------------------------------------------
+ *
+ * Under the table it lays its short fields side by side and puts the way on at the
+ * end of the line; in its own column on a wide window it stacks them and the way on
+ * takes the column's width. */
 
 .user-create-fields {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 12px 16px;
-  margin-top: 16px;
 }
 
 .user-create-field {
-  width: 220px;
+  flex: 1 1 200px;
+  max-width: 260px;
 }
 
-.user-create-field .ant-input,
-.user-create-field .ant-input-affix-wrapper {
-  width: 100%;
+.user-create-submit {
+  margin-left: auto;
+}
+
+@media (min-width: 1280px) {
+  .user-create-fields {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .user-create-field {
+    flex: none;
+    max-width: none;
+  }
+
+  .user-create-submit {
+    width: 100%;
+    margin-left: 0;
+  }
 }
 
 .users-page .form-error,
 .access-tokens-page .form-error {
-  flex-basis: 100%;
   margin: 0;
-  color: var(--c-error-text);
+  color: var(--destructive);
   font-size: 13px;
 }
 
-/* -- the token panel -------------------------------------------------------------- */
+/* In the row layout the refusal takes a line of its own, under the fields. */
+.user-create-fields .form-error {
+  flex: 1 1 100%;
+}
+
+/* -- the token panel ----------------------------------------------------------------- */
 
 .user-tokens {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   min-width: 0;
 }
 
-.user-tokens-title {
-  margin: 0 0 4px;
-  font-weight: 600;
-}
-
-.user-tokens-note {
-  margin: 0 0 12px;
-  color: var(--c-muted);
+.access-tokens-page .user-tokens {
+  gap: 16px;
 }
 
 .user-tokens-empty {
   margin: 0;
-  color: var(--c-muted);
+  color: var(--muted-foreground);
 }
 
-/* -- the one-time box a fresh token is shown in ----------------------------------- */
-
-.token-reveal {
-  max-width: 560px;
-  padding: 16px;
-  border: 1px solid var(--c-focus);
-  border-radius: var(--c-radius);
-  background: var(--c-accent-soft);
-}
-
-.token-reveal h4 {
-  margin: 0 0 8px;
-}
-
-.token-reveal p {
-  margin: 2px 0;
-}
-
-.token-value {
-  display: block;
-  margin: 8px 0;
-  padding: 8px 12px;
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 13px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--c-radius);
-  background: var(--c-surface);
-  overflow-wrap: anywhere;
-  user-select: all;
-}
-
-/* -- the create-token form --------------------------------------------------------- */
+/* -- the offer that creates a token --------------------------------------------------- */
 
 .token-create {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+
+.token-create-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.token-create-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.token-create-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 12px 16px;
-  margin-top: 16px;
+  margin-top: 4px;
 }
 
 .token-create-field {
-  width: 240px;
+  flex: 1 1 240px;
+  max-width: 360px;
 }
 
-.token-create-field .ant-input,
-.token-create-field .ant-input-affix-wrapper {
-  width: 100%;
+/* -- the one-time box a fresh token is shown in ---------------------------------------- */
+
+.token-reveal {
+  display: grid;
+  gap: 8px;
+  max-width: 560px;
+  padding: 16px;
+  border: 1px solid color-mix(in oklab, var(--ring) 35%, transparent);
+  border-radius: var(--radius-lg);
+  background: var(--link-soft);
+}
+
+.token-reveal h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.token-reveal p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--muted-foreground);
+}
+
+.token-reveal h3 + p {
+  color: var(--foreground);
+}
+
+.token-value {
+  display: block;
+  margin-top: 4px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in oklab, var(--ring) 25%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* -- the confirmation a 撤销 opens beneath a token's row -------------------------------- */
+
+.token-confirm-row > td {
+  padding: 12px 16px 16px;
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
+}
+
+.token-confirm {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.token-confirm p {
+  margin: 0;
 }

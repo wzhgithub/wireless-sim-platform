@@ -49,12 +49,28 @@ the repository already carries. After changing anything under `src/`, run `npm r
   route and its element; the navigation and the routes both follow it, and `adminOnly` keeps a
   page out of an ordinary user's navigation and behind a plain notice. A new page is added by
   adding one entry there.
-- **The console's parts sit on Ant Design.** The pages are built from the console's own parts
-  (`src/ui/kit.tsx`, drawn by `src/ui/kit.css`) on top of the Ant Design component library, which
-  is themed once for the whole console in `src/ui/theme.tsx` — the light and the dark scheme
-  included: the theme follows the system's setting and publishes its values as the `--c-…` style
-  variables the console's own stylesheets read. A part more than one page needs lives in the kit,
-  and a page writes no colour of its own, only the theme's variables.
+- **The design system.** The console's look follows shadcn/ui and is named once in
+  `src/index.css`: every value the interface uses — the page's ground, a card's ground, the quiet
+  text, the hairline, the one accent — is a theme variable there, given for the light scheme and
+  for the dark one, and the stylesheet tool (Tailwind CSS) turns each into a utility (`bg-card`,
+  `text-muted-foreground`, `border-border`, `ring-ring`, …). Colours come only from the theme: a
+  page writes no colour of its own, and what a state or a tone needs is the stylesheet tool's own
+  palette together with its dark counterpart (`dark:…`). Nothing comes to the page from another
+  site — no font, no image, no stylesheet, no script by a network address: the security policy
+  above refuses it, and the typefaces are the system's.
+- **The console's parts.** A page takes its parts from `src/ui/kit.tsx` and not from elsewhere:
+  the page's heading (`PageHeader`), a card and a named panel (`Card`, `Panel`), the numbers a page
+  leads with (`StatGrid`, `StatCard`), a table of records and the fields of one record
+  (`DataTable`, `DescriptionList`), the state of a thing in a word and the word that sorts a thing
+  (`StatusTag`, `Badge`), the button and the fields (`Button`, `Input`, `PasswordInput`,
+  `TextArea`, `SelectBox`, `LabeledField`, `CheckField`, `RadioChoice`, `FileField`), the links and
+  the notices (`TextLink`, `TextAnchor`, `AlertNotice`, `EmptyState`, `Spinner`), and `cn` to join
+  a part's classes with a page's own. Each part is written one kind to a file under `src/ui/`
+  (the scheme a page is drawn in comes from `src/ui/theme.tsx`), and a part more than one page
+  needs is added to the kit. A page begins with its heading, stacks its blocks 24 pixels apart,
+  leads with what a person came for, sets short blocks side by side on a wide window, keeps a
+  form's main action at the bottom right, and looks at the dark scheme as carefully as the light
+  one.
 - **Never an empty page.** While the session is being determined, the console says so; while the
   gateway cannot be reached, the layout replaces the page with its notice and a 重试 button, and a
   page renders nothing of its own for that case (its `src/results/RequestStates.tsx` notices render

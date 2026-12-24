@@ -97,7 +97,6 @@ function ScenarioNodeView({ data, selected }: NodeProps<Node<ScenarioNodeData>>)
       className={selected ? "scenario-node is-selected" : "scenario-node"}
       style={{ "--canvas-text-scale": textSizeScale(zoom) } as CSSProperties}
     >
-      <span className="scenario-node-mark" aria-hidden="true" />
       {showsNodeName(zoom, selected) && (
         <>
           <span className="scenario-node-name">{data.label}</span>

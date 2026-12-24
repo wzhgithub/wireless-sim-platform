@@ -177,6 +177,7 @@ export function JammerSection({ doc, bundles, apply, selectedJammerId, onSelectJ
             interfaceIds={interfaceIdsOf(doc, bundles, addState.nodeId)}
           />
           <Button
+            variant="outline"
             disabled={addState.nodeId === ""}
             onClick={() => {
               const added = addJammer(doc, {
