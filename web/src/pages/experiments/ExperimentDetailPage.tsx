@@ -15,7 +15,9 @@
  *
  * The page is built from the console's shared parts: a header, a summary panel
  * that leads with the experiment's numbers, a table of its runs, and a chart
- * panel whose two choices are the console's own drop-down lists.
+ * panel whose two choices are the console's own drop-down lists. Its tables sit
+ * inside their panels without cards of their own — the borderless chart table
+ * the run page draws — so no panel frames a card inside itself.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -25,13 +27,12 @@ import { CircleCheck, CircleX, Layers } from "lucide-react"
 import { useChartTheme } from "../../ui/chartTheme"
 import { EChartFigure, readableMarkColour } from "../../results/charts/EChartFigure"
 import type { EChartsCoreOption } from "echarts/core"
+import { ComparisonTable } from "./ComparisonTable"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatCount, formatDb, formatKnobValue, formatRatio, formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
 import {
-  DataTable,
   DescriptionList,
-  LabeledField,
   PageHeader,
   Panel,
   SelectBox,
@@ -40,7 +41,7 @@ import {
   StatusTag,
   TextLink,
 } from "../../ui/kit"
-import type { Tone } from "../../ui/kit"
+import type { DataTableColumnLike, Tone } from "../../ui/kit"
 import { runPagePath } from "../jobs/jobsApi"
 import { useIntervalRefresh } from "../jobs/useIntervalRefresh"
 import type { ExperimentDetailJson, ExperimentVariantJson } from "./experimentsApi"
@@ -62,6 +63,18 @@ export const EXPERIMENT_REFRESH_INTERVAL_MS = 2000
 /** How a number the chart cannot use shows up in the table: as a dash. */
 const DASH = "—"
 
+/** Shows a delay in milliseconds the way the shared formatting shows a measure. */
+function formatDelayMs(value: number): string {
+  return `${Number(value.toFixed(2))} ms`
+}
+
+/** One metric cell's text: the shared formatting of the value a run measured, or the dash of a
+ * field the gateway left out of the summary (a run that measured none of it, say) — a cell never
+ * reads a field that is not there, so one absent measure costs its dash and not the page. */
+function metricText(value: number | null | undefined, format: (value: number) => string): string {
+  return value === null || value === undefined ? DASH : format(value)
+}
+
 /** The colour one run's state is shown in. */
 const TONE_OF_VARIANT_STATUS: Readonly<Record<string, Tone>> = {
   pending: "warning",
@@ -71,15 +84,17 @@ const TONE_OF_VARIANT_STATUS: Readonly<Record<string, Tone>> = {
   cancelled: "neutral",
 }
 
-/** The comparison table's columns, in the order the rows give their cells. */
-const VARIANT_COLUMNS: readonly string[] = [
+/** The comparison table's columns, in the order the rows give their cells; the numbers' headers
+ * carry the right alignment their right-aligned cells sit under, with the widths the figures ask
+ * for, as the listing page's numeric columns do. */
+const VARIANT_COLUMNS: readonly DataTableColumnLike[] = [
   "扫描参数取值",
-  "种子",
+  { label: "种子", className: "w-20 text-right" },
   "状态",
-  "送达包数",
-  "送达率",
-  "平均 SINR",
-  "平均时延",
+  { label: "送达包数", className: "w-20 text-right" },
+  { label: "送达率", className: "w-20 text-right" },
+  { label: "平均 SINR", className: "w-24 text-right" },
+  { label: "平均时延", className: "w-24 text-right" },
   "操作",
 ]
 
@@ -117,7 +132,7 @@ export function ExperimentDetailPage(): ReactElement {
   }
   if (error !== null) {
     return (
-      <section className="experiments-page">
+      <section className="experiments-page flex flex-col gap-6">
         <PageHeader title="试验" />
         <ErrorNotice error={error} notFoundMessage="没有这个试验，或者它不属于当前用户。" onRetry={() => void load()} />
       </section>
@@ -125,7 +140,7 @@ export function ExperimentDetailPage(): ReactElement {
   }
   if (detail === null) {
     return (
-      <section className="experiments-page">
+      <section className="experiments-page flex flex-col gap-6">
         <PageHeader title="试验" />
         <LoadingNotice label="正在加载试验…" />
       </section>
@@ -157,7 +172,7 @@ function ExperimentDetail({
   const failedRuns = detail.variants.filter((variant) => variant.status === "failed").length
 
   return (
-    <section className="experiments-page">
+    <section className="experiments-page flex flex-col gap-6">
       <PageHeader
         title={`试验 ${detail.experiment_id}`}
         description="这次试验各次运行的对比：扫描参数取值、种子、状态和主要指标。"
@@ -165,9 +180,10 @@ function ExperimentDetail({
       />
       <Panel label="试验概要">
         <StatGrid className="md:grid-cols-3">
-          <StatCard label="运行数" value={String(detail.run_count)} icon={<Layers />} />
-          <StatCard label="成功数" value={String(detail.succeeded_run_count)} icon={<CircleCheck />} tone="success" />
+          <StatCard bare label="运行数" value={String(detail.run_count)} icon={<Layers />} />
+          <StatCard bare label="成功数" value={String(detail.succeeded_run_count)} icon={<CircleCheck />} tone="success" />
           <StatCard
+          bare
             label="失败数"
             value={detail.variants.length === 0 ? DASH : String(failedRuns)}
             icon={<CircleX />}
@@ -200,12 +216,12 @@ function ExperimentDetail({
         </Panel>
       ) : (
         <>
-          <Panel label="运行对比">
-            <DataTable caption="运行对比" columns={VARIANT_COLUMNS}>
+          <Panel label="运行对比" flush>
+            <ComparisonTable caption="运行对比" columns={VARIANT_COLUMNS} className="comparison-table">
               {detail.variants.map((variant) => (
                 <VariantRow key={variant.variant_id} variant={variant} />
               ))}
-            </DataTable>
+            </ComparisonTable>
           </Panel>
           <ComparisonChart
             variants={detail.variants}
@@ -242,10 +258,10 @@ function VariantRow({ variant }: { variant: ExperimentVariantJson }): ReactEleme
           </>
         )}
       </td>
-      <td className="cell-number">{metrics === null ? DASH : formatCount(metrics.total_e2e_packets_delivered)}</td>
-      <td className="cell-number">{metrics === null ? DASH : formatRatio(metrics.e2e_delivery_ratio)}</td>
-      <td className="cell-number">{metrics === null ? DASH : formatDb(metrics.mean_sinr_db)}</td>
-      <td className="cell-number">{metrics === null ? DASH : `${Number(metrics.mean_e2e_delay_ms.toFixed(2))} ms`}</td>
+      <td className="cell-number">{metricText(metrics?.total_e2e_packets_delivered, formatCount)}</td>
+      <td className="cell-number">{metricText(metrics?.e2e_delivery_ratio, formatRatio)}</td>
+      <td className="cell-number">{metricText(metrics?.mean_sinr_db, formatDb)}</td>
+      <td className="cell-number">{metricText(metrics?.mean_e2e_delay_ms, formatDelayMs)}</td>
       <td>
         {variant.run_id !== null && (
           <TextLink to={runPagePath(variant.run_id)} aria-label={`查看运行 ${variant.run_id} 详情`}>
@@ -387,24 +403,32 @@ function ComparisonChart({
       label="对比图"
       extra={
         <>
-          <LabeledField label="指标" className="w-44">
-            <SelectBox value={metricKey} onChange={(event) => onMetricKey(event.target.value)}>
-              {COMPARISON_METRICS.map((candidate) => (
-                <option key={candidate.key} value={candidate.key}>
-                  {candidate.label}
-                </option>
-              ))}
-            </SelectBox>
-          </LabeledField>
-          <LabeledField label="扫描参数" className="w-64 max-w-full">
-            <SelectBox value={paramPath} onChange={(event) => onParamPath(event.target.value)}>
-              {paramPaths.map((path) => (
-                <option key={path} value={path}>
-                  {path}
-                </option>
-              ))}
-            </SelectBox>
-          </LabeledField>
+          {/* The two choices carry no visible label in the heading's slot — one would set the
+              panel's header two lines tall — and name themselves to a screen reader instead. */}
+          <SelectBox
+            aria-label="指标"
+            className="w-44"
+            value={metricKey}
+            onChange={(event) => onMetricKey(event.target.value)}
+          >
+            {COMPARISON_METRICS.map((candidate) => (
+              <option key={candidate.key} value={candidate.key}>
+                {candidate.label}
+              </option>
+            ))}
+          </SelectBox>
+          <SelectBox
+            aria-label="扫描参数"
+            className="w-64 max-w-full"
+            value={paramPath}
+            onChange={(event) => onParamPath(event.target.value)}
+          >
+            {paramPaths.map((path) => (
+              <option key={path} value={path}>
+                {path}
+              </option>
+            ))}
+          </SelectBox>
         </>
       }
     >
@@ -413,7 +437,14 @@ function ComparisonChart({
       ) : (
         <figure className="chart-plot">
           <EChartFigure option={option} ariaLabel="对比折线图" />
-          <DataTable caption={caption} columns={["运行", paramPath, metric.label]} className="chart-table">
+          <ComparisonTable
+            caption={caption}
+            columns={[
+              { label: "运行" },
+              { label: paramPath, className: "text-right" },
+              { label: metric.label, className: "text-right" },
+            ]}
+          >
             {points.map((point) => (
               <tr key={point.variantId}>
                 <td className="cell-code">{point.variantId}</td>
@@ -421,7 +452,7 @@ function ComparisonChart({
                 <td className="cell-number">{metric.format(point.metricValue)}</td>
               </tr>
             ))}
-          </DataTable>
+          </ComparisonTable>
         </figure>
       )}
     </Panel>

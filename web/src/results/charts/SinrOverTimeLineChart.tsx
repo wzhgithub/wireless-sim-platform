@@ -165,7 +165,14 @@ export function SinrOverTimeLineChart({
 
   const hasPoints = data.delivered.length > 0 || data.lost.length > 0
   if (!hasPoints) {
-    return <EmptyNotice title="没有 SINR 记录" hint="本次运行没有带有效 SINR 的数据包。" />
+    // Beside the failure-reason figure the two chart panels stretch to one
+    // height, so the empty state takes the column's room and the pair still
+    // reads as a pair.
+    return (
+      <div className="flex flex-1 flex-col [&>div]:flex-1">
+        <EmptyNotice title="没有 SINR 记录" hint="本次运行没有带有效 SINR 的数据包。" />
+      </div>
+    )
   }
 
   return (

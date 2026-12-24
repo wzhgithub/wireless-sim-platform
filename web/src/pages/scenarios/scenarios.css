@@ -18,17 +18,29 @@
 
 /* -- the start screen: the ways to begin ---------------------------------------- */
 
-/* The three ways to begin, side by side on a wide window; the generator, which
-   holds a form of its own, takes the wider share. */
+/*
+ * The ways to begin: the two compact ones — an empty scenario, an uploaded
+ * document — beside the generator, which holds a form of its own and takes the
+ * wider share. No card is stretched to another's height: each sizes to what it
+ * carries, so none carries a stretch of empty space. Below a wide window the
+ * two compact cards sit side by side and the generator takes the row below.
+ */
 .scenario-start-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 24px;
-  align-items: stretch;
+  align-items: start;
+}
+
+.scenario-start-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  min-width: 0;
 }
 
 @media (min-width: 48rem) {
-  .scenario-start-grid {
+  .scenario-start-pair {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .scenario-start-generate {
@@ -38,18 +50,25 @@
 
 @media (min-width: 80rem) {
   .scenario-start-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.9fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr);
+  }
+  .scenario-start-pair {
+    grid-template-columns: minmax(0, 1fr);
+    /* One card above the other, each its own height, slackless. */
+    align-content: start;
   }
   .scenario-start-generate {
     grid-column: auto;
   }
 }
 
-/* The generator's parameters: short fields side by side, a grid of three on a wide window. */
+/* The generator's parameters: short fields side by side, a grid of three on a wide window, held
+ * to a readable measure so a wide window does not stretch one field across a third of the page. */
 .scenario-generator-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  max-width: 42rem;
 }
 
 @media (min-width: 48rem) {
@@ -60,27 +79,30 @@
 
 /* -- the editor: the top row and the three parts -------------------------------- */
 
-/* The basics, the validation and the submission, side by side. */
+/* The basics, the validation and the submission, side by side. Each sizes to what it carries —
+ * no card stretches to a taller sibling's height, so one that says little carries no empty half. */
 .scenario-toprow {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
   gap: 24px;
-  align-items: stretch;
+  align-items: start;
 }
 
 /*
- * The editor's three parts: the canvas as one tall card on the left, the whole
- * document as text in a card of its own beside it, and the panels in a column
- * of a fixed width on the right — with the same space between them. Below a
- * wide window the text card steps under the canvas card, the panels keep the
- * right of the page.
+ * The editor's three parts: the canvas and the whole document as text in one
+ * column, and the panels in a column of a fixed width on the right. The rail's
+ * panels fold (FoldCard in controls.tsx), so the rail starts one screen tall
+ * and grows only when the reader unfolds a panel. On a wide window the canvas
+ * and the text card stand side by side in the left column; below that they
+ * stack, and the panels keep the right of the page. The two cards share one
+ * column rather than two grid rows beside the panels, so that an unfolded rail
+ * never drags the text card away from the canvas across a stretch of page.
  */
 .scenario-editor-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
-    "canvas"
-    "text"
+    "left"
     "panels";
   gap: 24px;
   align-items: start;
@@ -89,26 +111,38 @@
 @media (min-width: 64rem) {
   .scenario-editor-grid {
     grid-template-columns: minmax(0, 1fr) 20rem;
-    grid-template-areas:
-      "canvas panels"
-      "text panels";
+    grid-template-areas: "left panels";
   }
 }
 
 @media (min-width: 80rem) {
   .scenario-editor-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 21rem;
-    grid-template-areas: "canvas text panels";
+    grid-template-columns: minmax(0, 1fr) 21rem;
+    grid-template-areas: "left panels";
+  }
+}
+
+.scenario-editor-left {
+  grid-area: left;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  align-content: start;
+}
+
+@media (min-width: 80rem) {
+  .scenario-editor-left {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
   }
 }
 
 .scenario-editor-canvas {
-  grid-area: canvas;
   min-width: 0;
 }
 
 .scenario-editor-text {
-  grid-area: text;
   min-width: 0;
 }
 
@@ -118,6 +152,31 @@
   display: flex;
   flex-direction: column;
   gap: 24px;
+}
+
+/*
+ * The canvas before its first node: the empty state takes the height the
+ * canvas has once it is populated, centring its words in it, so the canvas
+ * card reads as a deliberate empty state beside its taller neighbours instead
+ * of ending in a stub.
+ */
+.scenario-canvas-empty {
+  min-height: 26rem;
+}
+
+/* On a wide window the canvas is the page's one drawing and takes the height
+ * the folded rail leaves it; the text view answers with the same height, so
+ * the two cards of the left column read as one row. */
+@media (min-width: 64rem) {
+  .scenario-canvas {
+    height: 30rem;
+  }
+  .scenario-canvas-empty {
+    min-height: 30rem;
+  }
+  textarea.scenario-text {
+    min-height: 30rem;
+  }
 }
 
 /* -- forms ---------------------------------------------------------------------- */

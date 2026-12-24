@@ -1,7 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from "react"
 import type { FormEvent, ReactElement } from "react"
-import { CircleCheck } from "lucide-react"
-import { Input, PasswordInput } from "../../ui/kit"
+import { Input, PasswordInput, SuccessNotice } from "../../ui/kit"
 import type { SignedInUser } from "../../api/gatewayClient"
 import { GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
 import { useGatewayClient } from "../../session/SessionContext"
@@ -125,19 +124,21 @@ export function UsersPage(): ReactElement {
   )
 
   return (
-    <section className="users-page">
+    <section className="users-page flex flex-col gap-6">
       <PageHeader
         title="用户"
         description="平台上的每一个账号：创建账号，重置口令，停用或启用，授予或撤销管理员权限。"
       />
       {notice !== null && (
-        <p role="status" className="page-notice">
-          <CircleCheck aria-hidden="true" className="page-notice-icon" />
-          <span className="page-notice-text">{notice}</span>
-          <Button size="sm" variant="ghost" onClick={() => setNotice(null)}>
-            知道了
-          </Button>
-        </p>
+        <SuccessNotice
+          action={
+            <Button size="sm" variant="ghost" onClick={() => setNotice(null)}>
+              知道了
+            </Button>
+          }
+        >
+          {notice}
+        </SuccessNotice>
       )}
       <div className="users-layout">
         <div className="users-listing">
@@ -156,7 +157,7 @@ export function UsersPage(): ReactElement {
                 { label: "管理员", className: "w-20" },
                 { label: "状态", className: "w-24" },
                 { label: "创建时间", className: "w-44" },
-                { label: "操作", className: "w-0 min-w-80" },
+                { label: "操作" },
               ]}
             >
               {users.map((account) => (
@@ -310,19 +311,38 @@ function UserRow({ user, onChanged }: UserRowProps): ReactElement {
         <td className="user-actions">
           <Button
             size="sm"
-            variant="outline"
+            variant="ghost"
+            className="px-2.5"
             aria-expanded={open === "reset-password"}
             onClick={() => toggle("reset-password")}
           >
             重置口令
           </Button>
-          <Button size="sm" variant="outline" aria-expanded={open === "active"} onClick={() => toggle("active")}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="px-2.5"
+            aria-expanded={open === "active"}
+            onClick={() => toggle("active")}
+          >
             {stateButton}
           </Button>
-          <Button size="sm" variant="outline" aria-expanded={open === "admin"} onClick={() => toggle("admin")}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="px-2.5"
+            aria-expanded={open === "admin"}
+            onClick={() => toggle("admin")}
+          >
             {roleButton}
           </Button>
-          <Button size="sm" variant="outline" aria-expanded={open === "tokens"} onClick={() => toggle("tokens")}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="px-2.5"
+            aria-expanded={open === "tokens"}
+            onClick={() => toggle("tokens")}
+          >
             访问令牌
           </Button>
         </td>

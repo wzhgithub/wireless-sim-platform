@@ -60,7 +60,7 @@ function JobStats({ jobs }: { jobs: JobResource[] }): ReactElement {
     return tally
   }, [jobs])
   return (
-    <StatGrid>
+    <StatGrid note="统计范围为已加载的作业。">
       <StatCard label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
       <StatCard label="排队中" value={formatCount(counts.pending)} icon={<Hourglass />} tone="warning" />
       <StatCard label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
@@ -160,8 +160,10 @@ export function JobsPage(): ReactElement {
         </>
       )}
       {hasMore && (
-        <div className="flex">
-          <Button variant="outline" size="sm" loading={loadingMore} onClick={() => void loadMore()}>
+        <div className="page-actions">
+          {/* The one "load more" pattern of the console's listings: an outline
+              button whose busy state is the spinner alone — the label stays put. */}
+          <Button variant="outline" loading={loadingMore} onClick={() => void loadMore()}>
             加载更多
           </Button>
         </div>

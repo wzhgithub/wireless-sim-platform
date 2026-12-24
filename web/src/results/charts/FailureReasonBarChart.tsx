@@ -9,14 +9,17 @@
  * colour the failures wear — the theme's error colour, a state colour that
  * means "lost", never a rank — and the counts live in the bar length alone.
  * The bars are capped at 24px, rounded at the data end and square at the
- * baseline, and the chart's text and rules come from the theme, so the drawing
- * reads in the dark scheme too.
+ * baseline. A bar is a large filled area, so its fill is a lighter wash of the
+ * error colour (the full saturation would be the loudest thing on a quiet
+ * page) with the solid error colour as its thin rim, the state word kept crisp;
+ * the chart's text and rules come from the theme, so the drawing reads in the
+ * dark scheme too.
  */
 
 import { useMemo } from "react"
 import type { ReactElement } from "react"
 import { useChartTheme } from "../../ui/chartTheme"
-import { ChartTable, EChartFigure } from "./EChartFigure"
+import { ChartTable, EChartFigure, withAlpha } from "./EChartFigure"
 import { EmptyNotice } from "../RequestStates"
 import { formatCount } from "../metrics"
 
@@ -58,6 +61,10 @@ export interface FailureReasonBarChartProps {
 export function FailureReasonBarChart({ data, caption }: FailureReasonBarChartProps): ReactElement {
   const title = caption ?? "失败原因分布"
   const chart = useChartTheme()
+  // Past four reasons the labels tilt 20° to fit, and a tilted label reaches further
+  // down than an upright one — the width of its longest word swung under the axis —
+  // so the grid gives the tilt its room and the words never graze the panel's edge.
+  const tiltLabels = data.length > 4
   const option = useMemo(
     () => ({
       backgroundColor: "transparent",
@@ -68,11 +75,11 @@ export function FailureReasonBarChart({ data, caption }: FailureReasonBarChartPr
         textStyle: { color: chart.text },
         axisPointer: { type: "shadow", shadowStyle: { color: chart.grid } },
       },
-      grid: { left: 48, right: 24, top: 24, bottom: 48 },
+      grid: { left: 48, right: 24, top: 24, bottom: tiltLabels ? 72 : 48 },
       xAxis: {
         type: "category",
         data: data.map((item) => failureReasonLabel(item.reason)),
-        axisLabel: { color: chart.mutedText, interval: 0, rotate: data.length > 4 ? 20 : 0 },
+        axisLabel: { color: chart.mutedText, interval: 0, rotate: tiltLabels ? 20 : 0 },
         axisLine: { lineStyle: { color: chart.grid } },
         axisTick: { show: false },
       },
@@ -86,16 +93,28 @@ export function FailureReasonBarChart({ data, caption }: FailureReasonBarChartPr
         {
           type: "bar",
           data: data.map((item) => item.count),
-          itemStyle: { color: chart.error, borderRadius: [4, 4, 0, 0] },
+          // The wash keeps the fill quiet; the solid rim keeps the state word.
+          itemStyle: {
+            color: withAlpha(chart.error, 0.75),
+            borderColor: chart.error,
+            borderWidth: 1,
+            borderRadius: [4, 4, 0, 0],
+          },
           barMaxWidth: 24,
         },
       ],
     }),
-    [data, chart],
+    [data, tiltLabels, chart],
   )
 
   if (data.length === 0) {
-    return <EmptyNotice title="没有失败的数据包" hint="本次运行没有失败原因可以统计。" />
+    // Beside the SINR figure the two chart panels stretch to one height, so the
+    // empty state takes the column's room and the pair still reads as a pair.
+    return (
+      <div className="flex flex-1 flex-col [&>div]:flex-1">
+        <EmptyNotice title="没有失败的数据包" hint="本次运行没有失败原因可以统计。" />
+      </div>
+    )
   }
 
   return (

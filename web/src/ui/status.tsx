@@ -10,14 +10,14 @@ export type Tone = "success" | "error" | "warning" | "processing" | "neutral"
 
 const toneClasses: Record<Tone, string> = {
   success:
-    "bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-400/20",
-  error: "bg-red-50 text-red-700 ring-red-600/20 dark:bg-red-500/10 dark:text-red-300 dark:ring-red-400/20",
+    "bg-success/10 text-success-text ring-success/25",
+  error: "bg-destructive/10 text-destructive ring-destructive/25 dark:bg-destructive/15 dark:text-red-300",
   warning:
-    "bg-amber-50 text-amber-800 ring-amber-600/25 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-400/20",
+    "bg-warning/10 text-warning-text ring-warning/30",
   processing:
-    "bg-blue-50 text-blue-700 ring-blue-600/20 dark:bg-blue-500/10 dark:text-blue-300 dark:ring-blue-400/20",
+    "bg-info/10 text-info-text ring-info/25",
   neutral:
-    "bg-zinc-100 text-zinc-700 ring-zinc-500/20 dark:bg-zinc-500/10 dark:text-zinc-300 dark:ring-zinc-400/20",
+    "bg-muted text-muted-foreground ring-border",
 }
 
 /** The dot of a state that is still going: it breathes, where a state that has ended is still. */

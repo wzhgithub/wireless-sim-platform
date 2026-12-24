@@ -235,24 +235,28 @@ function SummarySection({
     <Panel label="运行概要">
       <StatGrid className="md:grid-cols-2 xl:grid-cols-4">
         <StatCard
+          bare
           label="发送的数据包"
           value={summary === null ? "—" : formatCount(summary.total_e2e_packets_sent)}
           icon={<Send />}
           tone="neutral"
         />
         <StatCard
+          bare
           label="送达的数据包"
           value={summary === null ? "—" : formatCount(summary.total_e2e_packets_delivered)}
           icon={<CircleCheck />}
           tone="success"
         />
         <StatCard
+          bare
           label="端到端送达率"
           value={summary === null ? "—" : formatRatio(summary.e2e_delivery_ratio)}
           icon={<TrendingUp />}
           tone="success"
         />
         <StatCard
+          bare
           label="平均 SINR"
           value={formatDb(summary?.mean_sinr_db ?? null)}
           icon={<Activity />}
@@ -280,7 +284,7 @@ function ChartsSection({
   return (
     <Panel label="结果图表">
       {charts !== null && (
-        <div className="grid items-start gap-4 xl:grid-cols-2">
+        <div className="grid items-stretch gap-4 xl:grid-cols-2">
           <Panel level={3} label="失败原因分布" className="min-w-0">
             <FailureReasonBarChart data={charts.failure_reasons} />
           </Panel>
@@ -337,7 +341,7 @@ function DecisionsSection({
             ))}
           </ChartTable>
           {entries.length < page.total && (
-            <div className="sticky bottom-0 flex border-t border-border bg-card px-5 py-3">
+            <div className="sticky bottom-0 flex justify-end border-t border-border bg-card px-5 py-3">
               <Button variant="outline" size="sm" loading={loading} onClick={onLoadMore}>
                 加载更多决定
               </Button>
@@ -367,7 +371,10 @@ function DecisionsRow({ entry }: { entry: ControlDecisionsPageJson["entries"][nu
           ? <FaintDash />
           : entry.actions.map((action, index) => {
               const writes = Object.entries(action.knob_writes)
-                .map(([knob, value]) => `${knob} = ${formatKnobValue(value)}`)
+                // The spaces around an equals sign do not break: one write keeps
+                // one line, and wrapping happens only between the writes, at the
+                // "；" separators — a line never ends on a bare "=".
+                .map(([knob, value]) => `${knob}\u00A0=\u00A0${formatKnobValue(value)}`)
                 .join("；")
               return (
                 <p key={index} className="knob-writes">

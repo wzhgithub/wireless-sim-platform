@@ -126,7 +126,8 @@ it was handed over, so a test can read its parts back.
   created, shown once (the page names `WSIM_GATEWAY_TOKEN` for the command line), and revoked.
 - **场景** (`/scenarios`, any signed-in user): the ways to start a scenario — an empty one, one of
   the repository's three examples (shipped with the console as text, since the gateway serves no
-  route that lists them), or an uploaded YAML/JSON document — then one editor for all of them: the
+  route that lists them), an uploaded YAML/JSON document, or a network generated from parameters —
+  then one editor for all of them: the
   topology canvas (a node's place on it is its horizontal position, its height is a field, a
   link's length is written on the link), the whole document as YAML/JSON text beside it (a change
   on either side follows into the other, and the fields the forms do not cover — faults,
@@ -136,9 +137,12 @@ it was handed over, so a test can read its parts back.
   bundles (registered through POST /api/v1/presets and referenced by the scenario). The page
   validates through POST /api/v1/validate as the document changes, shows what is wrong in Chinese
   with the gateway's detail, submits the scenario as one single_run job through POST /api/v1/jobs
-  and follows it to the job's page. Generating a network from parameters is the platform's
-  scenario generator's work; the gateway serves no route that runs it, so the page says so instead
-  of offering a stand-in.
+  and follows it to the job's page. The fourth way to start is the 按参数生成网络 card, which
+  asks the platform's scenario generator for a network through POST /api/v1/scenarios/generate:
+  the form offers the counts of clusters, terminals per cluster, gateways, monitors and bravo
+  terminals, the duration, the base seed and the position jitter, and a 加入一个干扰机 choice
+  (`with_jammer`); a parameter left empty uses the generator's own default, and the generated
+  network opens in the same editor.
 - **试验** (`/experiments`, any signed-in user): the user's experiments newest first — id, status,
   run count, succeeded count, created and finished time, and the way to the experiment's page —
   one page of fifty with the older ones behind 加载更多, refreshed every couple of seconds while an

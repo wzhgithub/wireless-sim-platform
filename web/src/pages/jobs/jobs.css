@@ -5,19 +5,27 @@
  * views' styles live beside the views in src/results/results.css.
  */
 
-/* A failed job's reason, set under its state in the listing. */
+/* A failed job's reason, set under its state in the listing. Its cell keeps its words
+ * one line, so the reason is told to wrap: it belongs to the row, and its column must
+ * not grow to the width of the gateway's longest sentence — nor shrink below the width
+ * a reason reads at. */
 .job-row-error {
   margin: 6px 0 0;
   font-size: 12px;
   line-height: 18px;
+  white-space: normal;
+  min-width: 16rem;
+  max-width: 30rem;
 }
 
-/* The columns after the first stay as wide as their words: the scenario's name, the row's
- * main one, takes the room left over. */
-.jobs-table td:nth-child(2),
-.jobs-table td:nth-child(3),
-.jobs-table td:nth-child(4),
-.jobs-table td:last-child {
+/* Every column keeps its word whole: the scenario's name is the row's main one and reads
+ * as one word, and when the five together outgrow the card, the card scrolls the table
+ * sideways rather than crushing any column or breaking a name mid-token. */
+table.jobs-table {
+  min-width: 46rem;
+}
+
+.jobs-table td {
   white-space: nowrap;
 }
 

@@ -24,7 +24,7 @@ import type { ReactElement } from "react"
 import type { ComponentProps } from "react"
 import { Link } from "react-router-dom"
 import { cn } from "../lib/utils"
-import { Button } from "./button"
+import { Button, buttonVariants } from "./button"
 export type { ButtonProps } from "./button"
 import { CheckField, FileField, LabeledField, RadioChoice, SelectBox } from "./field"
 export type {
@@ -37,7 +37,7 @@ export type {
 } from "./field"
 import { PasswordInput, Input, TextArea } from "./input"
 export type { FieldStatus, InputProps, PasswordInputProps, TextAreaProps } from "./input"
-import { AlertNotice, EmptyState, NoticeFrame } from "./notice"
+import { AlertNotice, EmptyState, NoticeFrame, SuccessNotice } from "./notice"
 export type { AlertNoticeProps, EmptyStateProps } from "./notice"
 import { Badge, StatusTag } from "./status"
 export type { BadgeProps, StatusTagProps, Tone } from "./status"
@@ -61,7 +61,8 @@ export type {
   StatCardProps,
 } from "./surface"
 
-export { Button, Card, CheckField, DataTable, DescriptionList, EmptyState, FileField, Input, LabeledField, PageHeader, Panel, PasswordInput, RadioChoice, SelectBox, Separator, StatCard, StatGrid, StatusTag, TextArea, AlertNotice, NoticeFrame, Badge }
+export { SuccessNotice }
+export { Button, Card, CheckField, DataTable, DescriptionList, EmptyState, FileField, Input, LabeledField, PageHeader, Panel, PasswordInput, RadioChoice, SelectBox, Separator, StatCard, StatGrid, StatusTag, TextArea, AlertNotice, NoticeFrame, Badge, buttonVariants }
 
 type TextLinkProps = Omit<ComponentProps<typeof Link>, "className"> & { readonly className?: string }
 

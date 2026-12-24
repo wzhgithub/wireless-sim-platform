@@ -16,7 +16,7 @@ import { TextArea } from "../../ui/kit"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import { useGatewayClient } from "../../session/SessionContext"
 import { Button, FileField, LabeledField, StatusTag } from "../../ui/kit"
-import { Card, SelectField, SubCard, readTextFile } from "./controls"
+import { FoldCard, SelectField, SubCard, readTextFile } from "./controls"
 import { addPresetRef, parseBundleDocument, removePresetRef } from "./model"
 import type { KnownBundle, ScenarioDocument } from "./model"
 
@@ -136,7 +136,7 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
   const [refChoice, setRefChoice] = useState("")
 
   return (
-    <Card label="预设包">
+    <FoldCard label="预设包" active={false}>
       <p className="scenario-hint">
         场景预设包带来画像和控制策略，场景通过引用使用它们。注册后的预设包才能被作业使用。
       </p>
@@ -250,6 +250,6 @@ export function PresetSection({ doc, bundles, setBundles, apply }: PresetSection
       <p className="scenario-hint">
         提示：网关只列出已注册预设包的编号和版本；要在别的场景里使用某个预设包的画像，把它的文档粘贴到上面即可。
       </p>
-    </Card>
+    </FoldCard>
   )
 }

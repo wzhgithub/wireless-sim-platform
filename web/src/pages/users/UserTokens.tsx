@@ -3,7 +3,7 @@ import type { FormEvent, ReactElement } from "react"
 import { Input } from "../../ui/kit"
 import { GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
 import { useGatewayClient } from "../../session/SessionContext"
-import { AlertNotice, Button, DataTable, LabeledField, StatusTag } from "../../ui/kit"
+import { AlertNotice, Button, DataTable, EmptyState, LabeledField, StatusTag } from "../../ui/kit"
 import { LoadingNotice } from "../../results/RequestStates"
 import { formatTimestamp } from "../audit/timeFormat"
 import {
@@ -155,87 +155,25 @@ export function UserTokens({ userId }: UserTokensProps): ReactElement {
           </p>
         )}
       </form>
-      <div className="user-tokens-list">
-        {tokens !== null && tokens.length === 0 && <p className="user-tokens-empty">没有访问令牌。</p>}
-        {tokens !== null && tokens.length > 0 && (
-          <DataTable
-            caption="访问令牌"
-            columns={[
-              { label: "名称" },
-              { label: "创建时间", className: "w-44" },
-              { label: "最近使用", className: "w-44" },
-              { label: "状态", className: "w-24" },
-              { label: "操作", className: "w-20" },
-            ]}
-          >
-            {tokens.map((token) => {
-              const confirming = confirmId === token.token_id
-              return token.revoked_at === null ? (
-                <Fragment key={token.token_id}>
-                  <tr>
-                    <td>
-                      <span className="user-name">{token.name}</span>
-                    </td>
-                    <td className="user-created">{formatTimestamp(token.created_at)}</td>
-                    <td className="user-created">
-                      {token.last_used_at === null ? "从未使用" : formatTimestamp(token.last_used_at)}
-                    </td>
-                    <td>
-                      <StatusTag tone="success">生效中</StatusTag>
-                    </td>
-                    <td className="user-actions">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                        aria-expanded={confirming}
-                        onClick={() => {
-                          setConfirmId(confirming ? null : token.token_id)
-                          setRevokeError(null)
-                        }}
-                      >
-                        撤销
-                      </Button>
-                    </td>
-                  </tr>
-                  {confirming && (
-                    <tr className="token-confirm-row">
-                      <td colSpan={5}>
-                        <div className="token-confirm">
-                          <p>撤销后该令牌立即失效，使用它的命令行请求将被拒绝。</p>
-                          {revokeError !== null && (
-                            <AlertNotice>
-                              <p>{revokeError.text}</p>
-                              {revokeError.detail !== null && (
-                                <span className="error-detail">{revokeError.detail}</span>
-                              )}
-                            </AlertNotice>
-                          )}
-                          <div className="user-panel-buttons">
-                            <Button variant="destructive"
-                              disabled={revoking}
-                              onClick={() => void handleRevoke(token.token_id)}
-                            >
-                              {revoking ? "正在撤销…" : "确认撤销"}
-                            </Button>
-                            <Button
-                              disabled={revoking}
-                              variant="outline"
-                              onClick={() => {
-                                setConfirmId(null)
-                                setRevokeError(null)
-                              }}
-                            >
-                              取消
-                            </Button>
-                          </div>
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              ) : (
-                <tr key={token.token_id}>
+      {tokens !== null && tokens.length === 0 && (
+        <EmptyState title="没有访问令牌。" className="py-8" />
+      )}
+      {tokens !== null && tokens.length > 0 && (
+        <DataTable
+          caption="访问令牌"
+          columns={[
+            { label: "名称" },
+            { label: "创建时间", className: "w-44" },
+            { label: "最近使用", className: "w-44" },
+            { label: "状态", className: "w-24" },
+            { label: "操作", className: "w-20" },
+          ]}
+        >
+          {tokens.map((token) => {
+            const confirming = confirmId === token.token_id
+            return token.revoked_at === null ? (
+              <Fragment key={token.token_id}>
+                <tr>
                   <td>
                     <span className="user-name">{token.name}</span>
                   </td>
@@ -244,15 +182,77 @@ export function UserTokens({ userId }: UserTokensProps): ReactElement {
                     {token.last_used_at === null ? "从未使用" : formatTimestamp(token.last_used_at)}
                   </td>
                   <td>
-                    <StatusTag tone="neutral">已撤销</StatusTag>
+                    <StatusTag tone="success">生效中</StatusTag>
                   </td>
-                  <td />
+                  <td className="user-actions">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      aria-expanded={confirming}
+                      onClick={() => {
+                        setConfirmId(confirming ? null : token.token_id)
+                        setRevokeError(null)
+                      }}
+                    >
+                      撤销
+                    </Button>
+                  </td>
                 </tr>
-              )
-            })}
-          </DataTable>
-        )}
-      </div>
+                {confirming && (
+                  <tr className="token-confirm-row">
+                    <td colSpan={5}>
+                      <div className="token-confirm">
+                        <p>撤销后该令牌立即失效，使用它的命令行请求将被拒绝。</p>
+                        {revokeError !== null && (
+                          <AlertNotice>
+                            <p>{revokeError.text}</p>
+                            {revokeError.detail !== null && (
+                              <span className="error-detail">{revokeError.detail}</span>
+                            )}
+                          </AlertNotice>
+                        )}
+                        <div className="user-panel-buttons">
+                          <Button variant="destructive"
+                            disabled={revoking}
+                            onClick={() => void handleRevoke(token.token_id)}
+                          >
+                            {revoking ? "正在撤销…" : "确认撤销"}
+                          </Button>
+                          <Button
+                            disabled={revoking}
+                            variant="outline"
+                            onClick={() => {
+                              setConfirmId(null)
+                              setRevokeError(null)
+                            }}
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ) : (
+              <tr key={token.token_id}>
+                <td>
+                  <span className="user-name">{token.name}</span>
+                </td>
+                <td className="user-created">{formatTimestamp(token.created_at)}</td>
+                <td className="user-created">
+                  {token.last_used_at === null ? "从未使用" : formatTimestamp(token.last_used_at)}
+                </td>
+                <td>
+                  <StatusTag tone="neutral">已撤销</StatusTag>
+                </td>
+                <td />
+              </tr>
+            )
+          })}
+        </DataTable>
+      )}
     </section>
   )
 }

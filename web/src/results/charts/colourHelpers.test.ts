@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from "vitest"
-import { hexContrast, readableMarkColour } from "./EChartFigure"
+import { hexContrast, readableMarkColour, withAlpha } from "./EChartFigure"
 
 describe("the contrast the charts pick their marks by", () => {
   it("answers the WCAG 2 ratio of two plain colours, either way round", () => {
@@ -46,5 +46,16 @@ describe("the contrast the charts pick their marks by", () => {
 
   it("falls back to the theme's last candidate when none reads", () => {
     expect(readableMarkColour("#777777", ["#888888", "#666666"])).toBe("#666666")
+  })
+})
+
+describe("the alpha a large mark's fill wears", () => {
+  it("lays the alpha over a plain hex colour", () => {
+    expect(withAlpha("#ef4444", 0.75)).toBe("rgba(239, 68, 68, 0.75)")
+  })
+  it("keeps a colour it cannot parse as it came, its own alpha intact", () => {
+    expect(withAlpha("rgba(255, 255, 255, 1)", 0.5)).toBe("rgba(255, 255, 255, 1)")
+    expect(withAlpha("#fff", 0.5)).toBe("#fff")
+    expect(withAlpha("", 0.5)).toBe("")
   })
 })

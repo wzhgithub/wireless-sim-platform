@@ -33,6 +33,7 @@ import type {
 import "@xyflow/react/dist/style.css"
 import { useState } from "react"
 import type { CSSProperties, ReactElement } from "react"
+import { useColorScheme } from "../../ui/theme"
 import { ROLE_LABELS } from "./model"
 import type { CanvasEdge, CanvasNode } from "./model"
 
@@ -188,6 +189,12 @@ export interface TopologyCanvasProps {
 
 export function TopologyCanvas(props: TopologyCanvasProps): ReactElement {
   const [dragging, setDragging] = useState<Record<string, { x: number; y: number }>>({})
+  // The canvas is drawn in the console's scheme: without it the library's own
+  // colours follow the system's preference (`light-dark()`), so a reader whose
+  // system is dark saw a near-black slab inside the light 画布 card. The
+  // library's prop is `forceColorMode` in this version, and takes the same two
+  // answers the console's scheme takes.
+  const scheme = useColorScheme()
   const rfNodes: Node<ScenarioNodeData>[] = props.nodes.map((node) => ({
     id: node.nodeId,
     type: "scenario",
@@ -210,6 +217,7 @@ export function TopologyCanvas(props: TopologyCanvasProps): ReactElement {
         edges={rfEdges}
         nodeTypes={NODE_TYPES}
         edgeTypes={EDGE_TYPES}
+        forceColorMode={scheme}
         // The canvas library's own mark in the corner of the canvas: the console is not a demo.
         proOptions={{ hideAttribution: true }}
         fitView

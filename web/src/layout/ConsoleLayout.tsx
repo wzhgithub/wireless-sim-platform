@@ -16,6 +16,7 @@ import {
   FlaskConical,
   KeyRound,
   LogOut,
+  Monitor,
   Moon,
   PanelLeft,
   Radar,
@@ -33,6 +34,7 @@ import { CONSOLE_PAGES } from "../pages/registry"
 import { useSession } from "../session/SessionContext"
 import { Button, Spinner } from "../ui/kit"
 import { useTheme } from "../ui/theme"
+import type { SchemeChoice } from "../ui/theme"
 import { cn } from "../lib/utils"
 import { GatewayUnreachable } from "./GatewayUnreachable"
 
@@ -75,19 +77,35 @@ function trailOf(pathname: string): readonly string[] {
   return [sectionName, page.title]
 }
 
-/** The button that changes the scheme the page is drawn in. */
+/** What the button of the scheme shows and says for each choice, and what comes next. */
+const SCHEME_STEPS: Readonly<
+  Record<
+    SchemeChoice,
+    { readonly icon: ReactElement; readonly next: SchemeChoice; readonly says: string }
+  >
+> = {
+  system: { icon: <Monitor />, next: "light", says: "配色跟随系统；点击改为浅色" },
+  light: { icon: <Sun />, next: "dark", says: "配色为浅色；点击改为深色" },
+  dark: { icon: <Moon />, next: "system", says: "配色为深色；点击改为跟随系统" },
+}
+
+/**
+ * The button that changes the scheme the page is drawn in. It goes three ways round — the
+ * system's setting, light, dark — so that a person who chose a scheme can come back to the
+ * system's.
+ */
 function SchemeSwitch(): ReactElement {
-  const { choice, scheme, choose } = useTheme()
-  const dark = scheme === "dark"
+  const { choice, choose } = useTheme()
+  const step = SCHEME_STEPS[choice]
   return (
     <Button
       variant="ghost"
       size="icon-sm"
-      aria-label={dark ? "改用浅色" : "改用深色"}
-      title={dark ? "改用浅色" : "改用深色"}
-      onClick={() => choose(choice === "dark" || dark ? "light" : "dark")}
+      aria-label={step.says}
+      title={step.says}
+      onClick={() => choose(step.next)}
     >
-      {dark ? <Sun /> : <Moon />}
+      {step.icon}
     </Button>
   )
 }

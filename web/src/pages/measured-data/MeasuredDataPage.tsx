@@ -21,7 +21,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import type { ReactElement } from "react"
-import { Input, TextArea } from "../../ui/kit"
+import { Input, SuccessNotice, TextArea } from "../../ui/kit"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatUtcTime } from "../../results/metrics"
@@ -88,11 +88,11 @@ export function MeasuredDataPage(): ReactElement {
             caption="实测数据"
             columns={[
               { label: "编号" },
-              { label: "版本", className: "w-24" },
-              { label: "类型", className: "w-44" },
-              { label: "导入时间", className: "w-44" },
-              { label: "可用于实测 SINR 回放", className: "w-52" },
-              { label: "操作", className: "w-24" },
+              { label: "版本", className: "w-20" },
+              { label: "类型", className: "w-36" },
+              { label: "导入时间", className: "w-40" },
+              { label: "可用于实测 SINR 回放", className: "w-44" },
+              { label: "操作", className: "w-20" },
             ]}
           >
             {assets.map((asset) => (
@@ -114,7 +114,7 @@ function AssetRow({ asset }: { asset: AssetSummaryJson }): ReactElement {
       <td>
         <Badge tone="outline">{adapterOptionOf(asset.kind).label}</Badge>
       </td>
-      <td>{formatUtcTime(asset.created_at)}</td>
+      <td className="whitespace-nowrap">{formatUtcTime(asset.created_at)}</td>
       <td>
         <StatusTag tone={asset.usable_as_measured_sinr_trace ? "success" : "neutral"}>
           {asset.usable_as_measured_sinr_trace ? "是" : "否"}
@@ -179,71 +179,73 @@ function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
 
   return (
     <Panel label="上传实测数据">
-      <div className="flex max-w-2xl flex-col gap-1">
-        <p className="text-sm leading-6 text-muted-foreground">
-          上传一份采集数据（原始导出），选好读取它的适配器，导入为你自己的数据资产；导入的数据只归你使用。
-        </p>
-        <p className="text-sm leading-6 text-muted-foreground">
-          单个文件最大 256 MiB，超过上限的文件会被网关拒绝。
-        </p>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <FileField
-          label="实测数据文件（CSV、JSON 或 Parquet）"
-          accept=".csv,.json,.parquet,text/csv,application/json,application/octet-stream"
-          className="sm:col-span-2"
-          fileName={file === null ? null : file.name}
-          onFile={(file) => {
-            setFile(file)
-            setDraftError(null)
-          }}
-        />
-        <LabeledField
-          label="数据适配器"
-          className="sm:col-span-2"
-          hint={chosenAdapter.purpose === "" ? undefined : chosenAdapter.purpose}
-        >
-          <SelectBox value={adapter} onChange={(event) => setAdapter(event.target.value)}>
-            {ADAPTER_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </SelectBox>
-        </LabeledField>
-        <LabeledField label="数据资产编号">
-          <Input
-            type="text"
-            value={assetId}
-            placeholder="例如 my-link-loss"
-            onChange={(event) => setAssetId(event.target.value)}
+      {/* The form holds one measure — the same width its intro is set to — so no
+          field or JSON box stretches wider than a comfortable line of reading. */}
+      <div className="flex max-w-2xl flex-col gap-4">
+        <div className="flex flex-col gap-1">
+          <p className="text-sm leading-6 text-muted-foreground">
+            上传一份采集数据（原始导出），选好读取它的适配器，导入为你自己的数据资产；导入的数据只归你使用。
+          </p>
+          <p className="text-sm leading-6 text-muted-foreground">
+            单个文件最大 256 MiB，超过上限的文件会被网关拒绝。
+          </p>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FileField
+            label="实测数据文件（CSV、JSON 或 Parquet）"
+            accept=".csv,.json,.parquet,text/csv,application/json,application/octet-stream"
+            className="sm:col-span-2"
+            fileName={file === null ? null : file.name}
+            onFile={(file) => {
+              setFile(file)
+              setDraftError(null)
+            }}
           />
-        </LabeledField>
-        <LabeledField label="版本">
-          <Input type="text" value={version} onChange={(event) => setVersion(event.target.value)} />
-        </LabeledField>
-        <LabeledField label="绑定映射（JSON）" className="sm:col-span-2">
-          <TextArea lines={3} value={bindingMapJson} onChange={(event) => setBindingMapJson(event.target.value)} />
-        </LabeledField>
-        <LabeledField label="对齐策略（JSON，可选）" className="sm:col-span-2">
-          <TextArea
-            lines={3}
-            value={alignmentJson}
-            onChange={(event) => setAlignmentJson(event.target.value)}
-          />
-        </LabeledField>
-      </div>
-      {draftError !== null && <p className="text-sm text-destructive">{draftError}</p>}
-      {ingested && (
-        <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">
-          导入成功。
-        </p>
-      )}
-      {uploadError !== null && <UploadErrorNotice error={uploadError} onRetry={() => void submit()} />}
-      <div className="flex justify-end">
-        <Button onClick={() => void submit()} disabled={uploading}>
-          {uploading ? "正在导入…" : "上传并导入"}
-        </Button>
+          <LabeledField
+            label="数据适配器"
+            className="sm:col-span-2"
+            hint={chosenAdapter.purpose === "" ? undefined : chosenAdapter.purpose}
+          >
+            <SelectBox value={adapter} onChange={(event) => setAdapter(event.target.value)}>
+              {ADAPTER_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </SelectBox>
+          </LabeledField>
+          <LabeledField label="数据资产编号">
+            <Input
+              type="text"
+              value={assetId}
+              placeholder="例如 my-link-loss"
+              onChange={(event) => setAssetId(event.target.value)}
+            />
+          </LabeledField>
+          <LabeledField label="版本">
+            <Input type="text" value={version} onChange={(event) => setVersion(event.target.value)} />
+          </LabeledField>
+          <LabeledField label="绑定映射（JSON）" className="sm:col-span-2">
+            <TextArea lines={3} value={bindingMapJson} onChange={(event) => setBindingMapJson(event.target.value)} />
+          </LabeledField>
+          <LabeledField label="对齐策略（JSON，可选）" className="sm:col-span-2">
+            <TextArea
+              lines={3}
+              value={alignmentJson}
+              onChange={(event) => setAlignmentJson(event.target.value)}
+            />
+          </LabeledField>
+        </div>
+        {draftError !== null && <p className="text-sm text-destructive">{draftError}</p>}
+        {ingested && (
+          <SuccessNotice>导入成功。</SuccessNotice>
+        )}
+        {uploadError !== null && <UploadErrorNotice error={uploadError} onRetry={() => void submit()} />}
+        <div className="flex justify-end">
+          <Button onClick={() => void submit()} disabled={uploading}>
+            {uploading ? "正在导入…" : "上传并导入"}
+          </Button>
+        </div>
       </div>
     </Panel>
   )

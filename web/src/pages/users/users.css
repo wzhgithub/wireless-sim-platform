@@ -7,39 +7,7 @@
  * as well in the dark scheme as in the light one.
  */
 
-/* -- what a page says when it succeeds -------------------------------------------
- *
- * These carry the page's own scoping: the names are general ones, and an unscoped rule here
- * would leak through the console's one bundled stylesheet onto other pages. The 访问令牌 page
- * and this page's token panels are the other users of them. */
-
-.users-page .page-notice,
-.access-tokens-page .page-notice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-  font-size: 14px;
-}
-
-.page-notice-icon {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  color: var(--success);
-}
-
-.page-notice-text {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
+/* -- what a page says when a request was refused ------------------------------- */
 .users-page .error-detail,
 .access-tokens-page .error-detail {
   display: block;
@@ -58,9 +26,9 @@
   align-items: start;
 }
 
-@media (min-width: 1280px) {
+@media (min-width: 1440px) {
   .users-layout {
-    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) 300px;
   }
 }
 
@@ -105,6 +73,9 @@
 .user-name {
   min-width: 0;
   font-weight: 500;
+  /* A name is one word: it does not break in the middle; a table whose card is
+   * narrow keeps it whole and scrolls, instead of folding it onto two lines. */
+  white-space: nowrap;
 }
 
 .user-created {
@@ -115,10 +86,11 @@
 
 .user-actions {
   display: flex;
-  /* One row of actions: the column reserves its width through its header cell
-   * (min-width), and the buttons do not fold into a second row. */
+  /* One row of quiet actions: the nowrap buttons size their column, and they do
+   * not fold into a second row at any width the console is looked at. */
   flex-wrap: nowrap;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
 }
 
 /* -- the panel an open action adds beneath a row ----------------------------------- */
@@ -181,7 +153,7 @@
   margin-left: auto;
 }
 
-@media (min-width: 1280px) {
+@media (min-width: 1440px) {
   .user-create-fields {
     flex-direction: column;
     align-items: stretch;
@@ -221,11 +193,6 @@
 
 .access-tokens-page .user-tokens {
   gap: 16px;
-}
-
-.user-tokens-empty {
-  margin: 0;
-  color: var(--muted-foreground);
 }
 
 /* -- the offer that creates a token --------------------------------------------------- */

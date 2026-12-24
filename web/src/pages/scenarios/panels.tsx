@@ -11,7 +11,7 @@
 import { useEffect, useState } from "react"
 import type { ReactElement } from "react"
 import { Button } from "../../ui/kit"
-import { Card, NumberField, SelectField, SubCard, TextField } from "./controls"
+import { FoldCard, NumberField, SelectField, SubCard, TextField } from "./controls"
 import {
   LINK_ROLES,
   LINK_ROLE_LABELS,
@@ -82,7 +82,7 @@ export function NodeSection({ doc, bundles, apply, selectedNodeId, onSelectNode 
   }
 
   return (
-    <Card label="节点">
+    <FoldCard label="节点" active={selectedNodeId !== null}>
       <SelectField
         label="选择节点"
         value={selectedNodeId ?? ""}
@@ -139,7 +139,7 @@ export function NodeSection({ doc, bundles, apply, selectedNodeId, onSelectNode 
           </div>
         </SubCard>
       )}
-    </Card>
+    </FoldCard>
   )
 }
 
@@ -171,7 +171,7 @@ export function LinkSection({ doc, bundles, apply, selectedLinkId, onSelectLink 
   const roleOptions = LINK_ROLES.map((role) => ({ value: role, label: LINK_ROLE_LABELS[role] ?? role }))
 
   return (
-    <Card label="链路">
+    <FoldCard label="链路" active={selectedLinkId !== null}>
       <SelectField
         label="选择链路"
         value={selectedLinkId ?? ""}
@@ -252,7 +252,7 @@ export function LinkSection({ doc, bundles, apply, selectedLinkId, onSelectLink 
           </div>
         </SubCard>
       )}
-    </Card>
+    </FoldCard>
   )
 }
 
@@ -279,7 +279,7 @@ export function FlowSection({ doc, apply, selectedFlowId, onSelectFlow }: FlowSe
   const flowOptions = flows.map((flow) => ({ value: flow.flow_id, label: flow.flow_id }))
 
   return (
-    <Card label="业务流">
+    <FoldCard label="业务流" active={selectedFlowId !== null}>
       <SelectField
         label="选择业务流"
         value={selectedFlowId ?? ""}
@@ -370,6 +370,6 @@ export function FlowSection({ doc, apply, selectedFlowId, onSelectFlow }: FlowSe
           </div>
         </SubCard>
       )}
-    </Card>
+    </FoldCard>
   )
 }

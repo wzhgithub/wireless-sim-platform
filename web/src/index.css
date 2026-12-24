@@ -52,6 +52,9 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-info: var(--info);
+  --color-success-text: var(--success-text);
+  --color-warning-text: var(--warning-text);
+  --color-info-text: var(--info-text);
   --color-control: var(--control);
 
   --radius-sm: calc(var(--radius) - 4px);
@@ -91,6 +94,9 @@
   --success: #059669;
   --warning: #d97706;
   --info: #2563eb;
+  --success-text: #047857;
+  --warning-text: #92400e;
+  --info-text: #1d4ed8;
   --control: #4f46e5;
   --radius: 0.625rem;
   color-scheme: light;
@@ -125,6 +131,9 @@
   --success: #34d399;
   --warning: #fbbf24;
   --info: #60a5fa;
+  --success-text: #6ee7b7;
+  --warning-text: #fcd34d;
+  --info-text: #93c5fd;
   --control: #818cf8;
   color-scheme: dark;
   --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.4);
@@ -213,40 +222,11 @@
     margin: 0;
     overflow-wrap: anywhere;
   }
-}
 
-/*
- * The names the console's first stylesheets gave to the theme's values. They are kept while the
- * pages' own stylesheets are brought onto the names above, and go once none uses them.
- */
-:root {
-  --c-text: var(--foreground);
-  --c-muted: var(--muted-foreground);
-  --c-faint: #a1a1aa;
-  --c-bg: var(--background);
-  --c-surface: var(--card);
-  --c-surface-alt: var(--muted);
-  --c-border: var(--border);
-  --c-split: var(--border);
-  --c-hover: var(--accent);
-  --c-accent: var(--primary);
-  --c-accent-soft: var(--link-soft);
-  --c-link: var(--link);
-  --c-focus: var(--ring);
-  --c-success: var(--success);
-  --c-warning: var(--warning);
-  --c-error: var(--destructive);
-  --c-error-text: #b91c1c;
-  --c-success-text: #047857;
-  --c-radius: var(--radius);
-  --c-shadow: var(--shadow-card);
-  --c-font: var(--font-sans);
-}
-
-.dark {
-  --c-faint: #52525b;
-  --c-error-text: #fca5a5;
-  --c-success-text: #6ee7b7;
+  /* A way to a further action (a page of a listing that is still to come) sits at its line's end. */
+  .page-actions {
+    @apply flex flex-wrap items-center justify-end gap-2;
+  }
 }
 
 .visually-hidden {

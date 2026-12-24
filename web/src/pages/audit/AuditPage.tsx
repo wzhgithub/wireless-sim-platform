@@ -170,7 +170,7 @@ export function AuditPage({ pageSize = DEFAULT_PAGE_SIZE }: AuditPageProps): Rea
   }
 
   return (
-    <section className="audit-page">
+    <section className="audit-page flex flex-col gap-6">
       <PageHeader
         title="审计记录"
         description="记录按时间倒序显示。审计记录只允许追加，任何人都不能在这里修改或删除记录。"
@@ -221,7 +221,6 @@ export function AuditPage({ pageSize = DEFAULT_PAGE_SIZE }: AuditPageProps): Rea
               { label: "结果", className: "w-24" },
               { label: "明细", className: "w-20" },
             ]}
-            className="audit-table"
           >
             {records.map((record) => (
               <AuditRecordRow
@@ -235,8 +234,8 @@ export function AuditPage({ pageSize = DEFAULT_PAGE_SIZE }: AuditPageProps): Rea
           </DataTable>
           {hasMore && (
             <div className="page-actions">
-              <Button onClick={() => void loadOlder()} disabled={loadingMore}>
-                {loadingMore ? "正在加载…" : "加载更早的记录"}
+              <Button variant="outline" onClick={() => void loadOlder()} loading={loadingMore}>
+                加载更早的记录
               </Button>
             </div>
           )}

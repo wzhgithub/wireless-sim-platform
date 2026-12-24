@@ -1,27 +1,13 @@
 /*
  * The 试验 pages' own styles: the rhythm of the two submission panels' forms,
  * the sweep parameter rows, the preview of the document that will be submitted,
- * and the row of a failed run beside its status. The panels, the tables, the
- * summary cards, the fields (the file field among them) and the notices come
- * from the console's shared parts; what is left here is only what those parts
- * do not carry. Every colour is one of the design system's variables, so the
- * pages read as well on the dark scheme as on the light one.
+ * the comparison listing's header, and the row of a failed run beside its
+ * status. The panels, the tables, the summary cards, the fields (the file field
+ * among them) and the notices come from the console's shared parts; what is
+ * left here is only what those parts do not carry. Every colour is one of the
+ * design system's variables, so the pages read as well on the dark scheme as on
+ * the light one.
  */
-
-/* A way to a further action sits at its line's end. */
-.experiments-page .page-actions {
-  display: flex;
-  justify-content: flex-end;
-}
-
-/* A form's parts, one after another. */
-.experiments-page .form-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 16px;
-  min-width: 0;
-}
 
 /* Two short fields of one form stand side by side; they stack on a narrow window. */
 .experiments-page .field-pair {
@@ -36,40 +22,12 @@
   }
 }
 
-/* The scenario page's own fields, as this page draws them: a label above its control,
- * and the field's own error sentence under it. */
-.experiments-page .console-field {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.experiments-page .console-field-label {
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 500;
-  color: var(--foreground);
-}
-
-.experiments-page .console-field-error {
-  margin: 0;
-  font-size: 12px;
-  line-height: 20px;
-  color: var(--destructive);
-}
-
 .experiments-page .form-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   width: 100%;
-}
-
-/* A refusal the page carries stands in the form's rhythm like any other part. */
-.experiments-page .form-stack .request-error {
-  margin: 0;
 }
 
 /* A sentence under a panel's heading, or where content would be. */
@@ -137,6 +95,21 @@
   white-space: nowrap;
 }
 
+/* The listings' cells keep one line each: a name a machine gave is one token and a time is
+ * one word, and when the columns together outgrow the card, the card scrolls the table
+ * sideways rather than crushing a column or breaking a name mid-token, as the jobs page's
+ * tables do. A failed run's reason alone wraps, within the bounds a reason reads at. */
+.experiments-page .experiments-table td,
+.experiments-page .comparison-table td {
+  white-space: nowrap;
+}
+
+.experiments-page .comparison-table .variant-row-error {
+  white-space: normal;
+  min-width: 16rem;
+  max-width: 30rem;
+}
+
 /* A run that failed: its reason beside its status. */
 .experiments-page .variant-row-error {
   margin: 4px 0 0;
@@ -159,6 +132,13 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+/* The comparison listing runs edge-to-edge in its panel, as the run page's tables do: the
+ * panel is the card, and its header wears the tint and hairline those tables wear. */
+.experiments-page .comparison-table th {
+  background-color: color-mix(in srgb, var(--muted) 60%, var(--card));
+  box-shadow: 0 1px 0 var(--border);
 }
 
 /* The way to a record sits at the end of its row, on one line. */

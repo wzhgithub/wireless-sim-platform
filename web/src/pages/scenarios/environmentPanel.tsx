@@ -11,7 +11,7 @@
 import { useEffect, useState } from "react"
 import type { ReactElement } from "react"
 import { Button } from "../../ui/kit"
-import { Card, NumberField, SelectField, SubCard, TextField } from "./controls"
+import { FoldCard, NumberField, SelectField, SubCard, TextField } from "./controls"
 import { addJammer, interfaceIdsOf, removeJammer, updateEnvironment, updateJammer } from "./model"
 import type { JammerSpec, KnownBundle, ScenarioDocument } from "./model"
 
@@ -29,7 +29,7 @@ export function EnvironmentSection({ doc, apply }: EnvironmentSectionProps): Rea
   const propagation = environment.propagation
   const exponent = propagation.params?.["exponent"]
   return (
-    <Card label="环境">
+    <FoldCard label="环境" active={false}>
       <div className="scenario-form-grid">
         <TextField
           label="传播模型"
@@ -58,7 +58,7 @@ export function EnvironmentSection({ doc, apply }: EnvironmentSectionProps): Rea
         />
       </div>
       <p className="scenario-hint">传播模型的其他参数在「文本视图」里编辑。</p>
-    </Card>
+    </FoldCard>
   )
 }
 
@@ -158,7 +158,7 @@ export function JammerSection({ doc, bundles, apply, selectedJammerId, onSelectJ
   const jammerOptions = jammers.map((jammer) => ({ value: jammer.jammer_id, label: jammer.jammer_id }))
 
   return (
-    <Card label="干扰机">
+    <FoldCard label="干扰机" active={selectedJammerId !== null}>
       <SelectField
         label="选择干扰机"
         value={selectedJammerId ?? ""}
@@ -208,7 +208,7 @@ export function JammerSection({ doc, bundles, apply, selectedJammerId, onSelectJ
           onDeleted={() => onSelectJammer(null)}
         />
       )}
-    </Card>
+    </FoldCard>
   )
 }
 

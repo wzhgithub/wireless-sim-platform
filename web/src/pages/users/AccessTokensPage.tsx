@@ -15,14 +15,14 @@ export function AccessTokensPage(): ReactElement {
   if (user === null) {
     // The layout never opens a page without a signed-in user; if it ever did, say so.
     return (
-      <section className="access-tokens-page">
+      <section className="access-tokens-page flex flex-col gap-6">
         <PageHeader title="访问令牌" />
         <p role="status">正在获取当前用户…</p>
       </section>
     )
   }
   return (
-    <section className="access-tokens-page">
+    <section className="access-tokens-page flex flex-col gap-6">
       <PageHeader
         title="访问令牌"
         description={`这里管理你自己（${user.username}）的访问令牌。命令行通过环境变量 WSIM_GATEWAY_TOKEN 提供令牌；命令行提交的作业归你所有，在网页上也能看到。`}

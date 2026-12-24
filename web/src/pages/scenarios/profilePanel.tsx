@@ -8,7 +8,7 @@
 import { useState } from "react"
 import type { ReactElement } from "react"
 import { Button } from "../../ui/kit"
-import { Card, NumberField, SelectField, SubCard, TextField } from "./controls"
+import { FoldCard, NumberField, SelectField, SubCard, TextField } from "./controls"
 import {
   CHANNEL_MODES,
   CHANNEL_MODE_LABELS,
@@ -54,7 +54,7 @@ export function ProfileSection({ doc, bundles, apply, selectedProfileId, onSelec
   const [copyChoice, setCopyChoice] = useState("")
 
   return (
-    <Card label="画像">
+    <FoldCard label="画像" active={selectedProfileId !== null}>
       <div className="scenario-form-grid">
         <SelectField
           label="选择画像"
@@ -111,7 +111,7 @@ export function ProfileSection({ doc, bundles, apply, selectedProfileId, onSelec
         )}
         <p className="scenario-hint">预设包带来的画像是只读的：复制一份成为自己的画像后才能修改。</p>
       </SubCard>
-    </Card>
+    </FoldCard>
   )
 }
 

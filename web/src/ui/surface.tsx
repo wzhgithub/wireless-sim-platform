@@ -120,18 +120,23 @@ export function PageHeader({ title, description, extra }: PageHeaderProps): Reac
 export function StatGrid({
   children,
   className,
+  note,
 }: {
   readonly children: ReactNode
   readonly className?: string
+  /** One sentence on what the numbers count, where that is not the whole of a thing. */
+  readonly note?: string
 }): ReactElement {
+  const grid = (
+    <div className={cn("grid grid-cols-2 gap-3 md:grid-cols-4", className)}>{children}</div>
+  )
+  if (note === undefined) {
+    return grid
+  }
   return (
-    <div
-      className={cn(
-        "grid grid-cols-2 gap-3 md:grid-cols-4",
-        className,
-      )}
-    >
-      {children}
+    <div className="flex flex-col gap-2">
+      {grid}
+      <p className="text-xs leading-5 text-muted-foreground">{note}</p>
     </div>
   )
 }
@@ -143,20 +148,36 @@ export interface StatCardProps {
   /** An icon that stands for the number, on a ground of its tone. */
   readonly icon?: ReactNode
   readonly tone?: Tone
+  /**
+   * A number set inside a panel is drawn without a card of its own: a panel is already a
+   * surface, and a card inside a card doubles the edge and the shadow.
+   */
+  readonly bare?: boolean
 }
 
 const toneOfIcon: Record<Tone, string> = {
-  success: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-  error: "bg-red-500/10 text-red-600 dark:text-red-400",
-  warning: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-  processing: "bg-blue-500/10 text-blue-600 dark:text-blue-400",
-  neutral: "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400",
+  success: "bg-success/10 text-success-text",
+  error: "bg-destructive/10 text-destructive",
+  warning: "bg-warning/10 text-warning-text",
+  processing: "bg-info/10 text-info-text",
+  neutral: "bg-muted text-muted-foreground",
 }
 
 /** One number a page leads with: its name above it, large, with what it measures beside it. */
-export function StatCard({ label, value, icon, tone = "neutral" }: StatCardProps): ReactElement {
+export function StatCard({
+  label,
+  value,
+  icon,
+  tone = "neutral",
+  bare = false,
+}: StatCardProps): ReactElement {
   return (
-    <Card className="flex items-start gap-3 p-4">
+    <Card
+      className={cn(
+        "flex items-start gap-3 p-4",
+        bare && "border-transparent bg-muted/50 shadow-none",
+      )}
+    >
       {icon !== undefined && (
         <span
           aria-hidden="true"

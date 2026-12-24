@@ -10,7 +10,9 @@
 
 import { useEffect, useId, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
-import { Input, LabeledField, Panel, SelectBox } from "../../ui/kit"
+import { ChevronDown } from "lucide-react"
+import { Button, Input, LabeledField, Panel, SelectBox } from "../../ui/kit"
+import { cn } from "../../lib/utils"
 
 export interface SelectOption {
   readonly value: string
@@ -31,20 +33,95 @@ export function readTextFile(file: File): Promise<string> {
   })
 }
 
-/** A named card of the page: one panel with its heading. */
+/**
+ * A named card of the page: one panel with its heading. A collapsible card adds a chevron to its
+ * heading row: folded, only the heading row shows. The folded content stays where it was — it is
+ * hidden in place, not unmounted — so a folded panel keeps its state and asks the gateway nothing
+ * new when it unfolds.
+ */
 export function Card({
   label,
   className,
   children,
+  collapsible = false,
+  open: openProp,
+  onOpenChange,
 }: {
   label: string
   className?: string
   children: ReactNode
+  /** The card folds: a chevron in its heading row shows and hides its content. */
+  collapsible?: boolean
+  /** Whether the content shows. Left out, the card keeps its own answer. */
+  open?: boolean
+  onOpenChange?(open: boolean): void
 }): ReactElement {
+  const contentId = useId()
+  const [openState, setOpenState] = useState(true)
+  const open = openProp ?? openState
+  if (!collapsible) {
+    return (
+      <Panel label={label} className={className}>
+        {children}
+      </Panel>
+    )
+  }
   return (
-    <Panel label={label} className={className}>
-      {children}
+    <Panel
+      label={label}
+      className={className}
+      flush
+      extra={
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={open ? `收起${label}` : `展开${label}`}
+          aria-expanded={open}
+          aria-controls={contentId}
+          onClick={() => {
+            const next = !open
+            setOpenState(next)
+            onOpenChange?.(next)
+          }}
+        >
+          <ChevronDown aria-hidden="true" className={cn("transition-transform", open && "rotate-180")} />
+        </Button>
+      }
+    >
+      <div id={contentId} className={cn("flex min-w-0 flex-col gap-4 px-5 pb-5", !open && "hidden")}>
+        {children}
+      </div>
     </Panel>
+  )
+}
+
+/**
+ * A card of the editor's rail that folds: closed until the thing it edits is the one being worked
+ * on, or until the reader unfolds it. The rail carries seven of these; folded, the whole rail is
+ * one screen tall instead of a column of forms several screens long.
+ */
+export function FoldCard({
+  label,
+  active,
+  className,
+  children,
+}: {
+  label: string
+  /** Whether the thing this card edits is selected just now: the card then unfolds. */
+  active: boolean
+  className?: string
+  children: ReactNode
+}): ReactElement {
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (active) {
+      setOpen(true)
+    }
+  }, [active])
+  return (
+    <Card label={label} className={className} collapsible open={open} onOpenChange={setOpen}>
+      {children}
+    </Card>
   )
 }
 

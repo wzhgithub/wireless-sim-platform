@@ -72,6 +72,23 @@ export function readableMarkColour(surface: string, candidates: readonly string[
   return candidates[candidates.length - 1] ?? ""
 }
 
+/**
+ * Lays an alpha over one of the theme's colours: the lighter step a large mark
+ * wears where its full saturation would shout (a wide bar, say), with the solid
+ * colour kept for the mark's rim. Answers the colour unchanged when it is no
+ * plain `#rrggbb` (an `rgba()` of the theme's own keeps its own alpha), so a
+ * caller never mutates a colour the theme has already tuned.
+ */
+export function withAlpha(colour: string, alpha: number): string {
+  if (!/^#[0-9a-fA-F]{6}$/.test(colour)) {
+    return colour
+  }
+  const [r = 0, g = 0, b = 0] = [1, 3, 5].map((index) =>
+    Number.parseInt(colour.slice(index, index + 2), 16),
+  )
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
 export interface EChartFigureProps {
   /** The chart's option, in ECharts' own shape. */
   readonly option: EChartsCoreOption

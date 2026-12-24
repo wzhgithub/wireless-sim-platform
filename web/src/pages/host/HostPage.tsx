@@ -72,8 +72,6 @@ export function HostPage({ refreshIntervalMs = HOST_REFRESH_INTERVAL_MS }: HostP
     }
   }, [load, refreshIntervalMs])
 
-  const slotsInUse = status?.gpu_slots_in_use === null ? "未知" : status?.gpu_slots_in_use
-
   return (
     <section className="flex min-w-0 flex-col gap-6">
       <PageHeader
@@ -90,15 +88,13 @@ export function HostPage({ refreshIntervalMs = HOST_REFRESH_INTERVAL_MS }: HostP
         <>
           <StatGrid>
             <StatCard label="正在运行" value={String(status.jobs_running)} icon={<Activity />} tone="processing" />
-            <StatCard
-              label="推理槽位"
-              value={`${slotsInUse} / ${status.gpu_worker_slots}`}
-              icon={<Cpu />}
-            />
+            <StatCard label="推理槽位" value={`${gpuSlots(status).inUse} / ${gpuSlots(status).total}`} icon={<Cpu />} />
             <StatCard label="排队等待" value={String(status.jobs_pending)} icon={<Hourglass />} tone="warning" />
             <StatCard label="作业并发上限" value={String(status.max_job_workers)} icon={<Gauge />} />
           </StatGrid>
-          <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
+          {/* items-start: each card sizes to its content, so the shorter ones
+              carry no trapped space under their rows. */}
+          <div className="grid items-start gap-6 md:grid-cols-2 xl:grid-cols-3">
             <Panel label="主机" extra={<WorkStateTag status={status} />}>
               <DescriptionList
                 className="host-stats"
@@ -124,22 +120,42 @@ export function HostPage({ refreshIntervalMs = HOST_REFRESH_INTERVAL_MS }: HostP
                   { label: "同时执行的作业数上限", content: status.max_job_workers },
                   {
                     label: "GPU 推理槽位",
-                    content: `在用 ${
-                      status.gpu_slots_in_use === null ? "未知" : status.gpu_slots_in_use
-                    }／共 ${status.gpu_worker_slots}`,
+                    content: gpuSlotsText(status),
                   },
                 ]}
               />
-              <p className="text-xs leading-5 text-muted-foreground">
-                平台不测量加速器本身的利用率与显存占用，因此这里不显示这些信息。
-              </p>
+              <div className="flex flex-col gap-1">
+                <p className="text-xs leading-5 text-muted-foreground">
+                  平台不测量加速器本身的利用率与显存占用，因此这里不显示这些信息。
+                </p>
+                <p className="text-xs leading-5 text-muted-foreground">页面每隔几秒自动刷新一次。</p>
+              </div>
             </Panel>
           </div>
-          <p className="text-xs leading-5 text-muted-foreground">页面每隔几秒自动刷新一次。</p>
         </>
       )}
     </section>
   )
+}
+
+/**
+ * The GPU's inference slots, from the two numbers the gateway keeps — the one
+ * source both readings of the fact take, so they cannot disagree on a number.
+ * The stat card leads with the pair alone (`1 / 2`); the 容量 panel's labelled
+ * row carries the same pair in its full phrasing (在用 1／共 2), which a stat
+ * card of the four-up grid has no room for at a narrow window.
+ */
+function gpuSlots(status: HostStatus): { readonly inUse: string; readonly total: number } {
+  return {
+    inUse: status.gpu_slots_in_use === null ? "未知" : String(status.gpu_slots_in_use),
+    total: status.gpu_worker_slots,
+  }
+}
+
+/** The GPU's inference slots as the 容量 panel writes them. */
+function gpuSlotsText(status: HostStatus): string {
+  const slots = gpuSlots(status)
+  return `在用 ${slots.inUse}／共 ${slots.total}`
 }
 
 /** The host's state in a word, read from what it holds right now. */

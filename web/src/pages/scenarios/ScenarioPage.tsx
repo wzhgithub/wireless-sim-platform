@@ -18,7 +18,7 @@ import { useNavigate } from "react-router-dom"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import { LoadingNotice } from "../../results/RequestStates"
 import { useGatewayClient } from "../../session/SessionContext"
-import { Button, CheckField, FileField, PageHeader, StatusTag } from "../../ui/kit"
+import { AlertNotice, Button, CheckField, EmptyState, FileField, PageHeader, StatusTag } from "../../ui/kit"
 import { cn } from "../../lib/utils"
 import { Card, NumberField, SelectField, SubCard, TextField, readTextFile } from "./controls"
 import { EnvironmentSection, JammerSection } from "./environmentPanel"
@@ -132,6 +132,19 @@ const EXAMPLE_ICONS: Record<string, LucideIcon> = {
   "red-blue-jamming": Swords,
 }
 
+/**
+ * The example's sentence and its place in the repository, which shipped.ts writes as one string
+ * ending in a parenthesised path: the path is shown as its own quiet line of its own, so the
+ * sentence reads as prose and the path as metadata instead of a path breaking inside it.
+ */
+function splitExamplePath(description: string): { prose: string; path: string | null } {
+  const matched = /^(.*)（([^（）]*\/[^（）]*)）$/.exec(description)
+  if (matched === null) {
+    return { prose: description, path: null }
+  }
+  return { prose: (matched[1] ?? "").trim(), path: matched[2] ?? null }
+}
+
 /** The tile colour of an example scenario: the same cool family the start cards wear, so the
  * page carries one accent family instead of a colour for every card. */
 const EXAMPLE_TONES: Record<string, TileTone> = {
@@ -181,41 +194,44 @@ function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): Rea
     <div className="scenario-page">
       <PageHeader title="场景" description="选择一种方式开始编辑场景。" />
       <div className="scenario-start-grid">
-        <StartCard
-          label="空白场景"
-          icon={FilePlus2}
-          tone="indigo"
-          description="从一张空画布开始：自己添加画像、节点、链路和业务流。"
-          footer={
-            <Button onClick={() => onStart(emptyScenario())}>空白场景</Button>
-          }
-        />
-        <StartCard
-          label="上传场景文件"
-          icon={FileUp}
-          tone="blue"
-          description="上传已有的场景规格文件（YAML 或 JSON），装载后进入编辑器，可以继续修改。"
-          footer={
-            <FileField
-              className="w-full"
-              label="场景文件"
-              accept=".yaml,.yml,.json,application/json,text/plain"
-              fileName={chosenFileName}
-              onFile={(file) => {
-                setChosenFileName(file.name)
-                void startUpload(file)
-              }}
-            />
-          }
-        >
-          {uploadError !== null && <p role="alert" className="text-sm text-destructive">{uploadError}</p>}
-        </StartCard>
+        <div className="scenario-start-pair">
+          <StartCard
+            label="空白场景"
+            icon={FilePlus2}
+            tone="indigo"
+            description="从一张空画布开始：自己添加画像、节点、链路和业务流。"
+            footer={
+              <Button onClick={() => onStart(emptyScenario())}>空白场景</Button>
+            }
+          />
+          <StartCard
+            label="上传场景文件"
+            icon={FileUp}
+            tone="blue"
+            description="上传已有的场景规格文件（YAML 或 JSON），装载后进入编辑器，可以继续修改。"
+            footer={
+              <FileField
+                className="w-full"
+                label="场景文件"
+                accept=".yaml,.yml,.json,application/json,text/plain"
+                fileName={chosenFileName}
+                onFile={(file) => {
+                  setChosenFileName(file.name)
+                  void startUpload(file)
+                }}
+              />
+            }
+          >
+            {uploadError !== null && <AlertNotice>{uploadError}</AlertNotice>}
+          </StartCard>
+        </div>
         <GenerateCard onStart={onStart} />
       </div>
       <Panel label="示例场景" description="仓库里自带的示例场景，装载后可以随意修改。">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {EXAMPLE_SCENARIOS.map((example) => {
             const Icon = EXAMPLE_ICONS[example.id] ?? Waypoints
+            const { prose, path } = splitExamplePath(example.description)
             return (
               <div
                 key={example.id}
@@ -231,7 +247,10 @@ function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): Rea
                   <Icon />
                 </span>
                 <h3 className="text-sm leading-5 font-semibold text-foreground">{example.label}</h3>
-                <p className="text-sm leading-6 text-muted-foreground">{example.description}</p>
+                <p className="text-sm leading-6 text-muted-foreground">{prose}</p>
+                {path !== null && (
+                  <p className="min-w-0 font-mono text-xs break-words text-muted-foreground">{path}</p>
+                )}
                 <div className="mt-auto pt-1">
                   <Button variant="outline" aria-label={example.label} onClick={() => startExample(example)}>
                     使用这个示例
@@ -322,7 +341,7 @@ function GenerateCard({ onStart }: { onStart(doc: ScenarioDocument): void }): Re
       label="按参数生成网络"
       icon={Workflow}
       tone="violet"
-      className="scenario-start-generate"
+      className="scenario-start-generate bg-muted/40"
       description="填写参数，由平台已有的场景生成器生成一个网络，然后进入编辑器继续修改。留空的参数使用生成器的默认值。"
       footer={
         <>
@@ -348,7 +367,7 @@ function GenerateCard({ onStart }: { onStart(doc: ScenarioDocument): void }): Re
           </LabeledField>
         ))}
       </div>
-      {refusal !== null && <p role="alert" className="text-sm text-destructive">{refusal}</p>}
+      {refusal !== null && <AlertNotice onRetry={() => void generate()}>{refusal}</AlertNotice>}
     </StartCard>
   )
 }
@@ -612,63 +631,68 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
         </Card>
       </div>
       <div className="scenario-editor-grid">
-        <Card label="画布" className="scenario-editor-canvas">
-          <SubCard label="添加节点">
-            <div className="scenario-palette">
-              <SelectField
-                label="新节点的画像"
-                value={paletteKey}
-                options={paletteChoices.map((choice) => ({ value: choice.value, label: choice.label }))}
-                blankLabel="（先选择一个画像）"
-                onCommit={setPaletteKey}
+        <div className="scenario-editor-left">
+          <Card label="画布" className="scenario-editor-canvas">
+            <SubCard label="添加节点">
+              <div className="scenario-palette">
+                <SelectField
+                  label="新节点的画像"
+                  value={paletteKey}
+                  options={paletteChoices.map((choice) => ({ value: choice.value, label: choice.label }))}
+                  blankLabel="（先选择一个画像）"
+                  onCommit={setPaletteKey}
+                />
+                <Button variant="outline" disabled={paletteKey === ""} onClick={addFromPalette}>
+                  添加节点
+                </Button>
+              </div>
+            </SubCard>
+            {nodeCount === 0 ? (
+              <EmptyState
+                className="scenario-canvas-empty"
+                icon={<Waypoints />}
+                title="画布上还没有节点"
+                hint="先在「画像」里新增或复制一个画像，再在这里添加节点；画布是场景的俯视图，节点的高低在「高度（米）」里填写。"
               />
-              <Button variant="outline" disabled={paletteKey === ""} onClick={addFromPalette}>
-                添加节点
-              </Button>
-            </div>
-          </SubCard>
-          {nodeCount === 0 ? (
+            ) : (
+              <TopologyCanvas
+                nodes={canvas.nodes}
+                edges={canvas.edges}
+                selectedNodeId={selectedNodeId}
+                selectedLinkId={selectedLinkId}
+                onMoveNode={(nodeId, x, y) => apply(moveNode(doc, nodeId, x, y))}
+                onConnectNodes={(srcId, dstId) => {
+                  const added = addLink(doc, {
+                    srcNodeId: srcId,
+                    srcInterfaceId: interfaceIdsOf(doc, bundles, srcId)[0] ?? "rf0",
+                    dstNodeId: dstId,
+                    dstInterfaceId: interfaceIdsOf(doc, bundles, dstId)[0] ?? "rf0",
+                    linkRole: "access",
+                  })
+                  apply(added.document)
+                  setSelectedLinkId(added.linkId)
+                }}
+                onSelectNode={setSelectedNodeId}
+                onSelectLink={setSelectedLinkId}
+              />
+            )}
+          </Card>
+          <Card label="文本视图" className="scenario-editor-text">
             <p className="scenario-hint">
-              画布上还没有节点。先在「画像」里新增或复制一个画像，再在这里添加节点；画布是场景的俯视图，节点的高低在「高度（米）」里填写。
+              整个场景文档（YAML 或 JSON）。画布和各个表单没有覆盖的部分——故障、干扰剪裁策略、数据绑定、插件绑定、remove_ids、输出级别——也在这里编辑，两边的修改互相跟随。
             </p>
-          ) : (
-            <TopologyCanvas
-              nodes={canvas.nodes}
-              edges={canvas.edges}
-              selectedNodeId={selectedNodeId}
-              selectedLinkId={selectedLinkId}
-              onMoveNode={(nodeId, x, y) => apply(moveNode(doc, nodeId, x, y))}
-              onConnectNodes={(srcId, dstId) => {
-                const added = addLink(doc, {
-                  srcNodeId: srcId,
-                  srcInterfaceId: interfaceIdsOf(doc, bundles, srcId)[0] ?? "rf0",
-                  dstNodeId: dstId,
-                  dstInterfaceId: interfaceIdsOf(doc, bundles, dstId)[0] ?? "rf0",
-                  linkRole: "access",
-                })
-                apply(added.document)
-                setSelectedLinkId(added.linkId)
-              }}
-              onSelectNode={setSelectedNodeId}
-              onSelectLink={setSelectedLinkId}
-            />
-          )}
-        </Card>
-        <Card label="文本视图" className="scenario-editor-text">
-          <p className="scenario-hint">
-            整个场景文档（YAML 或 JSON）。画布和各个表单没有覆盖的部分——故障、干扰剪裁策略、数据绑定、插件绑定、remove_ids、输出级别——也在这里编辑，两边的修改互相跟随。
-          </p>
-          <LabeledField label="场景文档">
-            <TextArea
-              className="scenario-text"
-              value={text}
-              rows={22}
-              spellCheck={false}
-              onChange={(event) => onTextChange(event.target.value)}
-            />
-          </LabeledField>
-          {textError !== null && <p role="alert">{textError}</p>}
-        </Card>
+            <LabeledField label="场景文档">
+              <TextArea
+                className="scenario-text"
+                value={text}
+                rows={22}
+                spellCheck={false}
+                onChange={(event) => onTextChange(event.target.value)}
+              />
+            </LabeledField>
+            {textError !== null && <p role="alert">{textError}</p>}
+          </Card>
+        </div>
         <div className="scenario-editor-panels">
           <NodeSection doc={doc} bundles={bundles} apply={apply} selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} />
           <LinkSection doc={doc} bundles={bundles} apply={apply} selectedLinkId={selectedLinkId} onSelectLink={setSelectedLinkId} />

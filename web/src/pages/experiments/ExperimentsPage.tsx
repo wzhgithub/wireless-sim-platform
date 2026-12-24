@@ -25,7 +25,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 import { useNavigate } from "react-router-dom"
-import { FileText, FlaskConical, Plus, Activity, CircleCheck, CircleX, Layers } from "lucide-react"
+import { FileText, FlaskConical, Plus, Activity, CircleCheck, CircleX, Trash2 } from "lucide-react"
 import { Input, TextArea } from "../../ui/kit"
 import { dump, load } from "js-yaml"
 import { Button, DataTable, FileField, LabeledField, PageHeader, StatCard, StatGrid, StatusTag, TextLink } from "../../ui/kit"
@@ -67,7 +67,10 @@ const EXPERIMENT_COLUMNS: readonly DataTableColumnLike[] = [
   { label: "操作", className: "w-20" },
 ]
 
-/** The numbers the page leads with, counted from the loaded listing. */
+/** The numbers the page leads with: the states the loaded listing's experiments are in. The
+ * listing comes back a page at a time, so the page leads with the states alone — a total of the
+ * user's experiments is a number the gateway does not hand over, and a count of the loaded pages
+ * would read as one and grow as older pages load. */
 function ExperimentStats({ experiments }: { experiments: ExperimentSummaryJson[] }): ReactElement {
   const counts = useMemo(() => {
     const tally = { running: 0, succeeded: 0, failed: 0 }
@@ -79,8 +82,7 @@ function ExperimentStats({ experiments }: { experiments: ExperimentSummaryJson[]
     return tally
   }, [experiments])
   return (
-    <StatGrid>
-      <StatCard label="全部试验" value={formatCount(experiments.length)} icon={<Layers />} tone="neutral" />
+    <StatGrid className="grid-cols-1 sm:grid-cols-3 md:grid-cols-3" note="统计范围为已加载的试验。">
       <StatCard label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
       <StatCard label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
       <StatCard label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
@@ -190,7 +192,7 @@ export function ExperimentsPage(): ReactElement {
   }
 
   return (
-    <section className="experiments-page">
+    <section className="experiments-page flex flex-col gap-6">
       <PageHeader
         title="试验"
         description="您发起的每一次试验，最新的在前；有试验在运行时，列表会自己刷新。"
@@ -203,7 +205,7 @@ export function ExperimentsPage(): ReactElement {
       {experiments !== null && experiments.length > 0 && (
         <>
           <ExperimentStats experiments={experiments} />
-          <DataTable caption="试验" columns={EXPERIMENT_COLUMNS}>
+          <DataTable caption="试验" columns={EXPERIMENT_COLUMNS} className="experiments-table">
             {experiments.map((experiment) => (
               <ExperimentRow key={experiment.experiment_id} experiment={experiment} />
             ))}
@@ -371,6 +373,8 @@ function ScenarioSweepCard(): ReactElement {
   const client = useGatewayClient()
   const navigate = useNavigate()
   const [scenarioText, setScenarioText] = useState("")
+  // A chooser's pick the browser could not read at all — the document's own refusals are the
+  // parsed text's, and are shown under the editor as they are.
   const [scenarioError, setScenarioError] = useState<string | null>(null)
   const [chosenFileName, setChosenFileName] = useState<string | null>(null)
   const [experimentId, setExperimentId] = useState("")
@@ -437,8 +441,8 @@ function ScenarioSweepCard(): ReactElement {
     setFormError(null)
     setValidationMessage(null)
     setSubmitError(null)
+    // A document the console cannot read is already shown under the editor, word for word.
     if (scenario.error !== null) {
-      setScenarioError(scenario.error)
       return
     }
     if (!built.ok) {
@@ -522,18 +526,21 @@ function ScenarioSweepCard(): ReactElement {
               />
             </LabeledField>
             {params.length > 1 && (
+              // Taking a draft row back is not taking data away: the quiet icon carries the
+              // danger on its hover, and the filled red stays for what destroys real records.
               <Button
-                className="sweep-param-remove" variant="destructive"
-                size="sm"
+                className="sweep-param-remove hover:bg-destructive/10 hover:text-destructive"
+                variant="ghost"
+                size="icon-sm"
+                icon={<Trash2 aria-hidden="true" />}
                 aria-label={`删除第 ${index + 1} 个扫描参数`}
                 onClick={() => setParams((rows) => rows.filter((candidate) => candidate.id !== row.id))}
-              >
-                删除
-              </Button>
+              />
             )}
           </div>
         ))}
         <Button
+          className="self-start"
           icon={<Plus />}
           variant="outline"
           onClick={() => setParams((rows) => [...rows, { id: nextParamRowId.current++, path: "", valuesText: "" }])}
