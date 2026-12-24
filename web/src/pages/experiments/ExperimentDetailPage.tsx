@@ -298,7 +298,7 @@ function ComparisonChart({
   metricKey,
   onMetricKey,
 }: ComparisonChartProps): ReactElement {
-  // The drawing's colours come from the component library's theme, so the chart
+  // The drawing's colours come from the console's design system, so the chart
   // reads as well on the dark scheme as on the light one.
   const chart = useChartTheme()
   const metric = comparisonMetricOf(metricKey)
@@ -364,7 +364,7 @@ function ComparisonChart({
       tooltip: {
         trigger: "axis",
         backgroundColor: chart.tooltipBackground,
-        borderColor: chart.grid,
+        borderColor: chart.tooltipBorder,
         textStyle: { color: chart.text },
         axisPointer: { type: "line", lineStyle: { color: chart.grid } },
       },

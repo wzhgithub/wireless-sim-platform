@@ -1,7 +1,7 @@
 /**
  * Small labelled controls and section shells the 场景 page's panels share.
  *
- * Every control is one labelled form field, drawn by the component library. Text and number
+ * Every control is one labelled form field, drawn in the console's design. Text and number
  * fields commit their value as the user types — a number field commits whenever its draft
  * parses, and shows a sentence in text when it does not, so an invalid draft is never silently
  * dropped. The section shells are named regions, which the tests use to address one panel's
@@ -88,7 +88,7 @@ export function Card({
         </Button>
       }
     >
-      <div id={contentId} className={cn("flex min-w-0 flex-col gap-4 px-5 pb-5", !open && "hidden")}>
+      <div id={contentId} hidden={!open} className="flex min-w-0 flex-col gap-4 px-5 pb-5">
         {children}
       </div>
     </Panel>
@@ -96,9 +96,10 @@ export function Card({
 }
 
 /**
- * A card of the editor's rail that folds: closed until the thing it edits is the one being worked
- * on, or until the reader unfolds it. The rail carries seven of these; folded, the whole rail is
- * one screen tall instead of a column of forms several screens long.
+ * A card of the editor's rail that folds. It shows what it holds, as the rail always did, until
+ * the reader folds it by its chevron; and it unfolds by itself when the thing it edits becomes the
+ * one being worked on. Whether it is folded is the HTML `hidden` attribute, so that a test sees
+ * what a browser shows.
  */
 export function FoldCard({
   label,
@@ -112,7 +113,7 @@ export function FoldCard({
   className?: string
   children: ReactNode
 }): ReactElement {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(true)
   useEffect(() => {
     if (active) {
       setOpen(true)

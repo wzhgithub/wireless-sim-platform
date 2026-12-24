@@ -8,11 +8,6 @@ import type { AssetSummaryJson } from "./measuredDataApi"
 import { renderPageAt } from "./testRoutes"
 import { localTextOf } from "../../testing/timeZone"
 
-// The page tests render into the simulated browser while this machine serves
-// other work: five seconds is not always enough for one test, and the waits
-// for elements to appear need more patience than the library's default too.
-vi.setConfig({ testTimeout: 15000 })
-
 /** The listing's requests, with the way a test changes what the route answers next. */
 function serveAssets(gateway: FakeGateway): FakeRequest[] & { answerWith(next: AssetSummaryJson[]): void } {
   let assets: AssetSummaryJson[] = []

@@ -124,7 +124,7 @@ export function SignInPage(): ReactElement {
             ))}
           </ul>
         </div>
-        <p className="text-xs text-zinc-500">Remote Job Gateway · 场景 / 试验 / 作业 / 运行记录</p>
+        <p className="text-xs text-zinc-400">Remote Job Gateway · 场景 / 试验 / 作业 / 运行记录</p>
       </aside>
 
       <div className="flex items-center justify-center px-6 py-12 sm:px-10">

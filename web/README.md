@@ -54,8 +54,9 @@ the repository already carries. After changing anything under `src/`, run `npm r
   text, the hairline, the one accent — is a theme variable there, given for the light scheme and
   for the dark one, and the stylesheet tool (Tailwind CSS) turns each into a utility (`bg-card`,
   `text-muted-foreground`, `border-border`, `ring-ring`, …). Colours come only from the theme: a
-  page writes no colour of its own, and what a state or a tone needs is the stylesheet tool's own
-  palette together with its dark counterpart (`dark:…`). Nothing comes to the page from another
+  page writes no colour of its own, and what a state needs is one of the theme's values for it
+  (`bg-success/10`, `text-success-text`, `text-destructive`, …), with its counterpart for the dark
+  scheme named beside the light one in the same file. Nothing comes to the page from another
   site — no font, no image, no stylesheet, no script by a network address: the security policy
   above refuses it, and the typefaces are the system's.
 - **The console's parts.** A page takes its parts from `src/ui/kit.tsx` and not from elsewhere:
@@ -64,24 +65,26 @@ the repository already carries. After changing anything under `src/`, run `npm r
   (`DataTable`, `DescriptionList`), the state of a thing in a word and the word that sorts a thing
   (`StatusTag`, `Badge`), the button and the fields (`Button`, `Input`, `PasswordInput`,
   `TextArea`, `SelectBox`, `LabeledField`, `CheckField`, `RadioChoice`, `FileField`), the links and
-  the notices (`TextLink`, `TextAnchor`, `AlertNotice`, `EmptyState`, `Spinner`), and `cn` to join
-  a part's classes with a page's own. Each part is written one kind to a file under `src/ui/`
-  (the scheme a page is drawn in comes from `src/ui/theme.tsx`), and a part more than one page
-  needs is added to the kit. A page begins with its heading, stacks its blocks 24 pixels apart,
-  leads with what a person came for, sets short blocks side by side on a wide window, keeps a
-  form's main action at the bottom right, and looks at the dark scheme as carefully as the light
-  one.
+  the notices (`TextLink`, `TextAnchor`, `AlertNotice`, `SuccessNotice`, `NoticeFrame`,
+  `EmptyState`, `Spinner`), and `cn` to join a part's classes with a page's own. Each part is
+  written one kind to a file under `src/ui/`: the scheme a page is drawn in comes from
+  `src/ui/theme.tsx`, and what a chart is drawn with from `src/ui/chartTheme.tsx`; a part more
+  than one page needs is added to the kit. A page begins with its heading, stacks its blocks 24
+  pixels apart, leads with what a person came for, sets short blocks side by side on a wide
+  window, keeps a form's main action at the bottom right, and looks at the dark scheme as
+  carefully as the light one.
 - **Never an empty page.** While the session is being determined, the console says so; while the
   gateway cannot be reached, the layout replaces the page with its notice and a 重试 button, and a
   page renders nothing of its own for that case (its `src/results/RequestStates.tsx` notices render
   nothing for a `GatewayUnreachableError`); an unknown address has a notice and a way back; a page
   not yet implemented says 此页面尚未实现.
 - **Accessibility.** Every control is reachable with the keyboard, every field has a label (and a
-  hint it carries as its description), errors are reported in text and announced — a page's own
-  refusal as the kit's alert (`AlertNotice`, `role="alert"`, with a 重试 button), the shared request
-  notices' sentence as a polite live region (`role="status"`), and the layout's unreachable notice
-  as the console's one assertive `role="alert"` — and colour is never the only sign of a state;
-  every chart carries the same values as a table beside it.
+  hint it carries as its description), errors are reported in text and announced — what went
+  wrong or was refused as an assertive live region (the kit's `AlertNotice` and the layout's
+  unreachable notice, both `role="alert"`), what was refused without anything going wrong and
+  what went right as polite live regions (`ErrorNotice` and `SuccessNotice`, `role="status"`) —
+  and colour is never the only sign of a state; every chart carries the same values as a table
+  beside it. Text keeps a contrast of 4.5:1 with its ground in either scheme, and a mark of 3:1.
 
 ## Testing
 

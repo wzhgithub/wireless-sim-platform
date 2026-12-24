@@ -1,6 +1,7 @@
 import { Construction } from "lucide-react"
 import type { ReactElement } from "react"
-import { TextLink } from "../ui/kit"
+import { cn } from "../lib/utils"
+import { TextLink, buttonVariants } from "../ui/kit"
 
 /**
  * What a page shows while its stage has not replaced it: a centred card in the
@@ -25,7 +26,7 @@ export function PlaceholderPage({ title }: { title: string }): ReactElement {
         </p>
         <TextLink
           to="/"
-          className="mt-6 inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs hover:bg-primary/90 hover:no-underline"
+          className={cn(buttonVariants(), "mt-6 hover:no-underline")}
         >
           返回首页
         </TextLink>

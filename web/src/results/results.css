@@ -20,7 +20,7 @@
 
 /*
  * The tables of the run page live inside the kit's panels, not in cards of their own — the
- * panel is the card. Their headings wear the same tint the kit's table cards wear, and carry
+ * panel is the card. Their headings are drawn as the kit draws a table's headings, and carry
  * the rule under the heading with them: the decisions' heading stays painted while its rows
  * pass beneath it.
  */

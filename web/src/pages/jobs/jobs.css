@@ -21,7 +21,7 @@
 /* Every column keeps its word whole: the scenario's name is the row's main one and reads
  * as one word, and when the five together outgrow the card, the card scrolls the table
  * sideways rather than crushing any column or breaking a name mid-token. */
-table.jobs-table {
+.jobs-table {
   min-width: 46rem;
 }
 

@@ -60,7 +60,7 @@ function JobStats({ jobs }: { jobs: JobResource[] }): ReactElement {
     return tally
   }, [jobs])
   return (
-    <StatGrid note="统计范围为已加载的作业。">
+    <StatGrid note="统计范围为已加载的作业；已取消的作业不计入。">
       <StatCard label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
       <StatCard label="排队中" value={formatCount(counts.pending)} icon={<Hourglass />} tone="warning" />
       <StatCard label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
@@ -152,7 +152,7 @@ export function JobsPage(): ReactElement {
       {jobs !== null && jobs.length > 0 && (
         <>
           <JobStats jobs={jobs} />
-          <DataTable caption="作业" columns={JOB_COLUMNS} className="jobs-table">
+          <DataTable caption="作业" columns={JOB_COLUMNS} tableClassName="jobs-table">
             {jobs.map((job) => (
               <JobRow key={job.job_id} job={job} />
             ))}

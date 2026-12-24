@@ -11,13 +11,13 @@ export type Tone = "success" | "error" | "warning" | "processing" | "neutral"
 const toneClasses: Record<Tone, string> = {
   success:
     "bg-success/10 text-success-text ring-success/25",
-  error: "bg-destructive/10 text-destructive ring-destructive/25 dark:bg-destructive/15 dark:text-red-300",
+  error: "bg-destructive/10 text-destructive-text ring-destructive/25",
   warning:
     "bg-warning/10 text-warning-text ring-warning/30",
   processing:
     "bg-info/10 text-info-text ring-info/25",
   neutral:
-    "bg-muted text-muted-foreground ring-border",
+    "bg-muted text-secondary-foreground ring-border",
 }
 
 /** The dot of a state that is still going: it breathes, where a state that has ended is still. */

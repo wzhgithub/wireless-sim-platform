@@ -1,6 +1,6 @@
 import { act, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
 import { FakeGateway, fakeUser } from "../../testing/fakeGateway"
 import type { FakeRequest } from "../../testing/fakeGateway"
 import { experimentSummaryFixture } from "../../testing/experimentFixtures"
@@ -8,11 +8,6 @@ import type { ExperimentSummaryJson } from "./experimentsApi"
 import { EXPERIMENTS_PAGE_SIZE } from "./ExperimentsPage"
 import { renderPageAt } from "./testRoutes"
 import { localTextOf } from "../../testing/timeZone"
-
-// The page tests render into the simulated browser while this machine serves
-// other work: five seconds is not always enough for one test, and the waits
-// for elements to appear need more patience than the library's default too.
-vi.setConfig({ testTimeout: 15000 })
 
 /** The listing's requests, with the way a test changes what the route answers next. */
 interface ExperimentsRequests extends Array<FakeRequest> {

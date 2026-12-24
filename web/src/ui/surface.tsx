@@ -212,9 +212,12 @@ export type DataTableColumnLike = string | DataTableColumn
 export interface DataTableProps {
   /** The table's name: read in place of a caption. */
   readonly caption: string
+  /** Classes of the table's own card: the wrapper that scrolls it sideways on a narrow page. */
+  readonly className?: string
+  /** Classes of the table itself, for a rule of a page that is about the table alone (its least width). */
+  readonly tableClassName?: string
   /** The names of the columns, in order; the page gives the rows. */
   readonly columns: readonly DataTableColumnLike[]
-  readonly className?: string
   /** The table sits edge-to-edge inside a panel that already draws the hairline:
    * no card of its own. */
   readonly bare?: boolean
@@ -223,7 +226,14 @@ export interface DataTableProps {
 }
 
 /** A table of records: its columns named once, its rows given by the page. */
-export function DataTable({ caption, columns, className, bare = false, children }: DataTableProps): ReactElement {
+export function DataTable({
+  caption,
+  columns,
+  className,
+  tableClassName,
+  bare = false,
+  children,
+}: DataTableProps): ReactElement {
   return (
     <div
       className={cn(
@@ -232,7 +242,7 @@ export function DataTable({ caption, columns, className, bare = false, children 
         className,
       )}
     >
-      <table className={cn("console-table w-full border-collapse text-left", className)}>
+      <table className={cn("console-table w-full border-collapse text-left", tableClassName)}>
         <caption className="visually-hidden">{caption}</caption>
         <thead>
           <tr className="border-b border-border">

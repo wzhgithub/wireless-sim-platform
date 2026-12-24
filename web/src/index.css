@@ -41,6 +41,7 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-text: var(--destructive-text);
   --color-link: var(--link);
   --color-link-soft: var(--link-soft);
   --color-sidebar: var(--sidebar);
@@ -63,7 +64,7 @@
   --radius-xl: calc(var(--radius) + 4px);
   --radius-2xl: calc(var(--radius) + 8px);
 
-  --shadow-card: var(--shadow-card);
+  --shadow-card: var(--card-shadow);
 }
 
 :root {
@@ -83,6 +84,7 @@
   --accent-foreground: #18181b;
   --destructive: #dc2626;
   --destructive-foreground: #fafafa;
+  --destructive-text: #b91c1c;
   --link: #4338ca;
   --link-soft: #eef2ff;
   --sidebar: #ffffff;
@@ -100,7 +102,7 @@
   --control: #4f46e5;
   --radius: 0.625rem;
   color-scheme: light;
-  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.04), 0 1px 3px 0 rgb(0 0 0 / 0.03);
+  --card-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04), 0 1px 3px 0 rgb(0 0 0 / 0.03);
 }
 
 .dark {
@@ -119,7 +121,8 @@
   --accent: #1c1c20;
   --accent-foreground: #fafafa;
   --destructive: #ef4444;
-  --destructive-foreground: #fafafa;
+  --destructive-foreground: #18181b;
+  --destructive-text: #fca5a5;
   --link: #a5b4fc;
   --link-soft: rgb(99 102 241 / 0.14);
   --sidebar: #0c0c0e;
@@ -136,7 +139,7 @@
   --info-text: #93c5fd;
   --control: #818cf8;
   color-scheme: dark;
-  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+  --card-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.4);
 }
 
 @layer base {

@@ -12,7 +12,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { fireEvent } from "@testing-library/react"
-import { NumberField } from "./controls"
+import { FoldCard, NumberField } from "./controls"
 
 describe("the number field's settled rule", () => {
   it("reads an empty draft of a field the document gives no value for as untouched: nothing invalid, nothing reported", async () => {
@@ -98,5 +98,28 @@ describe("the number field's settled rule", () => {
 
     expect(screen.getByText("请输入不小于 1 的数字。")).toBeDefined()
     expect(onCommit).not.toHaveBeenCalled()
+  })
+
+  it("a card of the editor's rail shows what it holds until its chevron folds it, and unfolds again", async () => {
+    const user = userEvent.setup()
+    render(
+      <FoldCard label="画像" active={false}>
+        <input aria-label="画像名称" />
+      </FoldCard>,
+    )
+    const fold = screen.getByRole("button", { name: "收起画像" })
+    const content = document.getElementById(fold.getAttribute("aria-controls") ?? "")
+    expect(content?.hidden).toBe(false)
+
+    await user.click(fold)
+
+    // What is folded is out of the page for a reader too, as the HTML `hidden` attribute says.
+    expect(content?.hidden).toBe(true)
+    expect(screen.queryByRole("textbox", { name: "画像名称" })).toBeNull()
+
+    await user.click(screen.getByRole("button", { name: "展开画像" }))
+
+    expect(content?.hidden).toBe(false)
+    expect(screen.getByLabelText("画像名称")).toBeDefined()
   })
 })

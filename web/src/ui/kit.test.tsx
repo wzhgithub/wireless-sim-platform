@@ -18,10 +18,11 @@ import {
   LabeledField,
   PageHeader,
   Panel,
+  PasswordInput,
   RadioChoice,
+  SelectBox,
   StatCard,
   StatGrid,
-  SelectBox,
   StatusTag,
   TextLink,
 } from "./kit"
@@ -208,5 +209,21 @@ describe("the console's parts", () => {
     await user.click(within(alert).getByRole("button", { name: "重试" }))
 
     expect(retried).toBe(1)
+  })
+
+  it("the button that shows a password is a control of its own, and does what it says", async () => {
+    const user = userEvent.setup()
+    render(
+      <LabeledField label="口令">
+        <PasswordInput name="password" defaultValue="a-secret" />
+      </LabeledField>,
+    )
+    const field = screen.getByLabelText("口令") as HTMLInputElement
+    expect(field.type).toBe("password")
+
+    await user.click(screen.getByRole("button", { name: "显示口令" }))
+
+    expect((screen.getByLabelText("口令") as HTMLInputElement).type).toBe("text")
+    expect(screen.getByRole("button", { name: "隐藏口令" })).toBeDefined()
   })
 })

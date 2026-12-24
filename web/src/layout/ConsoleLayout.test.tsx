@@ -147,4 +147,25 @@ describe("the console's layout", () => {
     await waitFor(() => expect(screen.getByRole("heading", { name: "登录" })).toBeDefined())
     expect(screen.queryByRole("navigation")).toBeNull()
   })
+
+  it("the side panel has one button for a wide window and one for a narrow one, and each says only its own state", async () => {
+    const user = userEvent.setup()
+    renderLayout(new FakeGateway(fakeUser()), "/jobs")
+    const fold = await screen.findByRole("button", { name: "收起导航" })
+    const draw = screen.getByRole("button", { name: "展开导航" })
+    expect(fold.getAttribute("aria-expanded")).toBe("true")
+    expect(draw.getAttribute("aria-expanded")).toBe("false")
+
+    await user.click(fold)
+
+    // Folding for the wide window leaves the narrow window's state as it was.
+    expect(fold.getAttribute("aria-expanded")).toBe("false")
+    expect(fold.getAttribute("aria-label")).toBe("展开导航")
+    expect(draw.getAttribute("aria-expanded")).toBe("false")
+
+    await user.click(draw)
+
+    expect(draw.getAttribute("aria-expanded")).toBe("true")
+    expect(fold.getAttribute("aria-expanded")).toBe("false")
+  })
 })

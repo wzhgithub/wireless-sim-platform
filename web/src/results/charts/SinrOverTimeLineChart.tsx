@@ -113,7 +113,7 @@ export function SinrOverTimeLineChart({
       tooltip: {
         trigger: "axis",
         backgroundColor: chart.tooltipBackground,
-        borderColor: chart.grid,
+        borderColor: chart.tooltipBorder,
         textStyle: { color: chart.text },
         axisPointer: { type: "line", lineStyle: { color: chart.grid } },
       },

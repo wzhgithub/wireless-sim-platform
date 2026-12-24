@@ -184,11 +184,14 @@ export function ConsoleLayout(): ReactElement {
         <nav id="console-nav" aria-label="控制台页面" className="flex-1 overflow-y-auto px-2 py-3">
           {groups.map((group) => (
             <div key={group.label} className="mb-4 last:mb-0">
-              {group.paths.length > 0 && !folded && (
-                <p className="px-2.5 pb-1.5 text-[11px] leading-4 font-semibold tracking-wider text-muted-foreground/70">
-                  {group.label}
-                </p>
-              )}
+              <p
+                className={cn(
+                  "px-2.5 pb-1.5 text-[11px] leading-4 font-semibold tracking-wider text-muted-foreground",
+                  folded && "md:hidden",
+                )}
+              >
+                {group.label}
+              </p>
               <ul className="flex flex-col gap-0.5">
                 {group.paths.map((path) => {
                   const page = CONSOLE_PAGES.find((candidate) => candidate.path === path)
@@ -242,24 +245,35 @@ export function ConsoleLayout(): ReactElement {
             <span className="signed-in-user truncate text-sm leading-4 font-medium text-foreground" title={`已登录：${user.username}`}>
               {user.username}
             </span>
-            <span className="text-xs leading-4 text-muted-foreground">{user.is_admin ? "管理员" : "成员"}</span>
+            <span className="text-xs leading-4 text-muted-foreground">{user.is_admin ? "管理员" : "用户"}</span>
           </div>
         </div>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-1.5 border-b border-border bg-background/80 px-3 backdrop-blur-md sm:px-4">
+          {/* A wide window: the panel stands beside the page and folds to its icons. A narrow
+              one: it is out of the way and draws over the page. Two buttons, each for its
+              window, so that the two states never answer for each other. */}
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label="切换导航"
-            aria-expanded={folded || drawn ? "true" : "false"}
+            aria-label={folded ? "展开导航" : "收起导航"}
+            aria-expanded={folded ? "false" : "true"}
             aria-controls="console-nav"
-            className="text-muted-foreground"
-            onClick={() => {
-              setFolded((previous) => !previous)
-              setDrawn((previous) => !previous)
-            }}
+            className="text-muted-foreground hidden md:inline-flex"
+            onClick={() => setFolded((previous) => !previous)}
+          >
+            <PanelLeft />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={drawn ? "收起导航" : "展开导航"}
+            aria-expanded={drawn ? "true" : "false"}
+            aria-controls="console-nav"
+            className="text-muted-foreground md:hidden"
+            onClick={() => setDrawn((previous) => !previous)}
           >
             <PanelLeft />
           </Button>

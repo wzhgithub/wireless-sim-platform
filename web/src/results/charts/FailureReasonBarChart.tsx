@@ -71,7 +71,7 @@ export function FailureReasonBarChart({ data, caption }: FailureReasonBarChartPr
       tooltip: {
         trigger: "axis",
         backgroundColor: chart.tooltipBackground,
-        borderColor: chart.grid,
+        borderColor: chart.tooltipBorder,
         textStyle: { color: chart.text },
         axisPointer: { type: "shadow", shadowStyle: { color: chart.grid } },
       },

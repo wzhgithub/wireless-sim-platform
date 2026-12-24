@@ -74,7 +74,6 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       />
       {suffix !== undefined && (
         <span
-          aria-hidden="true"
           className="pointer-events-none absolute top-1/2 right-3 flex -translate-y-1/2 items-center text-muted-foreground [&_svg]:size-4 [&_button]:pointer-events-auto"
         >
           {suffix}

@@ -215,7 +215,7 @@ export function ExperimentsPage(): ReactElement {
       {hasMore && (
         <div className="page-actions">
           <Button variant="outline" loading={loadingMore} onClick={() => void loadMore()}>
-            {loadingMore ? "正在加载…" : "加载更多"}
+            加载更多
           </Button>
         </div>
       )}

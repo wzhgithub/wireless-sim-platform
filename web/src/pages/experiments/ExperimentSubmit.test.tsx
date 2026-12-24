@@ -7,11 +7,6 @@ import { experimentDetailFixture, experimentSummaryFixture } from "../../testing
 import { jobFixture } from "../../testing/jobFixtures"
 import { renderPageAt } from "./testRoutes"
 
-// The page tests render into the simulated browser while this machine serves
-// other work: five seconds is not always enough for one test, and the waits
-// for elements to appear need more patience than the library's default too.
-vi.setConfig({ testTimeout: 15000 })
-
 const SCENARIO_YAML = [
   "scenario_id: scenario-p2p",
   "duration_s: 60",

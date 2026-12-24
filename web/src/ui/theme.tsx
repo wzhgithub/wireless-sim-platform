@@ -69,10 +69,17 @@ export function ThemeProvider({ children }: { children: ReactElement }): ReactEl
 
   useEffect(() => {
     const root = document.documentElement
+    const wasDark = root.classList.contains("dark")
+    const wasDrawnAs = root.style.colorScheme
     root.classList.toggle("dark", scheme === "dark")
     // The browser's own parts — a scroll bar, a drop-down list's panel, a tick in a box — are
     // drawn in the scheme of the page too.
     root.style.colorScheme = scheme
+    return () => {
+      // A page drawn in a theme of its own, and then taken away, leaves the root as it found it.
+      root.classList.toggle("dark", wasDark)
+      root.style.colorScheme = wasDrawnAs
+    }
   }, [scheme])
 
   return (

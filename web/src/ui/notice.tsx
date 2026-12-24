@@ -9,11 +9,11 @@ import { cn } from "../lib/utils"
 import { Button } from "./button"
 
 /** The ground of what went wrong: a card's edge turned to red. */
-export const noticeFrameClasses =
+const noticeFrameClasses =
   "flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50/60 p-3 dark:border-red-500/25 dark:bg-red-500/5"
 
 /** The ground of what went right: a card's edge turned to the colour of success. */
-export const successNoticeClasses =
+const successNoticeClasses =
   "flex items-start gap-2.5 rounded-lg border border-success/25 bg-success/5 p-3"
 
 /** The ground of a request that was refused: a card, with what says so in amber. */
