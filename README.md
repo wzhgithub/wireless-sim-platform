@@ -37,4 +37,5 @@ uv run wsim experiment scenarios_examples/plain_link_sweep.json     # 运行一�
   - [0009 — 同刻批量控制执行与双机异构 CPU/GPU 协同算力拓扑](./docs/adr/0009-tick-batched-control-and-dual-host-gpu-compute.md)
   - [0010 — 由远程作业网关提供的、需要登录的网页控制台](./docs/adr/0010-authenticated-web-console-on-the-job-gateway.md)
   - [0011 — 只保留一个仿真引擎：Python 参考引擎](./docs/adr/0011-one-simulation-engine-the-python-reference-engine.md)
+  - [0012 — 网页控制台的外观采用 shadcn/ui 的设计方式](./docs/adr/0012-the-web-consoles-look-follows-shadcn-ui.md)
 - 参考输入：[docs/reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx](./docs/reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx)
