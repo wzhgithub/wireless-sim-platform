@@ -100,7 +100,6 @@ from wsim.scheduler import (
     RunExecutor,
     analyzers_of,
     envelope_of,
-    host_executor,
 )
 from wsim.store import SeededRng, SqliteArtifactStore
 from wsim.store.identity import AccessTokenRecord, AssetRecord, AuditRecord, UserRecord
@@ -164,9 +163,7 @@ class GatewayService:
         self._executor = (
             executor
             if executor is not None
-            else (
-                scheduler.executor if scheduler is not None else (host_executor() or RunExecutor())
-            )
+            else (scheduler.executor if scheduler is not None else RunExecutor())
         )
         self._scheduler = (
             scheduler if scheduler is not None else ExperimentScheduler(executor=self._executor)

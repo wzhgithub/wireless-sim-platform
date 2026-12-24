@@ -124,7 +124,7 @@ class ControlStepHook(Protocol):
 
 
 class SimulationEngineAdapter(Protocol):
-    """Unified engine seam implemented by ReferenceDiscreteEventAdapter and Ns3EngineAdapter."""
+    """Unified engine seam implemented by ReferenceDiscreteEventAdapter."""
 
     def capability_manifest(self) -> EngineCapabilityManifest: ...
 

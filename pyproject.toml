@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "wireless-sim-platform"
 version = "0.1.0"
-description = "Python-first wireless communication simulation platform on a frozen modular ns-3 engine"
+description = "Python-first wireless communication simulation platform on a frozen modular simulation engine"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

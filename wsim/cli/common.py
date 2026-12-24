@@ -41,7 +41,7 @@ from wsim.contracts import (
     WsimError,
 )
 from wsim.gateway import DEFAULT_GATEWAY_URL, TERMINAL_JOB_STATUSES, GatewayClient
-from wsim.scheduler import RunExecutor, envelope_of, host_executor
+from wsim.scheduler import RunExecutor, envelope_of
 from wsim.scheduler.store_root import DEFAULT_STORE_ROOT_NAME, STORE_ROOT_ENV, default_store_root
 from wsim.store import SqliteArtifactStore
 
@@ -259,9 +259,9 @@ def local_store(
     with store:
         for path in presets or ():
             store.register_preset(load_preset_file(path))
-        # The engine this host named, when it named one: the gateway and the command line of a
-        # host run a scenario on the same engine.
-        yield store, host_executor() or RunExecutor()
+        # The gateway and the command line of a host run a scenario on the same engine: this
+        # host's reference engine.
+        yield store, RunExecutor()
 
 
 # ---------------------------------------------------------------------------

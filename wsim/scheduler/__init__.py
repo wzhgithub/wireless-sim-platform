@@ -22,7 +22,6 @@ what else was in flight, or on wall-clock time. The ``ExperimentScheduler`` read
 where the landed control contract does (a control request's own wall-clock budget).
 """
 
-from wsim.scheduler.engine_choice import ENGINE_BINARY_ENV, EngineChoiceError, host_executor
 from wsim.scheduler.errors import envelope_of, error_from_envelope
 from wsim.scheduler.executor import EngineFactory, RunExecutor
 from wsim.scheduler.materialization import MaterializationLocks, SingleFlightMaterializer
@@ -54,10 +53,7 @@ __all__ = [
     "MaterializationLocks",
     "PluginCatalog",
     "PolicySource",
-    "ENGINE_BINARY_ENV",
-    "EngineChoiceError",
     "RunExecutor",
-    "host_executor",
     "SingleFlightMaterializer",
     "SweepVariant",
     "SweepVariantResult",

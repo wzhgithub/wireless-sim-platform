@@ -72,6 +72,26 @@ def submitted(gateway: GatewayClient, scenario: Any, key: str | None = None) -> 
 
 
 # --------------------------------------------------------------------------
+# What a gateway built with nothing runs
+# --------------------------------------------------------------------------
+
+
+def test_a_gateway_built_without_an_executor_runs_the_reference_engine(
+    store: SqliteArtifactStore,
+) -> None:
+    """``wsim gateway serve`` builds the service with no executor of its own: the host then
+    compiles every scenario against, and runs every job on, its reference engine, and says so
+    in the capabilities it reports to remote clients."""
+    from wsim.gateway import GatewayService
+
+    service = GatewayService(store)
+    try:
+        assert service.capabilities() == reference_capability_manifest()
+    finally:
+        service.close()
+
+
+# --------------------------------------------------------------------------
 # The happy path, end to end
 # --------------------------------------------------------------------------
 
