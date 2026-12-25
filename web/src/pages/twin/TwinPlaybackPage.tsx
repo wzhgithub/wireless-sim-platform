@@ -277,7 +277,7 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
     <>
       <RunIdentity manifest={manifest} />
       {manifestFailure !== null && <ErrorNotice error={manifestFailure} headline="无法读取这次运行的清单：" />}
-      // A page of the run the gateway refused: the playhead rests at it until it is read again.
+      {/* A page of the run the gateway refused: the playhead rests at it until it is read again. */}
       {playback.status === "ready" && playback.error !== null && (
         <ErrorNotice error={playback.error} headline="无法读取这一段的窗口：" onRetry={() => playback.retryPage()} />
       )}

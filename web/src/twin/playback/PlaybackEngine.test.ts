@@ -440,6 +440,27 @@ describe("a page of the run that cannot be read after earlier pages were", () =>
     expect(pagesAsked.filter((asked) => asked === 50)).toHaveLength(2)
   })
 
+  it("is asked for again when the page is retried the very moment the refusal is told of, and the playhead goes on", async () => {
+    const { engine, pagesAsked } = await started({ refuseFrom: 50, refuseTimes: 1 })
+    // A page that asks again as soon as it is told of the refusal, inside the telling itself.
+    let retried = false
+    engine.subscribe(() => {
+      if (!retried && engine.snapshot().error !== null) {
+        retried = true
+        engine.retryPage()
+      }
+    })
+
+    engine.seek(7.3)
+    await settles()
+
+    expect(retried).toBe(true)
+    expect(pagesAsked.filter((asked) => asked === 50)).toHaveLength(2)
+    expect(engine.snapshot().error).toBeNull()
+    expect(engine.snapshot().buffering).toBe(false)
+    expect(engine.snapshot().frame?.window_index).toBe(73)
+  })
+
   it("stops the playhead with the error shown when it plays on into such a page, and carries it on after a retry", async () => {
     const frames = heldFrames()
     const { engine } = await started({ refuseFrom: 50, refuseTimes: 1 }, frames.scheduler)

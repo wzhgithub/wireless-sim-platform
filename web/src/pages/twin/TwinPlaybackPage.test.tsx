@@ -388,6 +388,19 @@ describe("the playback of a run", () => {
     expect(within(curves).getByRole("group", { name: "置信级别" })).toBeDefined()
   })
 
+  it("shows no comment of its own as text on the page", async () => {
+    const gateway = new FakeGateway()
+    serveRun(gateway)
+    renderPlayback(gateway)
+    await opened()
+
+    // A remark written in the page's markup without the braces around it would be shown to a
+    // person as an English sentence on every playback page.
+    const text = document.body.textContent ?? ""
+    expect(text).not.toContain("// A page of the run")
+    expect(text).not.toContain("// ")
+  })
+
   it("lists the run's handovers and takes the playhead to one when it is chosen", async () => {
     const gateway = new FakeGateway()
     serveRun(gateway)

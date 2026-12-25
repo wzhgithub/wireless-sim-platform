@@ -240,6 +240,9 @@ export class FrameStore {
     this.#pagesFailed.clear()
     this.pageFailure = null
     for (const pageStart of refused) {
+      // Nothing of an earlier reading of the page is kept as still on its way: the page is
+      // asked for anew, whatever a reading that has answered may have left behind.
+      this.#pagesInFlight.delete(pageStart)
       void this.#readPage(pageStart)
     }
   }
@@ -359,8 +362,13 @@ export class FrameStore {
       return Promise.resolve()
     }
     const generation = this.#generation
-    const reading = this.#sources.page(pageStart, WINDOW_PAGE_SIZE).then(
+    // The reading answers in one of two ways, and in both the page stops being in flight before
+    // anything is told of it: a listener that asks for the page again the moment it hears of the
+    // refusal must find nothing in flight, or it would be given this reading's answer again and
+    // the gateway would never be asked a second time.
+    const reading: Promise<void> = this.#sources.page(pageStart, WINDOW_PAGE_SIZE).then(
       (page) => {
+        this.#pagesInFlight.delete(pageStart)
         if (generation !== this.#generation) {
           return
         }
@@ -379,6 +387,7 @@ export class FrameStore {
         this.#notify()
       },
       (error: unknown) => {
+        this.#pagesInFlight.delete(pageStart)
         if (generation === this.#generation) {
           // A run with no frame to show cannot be played. One whose later page could not be read
           // keeps what it has: the page is remembered as refused, and the playhead is told,
@@ -393,11 +402,8 @@ export class FrameStore {
         }
       },
     )
-    const settled = reading.then(() => {
-      this.#pagesInFlight.delete(pageStart)
-    })
-    this.#pagesInFlight.set(pageStart, settled)
-    return settled
+    this.#pagesInFlight.set(pageStart, reading)
+    return reading
   }
 
   /** Lets go of the frames of the pages further behind `pageStart` than are kept. */
