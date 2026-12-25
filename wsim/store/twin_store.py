@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import secrets
 import sqlite3
 import struct
@@ -42,7 +43,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
-from typing import Any, Concatenate, NamedTuple
+from typing import Any, Concatenate, NamedTuple, NoReturn
 
 from pydantic import BaseModel, ValidationError
 
@@ -1458,14 +1459,17 @@ def _require_window_ms(window_ms: int) -> None:
 
 
 def _require_later_edit(session_id: str, offered: int, accepted: int | None) -> None:
-    """Refuse an edit number that is not greater than the newest one the session has accepted.
+    """Refuse an edit number that is not a whole number greater than the newest one accepted.
 
     ``latest_edit_seq`` is what tells an edit that a later one has superseded it, so a number
-    that went back would make a superseded edit look current.
+    that went back would make a superseded edit look current. A number of an edit is a whole
+    number: ``True`` would be read as the number one, and a fraction could not be read back
+    as one at all, so each is refused before anything is written.
     """
-    if offered < 1:
+    if isinstance(offered, bool) or not isinstance(offered, int) or offered < 1:
         raise SchemaValidationError(
-            f"an edit of twin session {session_id!r} is counted from 1, not {offered}",
+            f"an edit of twin session {session_id!r} is a whole number counted from 1, not"
+            f" {offered!r}",
             details={"session_id": session_id, "offered_edit_seq": offered},
         )
     if accepted is not None and offered <= accepted:
@@ -1543,6 +1547,39 @@ def _not_gltf(message: str, *, reason: str) -> SchemaValidationError:
     )
 
 
+def _not_json(token: str) -> NoReturn:
+    """Answer Python's reader for one of the three names it takes as a number. JSON has no
+    such number, so the name is refused as the text it is."""
+    raise ValueError(f"{token} is not written in JSON")
+
+
+def _unwritable_in(model: Any) -> tuple[str, str] | None:
+    """What keeps ``model`` from being written out again as JSON in UTF-8, if anything.
+
+    JSON has no way to write a number that is not finite or a surrogate without its other
+    half, yet Python's reader lets both through: a number too large for a float it reads as
+    an infinity, and a lone surrogate written as an escape it reads into a string that is not
+    text. Every string and every number inside ``model`` is examined, in a name as in a
+    value, however deeply nested; ``(reason, description)`` of the first one found is
+    returned, or ``None`` when there is none.
+    """
+    pending: list[Any] = [model]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if any(0xD800 <= ord(character) <= 0xDFFF for character in item):
+                return "unpaired_surrogate", "an unpaired surrogate"
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                return "not_finite_number", "a number that is not finite"
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return None
+
+
 def _check_gltf_document(document: bytes, where: str) -> None:
     """Refuse ``document`` unless it is JSON text that declares glTF 2.0.
 
@@ -1550,9 +1587,12 @@ def _check_gltf_document(document: bytes, where: str) -> None:
     its text is not the store's to repeat.
     """
     try:
-        model = json.loads(document.decode("utf-8-sig"))
+        model = json.loads(document.decode("utf-8-sig"), parse_constant=_not_json)
     except (UnicodeDecodeError, ValueError) as exc:
         raise _not_gltf(f"{where} is not JSON text", reason="not_json") from exc
+    unwritable = _unwritable_in(model)
+    if unwritable is not None:
+        raise _not_gltf(f"{where} holds {unwritable[1]}", reason=unwritable[0])
     asset = model.get("asset") if isinstance(model, dict) else None
     if not isinstance(asset, dict) or asset.get("version") != "2.0":
         raise _not_gltf(f"{where} does not declare glTF 2.0", reason="not_gltf_2")

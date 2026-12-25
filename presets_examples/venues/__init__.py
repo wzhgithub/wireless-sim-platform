@@ -18,6 +18,7 @@ by the same names — ``build_<venue>_venue``, ``build_<venue>_scenario`` and
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Mapping
 
 from presets_examples.venues.campus_binjiang import (
@@ -66,11 +67,30 @@ DIGITAL_TWIN_VENUE_IDS: tuple[str, ...] = (
 )
 
 
+@functools.lru_cache(maxsize=1)
 def build_builtin_catalog() -> BuiltinCatalog:
-    """Everything the platform ships, built together.
+    """Everything the platform ships, assembled at most once in a process and then shared.
 
     Each scene names its venue by the digest that venue has when it is built here, so the
-    venues are built once and the scenes are built on them.
+    venues are built together and the scenes are built on them. Putting them together means
+    placing a thousand nodes and their links, which a gateway that seeds several stores, or
+    a test suite that seeds one for each test, need not do every time.
+
+    What the catalog holds is therefore shared by everyone who asks for it. Its models are
+    frozen, but they hold dictionaries, so it is read-only by agreement and not by force: a
+    caller that wants another scene makes a copy of one (``model_copy``) instead of writing
+    into it. :func:`build_builtin_catalog_fresh` assembles the catalog again, and
+    ``build_builtin_catalog.cache_clear()`` lets go of what was assembled.
+    """
+    return build_builtin_catalog_fresh()
+
+
+def build_builtin_catalog_fresh() -> BuiltinCatalog:
+    """Everything the platform ships, assembled again from the builders on every call.
+
+    This is what :func:`build_builtin_catalog` assembles once and then shares. It is kept
+    apart from that cache so that whether the builders give the same documents twice can be
+    tested by building twice for real.
     """
     # Imported here, and not at the top of the module: the corridor's builders import this
     # package's helpers, so the two modules must not load each other.
@@ -134,6 +154,7 @@ __all__ = [
     "build_all_builtin_bundles",
     "build_all_builtin_venues",
     "build_builtin_catalog",
+    "build_builtin_catalog_fresh",
     "build_builtin_terminology_profiles",
     "build_campus_binjiang_bundle",
     "build_campus_binjiang_scenario",

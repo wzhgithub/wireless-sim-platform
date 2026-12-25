@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import struct
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -282,3 +283,84 @@ def test_an_asset_larger_than_32_mib_is_refused_before_any_of_it_is_read(twin: T
     assert refused.value.http_status == 400
     assert refused.value.details["reason"] == "too_large"
     assert refused.value.details["size_bytes"] == 32 * MIB + 1
+
+
+# -- values JSON has no way to write -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "number",
+    ["NaN", "Infinity", "-Infinity", "1e999"],
+    ids=["nan", "infinity", "-infinity", "too_large_for_a_float"],
+)
+def test_a_gltf_document_holding_a_number_that_is_not_finite_is_refused(
+    twin: TwinStore, artifact_store: SqliteArtifactStore, number: str
+) -> None:
+    """Python reads ``NaN`` and ``Infinity`` where JSON has no such words, and a number too
+    large for a float as an infinity. Stored, either would be a value nothing else can read."""
+    document = (
+        f'{{"asset":{{"version":"2.0"}},"nodes":[{{"translation":[{number},0,0]}}]}}'.encode()
+    )
+
+    with pytest.raises(SchemaValidationError) as refused:
+        twin.put_gltf_asset(document, "model.gltf")
+
+    assert refused.value.http_status == 400
+    assert nothing_is_stored(artifact_store)
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity"], ids=["nan", "infinity"])
+def test_a_glb_whose_json_chunk_holds_a_number_that_is_not_finite_is_refused(
+    twin: TwinStore, artifact_store: SqliteArtifactStore, number: str
+) -> None:
+    document = f'{{"asset":{{"version":"2.0"}},"translation":[{number},0,0]}}'.encode()
+
+    with pytest.raises(SchemaValidationError) as refused:
+        twin.put_gltf_asset(glb(document), "model.glb")
+
+    assert refused.value.http_status == 400
+    assert nothing_is_stored(artifact_store)
+
+
+#: Documents whose text holds a surrogate that no second half completes. JSON writes one as
+#: an escape, and Python reads that escape into a string that is not text: it could never be
+#: written out again as UTF-8.
+LONE_SURROGATES: Mapping[str, bytes] = {
+    "a_high_surrogate_alone": b'{"asset":{"version":"2.0"},"nodes":[{"name":"\\ud800"}]}',
+    "a_low_surrogate_alone": b'{"asset":{"version":"2.0"},"nodes":[{"name":"\\udc00"}]}',
+    "a_surrogate_before_an_ordinary_character": (
+        b'{"asset":{"version":"2.0"},"nodes":[{"name":"\\ud800A"}]}'
+    ),
+    "a_surrogate_as_a_name": b'{"asset":{"version":"2.0"},"nodes":{"\\ud800": 1}}',
+}
+
+
+@pytest.mark.parametrize("document", list(LONE_SURROGATES.values()), ids=list(LONE_SURROGATES))
+@pytest.mark.parametrize("as_glb", [False, True], ids=["gltf", "glb"])
+def test_a_document_holding_an_unpaired_surrogate_is_refused(
+    twin: TwinStore, artifact_store: SqliteArtifactStore, document: bytes, as_glb: bool
+) -> None:
+    model = glb(document) if as_glb else document
+
+    with pytest.raises(SchemaValidationError) as refused:
+        twin.put_gltf_asset(model, "model.glb" if as_glb else "model.gltf")
+
+    assert refused.value.http_status == 400
+    assert nothing_is_stored(artifact_store)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["\\ud83d\\ude00", "\U0001f600"],
+    ids=["as_an_escaped_pair", "written_in_utf8"],
+)
+def test_a_character_outside_the_basic_plane_is_kept_whatever_way_it_is_written(
+    twin: TwinStore, name: str
+) -> None:
+    """Only a surrogate without its other half is refused: a pair is how JSON writes a
+    character outside the basic plane."""
+    document = f'{{"asset":{{"version":"2.0"}},"nodes":[{{"name":"{name}"}}]}}'.encode()
+
+    uri, digest = twin.put_gltf_asset(document, "model.gltf")
+
+    assert twin.read_gltf_asset(uri, digest) == document

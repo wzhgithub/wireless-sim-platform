@@ -16,6 +16,8 @@ import pytest
 from presets_examples.high_speed_heterogeneous import build_high_speed_venue
 from presets_examples.venues import (
     build_all_builtin_venues,
+    build_builtin_catalog,
+    build_builtin_catalog_fresh,
     build_campus_binjiang_venue,
     build_campus_small_venue,
     build_factory_venue,
@@ -86,6 +88,19 @@ def test_a_venue_built_twice_is_one_document_with_one_digest(venue_id: str) -> N
     assert again == first
     assert sha256_canonical(first) == sha256_canonical(again)
     assert first.venue_id == venue_id
+
+
+def test_the_catalog_a_process_shares_is_what_its_builders_make_again() -> None:
+    """The catalog is built once and then shared, so that a process need not assemble it
+    again for every store it seeds. This builds it again from the builders and compares, and
+    computes the laboratory's fields again, so that sharing it cannot hide a builder that
+    gives a different document on another day."""
+    shared = build_builtin_catalog()
+
+    assert build_builtin_catalog() is shared
+    assert build_builtin_catalog_fresh() == shared
+    laboratory = next(venue for venue in shared.venues if venue.venue_id == "lab-studio")
+    assert tuple(field.ref for field in build_lab_fields()) == laboratory.precomputed_fields
 
 
 @pytest.mark.parametrize("venue_id", list(VENUE_BUILDERS))

@@ -316,6 +316,24 @@ def test_the_edit_number_of_a_session_only_moves_forward(twin: TwinStore) -> Non
     assert twin.update_session(session_id, latest_edit_seq=8).latest_edit_seq == 8
 
 
+@pytest.mark.parametrize("offered", [True, 1.5], ids=["a_boolean", "a_fraction"])
+def test_an_edit_number_that_is_not_a_whole_number_is_refused(
+    twin: TwinStore, offered: object
+) -> None:
+    """``True`` reads as the number one and a fraction is no number of an edit. Neither may be
+    written, and neither may be found out only once the session is read back."""
+    venue = build_venue()
+    twin.save_venue(venue)
+    session_id = twin.create_session(bundle_of(venue)).session_id
+
+    with pytest.raises(SchemaValidationError) as refused:
+        twin.update_session(session_id, latest_edit_seq=offered)  # type: ignore[arg-type]
+
+    assert refused.value.http_status == 400
+    assert twin.get_session(session_id).latest_edit_seq is None
+    assert twin.update_session(session_id, latest_edit_seq=1).latest_edit_seq == 1
+
+
 def test_a_session_may_name_a_stored_run_as_its_base_run_and_no_other(
     twin: TwinStore, artifact_store: SqliteArtifactStore
 ) -> None:
