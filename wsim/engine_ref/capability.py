@@ -2,7 +2,8 @@
 
 :func:`reference_capability_manifest` is the single validation truth source for every
 ``ModelSpecRef`` a scenario may point at the reference engine adapter.
-It declares the sixteen core ``Engine Primitive`` schemas, the observable state a
+It declares the sixteen core ``Engine Primitive`` schemas, the three the Digital Twin adds
+(waypoint routes, Doppler fast fading, PRB scheduling), the observable state a
 ``Control Policy Plugin`` may read through ``SimViewSnapshot``, the writable ``Control Knob``
 definitions (value schema, target level, ``apply_boundary``, ``dirty_graphs``) and the
 ``Materialized IR`` versions the four readers accept.
@@ -11,6 +12,9 @@ Conventions
 -----------
 * Every model-slot parameter is optional unless the primitive is meaningless without it, so
   the official Scenario Presets (which name primitives without ``params``) compile unchanged.
+  The three newer primitives follow the same rule and state their defaults in their schemas:
+  ``prop.doppler_fast_fading.v1`` uses a path-loss exponent of 3.0 when none is given, and
+  ``mob.waypoints.v1`` without ``waypoints_m`` holds the node where it is.
 * A ``Materialized IR`` is bound to a slot either because the IR is self-describing
   (``CHANNEL_TRACE_TENSOR`` rows name both endpoints, ``DISCRETE_EVENT_STREAM`` rows name
   their canonical target) or because the plan holds exactly one IR of that kind. A slot may
@@ -39,10 +43,20 @@ from wsim.contracts import (
 ENGINE_CAPABILITY_API = "1.0.0"
 #: Identity of the engine semantics the reference engine reproduces.
 NS3_BASELINE_ID = "wsim-reference-python-1.0.0"
-#: Version of the adapter implementation, mixed into ``engine_image_digest``.
-ADAPTER_VERSION = "1.0.0"
+#: Version of the adapter implementation, mixed into ``engine_image_digest``. The Digital Twin
+#: added primitives, knobs, observables and checkpoints in 1.1.0: a run names the engine build
+#: that made it.
+ADAPTER_VERSION = "1.1.0"
 #: ``ir_schema_version`` accepted by every reader.
 SUPPORTED_IR_VERSION = "1.0"
+
+#: Path-loss exponent of ``prop.doppler_fast_fading.v1`` when its parameters name none.
+DEFAULT_FADING_EXPONENT = 3.0
+#: Speed of ``mob.waypoints.v1`` when its parameters name none: a walking pace, as
+#: ``VenueRoute.default_speed_mps``.
+DEFAULT_WAYPOINT_SPEED_MPS = 1.0
+#: PRB schedulers of ``mac.prb_ofdma.v1``, by name.
+PRB_SCHEDULERS = ("rr", "pf", "priority")
 
 # --- knob ids -----------------------------------------------------------------
 
@@ -53,6 +67,8 @@ POINTING_KNOB = "antenna.pointing_az_deg"
 SLOT_TABLE_KNOB = "tdma.slot_table"
 NEXT_HOP_KNOB = "routing.next_hop"
 JAMMER_ENABLED_KNOB = "jammer.enabled"
+NODE_ENABLED_KNOB = "node.enabled"
+PRB_SCHEDULER_KNOB = "mac.prb_scheduler"
 
 #: Control frame at which ``NEXT_FRAME_BOUNDARY`` commits apply on a target that mounts no
 #: TDMA MAC.
@@ -79,6 +95,11 @@ def _object(properties: dict[str, Any], *, required: tuple[str, ...] = ()) -> di
 
 def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
     return {"oneOf": [{"type": "null"}, schema]}
+
+
+def _vector3(**limits: Any) -> dict[str, Any]:
+    """A point or a vector in metres: three numbers, ``x``, ``y`` and ``z``."""
+    return {"type": "array", "items": _number(**limits), "minItems": 3, "maxItems": 3}
 
 
 _EMPTY_OBJECT = _object({})
@@ -172,6 +193,38 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
         ),
     ),
     PrimitiveSchema(
+        primitive_id="mac.prb_ofdma.v1",
+        category=PrimitiveCategory.MAC,
+        version="1.0.0",
+        params_json_schema=_object(
+            {
+                "slot_duration_s": _number(
+                    minimum=1e-4,
+                    description="Length of one scheduling slot; 1 ms. A tenth of a millisecond is"
+                    " the shortest accepted.",
+                ),
+                "total_prbs": _integer(
+                    minimum=1,
+                    description="Physical Resource Blocks the interface divides each slot into.",
+                ),
+                "scheduler": {
+                    "enum": list(PRB_SCHEDULERS),
+                    "description": "rr serves the queued links in turn, pf favours the link whose"
+                    " recent SINR promises the most bits per unit of its average throughput, and"
+                    " priority serves the nodes named in priority_node_ids first.",
+                },
+                "priority_node_ids": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                    "description": "Nodes the priority scheduler serves before every other.",
+                },
+                "max_tx_attempts": _integer(
+                    minimum=1, description="ARQ attempts per hop before the packet is abandoned."
+                ),
+            }
+        ),
+    ),
+    PrimitiveSchema(
         primitive_id="prop.free_space.v1",
         category=PrimitiveCategory.CHANNEL,
         version="1.0.0",
@@ -195,6 +248,34 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 ),
                 "interference_coupling_reference_distance_m": _number(exclusiveMinimum=0),
                 "interference_coupling_reference_loss_db": _nullable(_number()),
+            }
+        ),
+    ),
+    PrimitiveSchema(
+        primitive_id="prop.doppler_fast_fading.v1",
+        category=PrimitiveCategory.CHANNEL,
+        version="1.0.0",
+        params_json_schema=_object(
+            {
+                "exponent": _number(
+                    minimum=1.0, maximum=6.0, description="Path-loss exponent; 3.0 when omitted."
+                ),
+                "reference_distance_m": _number(exclusiveMinimum=0),
+                "reference_loss_db": _nullable(
+                    _number(
+                        description="Path loss at the reference distance; null uses free space at"
+                        " the transmitter frequency."
+                    )
+                ),
+                "k_factor_db": _number(
+                    description="Rician K-factor of the fast fading. At or below -30 dB the fading"
+                    " is Rayleigh, with no line-of-sight component."
+                ),
+                "coherence_scale": _number(
+                    exclusiveMinimum=0,
+                    description="How many times longer the channel keeps its state than under the"
+                    " classical model: the fading varies at the Doppler frequency divided by this.",
+                ),
             }
         ),
     ),
@@ -246,6 +327,37 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 }
             },
             required=("velocity_mps",),
+        ),
+    ),
+    PrimitiveSchema(
+        primitive_id="mob.waypoints.v1",
+        category=PrimitiveCategory.MOBILITY,
+        version="1.0.0",
+        params_json_schema=_object(
+            {
+                "waypoints_m": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": _vector3(),
+                    "description": "The corners of the route, each as [x, y, z] in metres from"
+                    " the node's position_m. Without them the node holds its position.",
+                },
+                "speed_mps": _number(minimum=0, description="Ground speed along the route."),
+                "closed_loop": {
+                    "type": "boolean",
+                    "description": (
+                        "Return from the last corner to the first and go round again, instead of"
+                        " holding at the last corner."
+                    ),
+                },
+                "dwell_s": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": (
+                        "Time the node stands at each corner before setting out on the next leg."
+                    ),
+                },
+            }
         ),
     ),
     PrimitiveSchema(
@@ -306,7 +418,8 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
     ),
 )
 
-#: Observables a control policy can read: numeric ones populate ``SimViewSnapshot.node_metrics``.
+#: Observables a control policy can read. The numeric ones populate ``SimViewSnapshot.node_metrics``
+#: and the rest populate ``SimViewSnapshot.extra``: a station table or a node id is not a number.
 OBSERVABLES: dict[str, dict[str, Any]] = {
     "sinr_db": _number(description="Most recent effective SINR adjudicated at the target."),
     "interference_dbm": _number(description="Interference power of that most recent adjudication."),
@@ -325,12 +438,60 @@ OBSERVABLES: dict[str, dict[str, Any]] = {
         minimum=0,
         description="Transmitters coupled to the target in the Interference Coupling graph.",
     ),
+    "neighbor_rsrp_dbm": {
+        "type": "object",
+        "additionalProperties": _number(),
+        "description": "In ``extra``: reference-signal power, in dBm, of every Base Station the"
+        " node hears, by station node id. An empty object for a node that measures nothing.",
+    },
+    "serving_node_id": _nullable(
+        {
+            "type": "string",
+            "minLength": 1,
+            "description": "In ``extra``: the node's Serving Base Station, or null when it has"
+            " none.",
+        }
+    ),
+    "prb_used": _integer(
+        minimum=0,
+        description="Physical Resource Blocks allocated in the slot an interface last scheduled.",
+    ),
+    "prb_utilization": _number(
+        minimum=0.0,
+        maximum=1.0,
+        description="Share of an interface's Physical Resource Blocks that its last slot"
+        " allocated.",
+    ),
+    "position_m": {
+        **_vector3(),
+        "description": "In ``extra``: where the node is, as [x, y, z] in metres.",
+    },
+    "velocity_mps": {
+        **_vector3(),
+        "description": "In ``extra``: how the node moves, as [vx, vy, vz] in metres per second.",
+    },
 }
 
 _NEXT_HOP_VALUE = _object(
     {
-        "dst_node_id": {"type": "string", "minLength": 1},
-        "next_hop_node_id": _nullable({"type": "string", "minLength": 1}),
+        "dst_node_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The final destination of the packets the override routes, or '*' for"
+            " every destination: a handover moves all of a terminal's traffic together.",
+        },
+        "next_hop_node_id": _nullable(
+            {
+                "type": "string",
+                "minLength": 1,
+                "description": "The neighbour the packets go to next; null clears the override.",
+            }
+        ),
+        "reason": {
+            "type": "string",
+            "description": "Why the route changes. A new Serving Base Station is recorded as a Cell"
+            " Handover carrying this reason.",
+        },
     },
     required=("dst_node_id", "next_hop_node_id"),
 )
@@ -401,6 +562,25 @@ _KNOBS: tuple[ControlKnobSpec, ...] = (
         ApplyBoundary.IMMEDIATE_WITH_CHUNK_SPLIT,
         (DirtyGraphKind.INTERFERENCE_GRAPH,),
         {"type": "boolean"},
+    ),
+    _knob(
+        NODE_ENABLED_KNOB,
+        KnobTargetLevel.NODE,
+        ApplyBoundary.IMMEDIATE_WITH_CHUNK_SPLIT,
+        (DirtyGraphKind.LOGICAL_GRAPH, DirtyGraphKind.INTERFERENCE_GRAPH),
+        {
+            "type": "boolean",
+            "description": "false takes the node out of service at once, as an outage does: it"
+            " stops emitting, routes no longer pass through it and it hears nothing. true brings"
+            " it back.",
+        },
+    ),
+    _knob(
+        PRB_SCHEDULER_KNOB,
+        KnobTargetLevel.INTERFACE,
+        ApplyBoundary.NEXT_FRAME_BOUNDARY,
+        (DirtyGraphKind.NONE,),
+        {"enum": list(PRB_SCHEDULERS)},
     ),
 )
 

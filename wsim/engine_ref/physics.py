@@ -16,6 +16,9 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from wsim.contracts import canonical_json_bytes
+from wsim.store.rng import derive_stream_seed
+
 SPEED_OF_LIGHT_MPS = 299_792_458.0
 
 NDArrayF = npt.NDArray[np.float64]
@@ -150,6 +153,82 @@ def parabolic_gain_db(
     off_axis = np.asarray(theta_deg, dtype=np.float64)
     attenuation = np.minimum(12.0 * (off_axis / beamwidth_3db_deg) ** 2, front_to_back_db)
     return max_gain_db - attenuation
+
+
+# ---------------------------------------------------------------------------
+# Doppler shift and fast fading
+# ---------------------------------------------------------------------------
+
+#: Paths summed by the scattering component of the fast fading.
+FADING_PATHS = 16
+#: Arrival angles of the sixteen paths of the scattering component, spread evenly around the node
+#: and symmetric about the direction of motion: the Doppler frequency of path ``m`` is
+#: ``f_d · cos(angles[m])`, over the classical Jakes spectrum. No path arrives exactly broadside,
+#: so every path turns and none stands still.
+FADING_ARRIVAL_ANGLES = 2.0 * math.pi * (np.arange(FADING_PATHS) + 0.5) / FADING_PATHS
+#: Below this Rician K-factor, in dB, the line-of-sight component counts for nothing.
+RAYLEIGH_K_FACTOR_DB = -30.0
+#: Smallest power gain the fading reports: 120 dB below unity keeps every loss finite.
+MIN_FADING_GAIN = 1e-12
+
+
+def doppler_shift_hz(relative_speed_mps: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
+    """Maximum Doppler shift ``f_d = v · f_c / c`` of a link whose ends close at ``v``."""
+    return (
+        np.asarray(relative_speed_mps, dtype=np.float64)
+        * np.asarray(frequency_hz, dtype=np.float64)
+        / SPEED_OF_LIGHT_MPS
+    )
+
+
+def fading_phasors(
+    seed: int, src_id: str, dst_id: str, *, paths: int = 16
+) -> npt.NDArray[np.complex128]:
+    """The unit phasors of the ``paths`` scattering paths of one directed link.
+
+    They are a pure function of ``(seed, src_id, dst_id)``: each phase is twice pi times a
+    uniform draw the platform's stream rule derives, so the same run gives the same fading on
+    every host and two links never share a table. Nothing is drawn from a generator.
+    """
+    link = canonical_json_bytes([src_id, dst_id]).decode("utf-8")
+    stream = f"fading/{link}"
+    return np.asarray(
+        [
+            np.exp(1j * 2.0 * math.pi * (derive_stream_seed(seed, f"{stream}/{index}") / 2.0**64))
+            for index in range(paths)
+        ],
+        dtype=np.complex128,
+    )
+
+
+def rician_fading_db(
+    phasors: npt.ArrayLike,
+    doppler_hz: npt.ArrayLike,
+    k_factor_db: float,
+    sim_time_s: npt.ArrayLike,
+) -> Any:
+    """Loss in dB of Rician fast fading at one instant; negative when the paths add constructively.
+
+    ``phasors`` is ``(..., paths)`` for each link and ``doppler_hz`` and ``sim_time_s`` broadcast
+    against its leading shape. Every path turns at its own Doppler frequency; the scattering
+    component is their sum scaled to unit mean power, and the line-of-sight component carries the
+    share the K-factor gives it. At or below :data:`RAYLEIGH_K_FACTOR_DB` there is none. The
+    result has unit mean power, so the large-scale path loss stands on its own.
+    """
+    phases = np.asarray(phasors, dtype=np.complex128)
+    turning = np.exp(
+        2j
+        * math.pi
+        * np.asarray(doppler_hz, dtype=np.float64)[..., None]
+        * np.cos(FADING_ARRIVAL_ANGLES)
+        * np.asarray(sim_time_s, dtype=np.float64)[..., None]
+    )
+    # The paths, of unit power each, share the unit power of the component between them.
+    scattered = np.sum(phases * turning, axis=-1) / math.sqrt(phases.shape[-1])
+    k_factor = 0.0 if k_factor_db <= RAYLEIGH_K_FACTOR_DB else 10.0 ** (k_factor_db / 10.0)
+    line_of_sight = math.sqrt(k_factor / (k_factor + 1.0))
+    gain = np.abs(line_of_sight + scattered / math.sqrt(k_factor + 1.0)) ** 2
+    return -10.0 * np.log10(np.maximum(gain, MIN_FADING_GAIN))
 
 
 # ---------------------------------------------------------------------------

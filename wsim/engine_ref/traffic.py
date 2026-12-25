@@ -31,6 +31,7 @@ from wsim.engine_ref.primitives import (
     TRAFFIC_PRIMITIVE_IDS,
     CbrTraffic,
     CsmaParams,
+    PrbOfdmaParams,
     TdmaParams,
     TxOnlyParams,
     build_traffic,
@@ -56,6 +57,9 @@ def grid_instant(time_s: float) -> float:
     """
     return round(time_s, 9)
 
+
+#: Key of a ``routing.next_hop`` override that routes packets to every final destination.
+ANY_DESTINATION = "*"
 
 _NO_ROUTE = object()
 _UNREGISTERED = object()
@@ -163,28 +167,45 @@ def route(world: SimulationWorld, node: NodeRuntime, dst_node_id: str) -> Any:
     * ``_NO_ROUTE`` — no path over the scenario's ``Logical Links`` exists;
     * ``_UNREGISTERED`` — a ``routing.next_hop`` override names an unlinked neighbour.
     """
-    if dst_node_id in node.next_hop_overrides:
-        next_hop = node.next_hop_overrides[dst_node_id]
-        if next_hop is not None:
-            links = world.logical.links_to(node.node_id, next_hop)
-            return links[0] if links else _UNREGISTERED
+    # An override for the packet's own destination comes first, then one for every destination.
+    for destination in (dst_node_id, ANY_DESTINATION):
+        if destination in node.next_hop_overrides:
+            next_hop = node.next_hop_overrides[destination]
+            if next_hop is not None:
+                links = world.logical.links_to(node.node_id, next_hop)
+                return links[0] if links else _UNREGISTERED
+            break
 
     def can_forward(node_id: str) -> bool:
-        return world.nodes[node_id].forwards and not world.nodes[node_id].failed
+        return world.nodes[node_id].forwards and world.nodes[node_id].in_service
 
     def is_active(node_id: str) -> bool:
-        return not world.nodes[node_id].failed
+        return world.nodes[node_id].in_service
 
     key = (node.node_id, dst_node_id)
     active = world.logical.routes(can_forward=can_forward, is_active=is_active).get(key)
     if active is not None:
         return active
-    if world.nodes[dst_node_id].failed:
+    if not world.nodes[dst_node_id].in_service:
         return _NODE_FAILED
     unblocked = world.logical.routes(
         can_forward=can_forward, is_active=is_active, respect_outages=False
     ).get(key)
     return _LINK_OUTAGE if unblocked is not None else _NO_ROUTE
+
+
+def reroute_queued(world: SimulationWorld, node: NodeRuntime) -> None:
+    """Route afresh every packet waiting at ``node``: its next hops have changed.
+
+    A handover moves a terminal's traffic to its new ``Serving Base Station``, packets it has
+    not sent yet included. They are routed again in the order they queued, so each takes the
+    route the overrides name now; one that has none left is recorded with what stopped it.
+    """
+    for interface in node.interfaces.values():
+        waiting = list(interface.queue)
+        interface.queue.clear()
+        for packet in waiting:
+            enqueue(world, node, packet)
 
 
 def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
@@ -217,6 +238,10 @@ def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
         world.schedule(
             world.now + slots * interface.mac.slot_s, PRIORITY_START, "csma_attempt", interface
         )
+    elif isinstance(interface.mac, PrbOfdmaParams):
+        from wsim.engine_ref import prb
+
+        prb.schedule_next(world, interface)
     else:
         return
     interface.opportunity_pending = True
@@ -247,10 +272,16 @@ def record(
     verdict: ChainVerdict | None,
     *,
     delivered_e2e: bool = False,
+    at_s: float | None = None,
 ) -> None:
-    """Append the ``PacketEventRecord`` of one hop attempt."""
+    """Append the ``PacketEventRecord`` of one hop attempt.
+
+    The record is dated at the current virtual time, or at ``at_s``: a transmission cut short by
+    its node leaving service is recorded at the cut, and dated at the end of the airtime it
+    would have had.
+    """
     world.records.append(
-        _record_of(world, packet, source, target, failure_reason, verdict, delivered_e2e)
+        _record_of(world, packet, source, target, failure_reason, verdict, delivered_e2e, at_s)
     )
 
 
@@ -262,9 +293,10 @@ def _record_of(
     failure_reason: FailureReasonCode | None,
     verdict: ChainVerdict | None,
     delivered_e2e: bool,
+    at_s: float | None = None,
 ) -> Any:
     return PacketEventRecord(
-        sim_time_s=world.now,
+        sim_time_s=world.now if at_s is None else at_s,
         lineage=packet.lineage,
         src_node_id=source[0],
         src_interface_id=source[1],

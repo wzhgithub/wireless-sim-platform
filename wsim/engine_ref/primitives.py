@@ -8,6 +8,7 @@ lives on the Radio Interface of the simulation world and is changed exclusively 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -15,8 +16,19 @@ from typing import Any, Protocol
 import numpy as np
 import numpy.typing as npt
 
-from wsim.contracts import CapabilityMismatchError, ModelSpecRef, PrimitiveCategory
+from wsim.contracts import (
+    CapabilityMismatchError,
+    ModelSpecRef,
+    PrimitiveCategory,
+    SchemaValidationError,
+)
 from wsim.engine_ref import physics
+from wsim.engine_ref.capability import (
+    CONTROL_FRAME_DURATION_S,
+    DEFAULT_FADING_EXPONENT,
+    DEFAULT_WAYPOINT_SPEED_MPS,
+    PRB_SCHEDULERS,
+)
 from wsim.engine_ref.ir_readers import AntennaGainGrid
 
 NDArrayF = npt.NDArray[np.float64]
@@ -61,6 +73,51 @@ class CsmaParams:
     max_backoff_s: float = CSMA_MAX_BACKOFF_S
 
 
+#: Defaults of ``mac.prb_ofdma.v1``: a 1 ms slot of 50 Physical Resource Blocks.
+PRB_SLOT_S = 0.001
+PRB_TOTAL_PRBS = 50
+PF_SCHEDULER = "pf"
+#: Shortest slot ``mac.prb_ofdma.v1`` accepts. A shorter one schedules more events per second of
+#: virtual time than a run can carry.
+PRB_MIN_SLOT_S = 1e-4
+
+
+@dataclass(frozen=True)
+class PrbOfdmaParams:
+    """``mac.prb_ofdma.v1``: one slot at a time, each divided into ``total_prbs`` blocks.
+
+    At the start of every slot the interface divides the slot's blocks among the links that have
+    packets waiting, in the order ``scheduler`` puts them: ``rr`` in turn, ``pf`` by proportional
+    fairness, ``priority`` with the nodes of ``priority_node_ids`` first. A frame, at whose
+    boundary ``mac.prb_scheduler`` takes effect, is the control frame cut down to whole slots.
+    """
+
+    slot_duration_s: float = PRB_SLOT_S
+    total_prbs: int = PRB_TOTAL_PRBS
+    scheduler: str = PF_SCHEDULER
+    priority_node_ids: tuple[str, ...] = ()
+    max_tx_attempts: int = MAX_TX_ATTEMPTS
+
+    def __post_init__(self) -> None:
+        _checked(self.slot_duration_s, "slot_duration_s", at_least=PRB_MIN_SLOT_S)
+        if self.total_prbs < 1:
+            raise _refusal("total_prbs", self.total_prbs, "must be at least 1")
+        if self.max_tx_attempts < 1:
+            raise _refusal("max_tx_attempts", self.max_tx_attempts, "must be at least 1")
+        if self.scheduler not in PRB_SCHEDULERS:
+            raise CapabilityMismatchError(
+                f"mac.prb_ofdma.v1 names an unknown scheduler '{self.scheduler}'; the engine"
+                f" schedules with {', '.join(PRB_SCHEDULERS)}",
+                details={"scheduler": self.scheduler, "known_schedulers": list(PRB_SCHEDULERS)},
+            )
+
+    @property
+    def frame_duration_s(self) -> float:
+        """The control frame in whole slots: ten 1 ms slots at the default slot length."""
+        slots = max(1, int(CONTROL_FRAME_DURATION_S / self.slot_duration_s + 1e-9))
+        return slots * self.slot_duration_s
+
+
 @dataclass(frozen=True)
 class TxOnlyParams:
     """``mac.tx_only.v1``: the interface transmits and never receives (a JAMMER's MAC)."""
@@ -96,6 +153,58 @@ class LogDistancePropagation:
 
 
 @dataclass(frozen=True)
+class DopplerFastFadingPropagation:
+    """``prop.doppler_fast_fading.v1``: log-distance loss under fast fading.
+
+    The large-scale loss is that of ``prop.log_distance.v1`` and is what interference coupling
+    is pruned on. On top of it the wanted signal of a link fades: its scattering paths turn at
+    the Doppler frequencies of the link's relative speed, so a faster link fades faster.
+    """
+
+    exponent: float = DEFAULT_FADING_EXPONENT
+    reference_distance_m: float = 1.0
+    reference_loss_db: float | None = None
+    k_factor_db: float = 6.0
+    coherence_scale: float = 1.0
+
+    def __post_init__(self) -> None:
+        # JSON Schema counts NaN and infinity as numbers, so a range in the schema is not enough:
+        # the model checks its own parameters, whatever way they reach it.
+        _checked(self.exponent, "exponent", at_least=1.0, at_most=6.0)
+        _checked(self.reference_distance_m, "reference_distance_m", above=0.0)
+        if self.reference_loss_db is not None:
+            _checked(self.reference_loss_db, "reference_loss_db")
+        _checked(self.k_factor_db, "k_factor_db")
+        _checked(self.coherence_scale, "coherence_scale", above=0.0)
+
+    def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
+        return physics.log_distance_path_loss_db(
+            distance_m,
+            frequency_hz,
+            exponent=self.exponent,
+            reference_distance_m=self.reference_distance_m,
+            reference_loss_db=self.reference_loss_db,
+        )
+
+    def doppler_shift_hz(
+        self, relative_speed_mps: npt.ArrayLike, frequency_hz: npt.ArrayLike
+    ) -> Any:
+        """Maximum Doppler shift of a link whose ends approach at ``relative_speed_mps``."""
+        return physics.doppler_shift_hz(relative_speed_mps, frequency_hz) / self.coherence_scale
+
+    def fading_db(
+        self, phasors: npt.ArrayLike, doppler_hz: npt.ArrayLike, sim_time_s: npt.ArrayLike
+    ) -> Any:
+        """Loss in dB of the fast fading of links with the phasor tables ``phasors``."""
+        return physics.rician_fading_db(
+            phasors,
+            np.asarray(doppler_hz, dtype=np.float64) / self.coherence_scale,
+            self.k_factor_db,
+            sim_time_s,
+        )
+
+
+@dataclass(frozen=True)
 class PassthroughPropagation:
     """``prop.passthrough.v1``: no synthetic loss on a wanted link.
 
@@ -111,7 +220,12 @@ class PassthroughPropagation:
         return np.zeros(shape, dtype=np.float64)
 
 
-PropagationModel = FreeSpacePropagation | LogDistancePropagation | PassthroughPropagation
+PropagationModel = (
+    FreeSpacePropagation
+    | LogDistancePropagation
+    | PassthroughPropagation
+    | DopplerFastFadingPropagation
+)
 
 
 # --- Antenna -------------------------------------------------------------------
@@ -176,12 +290,19 @@ class GridAntenna(AntennaModel):
 # --- Mobility ------------------------------------------------------------------
 
 
+def _zero_velocity() -> NDArrayF:
+    return np.zeros(3, dtype=np.float64)
+
+
 @dataclass(frozen=True)
 class StaticMobility:
     """``mob.static.v1``."""
 
     def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
         return origin_m
+
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        return _zero_velocity()
 
 
 @dataclass(frozen=True)
@@ -193,8 +314,73 @@ class LinearMobility:
     def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
         return origin_m + self.velocity_mps * sim_time_s
 
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        return self.velocity_mps
 
-MobilityModel = StaticMobility | LinearMobility
+
+@dataclass(frozen=True)
+class WaypointMobility:
+    """``mob.waypoints.v1``: a route through corners, travelled at a constant speed.
+
+    The corners are offsets in metres from the node's position, which is where the route starts.
+    The node stands at each corner for ``dwell_s`` before setting out along the next leg, where it
+    moves at ``speed_mps``. An open route ends at the last corner, where the node stays; a closed
+    loop returns from there to the first corner and goes round again. A route with no corners, or
+    with no speed, holds the node where it is. Position and velocity are exact functions of the
+    virtual time, never integrated.
+    """
+
+    waypoints_m: NDArrayF | None
+    speed_mps: float = DEFAULT_WAYPOINT_SPEED_MPS
+    closed_loop: bool = False
+    dwell_s: float = 0.0
+
+    def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        offset, _ = self._at(sim_time_s)
+        return origin_m + offset
+
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        _, velocity = self._at(sim_time_s)
+        return velocity
+
+    def _at(self, sim_time_s: float) -> tuple[NDArrayF, NDArrayF]:
+        """Offset from the node's position, and velocity, at ``sim_time_s``."""
+        still = _zero_velocity()
+        corners = self.waypoints_m
+        if corners is None or self.speed_mps <= 0.0:
+            return np.array(still if corners is None else corners[0], dtype=np.float64), still
+        count = corners.shape[0]
+        legs = count if self.closed_loop else count - 1
+        arrivals = np.roll(corners, -1, axis=0)  # where each leg ends: the next corner, wrapping
+        leg_length = np.linalg.norm(arrivals[:legs] - corners[:legs], axis=1)
+        leg_time = leg_length / self.speed_mps
+        clock = self.dwell_s * count + float(np.sum(leg_time))
+        if self.closed_loop and clock > 0.0:
+            # Inside the loop the route repeats with this period; a time on the seam is the start.
+            sim_time_s = sim_time_s - clock * math.floor(sim_time_s / clock + 1e-12)
+        elif self.closed_loop:
+            return np.array(corners[0], dtype=np.float64), still
+        elapsed = 0.0
+        for corner in range(count):
+            if sim_time_s < elapsed + self.dwell_s:
+                return np.array(corners[corner], dtype=np.float64), still
+            elapsed += self.dwell_s
+            if corner >= legs:
+                break
+            if leg_time[corner] <= 0.0:
+                continue
+            if sim_time_s < elapsed + leg_time[corner]:
+                fraction = (sim_time_s - elapsed) / leg_time[corner]
+                heading = arrivals[corner] - corners[corner]
+                return (
+                    corners[corner] + fraction * heading,
+                    self.speed_mps * heading / leg_length[corner],
+                )
+            elapsed += leg_time[corner]
+        return np.array(corners[legs % count], dtype=np.float64), still
+
+
+MobilityModel = StaticMobility | LinearMobility | WaypointMobility
 
 
 # --- Traffic -------------------------------------------------------------------
@@ -270,6 +456,77 @@ WAVEFORM_PRIMITIVE_IDS = frozenset({"jammer.barrage.v1", "jammer.pulsed.v1"})
 TRAFFIC_PRIMITIVE_IDS = frozenset({"traffic.cbr.v1", "traffic.poisson.v1"})
 
 
+def _checked(
+    value: Any,
+    name: str,
+    *,
+    at_least: float | None = None,
+    at_most: float | None = None,
+    above: float | None = None,
+) -> float:
+    """A parameter that must be a finite number, and lie where the primitive needs it.
+
+    Raises :class:`~wsim.contracts.errors.SchemaValidationError` for anything else, naming the
+    parameter.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _refusal(name, value, "must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise _refusal(name, value, "must be a finite number")
+    if at_least is not None and number < at_least:
+        raise _refusal(name, value, f"must be at least {at_least:g}")
+    if at_most is not None and number > at_most:
+        raise _refusal(name, value, f"must be at most {at_most:g}")
+    if above is not None and number <= above:
+        raise _refusal(name, value, f"must be greater than {above:g}")
+    return number
+
+
+def _checked_parameter(
+    params: dict[str, Any], name: str, default: float | None = None, **limits: float
+) -> float:
+    value = params.get(name, default)
+    if value is None:
+        raise _refusal(name, value, "must be a number")
+    return _checked(value, name, **limits)
+
+
+def _checked_points(value: Any, name: str, *, count: int | None = None) -> NDArrayF:
+    """A parameter that must be a sequence of points, each ``count`` finite coordinates."""
+    try:
+        rows = [list(row) for row in value]
+    except TypeError as error:
+        raise _refusal(name, value, "must be a sequence of points") from error
+    if count is not None and len(rows) < count:
+        raise _refusal(name, value, f"must hold at least {count} points")
+    if not rows:
+        raise _refusal(name, value, "must hold at least one point")
+    points = []
+    for row in rows:
+        if len(row) != 3:
+            raise _refusal(name, row, "must hold three coordinates, x, y and z")
+        points.append([_checked(item, name) for item in row])
+    return np.asarray(points, dtype=np.float64)
+
+
+def _checked_count(params: dict[str, Any], name: str, default: int, *, at_least: int) -> int:
+    """A parameter that must be a whole number no smaller than ``at_least``."""
+    value = params.get(name, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _refusal(name, value, "must be a whole number")
+    if value < at_least:
+        raise _refusal(name, value, f"must be at least {at_least}")
+    return int(value)
+
+
+def _refusal(name: str, value: Any, what: str) -> SchemaValidationError:
+    return SchemaValidationError(
+        f"parameter '{name}' {what}, found {value!r}",
+        details={"reason": "invalid_parameter", "parameter": name},
+    )
+
+
 def _number(params: dict[str, Any], name: str, default: float) -> float:
     value = params.get(name, default)
     return float(value)
@@ -310,6 +567,19 @@ def build_propagation(ref: ModelSpecRef) -> PropagationModel:
                 ),
             )
         return PassthroughPropagation(coupling=coupling)
+    if ref.type == "prop.doppler_fast_fading.v1":
+        reference_loss = params.get("reference_loss_db")
+        return DopplerFastFadingPropagation(
+            exponent=_checked_parameter(
+                params, "exponent", DEFAULT_FADING_EXPONENT, at_least=1.0, at_most=6.0
+            ),
+            reference_distance_m=_checked_parameter(params, "reference_distance_m", 1.0, above=0.0),
+            reference_loss_db=(
+                None if reference_loss is None else _checked_parameter(params, "reference_loss_db")
+            ),
+            k_factor_db=_checked_parameter(params, "k_factor_db", 6.0),
+            coherence_scale=_checked_parameter(params, "coherence_scale", 1.0, above=0.0),
+        )
     raise _unknown(ref, PrimitiveCategory.CHANNEL)
 
 
@@ -347,10 +617,23 @@ def build_mobility(ref: ModelSpecRef) -> MobilityModel:
         return StaticMobility()
     if ref.type == "mob.linear.v1":
         return LinearMobility(np.asarray(ref.params["velocity_mps"], dtype=np.float64))
+    if ref.type == "mob.waypoints.v1":
+        params = ref.params
+        corners = params.get("waypoints_m")
+        return WaypointMobility(
+            waypoints_m=None
+            if corners is None
+            else _checked_points(corners, "waypoints_m", count=2),
+            speed_mps=_checked_parameter(
+                params, "speed_mps", DEFAULT_WAYPOINT_SPEED_MPS, at_least=0.0
+            ),
+            closed_loop=bool(params.get("closed_loop", False)),
+            dwell_s=_checked_parameter(params, "dwell_s", 0.0, at_least=0.0),
+        )
     raise _unknown(ref, PrimitiveCategory.MOBILITY)
 
 
-def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams:
+def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams:
     """Build the MAC primitive of a Radio Interface's ``protocol_stack``."""
     _require(ref, PrimitiveCategory.MAC)
     params = ref.params
@@ -375,6 +658,23 @@ def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams:
         )
     if ref.type == "mac.tx_only.v1":
         return TxOnlyParams()
+    if ref.type == "mac.prb_ofdma.v1":
+        scheduler = params.get("scheduler", PF_SCHEDULER)
+        if scheduler not in PRB_SCHEDULERS:
+            raise CapabilityMismatchError(
+                f"mac.prb_ofdma.v1 names an unknown scheduler {scheduler!r}; the engine schedules"
+                f" with {', '.join(PRB_SCHEDULERS)}",
+                details={"scheduler": str(scheduler), "known_schedulers": list(PRB_SCHEDULERS)},
+            )
+        return PrbOfdmaParams(
+            slot_duration_s=_checked_parameter(
+                params, "slot_duration_s", PRB_SLOT_S, at_least=PRB_MIN_SLOT_S
+            ),
+            total_prbs=_checked_count(params, "total_prbs", PRB_TOTAL_PRBS, at_least=1),
+            scheduler=str(scheduler),
+            priority_node_ids=tuple(str(node) for node in params.get("priority_node_ids", ())),
+            max_tx_attempts=_checked_count(params, "max_tx_attempts", MAX_TX_ATTEMPTS, at_least=1),
+        )
     raise _unknown(ref, PrimitiveCategory.MAC)
 
 
