@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { GatewayError } from "../../api/gatewayClient"
 import { HANDOVER, playbackFramesPageFixture, playbackMetaFixture } from "../api/twinFixtures"
 import type { PlaybackDetailResponseJson, PlaybackFramesPageJson, PlaybackMetaJson } from "../api/types"
 import { FrameStore, WINDOW_PAGE_SIZE } from "./frameStore"
@@ -185,6 +186,52 @@ describe("the frames of a run, read window by window", () => {
 
     expect(limited.status).toBe("failed")
     expect(limited.error).toBeInstanceOf(Error)
+  })
+
+  it("remembers a page refused after earlier pages were read, and does not ask for it again on its own", async () => {
+    const run = runOf()
+    const refusal = new GatewayError(503, "ENGINE_UNAVAILABLE", "not now", {})
+    let askedOfRefusedPage = 0
+    const sources: FrameStoreSources = {
+      ...run.sources,
+      // The gateway refuses this page the first time it is asked, and serves it after.
+      page: async (fromIdx, limit) => {
+        if (fromIdx === 50) {
+          askedOfRefusedPage += 1
+          if (askedOfRefusedPage === 1) {
+            throw refusal
+          }
+        }
+        return run.sources.page(fromIdx, limit)
+      },
+    }
+    const store = new FrameStore(sources)
+    await store.load()
+    await settles()
+
+    store.ensureAround(60)
+    await settles()
+    store.ensureAround(61)
+    store.ensureAround(63)
+    await settles()
+
+    // The run stays open with the fifty windows it has; the refused page is named, with the refusal.
+    expect(store.status).toBe("ready")
+    expect(store.frameAt(49)).toBeDefined()
+    expect(store.failedPages()).toEqual([50])
+    expect(store.pageFailed(73)).toBe(true)
+    expect(store.pageFailed(3)).toBe(false)
+    expect(store.pageFailure).toBe(refusal)
+    // However often the playhead comes to need it, the page was asked of the gateway once.
+    expect(askedOfRefusedPage).toBe(1)
+
+    store.retryFailedPages()
+    await settles()
+
+    expect(askedOfRefusedPage).toBe(2)
+    expect(store.frameAt(73)).toBeDefined()
+    expect(store.failedPages()).toEqual([])
+    expect(store.pageFailure).toBeNull()
   })
 
   it("keeps nothing after it is let go, and takes no notice of an answer that arrives late", async () => {

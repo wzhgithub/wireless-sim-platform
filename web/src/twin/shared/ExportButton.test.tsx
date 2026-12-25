@@ -64,6 +64,51 @@ describe("what an export carries", () => {
   })
 })
 
+describe("a cell a spreadsheet would read as a formula", () => {
+  it.each([
+    ["=1+1", "'=1+1"],
+    ["+cmd", "'+cmd"],
+    ["-1", "'-1"],
+    ["@SUM(A1)", "'@SUM(A1)"],
+    ["  =1+1", "'  =1+1"],
+  ])("is written with an apostrophe before it, so that %j is read as the text it is", (cell, written) => {
+    const csv = buildCsv(["node_id"], [{ node_id: cell }], { manifest: twinRunManifestFixture() })
+
+    expect(csv.trimEnd().split("\n")[1]?.endsWith(`,${written}`)).toBe(true)
+  })
+
+  it("guards a cell led by a tab and needing quoting, so that a hidden formula is neither run nor cut", () => {
+    const csv = buildCsv(["node_id"], [{ node_id: '\t=HYPERLINK("http://example.invalid")' }], { manifest: twinRunManifestFixture() })
+
+    // The apostrophe comes first, then the cell is quoted as CSV quotes any cell with quotes in it.
+    expect(csv.trimEnd().split("\n")[1]?.endsWith(`,"'\t=HYPERLINK(""http://example.invalid"")"`)).toBe(true)
+  })
+
+  it("guards the cells of the run's provenance the same way as the cells of the page's table", () => {
+    const csv = buildCsv(["node_id"], [{ node_id: "ue-001" }], { manifest: twinRunManifestFixture({ run_id: "=run-1", scenario_canonical_digest: "@SUM(A1)" as never }) })
+
+    expect(csv.trimEnd().split("\n")[1]).toBe("'=run-1,model_assumption,false,'@SUM(A1)," + DIGESTS.buildPlan + "," + DIGESTS.image + ",ue-001")
+  })
+
+  it("writes a negative number as the number it is, since a number runs nothing", () => {
+    const csv = buildCsv(["rsrp_dbm"], [{ rsrp_dbm: -88.5 }], { manifest: twinRunManifestFixture() })
+
+    expect(csv.trimEnd().split("\n")[1]?.endsWith(",-88.5")).toBe(true)
+  })
+
+  it.each(["gnb-01", "ue-001", "a@b", "1+1", "5-3=2", ""])("leaves %j alone, since it does not begin as a formula does", (cell) => {
+    const csv = buildCsv(["serving_node_id"], [{ serving_node_id: cell }], { manifest: twinRunManifestFixture() })
+
+    expect(csv.trimEnd().split("\n")[1]?.endsWith(`,${cell}`)).toBe(true)
+  })
+
+  it("guards a cell that needs quoting as well, and keeps what it says whole", () => {
+    const csv = buildCsv(["serving_node_id"], [{ serving_node_id: '=HYPERLINK("a,b")' }], { manifest: twinRunManifestFixture() })
+
+    expect(csv).toContain(`,"'=HYPERLINK(""a,b"")"`)
+  })
+})
+
 /** Every file the button handed over, as its text was caught. */
 let downloads: { readonly filename: string; readonly text: string; readonly mime: string }[] = []
 

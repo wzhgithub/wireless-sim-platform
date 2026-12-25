@@ -70,12 +70,7 @@ describe("the twin client's paths", () => {
 
   it("reads the terminology profiles, the engine backends and the venues where the gateway keeps them", async () => {
     const gateway = new FakeGateway()
-    for (const path of [
-      "/api/v1/twin/terminology",
-      "/api/v1/twin/engines",
-      "/api/v1/twin/venues",
-      "/api/v1/twin/venues/lab-studio",
-    ]) {
+    for (const path of ["/api/v1/twin/terminology", "/api/v1/twin/engines", "/api/v1/twin/venues"]) {
       gateway.answer("GET", path, (request) => ({ status: 200, body: { path: request.path } }))
     }
     const client = new GatewayClient({ fetch: gateway.fetch })
@@ -83,9 +78,28 @@ describe("the twin client's paths", () => {
     await expect(fetchTerminologyProfiles(client)).resolves.toEqual({ path: "/api/v1/twin/terminology" })
     await expect(fetchEngineBackends(client)).resolves.toEqual({ path: "/api/v1/twin/engines" })
     await expect(fetchTwinVenues(client)).resolves.toEqual({ path: "/api/v1/twin/venues" })
-    await expect(fetchTwinVenue(client, "lab-studio", "2.0.0")).resolves.toEqual({
-      path: "/api/v1/twin/venues/lab-studio?version=2.0.0",
-    })
+  })
+
+  it("reads one version of one venue where the gateway keeps it: under the venue, by its version", async () => {
+    const gateway = new FakeGateway()
+    // The gateway's route for a venue document; nothing else answers for a venue.
+    const VENUE_DOCUMENT = "/api/v1/twin/venues/lab-studio/versions/2.0.0"
+    gateway.answer("GET", VENUE_DOCUMENT, () => ({ status: 200, body: { venue: { venue_id: "lab-studio" } } }))
+    const client = new GatewayClient({ fetch: gateway.fetch })
+
+    await expect(fetchTwinVenue(client, "lab-studio", "2.0.0")).resolves.toEqual({ venue: { venue_id: "lab-studio" } })
+
+    // Exactly one request, to exactly that address: the stand-in answers anything else with a 404.
+    expect(gateway.requests.map((request) => request.path)).toEqual([VENUE_DOCUMENT])
+  })
+
+  it("sends a venue's id and version as path values, so that one naming a slash or a space asks for that venue only", async () => {
+    const gateway = new FakeGateway()
+    const client = new GatewayClient({ fetch: gateway.fetch })
+
+    await fetchTwinVenue(client, "lab/1", "2 0.0").catch(() => undefined)
+
+    expect(gateway.requests[0]?.path).toBe("/api/v1/twin/venues/lab%2F1/versions/2%200.0")
   })
 })
 
@@ -162,11 +176,41 @@ describe("a realtime stream's subscription", () => {
     }
   }
 
-  function openedStream(onMessage: (message: unknown) => void) {
+  /** A realtime event as the platform took it in: what a subscription sends, one message each. */
+  const EVENT_RECORD = {
+    stream_id: "site-lab-01",
+    index: 182,
+    event: {
+      event_id: "evt-000182",
+      seq: 182,
+      timestamp_utc: "2026-12-25T10:30:00.100Z",
+      object_id: "dog-01",
+      interface_id: "rf0",
+      event_type: "kinematics",
+      payload: { position_m: [8.25, 3.4, 0.5] },
+    },
+    node_id: "dog-01",
+    interface_id: "rf0",
+    status: "live",
+    source_kind: "live_field",
+    event_time_utc: "2026-12-25T10:30:00.100Z",
+    ingested_at_utc: "2026-12-25T10:30:00.250Z",
+    sim_time_s: null,
+    out_of_order: false,
+  }
+
+  /** What the ingest socket answers a pushed batch with. */
+  const INGEST_RESULT = { stream_id: "site-lab-01", received: 3, live: 2, stale: 1, future: 0, rejected: 0, rejections: [] }
+
+  function openedStream(
+    onMessage: (message: unknown) => void,
+    onRefusal?: (envelope: unknown) => void,
+    path = "/api/v1/realtime/streams/site-lab-01/subscribe",
+  ) {
     const statuses: string[] = []
     const connection = connectRealtimeStream(
-      "/api/v1/realtime/streams/site-lab-01/subscribe",
-      { onMessage, onStatus: (status) => statuses.push(status) },
+      path,
+      { onMessage, onStatus: (status) => statuses.push(status), onRefusal },
       // The stand-in stands where the browser's own socket does.
       { socket: (url) => new FakeSocket(url) as unknown as WebSocket },
     )
@@ -201,17 +245,86 @@ describe("a realtime stream's subscription", () => {
     expect(socket.closedWith).toBe(1000)
   })
 
+  it("hands a subscription each event the platform took in, as it sends them: one record a message", () => {
+    const received: unknown[] = []
+    const { socket } = openedStream((message) => received.push(message))
+
+    socket.onmessage?.({ data: JSON.stringify(EVENT_RECORD) })
+
+    expect(received).toEqual([EVENT_RECORD])
+  })
+
+  it("hands a collector the result of the batch it pushed", () => {
+    const received: unknown[] = []
+    const { socket } = openedStream((message) => received.push(message), undefined, "/api/v1/realtime/streams/site-lab-01/ingest")
+
+    socket.onmessage?.({ data: JSON.stringify(INGEST_RESULT) })
+
+    expect(received).toEqual([INGEST_RESULT])
+  })
+
+  it("tells the page of a refusal the socket answered, apart from the stream's messages", () => {
+    const received: unknown[] = []
+    const refusals: unknown[] = []
+    const { socket } = openedStream((message) => received.push(message), (envelope) => refusals.push(envelope), "/api/v1/realtime/streams/site-lab-01/ingest")
+
+    socket.onmessage?.({
+      data: JSON.stringify({ error_code: "REALTIME_BATCH_TOO_LARGE", message: "a batch holds at most 5000 events", details: { limit: 5000 } }),
+    })
+
+    expect(refusals).toEqual([
+      { error_code: "REALTIME_BATCH_TOO_LARGE", message: "a batch holds at most 5000 events", details: { limit: 5000 } },
+    ])
+    expect(received).toEqual([])
+  })
+
+  it.each([
+    ["an array", [1, 2]],
+    ["an empty object", {}],
+    ["an object with only a stream id", { stream_id: "site-lab-01" }],
+    ["a batch of another version of the IDL", { schema_version: "2.0", stream_id: "site-lab-01", events: [] }],
+    ["a batch whose events are not a list", { schema_version: "1.0", stream_id: "site-lab-01", events: "none" }],
+    ["a record without the platform's marks", { ...EVENT_RECORD, status: "perhaps" }],
+    ["a snapshot without its entities", { stream_id: "site-lab-01", received: 4 }],
+    ["a result whose counts disagree", { ...INGEST_RESULT, received: 9 }],
+    ["a bare word", '"hello"'],
+    ["nothing", "null"],
+    ["text that is not JSON", "not json"],
+  ])("drops %s, since nothing can be made of it", (_what, payload) => {
+    const received: unknown[] = []
+    const refusals: unknown[] = []
+    const { socket } = openedStream((message) => received.push(message), (envelope) => refusals.push(envelope))
+
+    socket.onmessage?.({ data: typeof payload === "string" ? payload : JSON.stringify(payload) })
+
+    expect(received).toEqual([])
+    expect(refusals).toEqual([])
+  })
+
   it("says so when the stream ends or fails, and a message that is not JSON is dropped without taking the page down", () => {
     const received: unknown[] = []
     const { socket, statuses } = openedStream((message) => received.push(message))
 
     socket.onopen?.()
     socket.onmessage?.({ data: "not json" })
-    socket.onmessage?.({ data: JSON.stringify({ stream_id: "site-lab-01", entities: [] }) })
+    const snapshot = {
+      stream_id: "site-lab-01",
+      source_kind: "live_field",
+      enabled: true,
+      received: 0,
+      live: 0,
+      stale: 0,
+      future: 0,
+      rejected: 0,
+      last_event_timestamp_utc: null,
+      last_ingested_at_utc: null,
+      entities: [],
+    }
+    socket.onmessage?.({ data: JSON.stringify(snapshot) })
     socket.onerror?.()
     socket.onclose?.()
 
-    expect(received).toEqual([{ stream_id: "site-lab-01", entities: [] }])
+    expect(received).toEqual([snapshot])
     expect(statuses).toEqual(["connecting", "open", "failed", "closed"])
   })
 })

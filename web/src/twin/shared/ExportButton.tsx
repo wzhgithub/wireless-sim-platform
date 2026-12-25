@@ -59,9 +59,21 @@ function provenanceOf(provenance: ExportProvenance): Record<(typeof PROVENANCE_C
   }
 }
 
+/**
+ * Text that begins the way a formula does in a spreadsheet: after any spaces, one of the marks a
+ * formula starts with. Read as a formula when the file is opened, such a cell would run what it
+ * says — so it is written with an apostrophe before it, which every spreadsheet reads as "the
+ * text that follows".
+ */
+const FORMULA_START = /^\s*[=+\-@]/
+
 /** One cell as CSV writes it: quoted when it holds a comma, a quote or a new line. */
 function csvCell(value: ExportValue): string {
-  const text = value === null || value === undefined ? "" : String(value)
+  if (value === null || value === undefined) {
+    return ""
+  }
+  // Only text can be taken for a formula: a negative number is written as the number it is.
+  const text = typeof value === "string" && FORMULA_START.test(value) ? `'${value}` : String(value)
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 

@@ -13,6 +13,7 @@ import type { ReactElement } from "react"
 import { DataTable, Panel, Spinner } from "../../ui/kit"
 import type { DataTableColumnLike } from "../../ui/kit"
 import type { PlaybackDetailResponseJson, PrbAllocationEntryJson } from "../api/types"
+import { SLOT_SECONDS } from "../playback/PlaybackEngine"
 import { formatSlotTime } from "../playback/SimClock"
 import { formatPower } from "./formatters"
 
@@ -20,6 +21,10 @@ export interface NodeDetailPanelProps {
   readonly detail: PlaybackDetailResponseJson | null
   /** Whether the detail is still being read. */
   readonly loading: boolean
+  /** When the window being stepped through starts, in the run's own time: where its slots are numbered from. */
+  readonly windowStartS: number
+  /** How many slots of a millisecond the window is stepped through. */
+  readonly slotsPerWindow: number
   /** The slot of the window being stepped through, counted from zero. */
   readonly slotIndex: number
   readonly slotTimeS: number
@@ -32,10 +37,32 @@ export interface PrbSpan {
   readonly count: number
 }
 
-/** The blocks given to the node in one slot of the window. */
-export function prbSpansOfSlot(allocations: readonly PrbAllocationEntryJson[], slotIndex: number): readonly PrbSpan[] {
+/** Where a window's slots are numbered from, and how many the window is stepped through. */
+export interface SlotPlace {
+  /** When the window starts, in the run's own time. */
+  readonly startS: number
+  readonly slotsPerWindow: number
+}
+
+/**
+ * The blocks given to the node in one slot of a window.
+ *
+ * The engine numbers a slot across the whole run, as the clock's time over the length of a slot:
+ * the first slot of window 120 of a run in windows of 100 ms is slot 12000, not 0. So the slot at
+ * `slotIndex` steps into the window is found at the window's first slot plus that many. Where the
+ * run's slots are shorter than a millisecond, the numbers do not lie in the window's hundred
+ * slots, and the step is taken instead through the slots the window was scheduled in, in order.
+ */
+export function prbSpansOfSlot(allocations: readonly PrbAllocationEntryJson[], slotIndex: number, place: SlotPlace): readonly PrbSpan[] {
+  const scheduled = [...new Set(allocations.map((entry) => entry.slot_index))].sort((earlier, later) => earlier - later)
+  if (scheduled.length === 0) {
+    return []
+  }
+  const firstSlot = Math.round(place.startS / SLOT_SECONDS)
+  const numberedWithinTheWindow = scheduled.every((slot) => slot >= firstSlot && slot < firstSlot + place.slotsPerWindow)
+  const slot = numberedWithinTheWindow ? firstSlot + slotIndex : (scheduled[slotIndex] ?? -1)
   return allocations
-    .filter((entry) => entry.slot_index === slotIndex)
+    .filter((entry) => entry.slot_index === slot)
     .map((entry) => ({ start: entry.start_prb, count: entry.prb_count }))
 }
 
@@ -82,7 +109,7 @@ export function PrbAllocationBar({ spans, blocks = BLOCKS_IN_A_SLOT }: { readonl
 }
 
 /** One node's blocks and packets in one window, slot by slot. */
-export function NodeDetailPanel({ detail, loading, slotIndex, slotTimeS, className }: NodeDetailPanelProps): ReactElement {
+export function NodeDetailPanel({ detail, loading, windowStartS, slotsPerWindow, slotIndex, slotTimeS, className }: NodeDetailPanelProps): ReactElement {
   return (
     <Panel label="逐时隙明细" level={3} description="这一窗口内该节点的资源块分配与逐包记录。" className={className}>
       {loading && (
@@ -102,7 +129,7 @@ export function NodeDetailPanel({ detail, loading, slotIndex, slotTimeS, classNa
             <>
               <div className="flex flex-col gap-1.5">
                 <span className="text-xs leading-5 text-muted-foreground">资源块（上行与下行）</span>
-                <PrbAllocationBar spans={prbSpansOfSlot(detail.prb_allocations, slotIndex)} />
+                <PrbAllocationBar spans={prbSpansOfSlot(detail.prb_allocations, slotIndex, { startS: windowStartS, slotsPerWindow })} />
               </div>
               {detail.packets.length > 0 && (
                 <DataTable caption="逐包记录" bare columns={PACKET_COLUMNS}>

@@ -29,7 +29,7 @@ import { SceneCanvas } from "./SceneCanvas"
 import type { SceneCanvasHandle } from "./SceneCanvas"
 import { sceneColoursOf } from "./TwinScene3D"
 import { ViewportHUD } from "./ViewportHUD"
-import { prepareWebGLCanvas } from "./webgl"
+import { knowsWebGL } from "./webgl"
 
 export interface Viewport3DProps {
   readonly scene: TwinScene
@@ -52,9 +52,10 @@ type ViewportSlot = "main" | "inset"
 export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri = null, className }: Viewport3DProps): ReactElement {
   const theme = useChartTheme()
   const colours = useMemo(() => sceneColoursOf(theme), [theme])
-  const [mainCanvas] = useState(prepareWebGLCanvas)
-  const [insetCanvas] = useState(prepareWebGLCanvas)
-  const [webgl, setWebgl] = useState(mainCanvas.hasContext)
+  // The scene is drawn in three dimensions wherever the browser knows WebGL, and the plan is
+  // drawn instead where it does not, where it will not give a context, or where a person asks
+  // for the plan. No graphics context is opened here: each canvas drawn on opens its own.
+  const [webgl, setWebgl] = useState(knowsWebGL)
   const [pipShown, setPipShown] = useState(false)
   const [swapped, setSwapped] = useState(false)
   const [viewOf, setViewOf] = useState<Record<ViewportSlot, PlanView | null>>({ main: null, inset: null })
@@ -107,12 +108,11 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
     }
   }
 
-  const drawWebgl = (slot: ViewportSlot, canvas: HTMLCanvasElement, order: CameraRequest, followedNodeId: string | null): ReactElement => (
+  const drawWebgl = (slot: ViewportSlot, order: CameraRequest, followedNodeId: string | null): ReactElement => (
     <SceneCanvas
       ref={(handle) => {
         canvasOf.current[slot] = handle
       }}
-      canvas={canvas}
       scene={scene}
       selectedNodeId={selectedNodeId}
       order={order}
@@ -143,10 +143,10 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
   const slotContent = (role: ViewportSlot): ReactElement =>
     role === "main"
       ? webgl
-        ? drawWebgl("main", mainCanvas.canvas, mainOrder, mainFollowed)
+        ? drawWebgl("main", mainOrder, mainFollowed)
         : drawPlan("main", mainOrder, mainFollowed)
       : webgl
-        ? drawWebgl("inset", insetCanvas.canvas, insetOrder, insetFollowed)
+        ? drawWebgl("inset", insetOrder, insetFollowed)
         : drawPlan("inset", insetOrder, insetFollowed)
 
   return (

@@ -101,6 +101,11 @@ function atRest(store: FrameStore): PlaybackState {
   }
 }
 
+/** Whether a state differs from the one before it in any of its fields. */
+function changesSomething(before: PlaybackState, after: PlaybackState): boolean {
+  return (Object.keys(after) as (keyof PlaybackState)[]).some((key) => !Object.is(before[key], after[key]))
+}
+
 /**
  * The playback of one run.
  */
@@ -112,6 +117,9 @@ export class PlaybackEngine {
   #stopTicking: (() => void) | null = null
   #lastTickMs: number | null = null
   #detailGeneration = 0
+  #disposed = false
+  /** The moment the playhead was going to when the page holding it was refused, to be reached once that page is read. */
+  #resumeAtS: number | null = null
 
   constructor(store: FrameStore, scheduler: FrameScheduler | null = null) {
     this.#store = store
@@ -146,12 +154,24 @@ export class PlaybackEngine {
 
   /** Lets the playback go: it asks for the time no more, and keeps nothing. */
   dispose(): void {
+    this.#disposed = true
     this.#detailGeneration += 1
     this.#stopTicking?.()
     this.#stopTicking = null
     this.#listeners.clear()
     this.#store.dispose()
     this.#state = atRest(this.#store)
+  }
+
+  /**
+   * Asks again for the pages of the run that could not be read, and puts the playhead back
+   * where it rests, so that it waits for the page as it would have and goes on from there.
+   */
+  retryPage(): void {
+    const resumeAt = this.#resumeAtS ?? this.#state.simTimeS
+    this.#resumeAtS = null
+    this.#store.retryFailedPages()
+    this.#set(this.#viewAt(resumeAt, { ended: false, error: null }, true))
   }
 
   // -- moving the playhead ------------------------------------------------------------------
@@ -282,16 +302,22 @@ export class PlaybackEngine {
   }
 
   #startTicking(): void {
-    if (this.#scheduler === null || this.#stopTicking !== null) {
+    if (this.#scheduler === null || this.#stopTicking !== null || this.#disposed) {
       return
     }
     this.#lastTickMs = null
     const askForTheTime = (): void => {
-      this.#stopTicking = this.#scheduler?.request((nowMs) => {
-        this.#stopTicking = null
-        this.tick(nowMs)
-        askForTheTime()
-      }) ?? null
+      this.#stopTicking =
+        this.#scheduler?.request((nowMs) => {
+          this.#stopTicking = null
+          this.tick(nowMs)
+          // The next frame is asked for only while the playhead is moving. Once the run has
+          // ended, the playback has been paused (from a listener as from the page) or let go,
+          // nothing stays asked for: a frame asked for and never answered would never end.
+          if (this.#state.playing && !this.#disposed) {
+            askForTheTime()
+          }
+        }) ?? null
     }
     askForTheTime()
   }
@@ -337,16 +363,26 @@ export class PlaybackEngine {
     }
     const arrived = this.#store.frameAt(shown)
     const waiting = arrived === undefined || shown < index
-    return {
-      ...extra,
-      frameIndex: shown,
-      frame: arrived ?? frame,
-      simTimeS: waiting ? (shown + 1) * windowS : time,
-      buffering: waiting,
+    if (!waiting) {
+      // The playhead is where it was put, with the window it asked for: whatever page was refused
+      // before is no longer where it rests.
+      this.#resumeAtS = null
+      return { ...extra, frameIndex: shown, frame: arrived ?? frame, simTimeS: time, buffering: false, ...(this.#state.error === null ? {} : { error: null }) }
     }
+    // The window the playhead lacks is in a page the gateway refused: the playhead rests there
+    // with the refusal shown, and asks for the time no more until the page is asked for again.
+    if (this.#store.pageFailed(arrived === undefined ? shown : shown + 1)) {
+      this.#stopTicking?.()
+      this.#stopTicking = null
+      this.#resumeAtS = time
+      return { ...extra, frameIndex: shown, frame: arrived ?? frame, simTimeS: (shown + 1) * windowS, buffering: false, error: this.#store.pageFailure }
+    }
+    return { ...extra, frameIndex: shown, frame: arrived ?? frame, simTimeS: (shown + 1) * windowS, buffering: true }
   }
 
   #framesArrived(): void {
+    // The store told of a change, so it holds a run again after it may have been let go.
+    this.#disposed = false
     this.#set({ seriesRevision: this.#state.seriesRevision + 1 })
     const { buffering, frameIndex, frame } = this.#state
     if (frame === null && this.#store.status === "failed") {
@@ -354,6 +390,30 @@ export class PlaybackEngine {
       return
     }
     const arrived = this.#store.frameAt(frameIndex)
+    if (buffering && this.#store.pageFailed(arrived === undefined ? frameIndex : frameIndex + 1)) {
+      // The page the playhead waits for was refused: it is said of, and the playhead stops
+      // asking for the time, rather than waiting for a window that will not come. It rests at
+      // the end of what it holds, showing the last frame it has, with the clock where that frame
+      // ends — and remembers where it was going, to be reached once the page is read.
+      this.#stopTicking?.()
+      this.#stopTicking = null
+      this.#resumeAtS = this.#state.simTimeS
+      let held = frameIndex
+      while (held > 0 && this.#store.frameAt(held) === undefined) {
+        held -= 1
+      }
+      const lastHeld = this.#store.frameAt(held)
+      this.#set({
+        buffering: false,
+        error: this.#store.pageFailure,
+        ...(lastHeld === undefined ? {} : { frameIndex: held, frame: lastHeld, simTimeS: (held + 1) * this.#state.windowS }),
+      })
+      return
+    }
+    // The refusal of a page is shown until every refused page has been read again.
+    if (this.#state.status === "ready" && this.#state.error !== null && this.#store.pageFailure === null) {
+      this.#set({ error: null })
+    }
     if (arrived === undefined) {
       return
     }
@@ -384,7 +444,13 @@ export class PlaybackEngine {
       slotsPerWindow: meta === null ? 0 : Math.max(1, Math.round(windowS / SLOT_SECONDS)),
     }
     const windowStartS = next.frame?.start_s ?? next.frameIndex * next.windowS
-    this.#state = { ...next, slotTimeS: windowStartS + next.slotIndex * SLOT_SECONDS }
+    const shown: PlaybackState = { ...next, slotTimeS: windowStartS + next.slotIndex * SLOT_SECONDS }
+    // A change that changes nothing is not told of. A listener that pauses the playback as it
+    // is told of a change would otherwise be told of that pause, and pause again, without end.
+    if (!changesSomething(this.#state, shown)) {
+      return
+    }
+    this.#state = shown
     for (const listener of this.#listeners) {
       listener()
     }

@@ -183,6 +183,10 @@ const idOf = (object: Object3D): string | undefined => {
 
 /** Disposes of what an object holds: its geometry and its materials, and the picture a caption was drawn into. */
 function disposeOf(object: Object3D): void {
+  if (object instanceof InstancedMesh) {
+    // An instanced solid keeps buffers of its own for where and in what colour its instances stand.
+    object.dispose()
+  }
   if (object instanceof Mesh || object instanceof Line || object instanceof Points) {
     object.geometry.dispose()
     for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
@@ -192,6 +196,21 @@ function disposeOf(object: Object3D): void {
     object.material.map?.dispose()
     object.material.dispose()
   }
+}
+
+/**
+ * What the scene draws of a place, in a string that changes when any of it does: its bounds,
+ * what stands in it, what is drawn in it for the eye alone, and which nodes are in it. A run's
+ * nodes are often known before the venue it was made in is read, and a venue may change: the
+ * scene is drawn again whenever this changes, and only then.
+ */
+function placeSignature(twin: TwinScene): string {
+  return JSON.stringify([
+    twin.bounds,
+    twin.obstacles.map((obstacle) => [obstacle.id, obstacle.shape, obstacle.position, obstacle.size, obstacle.yawDeg, obstacle.footprint, obstacle.siteLocked]),
+    twin.scenery.map((item) => [item.id, item.kind, item.position, item.size, item.points]),
+    twin.nodes.map((node) => node.id),
+  ])
 }
 
 /** Lays a ring flat on the ground. */
@@ -282,8 +301,8 @@ export class TwinScene3D {
 
   #obstacles: Mesh[] = []
   #obstacleMaterials: MeshLambertMaterial[] = []
-  /** The nodes the place was built for, in the order the window listed them. */
-  #castIds: string[] = []
+  /** The place as it was drawn: its bounds, what stands in it and its cast, in a string that changes when any of them does. */
+  #placeDrawn = ""
   #pickables: Object3D[] = []
   #slots = new Map<string, InstanceSlot>()
   /** The nodes each instanced solid draws, in the order its instances hold them. */
@@ -295,7 +314,8 @@ export class TwinScene3D {
   #linkDots: Points | null = null
   #activeLinks: { readonly from: Vector3; readonly to: Vector3 }[] = []
   #pulses: DrawnPulse[] = []
-  #rayCount = 0
+  /** The rays drawn, by the two nodes each joins. */
+  #rays = new Map<string, Line>()
   #highlighted: readonly string[] = []
   #selectionRing: Mesh | null = null
   #occlusionRing: Mesh | null = null
@@ -492,7 +512,21 @@ export class TwinScene3D {
 
   /** How many rays are drawn. */
   rayCount(): number {
-    return this.#rayCount
+    return this.#rays.size
+  }
+
+  /** The rays drawn, with where each starts and ends in the venue's metres. */
+  propagationRays(): { readonly fromId: string; readonly toId: string; readonly from: Vec3; readonly to: Vec3 }[] {
+    return [...this.#rays].map(([key, line]) => {
+      const ends = line.geometry.attributes["position"] as BufferAttribute
+      const [fromId = "", toId = ""] = key.split(">")
+      return {
+        fromId,
+        toId,
+        from: venueOf(new Vector3().fromBufferAttribute(ends, 0)),
+        to: venueOf(new Vector3().fromBufferAttribute(ends, 1)),
+      }
+    })
   }
 
   /** The terminals that handed over in this window, each with a ring spreading from it. */
@@ -514,7 +548,7 @@ export class TwinScene3D {
 
   /** Draws the scene as a window of the run shows it, with the selected node ringed. */
   update(twin: TwinScene, selectedNodeId: string | null = null): void {
-    if (!this.#holdsTheSameCast(twin)) {
+    if (this.#placeDrawn !== placeSignature(twin)) {
       this.#clearPlace()
       this.#build(twin)
     }
@@ -601,16 +635,10 @@ export class TwinScene3D {
     return [...new Set([...this.#slots.values()].map((slot) => slot.mesh))]
   }
 
-  #holdsTheSameCast(twin: TwinScene): boolean {
-    return (
-      this.#castIds.length === twin.nodes.length && twin.nodes.every((node, index) => this.#castIds[index] === node.id)
-    )
-  }
-
   #forgetThePlace(): void {
     this.#obstacles = []
     this.#obstacleMaterials = []
-    this.#castIds = []
+    this.#placeDrawn = ""
     this.#pickables = []
     this.#slots.clear()
     this.#nodesOfMesh.clear()
@@ -621,7 +649,7 @@ export class TwinScene3D {
     this.#linkDots = null
     this.#activeLinks = []
     this.#pulses = []
-    this.#rayCount = 0
+    this.#rays.clear()
     this.#highlighted = []
     this.#selectionRing = null
     this.#occlusionRing = null
@@ -637,7 +665,7 @@ export class TwinScene3D {
   }
 
   #build(twin: TwinScene): void {
-    this.#castIds = twin.nodes.map((node) => node.id)
+    this.#placeDrawn = placeSignature(twin)
     this.#groundHeight = twin.bounds.minZ
     const { minX, maxX, minY, maxY } = twin.bounds
     const width = Math.max(maxX - minX, 1)
@@ -801,31 +829,43 @@ export class TwinScene3D {
   }
 
   #drawRays(twin: TwinScene, drawnAt: Map<string, Vector3>): void {
-    const wanted = twin.propagationRays.map((ray) => `${ray.fromId}>${ray.toId}`).join("|")
-    if (this.#effects.userData["rays"] === wanted) {
-      return
+    // A ray is told by the two nodes it joins. It is the same ray from one window to the next,
+    // but its ends move as they do: each window sets them again, whatever joined before.
+    const wanted = new Set(twin.propagationRays.map((ray) => `${ray.fromId}>${ray.toId}`))
+    for (const [key, line] of this.#rays) {
+      if (!wanted.has(key)) {
+        this.#effects.remove(line)
+        disposeOf(line)
+        this.#rays.delete(key)
+      }
     }
-    this.#effects.userData["rays"] = wanted
-    for (const ray of this.#effects.children.filter((child) => child instanceof Line)) {
-      disposeOf(ray)
-    }
-    this.#effects.remove(...this.#effects.children.filter((child) => child instanceof Line))
-    this.#rayCount = 0
     for (const ray of twin.propagationRays) {
       const from = drawnAt.get(ray.fromId)
       const to = drawnAt.get(ray.toId)
       if (from === undefined || to === undefined) {
         continue
       }
-      const line = new Line(
-        new BufferGeometry().setFromPoints([from, to]),
-        new LineDashedMaterial({ color: this.#colours.ray, dashSize: 1, gapSize: 0.6 }),
-      )
+      const key = `${ray.fromId}>${ray.toId}`
+      let line = this.#rays.get(key)
+      if (line === undefined) {
+        line = new Line(
+          new BufferGeometry().setFromPoints([from, to]),
+          new LineDashedMaterial({ color: this.#colours.ray, dashSize: 1, gapSize: 0.6 }),
+        )
+        this.#effects.add(line)
+        this.#rays.set(key, line)
+      } else {
+        const ends = line.geometry.attributes["position"] as BufferAttribute
+        ends.setXYZ(0, from.x, from.y, from.z)
+        ends.setXYZ(1, to.x, to.y, to.z)
+        ends.needsUpdate = true
+        line.geometry.computeBoundingSphere()
+      }
+      // The dashes are spaced along the ray, so they are laid out again for its new length.
       line.computeLineDistances()
-      this.#effects.add(line)
-      this.#rayCount += 1
     }
-    // The bodies the ray passes through are drawn in the colour of what blocks the way.
+    // The bodies the ray passes through are drawn in the colour of what blocks the way. This is
+    // read from the window every time: a terminal that moves is behind another building.
     this.#highlighted = twin.highlightedObstacleIds
     this.#obstacles.forEach((mesh, index) => {
       const material = this.#obstacleMaterials[index]

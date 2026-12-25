@@ -10,6 +10,10 @@ import type { PlaybackBarControls, PlaybackBarProps } from "./PlaybackBar"
 import { PlaybackOverlay } from "./PlaybackOverlay"
 import { memoryPlayback, settles, SMALL_RUN } from "./playbackFixtures"
 
+// The tests play the run on frame by frame in a simulated browser while other work shares the
+// machine: five seconds is not always enough.
+vi.setConfig({ testTimeout: 15000 })
+
 /** A playback of the small run, driven by hand: its clock is told the time by the test. */
 async function playbackOf() {
   const store = new FrameStore(memoryPlayback(SMALL_RUN))

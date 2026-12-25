@@ -138,11 +138,15 @@ export class FrameStore {
   #pagesInFlight = new Map<number, Promise<void>>()
   #details = new Map<string, PlaybackDetailResponseJson>()
   #detailsInFlight = new Map<string, Promise<PlaybackDetailResponseJson | null>>()
+  /** The first window of each page that could not be read, until it is asked for again. */
+  #pagesFailed = new Set<number>()
   #listeners = new Set<() => void>()
   #generation = 0
 
   status: FrameStoreStatus = "idle"
   error: unknown = null
+  /** The last refusal of a page of frames read after the run was opened; null when no page is refused. */
+  pageFailure: unknown = null
 
   constructor(sources: FrameStoreSources) {
     this.#sources = sources
@@ -177,6 +181,8 @@ export class FrameStore {
     }
     this.status = "loading"
     this.error = null
+    this.#pagesFailed.clear()
+    this.pageFailure = null
     const generation = this.#generation
     return this.#sources
       .meta()
@@ -211,6 +217,30 @@ export class FrameStore {
     void this.#readPage(pageStart)
     if (index - pageStart >= WINDOW_PAGE_SIZE * PREFETCH_PAST) {
       void this.#readPage(pageStart + WINDOW_PAGE_SIZE)
+    }
+  }
+
+  /** The first window of each page that could not be read, in the order they were refused. */
+  failedPages(): readonly number[] {
+    return [...this.#pagesFailed]
+  }
+
+  /** Whether the page holding one window is one that could not be read, and is not asked for again until told. */
+  pageFailed(windowIndex: number): boolean {
+    return this.#pagesFailed.has(Math.floor(windowIndex / WINDOW_PAGE_SIZE) * WINDOW_PAGE_SIZE)
+  }
+
+  /**
+   * Asks again for every page that could not be read. Until it is asked, a refused page is not
+   * asked for again on its own, so that a gateway that refuses keeps neither the store nor
+   * itself busy; the playhead rests at it, and the page says so.
+   */
+  retryFailedPages(): void {
+    const refused = [...this.#pagesFailed]
+    this.#pagesFailed.clear()
+    this.pageFailure = null
+    for (const pageStart of refused) {
+      void this.#readPage(pageStart)
     }
   }
 
@@ -310,6 +340,8 @@ export class FrameStore {
     this.#pagesInFlight.clear()
     this.#details.clear()
     this.#detailsInFlight.clear()
+    this.#pagesFailed.clear()
+    this.pageFailure = null
     this.#meta = null
     this.status = "disposed"
   }
@@ -323,7 +355,7 @@ export class FrameStore {
     if (heldOrRead !== undefined) {
       return heldOrRead
     }
-    if (this.#pagesHeld.has(pageStart)) {
+    if (this.#pagesHeld.has(pageStart) || this.#pagesFailed.has(pageStart)) {
       return Promise.resolve()
     }
     const generation = this.#generation
@@ -333,6 +365,7 @@ export class FrameStore {
           return
         }
         this.#pagesHeld.add(pageStart)
+        this.#pagesFailed.delete(pageStart)
         for (const frame of page.frames) {
           this.#frames.set(frame.window_index, frame)
           if (this.#meta !== null) {
@@ -340,13 +373,19 @@ export class FrameStore {
           }
         }
         this.#letGoFarBehind(pageStart)
+        if (this.#pagesFailed.size === 0) {
+          this.pageFailure = null
+        }
         this.#notify()
       },
       (error: unknown) => {
         if (generation === this.#generation) {
+          // A run with no frame to show cannot be played. One whose later page could not be read
+          // keeps what it has: the page is remembered as refused, and the playhead is told,
+          // so that it rests there with the refusal shown instead of waiting for the page.
+          this.#pagesFailed.add(pageStart)
+          this.pageFailure = error
           this.error = error
-          // A run with no frame to show cannot be played; one whose later page could not be
-          // read keeps what it has, and asks for that page again when the playhead needs it.
           if (this.#frames.size === 0) {
             this.status = "failed"
           }

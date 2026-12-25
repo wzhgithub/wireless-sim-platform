@@ -1,26 +1,13 @@
 /**
- * Whether the browser can draw in three dimensions here, and the canvas to draw on when it can.
+ * Whether the browser knows WebGL at all.
  *
- * A browser that has no WebGL at all is told by what it defines, without asking it for a context
- * it cannot give. One that has it is asked once: the canvas the context was opened on is the one
- * the renderer draws on, so no second context is spent.
+ * Asked without opening a context, so that the viewport can keep to the plan at once where three
+ * dimensions are not to be had, and nowhere else: a graphics context is opened only by the canvas
+ * that is drawn on, when it is drawn on (`SceneCanvas`), since a browser keeps a small number of
+ * them and one opened for nothing is one taken from the next.
  */
 
-export interface PreparedCanvas {
-  readonly canvas: HTMLCanvasElement
-  /** Whether a WebGL context was opened on the canvas. */
-  readonly hasContext: boolean
-}
-
-/** Makes the canvas the 3D viewport draws on, and says whether this browser can draw on it. */
-export function prepareWebGLCanvas(): PreparedCanvas {
-  const canvas = document.createElement("canvas")
-  if (typeof WebGLRenderingContext === "undefined" && typeof WebGL2RenderingContext === "undefined") {
-    return { canvas, hasContext: false }
-  }
-  try {
-    return { canvas, hasContext: canvas.getContext("webgl2") !== null }
-  } catch {
-    return { canvas, hasContext: false }
-  }
+/** Whether this browser defines WebGL, as every browser that can draw in three dimensions does. */
+export function knowsWebGL(): boolean {
+  return typeof WebGLRenderingContext !== "undefined" || typeof WebGL2RenderingContext !== "undefined"
 }

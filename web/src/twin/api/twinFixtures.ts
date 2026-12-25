@@ -345,14 +345,17 @@ export function playbackFramesPageFixture(
   }
 }
 
-/** One node's detail in one window: ten slots, a grant of four blocks every other slot, and two packets. */
-export function playbackDetailFixture(windowIndex: number, nodeId: string): PlaybackDetailResponseJson {
+/** One node's detail in one window: a grant of four blocks every other slot, and two packets. */
+export function playbackDetailFixture(windowIndex: number, nodeId: string, slotDurationS = 0.001): PlaybackDetailResponseJson {
   return {
     run_id: RUN_ID,
     window_idx: windowIndex,
     node_id: nodeId,
+    // The engine numbers a slot across the whole run, as the clock's time over the slot's length:
+    // window 120 of 100 ms holds slots 12000 to 12099 when a slot is a millisecond. The node is
+    // given four blocks in every other slot of the window, from a start three blocks further on each time.
     prb_allocations: Array.from({ length: 5 }, (_, index) => ({
-      slot_index: index * 2,
+      slot_index: Math.round((windowIndex * 0.1) / slotDurationS) + index * 2,
       node_id: nodeId,
       link_direction: "uplink" as const,
       start_prb: (index * 3) % 48,

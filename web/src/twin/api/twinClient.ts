@@ -21,10 +21,13 @@ import type { GatewayClient } from "../../api/gatewayClient"
 import { runPath } from "../../results/runData"
 import type {
   EngineBackendListResponseJson,
+  ErrorEnvelopeJson,
   PlaybackDetailResponseJson,
   PlaybackFramesPageJson,
   PlaybackMetaJson,
   RealtimeEventBatchJson,
+  RealtimeEventRecordJson,
+  RealtimeIngestResultJson,
   RealtimeStreamSnapshotJson,
   TerminologyProfileListResponseJson,
   TwinRunManifestJson,
@@ -66,7 +69,7 @@ export const VENUES_PATH = "/api/v1/twin/venues"
 
 /** GET: one version of one venue, with everything the viewport draws of it. */
 export function twinVenuePath(venueId: string, version: string): string {
-  return `${VENUES_PATH}/${encodeURIComponent(venueId)}?version=${encodeURIComponent(version)}`
+  return `${VENUES_PATH}/${encodeURIComponent(venueId)}/versions/${encodeURIComponent(version)}`
 }
 
 const realtimeStreamPath = (streamId: string): string =>
@@ -138,13 +141,24 @@ export async function fetchTwinRunManifest(client: GatewayClient, runId: string)
 /** How a subscription stands: it is being opened, it is open, it failed, or it ended. */
 export type RealtimeSocketStatus = "connecting" | "open" | "failed" | "closed"
 
-/** What a subscription carries: a batch of the stream's events, or the stream as it stands. */
-export type RealtimeStreamMessage = RealtimeEventBatchJson | RealtimeStreamSnapshotJson
+/**
+ * What a stream's socket carries. A subscription sends each event the platform took in, one
+ * record a message. A collector's socket answers each batch it pushes with what the platform made
+ * of it. A batch of events, or the stream as it stands, is carried too, as the IDL's envelope
+ * and the stream's snapshot are what the platform keeps of a stream.
+ */
+export type RealtimeStreamMessage =
+  | RealtimeEventRecordJson
+  | RealtimeIngestResultJson
+  | RealtimeEventBatchJson
+  | RealtimeStreamSnapshotJson
 
 export interface RealtimeStreamHandlers {
   readonly onMessage: (message: RealtimeStreamMessage) => void
   /** Told as the subscription stands: when it opens, and when it fails or ends. */
   readonly onStatus?: (status: RealtimeSocketStatus) => void
+  /** Told of a refusal the socket answered as text: the gateway's error envelope, which is no message of the stream. */
+  readonly onRefusal?: (envelope: ErrorEnvelopeJson) => void
 }
 
 export interface RealtimeStreamOptions {
@@ -171,8 +185,10 @@ export function realtimeStreamUrl(path: string, page: PageOrigin = window.locati
 
 /**
  * Subscribes to a realtime stream over a WebSocket on the page's own origin. Each message the
- * stream sends is read as JSON and handed to `onMessage`; a message that is not JSON is dropped,
- * since one malformed message must not end the subscription. The page ends it with `close`.
+ * stream sends is read as JSON, and handed to `onMessage` when it is one of the shapes the
+ * platform sends on a stream's socket — or to `onRefusal` when it is the gateway's refusal of
+ * what was pushed. Anything else is dropped, since one malformed message must not end the
+ * subscription. The page ends it with `close`.
  */
 export function connectRealtimeStream(
   path: string,
@@ -197,9 +213,11 @@ export function connectRealtimeStream(
   socket.onerror = () => report("failed")
   socket.onclose = () => report("closed")
   socket.onmessage = (event: MessageEvent<unknown>) => {
-    const parsed = parseMessage(event.data)
-    if (parsed !== null) {
-      handlers.onMessage(parsed)
+    const parsed = readMessage(event.data)
+    if (parsed?.kind === "message") {
+      handlers.onMessage(parsed.message)
+    } else if (parsed?.kind === "refusal") {
+      handlers.onRefusal?.(parsed.envelope)
     }
   }
   return {
@@ -214,7 +232,17 @@ export function connectRealtimeStream(
   }
 }
 
-function parseMessage(data: unknown): RealtimeStreamMessage | null {
+/** What one message of a stream's socket was read as. */
+type ReadMessage =
+  | { readonly kind: "message"; readonly message: RealtimeStreamMessage }
+  | { readonly kind: "refusal"; readonly envelope: ErrorEnvelopeJson }
+
+/**
+ * Reads one message of a stream's socket. A message is taken only when it has the shape of one
+ * of the things the platform sends on these sockets, told apart by the fields each alone has:
+ * nothing else is handed to the page as if it were an event or a result.
+ */
+function readMessage(data: unknown): ReadMessage | null {
   if (typeof data !== "string") {
     return null
   }
@@ -224,5 +252,101 @@ function parseMessage(data: unknown): RealtimeStreamMessage | null {
   } catch {
     return null
   }
-  return typeof parsed === "object" && parsed !== null ? (parsed as RealtimeStreamMessage) : null
+  const envelope = errorEnvelopeOf(parsed)
+  if (envelope !== null) {
+    return { kind: "refusal", envelope }
+  }
+  const message = ingestResultOf(parsed) ?? eventRecordOf(parsed) ?? eventBatchOf(parsed) ?? streamSnapshotOf(parsed)
+  return message === null ? null : { kind: "message", message }
+}
+
+// -- telling the socket's messages apart by their shape ------------------------------------
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+const isText = (value: unknown): value is string => typeof value === "string"
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0
+const isListOf = (value: unknown, member: (item: unknown) => boolean): value is unknown[] =>
+  Array.isArray(value) && value.every(member)
+const isOneOf =
+  <Word extends string>(words: readonly Word[]) =>
+  (value: unknown): value is Word =>
+    isText(value) && (words as readonly string[]).includes(value)
+
+const EVENT_TYPES = ["kinematics", "rf_measurement", "link_topology", "fault_or_jammer", "node_status"] as const
+const EVENT_STATUSES = ["live", "stale", "future", "rejected"] as const
+const SOURCE_KINDS = ["live_field", "replay"] as const
+
+/** Whether `value` is one Realtime Event as a collector wrote it. */
+function isEvent(value: unknown): boolean {
+  if (!isObject(value) || !isText(value.event_id) || !isCount(value.seq) || !isText(value.timestamp_utc)) {
+    return false
+  }
+  if (!isText(value.object_id) || !isOneOf(EVENT_TYPES)(value.event_type) || !isObject(value.payload)) {
+    return false
+  }
+  return value.interface_id === null || isText(value.interface_id)
+}
+
+/** A Realtime Event as the platform took it in, if `value` is one. */
+function eventRecordOf(value: unknown): RealtimeEventRecordJson | null {
+  if (
+    !isObject(value) ||
+    !isText(value.stream_id) ||
+    !isCount(value.index) ||
+    !isEvent(value.event) ||
+    !isText(value.node_id) ||
+    !isOneOf(EVENT_STATUSES)(value.status) ||
+    !isOneOf(SOURCE_KINDS)(value.source_kind) ||
+    !isText(value.event_time_utc) ||
+    !isText(value.ingested_at_utc) ||
+    typeof value.out_of_order !== "boolean"
+  ) {
+    return null
+  }
+  if (value.interface_id !== null && !isText(value.interface_id)) {
+    return null
+  }
+  if (value.sim_time_s !== null && typeof value.sim_time_s !== "number") {
+    return null
+  }
+  return value as unknown as RealtimeEventRecordJson
+}
+
+/** What the platform made of one pushed batch, if `value` is that: its four statuses account for every event. */
+function ingestResultOf(value: unknown): RealtimeIngestResultJson | null {
+  if (!isObject(value) || !isText(value.stream_id) || !isCount(value.received) || !isListOf(value.rejections, isObject)) {
+    return null
+  }
+  const counted = ["live", "stale", "future", "rejected"]
+  const statuses = counted.map((status) => (value[status] === undefined ? 0 : value[status]))
+  if (!statuses.every(isCount) || (statuses as number[]).reduce((sum, count) => sum + count, 0) !== value.received) {
+    return null
+  }
+  return value as unknown as RealtimeIngestResultJson
+}
+
+/** A batch of events under the one version of the IDL the platform reads, if `value` is that. */
+function eventBatchOf(value: unknown): RealtimeEventBatchJson | null {
+  if (!isObject(value) || value.schema_version !== "1.0" || !isText(value.stream_id) || !isListOf(value.events, isEvent)) {
+    return null
+  }
+  return value as unknown as RealtimeEventBatchJson
+}
+
+/** A stream as it stands, if `value` is that. */
+function streamSnapshotOf(value: unknown): RealtimeStreamSnapshotJson | null {
+  if (!isObject(value) || !isText(value.stream_id) || !isCount(value.received) || !isListOf(value.entities, isObject)) {
+    return null
+  }
+  return value as unknown as RealtimeStreamSnapshotJson
+}
+
+/** The gateway's refusal of what was pushed, if `value` is that. */
+function errorEnvelopeOf(value: unknown): ErrorEnvelopeJson | null {
+  if (!isObject(value) || !isText(value.error_code) || !isText(value.message)) {
+    return null
+  }
+  const details = value.details === undefined ? {} : value.details
+  return isObject(details) ? { error_code: value.error_code, message: value.message, details } : null
 }

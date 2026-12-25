@@ -1,13 +1,18 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { useState } from "react"
+import { StrictMode, useState } from "react"
 import type { ReactElement } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { playbackMetaFixture, venueFixture } from "../api/twinFixtures"
 import { buildTwinScene } from "../shared/twinScene"
 import { fitView } from "../viewport2d/projection"
+import { TwinScene3D } from "./TwinScene3D"
 import { useCameraControls } from "./cameraControls"
 import type { CameraControls } from "./cameraControls"
 import { Viewport3D } from "./Viewport3D"
+
+/** How many times a WebGL context was asked of a canvas, as the browser's own method was called. */
+const webglContextsAsked = (getContext: ReturnType<typeof vi.spyOn>): number =>
+  getContext.mock.calls.filter(([kind]: [string, unknown]) => kind === "webgl2" || kind === "webgl").length
 
 const WIDTH = 800
 const HEIGHT = 600
@@ -52,6 +57,9 @@ function pixelOf(nodeId: string): readonly [number, number] {
   return [WIDTH / 2 + (node.position[0] - view.centerX) * view.scale, HEIGHT / 2 - (node.position[1] - view.centerY) * view.scale]
 }
 
+/** How many contexts the renderer gave up, as a browser lets it: one for each canvas that went away. */
+let contextsReleased = 0
+
 /** A WebGL context that answers whatever is asked of it and draws nothing: enough for a renderer to start. */
 function fakeContext(): unknown {
   let next = 100
@@ -60,7 +68,8 @@ function fakeContext(): unknown {
   const answers: Record<string, unknown> = {
     getParameter: (parameter: number) =>
       parameter === 1 ? "WebGL 2.0" : parameter === 2 ? "WebGL GLSL ES 3.00" : parameter === 3 || parameter === 4 ? new Int32Array([0, 0, WIDTH, HEIGHT]) : 16,
-    getExtension: () => null,
+    // The renderer gives a context up through this extension, where the browser offers it.
+    getExtension: (name: string) => (name === "WEBGL_lose_context" ? { loseContext: () => { contextsReleased += 1 } } : null),
     getSupportedExtensions: () => [],
     getShaderPrecisionFormat: () => ({ precision: 23, rangeMin: 127, rangeMax: 127 }),
     getContextAttributes: () => ({ alpha: true, antialias: true, depth: true, stencil: false, premultipliedAlpha: true, preserveDrawingBuffer: false }),
@@ -127,6 +136,17 @@ describe("the 3D viewport where WebGL is not to be had", () => {
     expect(viewport.getAttribute("data-mode")).toBe("compat")
     expect(within(viewport).getByRole("application", { name: "场所平面图" })).toBeDefined()
     expect(within(viewport).getByRole("status", { name: "视图状态" }).textContent).toContain("WebGL")
+  })
+
+  it("asks for no WebGL context anywhere, neither for the view nor for a small view shown beside it", () => {
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+    render(<Harness />)
+
+    fireEvent.click(screen.getByRole("button", { name: "显示小窗" }))
+    fireEvent.click(screen.getByRole("button", { name: "主视角与小窗互换" }))
+    expect(document.querySelectorAll('[aria-label="三维场景视图"] canvas')).toHaveLength(0)
+
+    expect(webglContextsAsked(getContext)).toBe(0)
   })
 
   it("draws the whole place there: bodies, scenery, lines and nodes, and picks a node when clicked", () => {
@@ -220,13 +240,78 @@ describe("the 3D viewport where WebGL is not to be had", () => {
 })
 
 describe("the 3D viewport where WebGL is to be had", () => {
+  let askedOf: HTMLCanvasElement[] = []
+
   beforeEach(() => {
     // A browser that knows WebGL at all defines these; the context itself is the stand-in below.
     vi.stubGlobal("WebGLRenderingContext", function WebGLRenderingContext() {})
     vi.stubGlobal("WebGL2RenderingContext", function WebGL2RenderingContext() {})
-    // The stand-in answers for WebGL; anything else is left to the test browser.
-    HTMLCanvasElement.prototype.getContext = ((kind: string) =>
-      kind === "webgl2" || kind === "webgl" ? fakeContext() : null) as unknown as HTMLCanvasElement["getContext"]
+    askedOf = []
+    contextsReleased = 0
+    // The stand-in answers for WebGL, and remembers which canvas asked; anything else has no context.
+    HTMLCanvasElement.prototype.getContext = function getContext(this: HTMLCanvasElement, kind: string) {
+      if (kind === "webgl2" || kind === "webgl") {
+        askedOf.push(this)
+        return fakeContext()
+      }
+      return null
+    } as unknown as HTMLCanvasElement["getContext"]
+  })
+
+  it("opens a WebGL context only for a canvas that is drawn on: one for the view, and one more for a small view once shown", async () => {
+    render(<Harness />)
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+    expect(askedOf).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "显示小窗" }))
+    await waitFor(() => expect(askedOf).toHaveLength(2))
+    // Two canvases, each with the context it asked for: no context was asked of anything else.
+    expect(new Set(askedOf).size).toBe(2)
+    expect(document.querySelectorAll('[aria-label="三维场景视图"] canvas')).toHaveLength(2)
+  })
+
+  it("draws again on a new canvas after the console's strict mode has mounted, unmounted and mounted the view", async () => {
+    const scenesReleased = vi.spyOn(TwinScene3D.prototype, "dispose")
+    render(
+      <StrictMode>
+        <Harness />
+      </StrictMode>,
+    )
+
+    // The first canvas gave its context up as the view was unmounted; the view that came back
+    // draws on a canvas of its own, with a context of its own, and the view stays three-dimensional.
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+    await waitFor(() => expect(askedOf).toHaveLength(2))
+    expect(new Set(askedOf).size).toBe(2)
+    expect(scenesReleased).toHaveBeenCalledTimes(1)
+    expect(contextsReleased).toBe(1)
+    // The canvas on the page is the new one; the first, whose context was given up, is gone.
+    const [first, second] = askedOf
+    expect(document.querySelectorAll('[aria-label="三维场景视图"] canvas')).toHaveLength(1)
+    expect(document.querySelector('[aria-label="三维场景视图"] canvas')).toBe(second)
+    expect(first?.isConnected).toBe(false)
+  })
+
+  it("releases the scene and its graphics context when the view goes away, on a change to the plan or on leaving the page", async () => {
+    const scenesReleased = vi.spyOn(TwinScene3D.prototype, "dispose")
+    const { unmount } = render(<Harness />)
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+
+    // Chosen from the view's own control: the canvases go, and what they held is let go.
+    fireEvent.click(screen.getByRole("checkbox", { name: "二维兼容模式" }))
+    expect(document.querySelectorAll('[aria-label="三维场景视图"] canvas')).toHaveLength(0)
+    expect(scenesReleased).toHaveBeenCalledTimes(1)
+    expect(contextsReleased).toBe(1)
+
+    // Chosen back: a scene and a context are opened again for the canvas that is drawn on.
+    fireEvent.click(screen.getByRole("checkbox", { name: "二维兼容模式" }))
+    await waitFor(() => expect(document.querySelectorAll('[aria-label="三维场景视图"] canvas')).toHaveLength(1))
+    expect(askedOf).toHaveLength(2)
+
+    // The page goes away: the second scene and context are let go with it.
+    unmount()
+    expect(scenesReleased).toHaveBeenCalledTimes(2)
+    expect(contextsReleased).toBe(2)
   })
 
   it("draws with WebGL, and offers the plan as a mode a person can choose", () => {

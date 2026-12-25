@@ -695,6 +695,32 @@ export interface RealtimeEventJson {
   readonly payload: Readonly<Record<string, unknown>>
 }
 
+/**
+ * A Realtime Event as the platform took it in: bound to a node of the scenario, marked with what
+ * it made of it, and stamped with two times. A subscription to a stream sends these, one message
+ * each (`RealtimeEventRecord` of the realtime service).
+ */
+export interface RealtimeEventRecordJson {
+  readonly stream_id: string
+  /** Where the event stood among those the platform took in, counted from zero. */
+  readonly index: number
+  /** The event as its collector wrote it. */
+  readonly event: RealtimeEventJson
+  /** The canonical node the event was bound to. */
+  readonly node_id: string
+  readonly interface_id: string | null
+  readonly status: RealtimeEventStatus
+  readonly source_kind: RealtimeSourceKind
+  /** When the event happened, as its collector wrote it. */
+  readonly event_time_utc: string
+  /** When the platform took the event in, as UTC ISO-8601 text. */
+  readonly ingested_at_utc: string
+  /** The run's own time the event was bound to; null when it is bound to none. */
+  readonly sim_time_s: number | null
+  /** A newer report of the same entity had already arrived: the event was counted, and did not move the entity. */
+  readonly out_of_order: boolean
+}
+
 /** The envelope every push and every poll answers with; a batch holds at most 5,000 events. */
 export interface RealtimeEventBatchJson {
   readonly schema_version: RealtimeIdlVersion
@@ -782,7 +808,7 @@ export interface RealtimeStreamSnapshotJson {
 // -- what a twin request carries, and what an answer repeats ---------------------------
 
 /** A refusal as the gateway answers it (`ErrorEnvelope`). */
-export interface TwinErrorEnvelopeJson {
+export interface ErrorEnvelopeJson {
   readonly error_code: string
   readonly message: string
   readonly details: Readonly<Record<string, unknown>>

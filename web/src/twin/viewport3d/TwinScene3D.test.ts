@@ -1,6 +1,6 @@
-import { Vector3 } from "three"
-import { describe, expect, it } from "vitest"
-import { HANDOVER, OCCLUSION, playbackFrameFixture, playbackMetaFixture, venueFixture } from "../api/twinFixtures"
+import { InstancedMesh, Line, Mesh, PlaneGeometry, Vector3 } from "three"
+import { describe, expect, it, vi } from "vitest"
+import { HANDOVER, OCCLUSION, playbackFrameFixture, playbackMetaFixture, stationId, venueFixture } from "../api/twinFixtures"
 import { buildTwinScene } from "../shared/twinScene"
 import type { TwinScene } from "../shared/twinScene"
 import { focusPose, poseForPreset } from "./cameraRig"
@@ -162,6 +162,172 @@ describe("the scene and a control of the camera", () => {
 
     expect(rig.pose()).toEqual({ position: [1, -3, 2], target: [4, -6, 5] })
     expect(rig.takeCameraMoved()).toBe(false)
+  })
+})
+
+describe("the place the scene draws, as it comes to be known", () => {
+  /** The scene of a run whose nodes are known first and whose venue is read afterwards. */
+  const cast = playbackMetaFixture(shape)
+  const nodesOnly = (): TwinScene => buildTwinScene({ venue: null, meta: cast, frame: null, selectedNodeId: null })
+  const sceneOfVenue = (venue: ReturnType<typeof venueFixture>): TwinScene =>
+    buildTwinScene({ venue, meta: cast, frame: null, selectedNodeId: null })
+  /** Every mesh of the scene, in whichever group it stands. */
+  const meshesOf = (rig: TwinScene3D): Mesh[] => {
+    const meshes: Mesh[] = []
+    rig.scene.traverse((object) => {
+      if (object instanceof Mesh) {
+        meshes.push(object)
+      }
+    })
+    return meshes
+  }
+
+  it("is rebuilt when the venue of the run arrives after its nodes, though not one node changed", () => {
+    const rig = new TwinScene3D(nodesOnly())
+    rig.resize(800, 600)
+    // Before the venue is read there is nothing standing in the place but the nodes.
+    expect(rig.obstacleIds()).toEqual([])
+    expect(rig.nodeIds()).toHaveLength(8)
+
+    rig.update(sceneOfVenue(venueFixture()))
+
+    expect(rig.obstacleIds()).toEqual(["bldg-a", "bldg-b", "rru-pole"])
+    // The nodes are still drawn, each once.
+    expect(rig.nodeIds()).toHaveLength(8)
+    // The ground was drawn again for the place, not added to: the one ground and the venue's lawn
+    // lie flat, and no second ground lies under them.
+    expect(meshesOf(rig).filter((mesh) => mesh.geometry instanceof PlaneGeometry)).toHaveLength(2)
+  })
+
+  it("is drawn again when the venue changes for another, and follows its changes", () => {
+    const rig = new TwinScene3D(sceneOfVenue(venueFixture()))
+    const withRoad = meshesOf(rig).length
+
+    rig.update(sceneOfVenue(venueFixture({ obstacles: venueFixture().obstacles.slice(0, 1) })))
+
+    expect(rig.obstacleIds()).toEqual(["bldg-a"])
+    expect(rig.nodeIds()).toHaveLength(8)
+
+    // The scenery of the place is drawn again with it: without the road, there is less drawn.
+    rig.update(sceneOfVenue(venueFixture({ obstacles: venueFixture().obstacles.slice(0, 1), scenery: [] })))
+    expect(rig.obstacleIds()).toEqual(["bldg-a"])
+    expect(meshesOf(rig).length).toBeLessThan(withRoad)
+  })
+
+  it("is not drawn again from one window to the next, when neither the place nor the cast changed", () => {
+    const rig = rigOf(sceneOf())
+    const ground = meshesOf(rig).find((mesh) => mesh.geometry instanceof PlaneGeometry)
+
+    rig.update(sceneOf(10))
+
+    expect(meshesOf(rig).find((mesh) => mesh.geometry instanceof PlaneGeometry)).toBe(ground)
+  })
+})
+
+describe("the ray through what blocks a node's way, as the node moves", () => {
+  /** A window in which the selected terminal is behind the building named. */
+  const behind = (windowIndex: number, building: string, position?: readonly [number, number, number]): TwinScene => {
+    const frame = playbackFrameFixture(windowIndex, shape)
+    return buildTwinScene({
+      venue: venueFixture(),
+      meta: playbackMetaFixture(shape),
+      frame: {
+        ...frame,
+        terminals: frame.terminals.map((sample) =>
+          sample.node_id === OCCLUSION.terminal
+            ? { ...sample, occluded: true, occluding_obstacle_ids: [building], ...(position === undefined ? {} : { position_m: position }) }
+            : sample,
+        ),
+      },
+      selectedNodeId: OCCLUSION.terminal,
+    })
+  }
+  const rayOf = (rig: TwinScene3D) => rig.propagationRays()[0]
+  /** A ray's end is kept to the precision a graphics card draws with: a metre to a few decimal places. */
+  const expectEnd = (point: readonly number[] | undefined, at: readonly [number, number, number]): void => {
+    expect(point).toHaveLength(3)
+    for (const [axis, value] of at.entries()) {
+      expect(point?.[axis]).toBeCloseTo(value, 4)
+    }
+  }
+
+  it("follows the terminal from one window to the next, though the terminal and its station are the same two nodes", () => {
+    const rig = new TwinScene3D(behind(205, OCCLUSION.obstacleId, [10, 5, 0.6]))
+    const before = rayOf(rig)
+    expect(before).toMatchObject({ fromId: OCCLUSION.terminal, toId: stationId(1) })
+    expectEnd(before?.from, [10, 5, 0.6])
+
+    rig.update(behind(206, OCCLUSION.obstacleId, [14, 9, 0.6]))
+
+    expect(rayOf(rig)).toMatchObject({ fromId: OCCLUSION.terminal, toId: stationId(1) })
+    expectEnd(rayOf(rig)?.from, [14, 9, 0.6])
+    expect(rig.rayCount()).toBe(1)
+  })
+
+  it("moves with the station's own drawing when the station moves", () => {
+    const rig = new TwinScene3D(behind(205, OCCLUSION.obstacleId))
+    const before = rayOf(rig)
+    // The station stands elsewhere in this window: its mast is drawn there, and the ray reaches it there.
+    const movedScene = behind(206, OCCLUSION.obstacleId)
+    const movedStation: TwinScene = {
+      ...movedScene,
+      nodes: movedScene.nodes.map((node) => (node.id === stationId(1) ? { ...node, position: [30, 20, 2.5] as const } : node)),
+    }
+    rig.update(movedStation)
+
+    const after = rayOf(rig)
+    expectEnd(after?.to, [30, 20, 2.5])
+    expect(before?.to).not.toEqual(after?.to)
+  })
+
+  it("highlights the building the terminal is behind now, not the one it was behind in the window before", () => {
+    const rig = new TwinScene3D(behind(205, "bldg-a"))
+    expect(rig.highlightedObstacleIds()).toEqual(["bldg-a"])
+
+    rig.update(behind(206, "bldg-b"))
+
+    expect(rig.highlightedObstacleIds()).toEqual(["bldg-b"])
+    // The bodies are drawn in the colour of what blocks the way only while they do.
+    const materialsOf = (id: string): string[] =>
+      rig.scene.children
+        .flatMap((child) => [...(child.children ?? [])])
+        .filter((child): child is Mesh => child instanceof Mesh && child.userData["twinId"] === id)
+        .map((mesh) => `#${(mesh.material as unknown as { color: { getHex: () => number } }).color.getHex().toString(16)}`)
+    expect(new Set(materialsOf("bldg-a"))).not.toEqual(new Set(materialsOf("bldg-b")))
+  })
+
+  it("stops drawing the ray when the terminal's way is clear in the window after", () => {
+    const rig = new TwinScene3D(behind(205, "bldg-a"))
+    rig.update(buildTwinScene({ venue: venueFixture(), meta: playbackMetaFixture(shape), frame: playbackFrameFixture(10, shape), selectedNodeId: OCCLUSION.terminal }))
+
+    expect(rig.rayCount()).toBe(0)
+    expect(rig.highlightedObstacleIds()).toEqual([])
+    // The one line the scenery draws (a road) stays; the ray, which is dashed, is gone.
+    const dashed = rig.scene.children.flatMap((group) => group.children).filter((child) => child instanceof Line && "dashSize" in (child.material as object))
+    expect(dashed).toHaveLength(0)
+  })
+})
+
+describe("letting a scene go", () => {
+  it("releases the instanced solids of its nodes as well as everything else", () => {
+    const rig = rigOf(sceneOf())
+    const instanced = rig.scene.children.flatMap((child) => [...child.children]).filter((child): child is InstancedMesh => child instanceof InstancedMesh)
+    expect(instanced.length).toBeGreaterThan(0)
+    const released = vi.spyOn(InstancedMesh.prototype, "dispose")
+
+    rig.dispose()
+
+    expect(released).toHaveBeenCalledTimes(instanced.length)
+  })
+
+  it("releases the solids of the nodes it drew before when the cast changes", () => {
+    const rig = rigOf(sceneOf())
+    const instanced = rig.scene.children.flatMap((child) => [...child.children]).filter((child): child is InstancedMesh => child instanceof InstancedMesh)
+    const released = vi.spyOn(InstancedMesh.prototype, "dispose")
+
+    rig.update(buildTwinScene({ venue: venueFixture(), meta: playbackMetaFixture({ stationCount: 3, terminalCount: 6 }), frame: null, selectedNodeId: null }))
+
+    expect(released).toHaveBeenCalledTimes(instanced.length)
   })
 })
 

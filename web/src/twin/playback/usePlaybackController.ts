@@ -41,6 +41,11 @@ export interface PlaybackController extends PlaybackState {
   openDetail(): void
   /** Moves one slot (1 ms) through that detail; past the window's end, into the next window. */
   stepSlot(delta: 1 | -1): void
+  /**
+   * Asks again for the pages of the run that the gateway refused, and carries the playhead on to
+   * where it was going once they are read.
+   */
+  retryPage(): void
   /** The compact lines of every window that has been read, for the charts; `seriesRevision` rises as more are. */
   series(): readonly WindowPoint[]
   /** Reads the whole run's line for the charts, keeping no frame that is not near the playhead. */
@@ -125,6 +130,7 @@ export function usePlaybackController(runId: string): PlaybackController {
       selectNode: (nodeId) => engine.selectNode(nodeId),
       openDetail: () => engine.openDetail(),
       stepSlot: (delta) => engine.stepSlot(delta),
+      retryPage: () => engine.retryPage(),
       series: () => engine.series(),
       readWholeSeries: () => engine.readWholeSeries(),
     }),

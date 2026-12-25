@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest"
 import { HANDOVER, playbackFramesPageFixture, playbackMetaFixture, terminalId } from "../api/twinFixtures"
+import { GatewayError } from "../../api/gatewayClient"
 import type { PlaybackDetailResponseJson } from "../api/types"
 import { FrameStore } from "./frameStore"
 import { PlaybackEngine, PLAYBACK_SPEEDS } from "./PlaybackEngine"
 import type { FrameStoreSources } from "./frameStore"
+import type { FrameScheduler } from "./PlaybackEngine"
 
 const shape = { stationCount: 2, terminalCount: 4 }
 
-/** A run whose pages answer at once, or hold the ones from `holdFrom` on until released. */
-function runOf(options: { readonly holdFrom?: number } = {}) {
+/**
+ * A run whose pages answer at once, are held from `holdFrom` on, or are refused from `refuseFrom`
+ * on: the first `refuseTimes` times such a page is asked for, or every time when that is not given.
+ */
+function runOf(options: { readonly holdFrom?: number; readonly refuseFrom?: number; readonly refuseTimes?: number } = {}) {
   const pagesAsked: number[] = []
   const detailsAsked: [number, string][] = []
   const waiting: (() => void)[] = []
@@ -16,6 +21,10 @@ function runOf(options: { readonly holdFrom?: number } = {}) {
     meta: async () => playbackMetaFixture(shape),
     page: async (fromIdx, limit) => {
       pagesAsked.push(fromIdx)
+      const refused = options.refuseFrom !== undefined && fromIdx >= options.refuseFrom
+      if (refused && pagesAsked.filter((asked) => asked === fromIdx).length <= (options.refuseTimes ?? Infinity)) {
+        throw new GatewayError(503, "ENGINE_UNAVAILABLE", "the gateway cannot serve this page now", {})
+      }
       if (options.holdFrom !== undefined && fromIdx >= options.holdFrom) {
         await new Promise<void>((resolve) => waiting.push(resolve))
       }
@@ -35,14 +44,52 @@ const settles = async (times = 8): Promise<void> => {
   }
 }
 
-async function started(options: { readonly holdFrom?: number } = {}) {
+async function started(
+  options: { readonly holdFrom?: number; readonly refuseFrom?: number; readonly refuseTimes?: number } = {},
+  scheduler: FrameScheduler | null = null,
+) {
   const run = runOf(options)
   const store = new FrameStore(run.sources)
   await store.load()
   await settles()
-  const engine = new PlaybackEngine(store)
+  const engine = new PlaybackEngine(store, scheduler)
   await settles()
   return { engine, store, ...run }
+}
+
+/** A scheduler that keeps every frame asked for until the test gives the time, as a browser's would. */
+function heldFrames() {
+  let nextId = 0
+  const asked = new Map<number, (nowMs: number) => void>()
+  const scheduler: FrameScheduler = {
+    request: (callback) => {
+      nextId += 1
+      const id = nextId
+      asked.set(id, callback)
+      return () => {
+        asked.delete(id)
+      }
+    },
+  }
+  /** Takes back the frame asked for first without giving it the time. */
+  const take = (): ((nowMs: number) => void) | undefined => {
+    const first = asked.entries().next().value as [number, (nowMs: number) => void] | undefined
+    if (first === undefined) {
+      return undefined
+    }
+    asked.delete(first[0])
+    return first[1]
+  }
+  return {
+    scheduler,
+    /** How many frames are asked for and not yet given. */
+    outstanding: (): number => asked.size,
+    /** Gives the time to the frame asked for first, as a browser does when it draws. */
+    give: (nowMs: number): void => {
+      take()?.(nowMs)
+    },
+    take,
+  }
 }
 
 /** Lets the engine run on for exactly `seconds` of wall-clock time, a frame at a time. */
@@ -284,5 +331,141 @@ describe("one node's detail in one window", () => {
     engine.openDetail()
     await settles()
     expect(detailsAsked).toEqual([[120, terminalId(1)]])
+  })
+})
+
+describe("asking for the time only while the playhead moves", () => {
+  it("has one frame asked for while it plays, and none once it is paused", async () => {
+    const frames = heldFrames()
+    const { engine } = await started({}, frames.scheduler)
+
+    expect(frames.outstanding()).toBe(0)
+    engine.play()
+    expect(frames.outstanding()).toBe(1)
+    frames.give(0)
+    expect(frames.outstanding()).toBe(1)
+
+    engine.pause()
+
+    // Pausing takes back the frame that was asked for, and no other takes its place.
+    expect(frames.outstanding()).toBe(0)
+  })
+
+  it("asks for nothing more once the run has ended by itself", async () => {
+    const frames = heldFrames()
+    const { engine } = await started({}, frames.scheduler)
+    engine.seek(59.5)
+    await settles()
+    engine.play()
+    for (let passed = 0; passed < 30; passed += 1) {
+      frames.give(passed * 50)
+    }
+
+    expect(engine.snapshot().ended).toBe(true)
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+  })
+
+  it("asks for nothing more when the page pauses the playback as it is told of a change", async () => {
+    const frames = heldFrames()
+    const { engine } = await started({}, frames.scheduler)
+    engine.subscribe(() => engine.pause())
+    engine.play()
+
+    frames.give(0)
+
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+  })
+
+  it("asks for nothing more once it has been let go, whatever becomes of the frame it had asked for", async () => {
+    const frames = heldFrames()
+    const { engine } = await started({}, frames.scheduler)
+    engine.play()
+    // The frame asked for is taken back, and its time arrives only after the playback was let go.
+    const askedFor = frames.take()
+    engine.dispose()
+    askedFor?.(1000)
+
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+  })
+
+  it("is told the time again when the run is played after being started again", async () => {
+    const frames = heldFrames()
+    const { engine, store } = await started({}, frames.scheduler)
+    engine.play()
+    engine.dispose()
+    // The page was mounted again over the same playback, as a browser in development does.
+    await store.load()
+    await settles()
+    engine.play()
+
+    expect(frames.outstanding()).toBe(1)
+    frames.give(0)
+    frames.give(500)
+    expect(engine.snapshot().simTimeS).toBeCloseTo(0.5, 5)
+  })
+})
+
+describe("a page of the run that cannot be read after earlier pages were", () => {
+  it("is said of at once, instead of the playhead waiting for a window that will not come", async () => {
+    const { engine } = await started({ refuseFrom: 50 })
+
+    engine.seek(7.3)
+    await settles()
+
+    expect(engine.snapshot().buffering).toBe(false)
+    expect(engine.snapshot().error).toBeInstanceOf(GatewayError)
+    expect((engine.snapshot().error as GatewayError).status).toBe(503)
+    expect(engine.snapshot().frame?.window_index).toBe(49)
+    // The clock rests where the last frame it holds ends, not where it was asked to go.
+    expect(engine.snapshot().simTimeS).toBeCloseTo(5, 6)
+    expect(engine.snapshot().status).toBe("ready")
+  })
+
+  it("is asked for again when a person tries once more, and the playhead goes on to it", async () => {
+    const { engine, pagesAsked } = await started({ refuseFrom: 50, refuseTimes: 1 })
+
+    engine.seek(7.3)
+    await settles()
+    expect(engine.snapshot().error).not.toBeNull()
+
+    engine.retryPage()
+    await settles()
+
+    expect(engine.snapshot().error).toBeNull()
+    expect(engine.snapshot().buffering).toBe(false)
+    expect(engine.snapshot().frame?.window_index).toBe(73)
+    expect(pagesAsked.filter((asked) => asked === 50)).toHaveLength(2)
+  })
+
+  it("stops the playhead with the error shown when it plays on into such a page, and carries it on after a retry", async () => {
+    const frames = heldFrames()
+    const { engine } = await started({ refuseFrom: 50, refuseTimes: 1 }, frames.scheduler)
+    engine.setSpeed(15)
+    engine.play()
+    engine.tick(0)
+    for (let passed = 1; passed <= 12; passed += 1) {
+      engine.tick(passed * 50)
+    }
+    await settles()
+
+    // The playhead rests at the moment the unreadable window starts, with the last frame it has.
+    expect(engine.snapshot().simTimeS).toBeCloseTo(5, 6)
+    expect(engine.snapshot().buffering).toBe(false)
+    expect(engine.snapshot().error).toBeInstanceOf(GatewayError)
+    // No frame is asked for while the playhead cannot move.
+    expect(frames.outstanding()).toBe(0)
+
+    engine.retryPage()
+    await settles()
+    frames.give(1000)
+    for (let passed = 1; passed <= 4; passed += 1) {
+      frames.give(1000 + passed * 50)
+    }
+
+    expect(engine.snapshot().error).toBeNull()
+    expect(engine.snapshot().simTimeS).toBeGreaterThan(5)
   })
 })

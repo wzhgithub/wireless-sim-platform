@@ -57,6 +57,9 @@ function pageText(fromIdx: number, limit: number, shapeOfCast: Shape): string {
   return text
 }
 
+/** Where the gateway keeps one version of a venue, as its route names it. */
+const VENUE_DOCUMENT = "/api/v1/twin/venues/lab-studio/versions/1.0.0"
+
 interface Answers {
   /** A smaller cast, for a test that plays the run on for a while. */
   readonly shape?: Shape
@@ -64,12 +67,15 @@ interface Answers {
   readonly playbackStatus?: number
   readonly playbackCode?: string
   readonly venueStatus?: number
+  /** The first window of each page of frames the gateway refuses the first time it is asked. */
+  readonly refusedPages?: readonly number[]
 }
 
 function serveRun(gateway: FakeGateway, answers: Answers = {}): void {
   const cast: Shape = answers.shape ?? shape
+  const refused = new Set(answers.refusedPages ?? [])
   gateway.answer("GET", "/api/v1/runs/run-1", () => ({ status: 200, body: { manifest: answers.manifest ?? twinRunManifestFixture() } }))
-  gateway.answer("GET", "/api/v1/twin/venues/lab-studio", () =>
+  gateway.answer("GET", VENUE_DOCUMENT, () =>
     answers.venueStatus === undefined
       ? { status: 200, body: { venue: venueFixture(), sha256: "e".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" } }
       : { status: answers.venueStatus, body: { error_code: "RESOURCE_NOT_FOUND", message: "no venue", details: {} } },
@@ -89,10 +95,14 @@ function serveRun(gateway: FakeGateway, answers: Answers = {}): void {
       return refuse()
     }
     const url = new URL(request.path, "https://console.local")
-    return {
-      status: 200,
-      body: pageText(Number(url.searchParams.get("from_idx")), Number(url.searchParams.get("limit")), cast),
+    const fromIdx = Number(url.searchParams.get("from_idx"))
+    if (refused.delete(fromIdx)) {
+      return {
+        status: 503,
+        body: { error_code: "ENGINE_UNAVAILABLE", message: "the gateway cannot serve this page of the run now", details: {} },
+      }
     }
+    return { status: 200, body: pageText(fromIdx, Number(url.searchParams.get("limit")), cast) }
   })
   gateway.answer("GET", "/api/v1/twin/runs/run-1/playback/detail", (request) => {
     const url = new URL(request.path, "https://console.local")
@@ -473,6 +483,63 @@ describe("a run the gateway will not give", () => {
 
     expect(await screen.findByText(/地址中没有给出要回放的运行/)).toBeDefined()
     expect(gateway.requests.map((request) => request.path).filter((path) => path.includes("/playback/"))).toEqual([])
+  })
+
+  it("says when a page of the run cannot be read, keeps what it has, and reads it when a person tries once more", async () => {
+    const gateway = new FakeGateway()
+    // The first page is served; the one after it is refused the first time it is asked for.
+    serveRun(gateway, { refusedPages: [50] })
+    renderPlayback(gateway)
+    await opened()
+
+    fireEvent.change(screen.getByRole("slider", { name: "时间轴" }), { target: { value: "7.3" } })
+
+    const headline = await screen.findByText(/无法读取这一段的窗口/, {}, { timeout: 10000 })
+    // The notice says what was refused in the console's words, and what the gateway said beneath them.
+    expect(headline.closest("section")?.textContent).toContain("the gateway cannot serve this page of the run now")
+    // The playhead is not left waiting: the rest of the page is there, and it rests where the last frame it has ends.
+    expect(document.querySelector('[aria-label="加载状态"]')).toBeNull()
+    expect(clock()).toContain("00:05.0")
+    expect(gateway.requests.filter((request) => request.path.includes("from_idx=50"))).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }))
+
+    await waitFor(() => expect(screen.queryByText(/无法读取这一段的窗口/)).toBeNull(), { timeout: 10000 })
+    await waitFor(() => expect(clock()).toContain("00:07.3"), { timeout: 10000 })
+    expect(gateway.requests.filter((request) => request.path.includes("from_idx=50"))).toHaveLength(2)
+  })
+
+  it("shows the blocks of the slot stepped to in a window other than the first, which the engine numbers across the run", async () => {
+    const gateway = new FakeGateway()
+    serveRun(gateway)
+    renderPlayback(gateway)
+    await opened()
+
+    fireEvent.change(screen.getByRole("slider", { name: "时间轴" }), { target: { value: "12" } })
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索终端" }), { target: { value: "ue-004" } })
+    fireEvent.click(screen.getByRole("button", { name: "选择 ue-004" }))
+    fireEvent.click(screen.getByRole("button", { name: "查看逐时隙明细" }))
+    const nextSlot = (): HTMLButtonElement => screen.getByRole("button", { name: "下一时隙（1 ms）" }) as HTMLButtonElement
+    await waitFor(() => expect(nextSlot().disabled).toBe(false), { timeout: 10000 })
+    expect(playbackRequests(gateway, "detail")).toEqual(["/api/v1/twin/runs/run-1/playback/detail?window_idx=120&node_id=ue-004"])
+
+    fireEvent.click(nextSlot())
+    fireEvent.click(nextSlot())
+
+    // Slot 12002 of the run is the third slot of window 120, and holds the second grant: four blocks from the third.
+    expect(screen.getByRole("status", { name: "时隙" }).textContent).toContain("00:12.002")
+    const allocation = screen.getByRole("img", { name: "时隙资源分配" })
+    expect(allocation.querySelector('[data-prb-span="3-4"]')).not.toBeNull()
+  })
+
+  it("reads the venue of the run where the gateway keeps it, by its version", async () => {
+    const gateway = new FakeGateway()
+    serveRun(gateway)
+    renderPlayback(gateway)
+    await waitFor(() => expect(document.querySelector('[data-obstacle-id="bldg-a"]')).not.toBeNull())
+
+    const asked = gateway.requests.map((request) => request.path).filter((path) => path.startsWith("/api/v1/twin/venues/"))
+    expect(asked).toEqual([VENUE_DOCUMENT])
   })
 
   it("keeps playing when the venue of the run cannot be read: the nodes are drawn where they stand", async () => {
