@@ -1,0 +1,288 @@
+import { describe, expect, it } from "vitest"
+import { HANDOVER, playbackFramesPageFixture, playbackMetaFixture, terminalId } from "../api/twinFixtures"
+import type { PlaybackDetailResponseJson } from "../api/types"
+import { FrameStore } from "./frameStore"
+import { PlaybackEngine, PLAYBACK_SPEEDS } from "./PlaybackEngine"
+import type { FrameStoreSources } from "./frameStore"
+
+const shape = { stationCount: 2, terminalCount: 4 }
+
+/** A run whose pages answer at once, or hold the ones from `holdFrom` on until released. */
+function runOf(options: { readonly holdFrom?: number } = {}) {
+  const pagesAsked: number[] = []
+  const detailsAsked: [number, string][] = []
+  const waiting: (() => void)[] = []
+  const sources: FrameStoreSources = {
+    meta: async () => playbackMetaFixture(shape),
+    page: async (fromIdx, limit) => {
+      pagesAsked.push(fromIdx)
+      if (options.holdFrom !== undefined && fromIdx >= options.holdFrom) {
+        await new Promise<void>((resolve) => waiting.push(resolve))
+      }
+      return playbackFramesPageFixture(fromIdx, limit, shape)
+    },
+    detail: async (windowIdx, nodeId): Promise<PlaybackDetailResponseJson> => {
+      detailsAsked.push([windowIdx, nodeId])
+      return { run_id: "run-1", window_idx: windowIdx, node_id: nodeId, prb_allocations: [], packets: [] }
+    },
+  }
+  return { sources, pagesAsked, detailsAsked, release: () => waiting.splice(0).forEach((resolve) => resolve()) }
+}
+
+const settles = async (times = 8): Promise<void> => {
+  for (let tick = 0; tick < times; tick += 1) {
+    await Promise.resolve()
+  }
+}
+
+async function started(options: { readonly holdFrom?: number } = {}) {
+  const run = runOf(options)
+  const store = new FrameStore(run.sources)
+  await store.load()
+  await settles()
+  const engine = new PlaybackEngine(store)
+  await settles()
+  return { engine, store, ...run }
+}
+
+/** Lets the engine run on for exactly `seconds` of wall-clock time, a frame at a time. */
+function runFor(engine: PlaybackEngine, seconds: number): void {
+  let passed = 0
+  while (passed < seconds - 1e-9) {
+    passed = Math.min(seconds, passed + 0.05)
+    engine.tick(passed * 1000)
+  }
+}
+
+describe("playing a run back", () => {
+  it("starts at the first window with the run's shape and its first page of frames", async () => {
+    const { engine, pagesAsked } = await started()
+
+    expect(engine.snapshot().status).toBe("ready")
+    expect(engine.snapshot().meta?.frame_count).toBe(600)
+    expect(engine.snapshot().frameIndex).toBe(0)
+    expect(engine.snapshot().simTimeS).toBe(0)
+    expect(engine.snapshot().playing).toBe(false)
+    // Six hundred windows, and one page of fifty was read for them.
+    expect(pagesAsked).toEqual([0])
+  })
+
+  it("advances the virtual clock with the wall clock when it plays, and not when it is paused", async () => {
+    const { engine } = await started()
+
+    engine.play()
+    engine.tick(0)
+    runFor(engine, 2)
+    expect(engine.snapshot().simTimeS).toBeCloseTo(2, 1)
+    expect(engine.snapshot().frameIndex).toBeCloseTo(20, -1)
+    expect(engine.snapshot().frame?.window_index).toBe(engine.snapshot().frameIndex)
+
+    engine.pause()
+    const held = engine.snapshot().simTimeS
+    runFor(engine, 3)
+    expect(engine.snapshot().simTimeS).toBe(held)
+    expect(engine.snapshot().playing).toBe(false)
+  })
+
+  it.each(PLAYBACK_SPEEDS)("plays at %s times the speed a run was made at", async (speed) => {
+    const { engine } = await started()
+
+    engine.setSpeed(speed)
+    engine.play()
+    engine.tick(0)
+
+    // As much wall-clock time as it takes for one second of the run to pass at this speed.
+    runFor(engine, 1 / speed)
+
+    expect(engine.snapshot().simTimeS).toBeCloseTo(1, 2)
+  })
+
+  it("stops at the end of the run, and starts over from there when asked to play again", async () => {
+    const { engine } = await started()
+
+    engine.seek(59.5)
+    await settles()
+    engine.play()
+    engine.tick(0)
+    runFor(engine, 1.5)
+
+    expect(engine.snapshot().simTimeS).toBe(60)
+    expect(engine.snapshot().ended).toBe(true)
+    expect(engine.snapshot().playing).toBe(false)
+
+    engine.play()
+    expect(engine.snapshot().simTimeS).toBe(0)
+    expect(engine.snapshot().ended).toBe(false)
+  })
+
+  it("starts over by itself at the end when set to loop, and goes on playing", async () => {
+    const { engine } = await started()
+
+    engine.setLoop(true)
+    engine.seek(59.5)
+    await settles()
+    engine.play()
+    engine.tick(0)
+    runFor(engine, 1.5)
+
+    expect(engine.snapshot().playing).toBe(true)
+    expect(engine.snapshot().simTimeS).toBeGreaterThan(0)
+    expect(engine.snapshot().simTimeS).toBeLessThan(2)
+    expect(engine.snapshot().ended).toBe(false)
+  })
+
+  it("goes back to the first window when restarted", async () => {
+    const { engine } = await started()
+
+    engine.seek(30)
+    engine.restart()
+
+    expect(engine.snapshot().simTimeS).toBe(0)
+    expect(engine.snapshot().frameIndex).toBe(0)
+  })
+
+  it("steps one window at a time, and stays paused while it does", async () => {
+    const { engine } = await started()
+
+    engine.stepWindow(1)
+    engine.stepWindow(1)
+    engine.stepWindow(1)
+    expect(engine.snapshot().frameIndex).toBe(3)
+    expect(engine.snapshot().simTimeS).toBeCloseTo(0.3, 9)
+
+    engine.stepWindow(-1)
+    expect(engine.snapshot().frameIndex).toBe(2)
+    expect(engine.snapshot().playing).toBe(false)
+
+    // It does not step outside the run.
+    engine.seek(0)
+    engine.stepWindow(-1)
+    expect(engine.snapshot().frameIndex).toBe(0)
+  })
+
+  it("seeks to a moment of the run, reading only the page that holds it", async () => {
+    const { engine, pagesAsked } = await started()
+
+    engine.seek(41.2)
+    await settles()
+
+    expect(engine.snapshot().frameIndex).toBe(412)
+    expect(engine.snapshot().frame?.window_index).toBe(412)
+    expect(pagesAsked).toEqual([0, 400])
+  })
+
+  it("shows the handover where it happens: the window it is in lists it", async () => {
+    const { engine } = await started()
+
+    engine.seek(12.05)
+    await settles()
+
+    expect(engine.snapshot().frame?.handovers.map((handover) => handover.node_id)).toEqual([HANDOVER.terminal])
+  })
+
+  it("holds at the end of what it has when the next window has not arrived, and goes on when it does", async () => {
+    const { engine, release } = await started({ holdFrom: 50 })
+
+    engine.setSpeed(15)
+    engine.play()
+    engine.tick(0)
+    runFor(engine, 2)
+    // The playhead reached the end of the first page and must wait for the next.
+    expect(engine.snapshot().buffering).toBe(true)
+    expect(engine.snapshot().simTimeS).toBeCloseTo(5, 6)
+
+    release()
+    await settles()
+    expect(engine.snapshot().buffering).toBe(false)
+
+    runFor(engine, 0.5)
+    expect(engine.snapshot().simTimeS).toBeGreaterThan(5)
+  })
+
+  it("counts the windows it has read, so a page knows when there is more to draw", async () => {
+    const { engine } = await started()
+    expect(engine.snapshot().seriesRevision).toBe(0)
+
+    engine.seek(30.05)
+    await settles()
+
+    expect(engine.snapshot().seriesRevision).toBeGreaterThan(0)
+    // The lines of every window read, for the charts: the first fifty and the page that holds window 300.
+    expect(engine.series().length).toBe(100)
+    expect(engine.series().at(-1)?.index).toBe(349)
+  })
+
+  it("tells those listening each time what it shows changes", async () => {
+    const { engine } = await started()
+    const shown: number[] = []
+    engine.subscribe(() => shown.push(engine.snapshot().frameIndex))
+
+    engine.stepWindow(1)
+    engine.stepWindow(1)
+
+    expect(shown.at(-1)).toBe(2)
+  })
+})
+
+describe("one node's detail in one window", () => {
+  it("is read only when a person drills into the node, and once for that window", async () => {
+    const { engine, detailsAsked } = await started()
+    engine.selectNode(terminalId(2))
+
+    engine.seek(12)
+    expect(detailsAsked).toEqual([])
+
+    engine.openDetail()
+    engine.openDetail()
+    await settles()
+
+    expect(detailsAsked).toEqual([[120, terminalId(2)]])
+    expect(engine.snapshot().detail?.node_id).toBe(terminalId(2))
+    expect(engine.snapshot().detailLoading).toBe(false)
+  })
+
+  it("steps through the window slot by slot — a millisecond at a time — and into the window after it", async () => {
+    const { engine, detailsAsked } = await started()
+    engine.selectNode(terminalId(1))
+    engine.seek(12)
+    engine.openDetail()
+    await settles()
+
+    expect(engine.snapshot().slotIndex).toBe(0)
+    engine.stepSlot(1)
+    engine.stepSlot(1)
+    expect(engine.snapshot().slotIndex).toBe(2)
+    expect(engine.snapshot().slotTimeS).toBeCloseTo(12.002, 9)
+    // Stepping inside a window reads nothing more.
+    expect(detailsAsked).toHaveLength(1)
+
+    // The window has 100 slots of a millisecond; past its last one is the next window.
+    for (let step = 0; step < 98; step += 1) {
+      engine.stepSlot(1)
+    }
+    expect(engine.snapshot().frameIndex).toBe(121)
+    expect(engine.snapshot().slotIndex).toBe(0)
+    await settles()
+    expect(detailsAsked).toEqual([[120, terminalId(1)], [121, terminalId(1)]])
+
+    engine.stepSlot(-1)
+    expect(engine.snapshot().frameIndex).toBe(120)
+    expect(engine.snapshot().slotIndex).toBe(99)
+  })
+
+  it("is dropped when another node is chosen, and nothing is read while no node is", async () => {
+    const { engine, detailsAsked } = await started()
+    engine.selectNode(terminalId(1))
+    engine.seek(12)
+    engine.openDetail()
+    await settles()
+
+    engine.selectNode(terminalId(3))
+    expect(engine.snapshot().detail).toBeNull()
+
+    engine.selectNode(null)
+    engine.openDetail()
+    await settles()
+    expect(detailsAsked).toEqual([[120, terminalId(1)]])
+  })
+})
