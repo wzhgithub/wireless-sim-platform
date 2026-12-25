@@ -3,7 +3,7 @@
 ## Canonical References
 - Domain vocabulary: `GLOSSARY.md` (use canonical terms; avoid `_Avoid_` aliases).
 - Architecture baseline: `docs/design/wireless-sim-platform-requirements-and-modeling.md`.
-- Architecture decisions: `docs/adr/0001-*.md` through `docs/adr/0012-*.md`. ADR-0011 supersedes the C++ engine of ADR-0001: the platform has one `Simulation Engine`, written in Python (`wsim/engine_ref/`).
+- Architecture decisions: `docs/adr/0001-*.md` through `docs/adr/0013-*.md`. ADR-0013 amends ADR-0011: the enhanced Python engine (`wsim/engine_ref/`) remains the default zero-compile `Simulation Engine`, while containerized `ns-3 + 5G-LENA` (`wsim/engine_lena/`) plugs in behind the same `SimulationEngineAdapter` seam for full 3GPP NR L1–L3 fidelity and long-term parity absorption back into Python.
 
 ## Frozen Shared Contracts (READ-ONLY During Feature Waves)
 - `wsim/contracts/` and `schemas/` are frozen compile-level contracts.
@@ -24,5 +24,6 @@
    - Never leak global mutable state across simulation runs; each run owns isolated state and RNG streams.
 5. **Testing & Deep Modules**:
    - Follow vertical TDD Red → Green slices against agreed public seams (`S1–S5`).
-   - Do not assert on private helper internals or write tautological assertions.
+   - Do not assert on private helper internals, write tautological assertions, or run manual mutation-testing loops inside feature workers (independent two-axis + adversarial review is handled separately).
+   - Prefer `AfterValidator` on typed fields (or explicit `isinstance` guards) over unguarded `BeforeValidator` so malformed client payloads yield `ValidationError` (HTTP 400/422) instead of raw `TypeError` (HTTP 500).
    - Every concurrency, locking, or idempotency test must pass repeated anti-flake runs (`uv run pytest -q --count=...` or looped execution).
