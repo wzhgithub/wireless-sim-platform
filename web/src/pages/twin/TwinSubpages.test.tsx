@@ -7,6 +7,7 @@ import { FakeGateway } from "../../testing/fakeGateway"
 import type { FakeRequest } from "../../testing/fakeGateway"
 import { factoryDemoBundleFixture, factoryScenesFixture } from "../../twin/highspeed/highspeedFixtures"
 import { enginesWithoutLenaFixture, highSpeedJobFixture } from "../../twin/highspeed/highspeedFixtures"
+import { letRejectionsSurface, watchUnhandledRejections } from "../../twin/datacenter/testRejections"
 import {
   SubpageShell,
   TwinAlgorithmsPage,
@@ -229,6 +230,56 @@ describe("the library of the factory's demonstrations", () => {
     // Taking the disturbance out puts the demonstration's own script back.
     fireEvent.click(within(stage).getByRole("button", { name: "清除扰动" }))
     await waitFor(() => expect(within(stage).getByRole("table", { name: "演示时间轴" }).textContent).not.toContain("关闭基站"))
+  })
+
+  it("keeps the carousel on the first demonstration while the library is still being read, whatever is pressed", async () => {
+    serveDemos()
+    // The listing is held back until the test lets it go, as a slow gateway would hold it.
+    let release = (): void => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    gateway.answer("GET", SCENES_PATH, async () => {
+      await held
+      return { status: 200, body: factoryScenesFixture() }
+    })
+    renderInside(<TwinDemosPage />, "/twin/demos")
+
+    const previous = await screen.findByRole("button", { name: "上一个" })
+    const next = screen.getByRole("button", { name: "下一个" })
+    expect(previous.hasAttribute("disabled")).toBe(true)
+    expect(next.hasAttribute("disabled")).toBe(true)
+    // Pressed all the same, they leave nothing behind that could spoil the first demonstration.
+    previous.click()
+    next.click()
+    await act(async () => {
+      vi.advanceTimersByTime(16000)
+      release()
+    })
+
+    const first = await screen.findByRole("button", { name: "选择「AGV 移动巡检」" })
+    await waitFor(() => expect(first.getAttribute("aria-current")).toBe("true"))
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("AGV 移动巡检")
+  })
+
+  it("says when a demonstration cannot be read, instead of waiting for it forever, and lets no refusal go unhandled", async () => {
+    serveDemos()
+    const broken = factoryScenesFixture().bundles[2]?.bundle_id ?? ""
+    gateway.answer("GET", `${SCENES_PATH}/${broken}`, () => ({
+      status: 503,
+      body: { error_code: "SERVICE_UNAVAILABLE", message: "this scene cannot be read now", details: {} },
+    }))
+    const unhandled = watchUnhandledRejections()
+    try {
+      renderInside(<TwinDemosPage />, "/twin/demos")
+
+      await screen.findByText(/无法读取演示实验库/)
+      await letRejectionsSurface()
+      expect(screen.queryByText("正在读取演示实验库…")).toBeNull()
+      expect(unhandled.count()).toBe(0)
+    } finally {
+      unhandled.stop()
+    }
   })
 
   it("cycles through all five demonstrations and back to the first, and stops cleanly when paused or when the page goes away", async () => {

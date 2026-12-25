@@ -14,6 +14,7 @@ import type { DataTableColumnLike } from "../../ui/kit"
 import { cn } from "../../lib/utils"
 import type { AlgorithmValueOrigin } from "../api/types"
 import { formatMeasure } from "../datacenter/format"
+import { placeBetween } from "../datacenter/scale"
 import { originLabel } from "./provenance"
 
 /** One line of the chart, and the word it is known by. */
@@ -53,11 +54,20 @@ function scaleOf(readings: readonly number[]): readonly [number, number] {
   }
   const low = Math.min(...readings)
   const high = Math.max(...readings)
-  const room = (high - low || Math.abs(high) || 1) * 0.08
-  return [low - room, high + room]
+  const span = high - low
+  // Readings as far apart as numbers can be leave no room between the ends of the scale to spare.
+  const room = Number.isFinite(span) ? (span || Math.abs(high) || 1) * 0.08 : 0
+  const lowest = low - room
+  const highest = high + room
+  return Number.isFinite(lowest) && Number.isFinite(highest) ? [lowest, highest] : [low, high]
 }
 
 const finiteOf = (values: readonly number[]): number[] => values.filter((value) => Number.isFinite(value))
+
+/** The height on the plot at which a reading is drawn: the top of it for the greatest reading, the bottom for the least. */
+function heightOf(value: number, low: number, high: number, plotHeight: number): number {
+  return TOP + plotHeight - (placeBetween(value, low, high) ?? 0.5) * plotHeight
+}
 
 /** The points of one line, as the chart's own coordinates. */
 function pointsOf(values: readonly number[], low: number, high: number, plotWidth: number, plotHeight: number): string {
@@ -65,8 +75,7 @@ function pointsOf(values: readonly number[], low: number, high: number, plotWidt
   return finiteOf(values)
     .map((value, index) => {
       const x = LEFT + (count <= 1 ? plotWidth / 2 : (index / (count - 1)) * plotWidth)
-      const y = TOP + plotHeight - ((value - low) / (high - low)) * plotHeight
-      return `${x.toFixed(2)},${y.toFixed(2)}`
+      return `${x.toFixed(2)},${heightOf(value, low, high, plotHeight).toFixed(2)}`
     })
     .join(" ")
 }
@@ -147,7 +156,7 @@ export function CurveChart({ name, unit, lines, className }: CurveChartProps): R
                 <circle
                   key={line.label}
                   cx={LEFT + plotWidth / 2}
-                  cy={TOP + plotHeight - ((finiteOf(line.values)[0] ?? low) - low) / (high - low) * plotHeight}
+                  cy={heightOf(finiteOf(line.values)[0] ?? low, low, high, plotHeight)}
                   r={3}
                   fill={line.overlay === true ? theme.palette[1] : theme.palette[0]}
                 />

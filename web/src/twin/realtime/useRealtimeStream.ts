@@ -13,7 +13,7 @@
  * silent is shown as stale when the platform says so and not before.
  */
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { useGatewayClient } from "../../session/SessionContext"
 import { realtimeSubscribePath } from "../api/twinClient"
 import { connectRealtimeStream } from "../api/twinClient"
@@ -77,6 +77,7 @@ export function isEventRecord(message: unknown): message is RealtimeEventRecordJ
 }
 
 const NO_READINGS: readonly LiveReading[] = []
+const NO_RECENT: readonly RealtimeEventRecordJson[] = []
 
 export type { LiveReading }
 
@@ -84,8 +85,6 @@ export type { LiveReading }
 export function useRealtimeStream(streamId: string | null): RealtimeStreamLive {
   const client = useGatewayClient()
   const { push: pushNotice } = useToasts()
-  const store = useMemo(() => new LiveBindingStore(), [])
-  const entities = useSyncExternalStore(store.subscribe, store.entities, store.entities)
   const [readings, setReadings] = useState<readonly LiveReading[]>(NO_READINGS)
   const [recent, setRecent] = useState<readonly RealtimeEventRecordJson[]>([])
   const [socket, setSocket] = useState<LiveSocketState>("idle")
@@ -95,6 +94,22 @@ export function useRealtimeStream(streamId: string | null): RealtimeStreamLive {
   const [snapshotFailure, setSnapshotFailure] = useState<unknown>(null)
   const [tick, setTick] = useState(0)
   const staleTold = useRef(false)
+
+  // Everything kept here belongs to the one stream followed. When another stream is chosen, all of
+  // it is let go at once — the store with every node and reading of the first stream, and what was
+  // kept of its events and answers — so that nothing of one stream is ever shown under another.
+  const [belonging, setBelonging] = useState(() => ({ streamId, store: new LiveBindingStore() }))
+  if (belonging.streamId !== streamId) {
+    setBelonging({ streamId, store: new LiveBindingStore() })
+    setReadings(NO_READINGS)
+    setRecent(NO_RECENT)
+    setRefusal(null)
+    setCounts(null)
+    setSnapshot(null)
+    setSnapshotFailure(null)
+  }
+  const store = belonging.store
+  const entities = useSyncExternalStore(store.subscribe, store.entities, store.entities)
 
   // The stream's state: read when the stream is chosen, when a page asks, and now and then after.
   useEffect(() => {

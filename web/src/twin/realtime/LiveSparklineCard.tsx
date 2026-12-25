@@ -12,6 +12,7 @@
 import type { ReactElement } from "react"
 import { useChartTheme } from "../../ui/chartTheme"
 import { formatWithUnit } from "../datacenter/format"
+import { placeBetween } from "../datacenter/scale"
 import { ConfidenceBadge } from "../shared/ConfidenceBadge"
 import type { ConfidenceLevel } from "../api/types"
 
@@ -43,12 +44,16 @@ function pointsOf(values: readonly number[]): string {
   }
   const low = Math.min(...values)
   const high = Math.max(...values)
-  const span = high - low || Math.abs(high) || 1
+  // A reading the scale cannot place, because it or the scale's ends are not finite numbers, is left out of the curve.
   return values
-    .map((value, index) => {
+    .flatMap((value, index) => {
+      const place = placeBetween(value, low, high)
+      if (place === null) {
+        return []
+      }
       const x = PAD + (values.length === 1 ? (WIDTH - 2 * PAD) / 2 : (index / (values.length - 1)) * (WIDTH - 2 * PAD))
-      const y = HEIGHT - PAD - ((value - low) / span) * (HEIGHT - 2 * PAD)
-      return `${x.toFixed(2)},${y.toFixed(2)}`
+      const y = HEIGHT - PAD - place * (HEIGHT - 2 * PAD)
+      return [`${x.toFixed(2)},${y.toFixed(2)}`]
     })
     .join(" ")
 }

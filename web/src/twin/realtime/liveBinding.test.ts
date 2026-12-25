@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { RealtimeEventRecordJson } from "../api/types"
 import { LiveBindingStore, envelopeProblemOf, liveSceneOf, readEventDocument, readingsOf } from "./liveBinding"
-import { eventRecordFixture, entityStateFixture, streamSnapshotFixture } from "./realtimeFixtures"
+import { eventFixture, eventRecordFixture, entityStateFixture, streamSnapshotFixture } from "./realtimeFixtures"
 
 /**
  * What a Live Site reports as it happens, bound to the nodes of the scenario (feature 61). The
@@ -21,6 +21,21 @@ const at = (seq: number, minute = "00"): RealtimeEventRecordJson =>
     event: { ...eventRecordFixture().event, event_id: `evt-${seq}`, seq, timestamp_utc: `2026-12-26T02:${minute}:00.000Z` },
     event_time_utc: `2026-12-26T02:${minute}:00.000Z`,
   })
+
+/** The text of a moment so many seconds into 02:00, as a collector writes it. */
+const stampOf = (second: number): string => `2026-12-26T02:00:${String(second).padStart(2, "0")}.000Z`
+
+/** A kinematics report of that moment, which puts the node at `position`. */
+const reportAt = (second: number, position: readonly [number, number, number]): RealtimeEventRecordJson =>
+  eventRecordFixture({
+    index: second,
+    event_time_utc: stampOf(second),
+    event: { ...eventFixture(), event_id: `evt-${second}`, seq: second, timestamp_utc: stampOf(second), payload: { position_m: position, velocity_mps: [1, 0, 0] } },
+  })
+
+/** A reading of the stream that holds one node, `node`, and nothing else. */
+const snapshotWith = (node: Partial<Parameters<typeof entityStateFixture>[0]>): ReturnType<typeof streamSnapshotFixture> =>
+  streamSnapshotFixture([entityStateFixture(node)])
 
 describe("a node as a stream last reported it", () => {
   it("takes the position and the velocity of the newest kinematics event bound to it", () => {
@@ -66,6 +81,55 @@ describe("a node as a stream last reported it", () => {
     expect(store.entities()[0]?.lastSeq).toBe(9)
     // The refused movement left no reading behind either.
     expect(store.seriesOf("agv-01", "speed_mps")).toEqual([])
+  })
+
+  it("is not moved back by a later reading of the stream, nor by an older report that follows that reading", () => {
+    const store = new LiveBindingStore()
+    store.applyRecord(reportAt(20, [20, 0, 0]))
+    // The stream is read again: the platform still holds the report of 20 s, and judges it stale by now.
+    store.applySnapshot(snapshotWith({ last_seq: 20, last_event_timestamp_utc: stampOf(20), position_m: [20, 0, 0], status: "stale" }))
+    // A report of 2 s arrives late.
+    store.applyRecord({ ...reportAt(2, [2, 0, 0]), out_of_order: true })
+
+    const node = store.entities()[0]
+    expect(node?.positionM).toEqual([20, 0, 0])
+    expect(node?.lastSeq).toBe(20)
+    // How far the report still counts is the platform's judgement, read again with the stream.
+    expect(node?.status).toBe("stale")
+  })
+
+  it("is not moved back by an older state of the stream that arrives after a newer report", () => {
+    const store = new LiveBindingStore()
+    // The socket's report of 20 s reaches the page before the stream's state, read when the page opened, does.
+    store.applyRecord(reportAt(20, [20, 0, 0]))
+    store.applySnapshot(snapshotWith({ last_seq: 2, last_event_timestamp_utc: stampOf(2), position_m: [2, 0, 0] }))
+
+    expect(store.entities()[0]?.positionM).toEqual([20, 0, 0])
+    expect(store.entities()[0]?.lastSeq).toBe(20)
+    // The report of 20 s is still the newest the page knows of: the next one moves the node on from there.
+    store.applyRecord(reportAt(25, [25, 0, 0]))
+    expect(store.entities()[0]?.positionM).toEqual([25, 0, 0])
+  })
+
+  it("is not moved by a report the platform marked as out of order, whatever time it carries", () => {
+    const store = new LiveBindingStore()
+    store.applyRecord(reportAt(9, [9, 0, 0]))
+    store.applyRecord({ ...reportAt(30, [30, 0, 0]), out_of_order: true })
+
+    expect(store.entities()[0]?.positionM).toEqual([9, 0, 0])
+    expect(store.entities()[0]?.lastSeq).toBe(9)
+  })
+
+  it("takes a newer report from a reading of the stream that the page's socket had not carried", () => {
+    const store = new LiveBindingStore()
+    store.applyRecord(reportAt(5, [5, 0, 0]))
+    store.applySnapshot(snapshotWith({ last_seq: 30, last_event_timestamp_utc: stampOf(30), position_m: [30, 0, 0] }))
+
+    expect(store.entities()[0]?.positionM).toEqual([30, 0, 0])
+    expect(store.entities()[0]?.lastSeq).toBe(30)
+    // A report older than what the reading said does not move the node back.
+    store.applyRecord({ ...reportAt(12, [12, 0, 0]), out_of_order: true })
+    expect(store.entities()[0]?.positionM).toEqual([30, 0, 0])
   })
 
   it("keeps nodes apart by their interface where a node mounts more than one", () => {

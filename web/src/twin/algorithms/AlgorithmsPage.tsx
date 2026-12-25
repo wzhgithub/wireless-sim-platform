@@ -264,6 +264,9 @@ export function AlgorithmsPage(): ReactElement {
   const [engineRuns, setEngineRuns] = useState<readonly RunSummaryJson[] | null>(null)
   const [runsRead, setRunsRead] = useState(0)
   const [engineRunId, setEngineRunId] = useState("")
+  // The refusal of the runs listing, for as long as the runs have not been read.
+  const [runsFailure, setRunsFailure] = useState<Failure>(null)
+  const [runsAttempt, setRunsAttempt] = useState(0)
 
   const [results, setResults] = useState<Results>({})
   const [models, setModels] = useState<Results>({})
@@ -317,20 +320,35 @@ export function AlgorithmsPage(): ReactElement {
       return
     }
     let current = true
-    fetchRuns(client, RUNS_READ_FOR_ENGINE).then(async (runs) => {
-      const backends = await Promise.all(runs.map((run) => fetchRunBackend(client, run.run_id)))
-      if (!current) {
-        return
-      }
-      const found = runs.filter((_run, index) => backends[index] === "ns3_5g_lena")
-      setRunsRead(runs.length)
-      setEngineRuns(found)
-      setEngineRunId(found[0]?.run_id ?? "")
-    })
+    setRunsFailure(null)
+    // One chain with one way of being refused: a listing the gateway will not give is told of
+    // here, and never left for the browser to report.
+    fetchRuns(client, RUNS_READ_FOR_ENGINE)
+      .then((runs) =>
+        Promise.all(runs.map((run) => fetchRunBackend(client, run.run_id))).then((backends) => ({
+          read: runs.length,
+          found: runs.filter((_run, index) => backends[index] === "ns3_5g_lena"),
+        })),
+      )
+      .then(
+        ({ read, found }) => {
+          if (!current) {
+            return
+          }
+          setRunsRead(read)
+          setEngineRuns(found)
+          setEngineRunId(found[0]?.run_id ?? "")
+        },
+        (error: unknown) => {
+          if (current) {
+            setRunsFailure(error)
+          }
+        },
+      )
     return () => {
       current = false
     }
-  }, [client, withEngineRun, engineRuns])
+  }, [client, withEngineRun, engineRuns, runsAttempt])
 
   const controlsOf = useMemo(
     () => Object.fromEntries((algorithms ?? []).map((algorithm) => [algorithm.algorithm_id, paramControlsOf(algorithm.param_schema)])),
@@ -493,10 +511,14 @@ export function AlgorithmsPage(): ReactElement {
                   <CheckField label="对照 ns-3 + 5G-LENA 运行" checked={withEngineRun} disabled={running} onChange={setWithEngineRun} />
                   {withEngineRun &&
                     (engineRuns === null ? (
-                      <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-                        <Spinner />
-                        正在读取最近的运行，找出由 ns-3 + 5G-LENA 引擎作出的…
-                      </p>
+                      runsFailure !== null ? (
+                        <ErrorNotice error={runsFailure} headline="无法读取运行列表：" onRetry={() => setRunsAttempt((tries) => tries + 1)} />
+                      ) : (
+                        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                          <Spinner />
+                          正在读取最近的运行，找出由 ns-3 + 5G-LENA 引擎作出的…
+                        </p>
+                      )
                     ) : engineRuns.length === 0 ? (
                       <p role="status" className="text-sm leading-6 text-muted-foreground">
                         最近的 {runsRead} 次运行中没有由 ns-3 + 5G-LENA 引擎作出的运行，所以不作这项对照；它也不会用 Python

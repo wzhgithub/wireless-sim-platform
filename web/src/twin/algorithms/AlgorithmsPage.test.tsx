@@ -7,6 +7,7 @@ import { fakeAdmin, fakeUser } from "../../testing/fakeGateway"
 import type { FakeRequest } from "../../testing/fakeGateway"
 import type { AlgorithmBenchmarkResultJson, AlgorithmSummaryJson } from "../api/types"
 import { runManifestFixture } from "../../testing/jobFixtures"
+import { letRejectionsSurface, watchUnhandledRejections } from "../datacenter/testRejections"
 import { TwinPageProviders } from "../shared/TwinPageProviders"
 import { AlgorithmsPage } from "./AlgorithmsPage"
 import {
@@ -387,6 +388,34 @@ describe("a result set beside other data", () => {
     expect(screen.queryByRole("combobox", { name: "5G-LENA 运行" })).toBeNull()
     expect(screen.getByRole("button", { name: "运行" }).hasAttribute("disabled")).toBe(true)
     expect(postsTo(gateway, RUN_PATH)).toHaveLength(0)
+  })
+
+  it("says when the runs cannot be read for the comparison, offers to try again, and lets no refusal go unhandled", async () => {
+    const gateway = new FakeGateway()
+    serve(gateway)
+    let refused = true
+    gateway.answer("GET", "/api/v1/runs", () =>
+      refused
+        ? { status: 503, body: { error_code: "SERVICE_UNAVAILABLE", message: "the runs cannot be listed now", details: {} } }
+        : { status: 200, body: [] },
+    )
+    const unhandled = watchUnhandledRejections()
+    try {
+      renderAlgorithms(gateway)
+      fireEvent.click(await screen.findByRole("checkbox", { name: "对照 ns-3 + 5G-LENA 运行" }))
+
+      await screen.findByText(/无法读取运行列表/)
+      expect(screen.queryByText("正在读取最近的运行")).toBeNull()
+      await letRejectionsSurface()
+      expect(unhandled.count()).toBe(0)
+
+      // Asked to try again, the runs are read once more, and answered this time.
+      refused = false
+      fireEvent.click(screen.getByRole("button", { name: "重试" }))
+      await screen.findByText(/没有由 ns-3 \+ 5G-LENA 引擎作出的运行/)
+    } finally {
+      unhandled.stop()
+    }
   })
 
   it("sets every algorithm beside the others on one input, through the platform's own comparison", async () => {

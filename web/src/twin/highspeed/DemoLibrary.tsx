@@ -62,8 +62,18 @@ export function useCarousel(count: number): {
     const timer = window.setInterval(() => setIndex((current) => (current + 1) % count), CAROUSEL_INTERVAL_MS)
     return () => window.clearInterval(timer)
   }, [playing, count])
-  const goTo = (next: number): void => setIndex(((next % count) + count) % count)
-  return { index: Math.min(index, Math.max(count - 1, 0)), goTo, playing, setPlaying }
+  // The place shown is always one of the places there are: nothing has been read yet, or the list
+  // has grown or shrunk since the place was taken.
+  const shown = count > 0 && Number.isInteger(index) && index >= 0 ? index % count : 0
+  const goTo = (next: number): void => {
+    // With fewer than two places there is nowhere to move to, and a number that is not a whole
+    // one is no place at all: neither is kept, so the first place is shown once there is one.
+    if (count < 2 || !Number.isInteger(next)) {
+      return
+    }
+    setIndex(((next % count) + count) % count)
+  }
+  return { index: shown, goTo, playing, setPlaying }
 }
 
 /** A slider with its value written beside it: the browser's own range control. */
@@ -105,29 +115,40 @@ export function DemoLibrary(): ReactElement {
   const [job, setJob] = useState<{ readonly job_id: string; readonly status: string; readonly error_code: string | null } | null>(null)
   const [jobFailure, setJobFailure] = useState<Failure>(null)
   const [runId, setRunId] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const carousel = useCarousel(demos?.length ?? 0)
+  // The carousel moves between the demonstrations, and only once there are two to move between.
+  const canStep = demos !== null && demos.length >= 2
   const demo = demos === null ? undefined : demos[carousel.index]
 
   // The five scenes of the factory hall, each read whole once: a demonstration's story and duration are in its scene.
+  // The reading is one chain with one way of failing, so that a scene the gateway refuses is told of
+  // like a listing it refuses, and no refusal is left for the browser to report.
   useEffect(() => {
     let current = true
-    fetchScenes(client).then(
-      (listing) => {
+    setFailure(null)
+    fetchScenes(client)
+      .then((listing) => {
         const summaries = factoryDemosOf(listing.bundles)
-        return Promise.all(summaries.map((summary) => fetchScene(client, summary.bundle_id))).then((scenes) => {
+        return Promise.all(summaries.map((summary) => fetchScene(client, summary.bundle_id))).then((scenes) => ({
+          summaries,
+          scenes: scenes as readonly TwinSceneBundleResponseJson[],
+        }))
+      })
+      .then(
+        ({ summaries, scenes }) => {
           if (!current) {
             return
           }
           setDemos(summaries.map((summary, index) => ({ summary, scene: scenes[index] as TwinSceneBundleResponseJson })))
           setFailure(null)
-        })
-      },
-      (error: unknown) => {
-        if (current) {
-          setFailure(error)
-        }
-      },
-    )
+        },
+        (error: unknown) => {
+          if (current) {
+            setFailure(error)
+          }
+        },
+      )
     fetchEngineBackends(client).then(
       (answer) => {
         if (current) {
@@ -139,7 +160,7 @@ export function DemoLibrary(): ReactElement {
     return () => {
       current = false
     }
-  }, [client])
+  }, [client, attempt])
 
   // The job is read until it ends, and the run it names is then offered for playback.
   const jobId = job?.job_id ?? null
@@ -225,16 +246,16 @@ export function DemoLibrary(): ReactElement {
         extra={
           <>
             <CheckField label="自动轮播" checked={carousel.playing} onChange={carousel.setPlaying} />
-            <Button variant="ghost" size="sm" onClick={() => carousel.goTo(carousel.index - 1)}>
+            <Button variant="ghost" size="sm" disabled={!canStep} onClick={() => carousel.goTo(carousel.index - 1)}>
               上一个
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => carousel.goTo(carousel.index + 1)}>
+            <Button variant="ghost" size="sm" disabled={!canStep} onClick={() => carousel.goTo(carousel.index + 1)}>
               下一个
             </Button>
           </>
         }
       >
-        {failure !== null && <ErrorNotice error={failure} headline="无法读取演示实验库：" />}
+        {failure !== null && <ErrorNotice error={failure} headline="无法读取演示实验库：" onRetry={() => setAttempt((tries) => tries + 1)} />}
         {demos === null && failure === null && <LoadingNotice label="正在读取演示实验库…" />}
         {demos !== null && (
           <ul aria-label="演示实验" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">

@@ -103,18 +103,22 @@ const requestsTo = (gateway: FakeGateway, method: string, path: string): FakeReq
 
 const bodyOf = (request: FakeRequest): Record<string, unknown> => request.body as Record<string, unknown>
 
-/** One event the socket sends: a kinematics report that puts `nodeId` at `position`. */
+/** The moment of a report counted `seq` seconds into 02:00, as a collector writes it. */
+const stampOf = (seq: number): string =>
+  `2026-12-26T02:${String(Math.floor(seq / 60)).padStart(2, "0")}:${String(seq % 60).padStart(2, "0")}.000Z`
+
+/** One event the socket sends: a kinematics report of the moment counted `seq` that puts `nodeId` at `position`. */
 const moved = (nodeId: string, seq: number, position: readonly [number, number, number], status: RealtimeEventRecordJson["status"] = "live"): RealtimeEventRecordJson =>
   eventRecordFixture({
     index: seq,
     node_id: nodeId,
     status,
-    event_time_utc: `2026-12-26T02:00:${String(seq).padStart(2, "0")}.000Z`,
+    event_time_utc: stampOf(seq),
     event: {
       ...eventFixture(),
       event_id: `evt-${seq}`,
       seq,
-      timestamp_utc: `2026-12-26T02:00:${String(seq).padStart(2, "0")}.000Z`,
+      timestamp_utc: stampOf(seq),
       object_id: nodeId,
       payload: { position_m: position, velocity_mps: [1.2, 0, 0], speed_mps: 1.2 },
     },
@@ -379,6 +383,48 @@ describe("the binding of live data to terminals", () => {
       FakeSocket.newest().receive(moved("agv-02", 1, [12, 6, 0]))
     })
     await waitFor(() => expect(plan.querySelectorAll('[data-node-id="agv-02"]').length).toBe(1))
+  })
+
+  it("shows nothing of the stream it stopped following once another one is chosen", async () => {
+    const gateway = new FakeGateway()
+    gateway.answer("GET", STREAMS_PATH, () => ({
+      status: 200,
+      body: streamListFixture([
+        streamResponseFixture(streamConfigFixture({ stream_id: "site-a", name: "A 处现场" })),
+        streamResponseFixture(streamConfigFixture({ stream_id: "site-b", name: "B 处现场" })),
+      ]),
+    }))
+    for (const streamId of ["site-a", "site-b"]) {
+      gateway.answer("GET", `${STREAMS_PATH}/${streamId}/snapshot`, () => ({ status: 200, body: streamSnapshotFixture([], { stream_id: streamId }) }))
+    }
+    renderRealtime(gateway, "/twin/realtime?stream_id=site-a")
+
+    const first = await waitFor(() => {
+      expect(FakeSocket.instances).toHaveLength(1)
+      return FakeSocket.instances[0]
+    })
+    await act(async () => {
+      first?.receive(moved("node-a", 1, [9, 9, 9]))
+    })
+    await waitFor(() => expect(screen.getByRole("table", { name: "实时绑定表" }).textContent).toContain("node-a"))
+    expect(screen.getByRole("img", { name: "node-a · speed_mps 迷你曲线" })).toBeDefined()
+
+    fireEvent.change(screen.getByRole("combobox", { name: "数据流" }), { target: { value: "site-b" } })
+    const second = await waitFor(() => {
+      expect(FakeSocket.instances).toHaveLength(2)
+      return FakeSocket.instances[1]
+    })
+    await act(async () => {
+      second?.receive(moved("node-b", 1, [2, 2, 2]))
+    })
+
+    const table = screen.getByRole("table", { name: "实时绑定表" })
+    await waitFor(() => expect(table.textContent).toContain("node-b"))
+    expect(table.textContent).toContain("2, 2, 2")
+    // The first stream's node, and the readings drawn from it, went with the first stream's socket.
+    expect(table.textContent).not.toContain("node-a")
+    expect(screen.queryByRole("img", { name: /node-a/ })).toBeNull()
+    expect(first?.close).toHaveBeenCalledWith(1000)
   })
 
   it("closes the socket when the page goes away, and asks for nothing more", async () => {

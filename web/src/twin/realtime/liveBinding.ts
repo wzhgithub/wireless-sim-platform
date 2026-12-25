@@ -103,6 +103,11 @@ interface Kept {
   readonly entity: LiveEntity
 }
 
+/** Whether the report `one` is newer than `other`: later in time, or at the same time counted later by the collector. A report that is the same is not newer. */
+function isLaterThan(one: readonly [number, number], other: readonly [number, number]): boolean {
+  return one[0] > other[0] || (one[0] === other[0] && one[1] > other[1])
+}
+
 /** Keeps what a stream's socket and snapshots said of the scenario's nodes. */
 export class LiveBindingStore {
   readonly #entities = new Map<string, Kept>()
@@ -120,10 +125,11 @@ export class LiveBindingStore {
     const key = keyOf(record.node_id, record.interface_id)
     const kept = this.#entities.get(key)
     const instant = instantOf(record.event_time_utc)
-    const isNewest =
-      kept === undefined ||
-      instant > kept.newest[0] ||
-      (instant === kept.newest[0] && event.seq > kept.newest[1])
+    // The platform says of each record whether a newer report of the same node had arrived before
+    // it. Such a record was counted, and did not move the node; neither does it here, whatever its
+    // own time says. A record the platform took in order moves the node only if it is the newest
+    // report the page knows of.
+    const isNewest = record.out_of_order !== true && (kept === undefined || isLaterThan([instant, event.seq], kept.newest))
     if (isNewest) {
       const previous = kept?.entity
       const kinematics = event.event_type === "kinematics"
@@ -150,13 +156,27 @@ export class LiveBindingStore {
     this.#changed()
   }
 
-  /** Takes in a stream as it stands: every node as the stream last reported it, and whether that still counts. */
+  /**
+   * Takes in a reading of the stream as it stands: every node as the stream last reported it,
+   * and whether that still counts.
+   *
+   * A reading tells what the platform holds for a node, but not where that report stands among
+   * all the page has seen of the node. Where the page already holds a report of the node that is
+   * newer than the one the reading shows, the page's is kept: a reading asked for before that
+   * report arrived, or one that reached the page after it, does not move the node back. A reading
+   * that shows the newer report — one the page's socket did not carry — is taken, and becomes the
+   * report later records are measured against.
+   */
   applySnapshot(snapshot: RealtimeStreamSnapshotJson): void {
     for (const entity of snapshot.entities) {
       const key = keyOf(entity.node_id, entity.interface_id)
+      const kept = this.#entities.get(key)
+      const reported: readonly [number, number] = [instantOf(entity.last_event_timestamp_utc ?? ""), entity.last_seq ?? Number.NEGATIVE_INFINITY]
+      if (kept !== undefined && isLaterThan(kept.newest, reported)) {
+        continue
+      }
       this.#entities.set(key, {
-        // A snapshot does not say where its report stands among all of them: any event that follows is newer.
-        newest: [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY],
+        newest: reported,
         entity: {
           key,
           nodeId: entity.node_id,

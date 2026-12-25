@@ -27,12 +27,28 @@ export interface SubpageContext {
 }
 
 /**
- * Whether a path is a page of this console's twin: the only place a return may lead. Another
- * site, a script, or a path that climbs out of the twin's pages with `..` is not one.
+ * Whether an address leads to a page of this console's twin: the only place a return may lead.
+ *
+ * The address is read as a browser reads it, against the console's own origin, before it is judged.
+ * Reading it resolves `..` whether it is written in plain letters or encoded as `%2e`, and treats a
+ * backslash as a separator. What is left must still be a page under `/twin` of this console: another
+ * site, another scheme (a script, say), and a path that climbs out of the twin's pages are not. An
+ * encoded dot or backslash is refused as well, whatever a reader would make of it later.
  */
 export function isTwinPagePath(path: string): boolean {
-  const inside = path.slice("/twin".length)
-  return path.startsWith("/twin") && (inside === "" || inside.startsWith("/")) && !path.startsWith("//") && !/[:\\]/.test(path) && !/\/\.\.(\/|#|\?|$)/.test(path)
+  let read: URL
+  try {
+    // The page's own origin, as the playback's socket helper reads it. Where the page has none that
+    // can be named, no address can be read against it, and none is a way back.
+    read = new URL(path, window.location.origin)
+  } catch {
+    return false
+  }
+  return (
+    read.origin === window.location.origin &&
+    (read.pathname === "/twin" || read.pathname.startsWith("/twin/")) &&
+    !/%2e|%5c/i.test(path)
+  )
 }
 
 /** A parameter's value, or null where it is absent or blank. */

@@ -14,7 +14,7 @@ import { ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { Button, DataTable, Input, LabeledField, Panel, SelectBox } from "../../ui/kit"
 import { csvText, jsonDocument, saveTextFile } from "./exports"
 import { FIELD_EXPORT_COLUMNS, fieldRow, filterFields } from "./datacenterLogic"
-import type { DataDictionaryJson } from "./datacenterApi"
+import type { DataDictionaryFieldJson, DataDictionaryJson } from "./datacenterApi"
 
 /** How many fields a page lists; a larger dictionary is counted whole and listed in part. */
 const MOST_LISTED = 200
@@ -28,6 +28,12 @@ export interface FieldDictionaryProps {
   readonly onReload: () => void
 }
 
+/**
+ * What tells one field of the dictionary from another: the data it lies in as well as its place,
+ * since two kinds of data may have a field of the same name.
+ */
+const fieldKey = (field: DataDictionaryFieldJson): string => `${field.source_id}:${field.path}`
+
 /** Every field of every kind of data a run leaves, as the backend's dictionary lists them. */
 export function FieldDictionary({ dictionary, failure, onReload }: FieldDictionaryProps): ReactElement {
   const [query, setQuery] = useState("")
@@ -37,7 +43,7 @@ export function FieldDictionary({ dictionary, failure, onReload }: FieldDictiona
   const sources = dictionary?.sources ?? []
   const matched = useMemo(() => filterFields(dictionary?.fields ?? [], sources, query, sourceId), [dictionary, sources, query, sourceId])
   const listed = matched.slice(0, MOST_LISTED)
-  const sample = dictionary?.fields.find((field) => field.path === sampleOf) ?? null
+  const sample = dictionary?.fields.find((field) => fieldKey(field) === sampleOf) ?? null
   const titleOfSource = (id: string): string => sources.find((source) => source.source_id === id)?.title ?? id
 
   const download = (format: "csv" | "json"): void => {
@@ -102,14 +108,14 @@ export function FieldDictionary({ dictionary, failure, onReload }: FieldDictiona
           ) : (
             <DataTable caption="字段字典表" bare columns={["字段", "来源", "类型", "单位", "说明", ""]} tableClassName="text-xs">
               {listed.map((field) => (
-                <tr key={`${field.source_id}:${field.path}`}>
+                <tr key={fieldKey(field)}>
                   <td className="font-mono">{field.path}</td>
                   <td>{titleOfSource(field.source_id)}</td>
                   <td className="font-mono">{field.type}</td>
                   <td>{field.unit ?? "—"}</td>
                   <td className="text-muted-foreground">{field.description === "" ? "—" : field.description}</td>
                   <td className="text-right">
-                    <Button variant="ghost" size="sm" aria-label={`查看样例 ${field.path}`} onClick={() => setSampleOf(field.path)}>
+                    <Button variant="ghost" size="sm" aria-label={`查看样例 ${field.path}（${titleOfSource(field.source_id)}）`} onClick={() => setSampleOf(fieldKey(field))}>
                       查看样例
                     </Button>
                   </td>

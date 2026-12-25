@@ -13,8 +13,13 @@ import { useId } from "react"
 import type { ReactElement } from "react"
 import { CheckField, Input, LabeledField, SelectBox } from "../../ui/kit"
 import { formatMeasure } from "../datacenter/format"
-import { onSlider, sliderValue } from "./paramSchema"
-import type { NumberControl, ParamControl, ParamValues } from "./paramSchema"
+import { onSlider, optionAtValue, optionValueOf, sliderValue } from "./paramSchema"
+import type { EnumValue, NumberControl, ParamControl, ParamValues, SelectControl } from "./paramSchema"
+
+/** The choice a list shows for a parameter: the value sent if it is one of the choices, else the default. */
+function chosenOf(control: SelectControl, value: unknown): EnumValue {
+  return control.options.includes(value as EnumValue) ? (value as EnumValue) : control.defaultValue
+}
 
 export interface ParamControlsProps {
   readonly controls: readonly ParamControl[]
@@ -81,10 +86,20 @@ export function ParamControls({ controls, values, onChange, disabled = false }: 
           case "select":
             return (
               <LabeledField key={control.name} label={control.name} hint={control.description === "" ? undefined : control.description}>
-                <SelectBox value={typeof value === "string" ? value : control.defaultValue} disabled={disabled} onChange={(event) => onChange(control.name, event.target.value)}>
+                <SelectBox
+                  value={optionValueOf(control, chosenOf(control, value))}
+                  disabled={disabled}
+                  onChange={(event) => {
+                    // The browser's list answers with the option's text; the algorithm is given the choice as its schema declares it.
+                    const option = optionAtValue(control, event.target.value)
+                    if (option !== null) {
+                      onChange(control.name, option)
+                    }
+                  }}
+                >
                   {control.options.map((option) => (
-                    <option key={option} value={option}>
-                      {option}
+                    <option key={optionValueOf(control, option)} value={optionValueOf(control, option)}>
+                      {String(option)}
                     </option>
                   ))}
                 </SelectBox>

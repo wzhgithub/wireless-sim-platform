@@ -324,6 +324,7 @@ function RunComparison({ scenarioId }: { readonly scenarioId: string }): ReactEl
         <div className="grid gap-x-6 gap-y-4 md:grid-cols-2">
           <LabeledField label="基准运行" hint="差值以这次运行为准。">
             <SelectBox value={baselineRunId} onChange={(event) => setBaselineRunId(event.target.value)}>
+              <option value="">选择运行</option>
               {runs.map((run) => (
                 <option key={run.run_id} value={run.run_id}>
                   {`${run.run_id}${engineWord(engineOf[run.run_id])}`}
@@ -333,6 +334,7 @@ function RunComparison({ scenarioId }: { readonly scenarioId: string }): ReactEl
           </LabeledField>
           <LabeledField label="对照运行" hint="与基准比较的那次运行。">
             <SelectBox value={otherRunId} onChange={(event) => setOtherRunId(event.target.value)}>
+              <option value="">选择运行</option>
               {runs.map((run) => (
                 <option key={run.run_id} value={run.run_id}>
                   {`${run.run_id}${engineWord(engineOf[run.run_id])}`}

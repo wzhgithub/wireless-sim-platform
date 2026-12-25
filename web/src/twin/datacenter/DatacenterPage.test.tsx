@@ -209,13 +209,36 @@ describe("the field dictionary", () => {
     renderDatacenter(gateway)
     await screen.findByRole("table", { name: "字段字典表" })
 
-    fireEvent.click(screen.getByRole("button", { name: "查看样例 rx_power_dbm" }))
+    fireEvent.click(screen.getByRole("button", { name: "查看样例 rx_power_dbm（Packet trace）" }))
     const sample = await screen.findByRole("region", { name: "字段样例" })
     expect(sample.textContent).toContain("rx_power_dbm · 来自 Packet trace")
     expect(sample.textContent).toContain("-88.5")
 
-    fireEvent.click(screen.getByRole("button", { name: "查看样例 events[].payload" }))
+    fireEvent.click(screen.getByRole("button", { name: "查看样例 events[].payload（Realtime event (IDL v1)）" }))
     await waitFor(() => expect(screen.getByRole("region", { name: "字段样例" }).textContent).toContain('"position_m": ['))
+  })
+
+  it("shows the sample of the field that was asked for, where two kinds of data have a field of the same name", async () => {
+    const gateway = new FakeGateway()
+    serve(gateway)
+    // The dictionary names a field by where it lies and the data it lies in: `rx_power_dbm` is a field of a packet and of a window alike.
+    const dictionary = dictionaryFixture()
+    gateway.answer("GET", DICTIONARY_PATH, () => ({
+      status: 200,
+      body: {
+        ...dictionary,
+        fields: [...dictionary.fields, { source_id: "playback_frame", path: "rx_power_dbm", type: "number", unit: "dBm", description: "A terminal's received power over a window.", sample: -70.25 }],
+      },
+    }))
+    renderDatacenter(gateway)
+    await screen.findByRole("table", { name: "字段字典表" })
+
+    fireEvent.click(screen.getByRole("button", { name: "查看样例 rx_power_dbm（Playback window）" }))
+
+    const sample = await screen.findByRole("region", { name: "字段样例" })
+    expect(sample.textContent).toContain("rx_power_dbm · 来自 Playback window")
+    expect(sample.textContent).toContain("-70.25")
+    expect(sample.textContent).not.toContain("-88.5")
   })
 
   it("downloads the field table as CSV with every cell a spreadsheet would read as a formula written as text, and as JSON", async () => {

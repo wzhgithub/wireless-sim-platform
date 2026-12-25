@@ -309,6 +309,12 @@ describe("two runs of the two engines, side by side", () => {
     const compare = await screen.findByRole("button", { name: "对比两次运行" })
     expect(compare.hasAttribute("disabled")).toBe(true)
     expect(requestsTo(gateway, "POST", COMPARE_PATH)).toHaveLength(0)
+    // Nothing is chosen until a person chooses: each list says so, and shows no run as the chosen one.
+    const baseline = (await screen.findByRole("combobox", { name: "基准运行" })) as HTMLSelectElement
+    const other = (await screen.findByRole("combobox", { name: "对照运行" })) as HTMLSelectElement
+    expect([baseline.value, other.value]).toEqual(["", ""])
+    expect(baseline.selectedOptions[0]?.textContent).toBe("选择运行")
+    expect(other.selectedOptions[0]?.textContent).toBe("选择运行")
   })
 })
 

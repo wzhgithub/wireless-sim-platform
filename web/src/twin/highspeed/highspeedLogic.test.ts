@@ -142,12 +142,29 @@ describe("the way into a subpage and back", () => {
 
   it("is no way back at all where the address names no twin page to return to", () => {
     expect(subpageReturnPath(params("run_id=run-1"))).toBeNull()
-    for (const foreign of ["https://elsewhere.example/twin", "//elsewhere.example/twin", "javascript:alert(1)", "/twin/../../etc"]) {
-      expect(isTwinPagePath(foreign)).toBe(false)
-      expect(subpageReturnPath(params(`return_to=${encodeURIComponent(foreign)}`))).toBeNull()
+    const foreign = [
+      "https://elsewhere.example/twin",
+      "//elsewhere.example/twin",
+      "javascript:alert(1)",
+      // Out of the twin's pages by climbing, written plainly, encoded, or with the other separator.
+      "/twin/../../etc",
+      "/twin/%2e%2e/%2e%2e/etc/passwd",
+      "/twin/.%2E/workbench",
+      "/twin\\..\\..\\etc",
+      "/twin/%5c..%5cetc",
+      "/twin/%2E%2E",
+      // Another place of this console that only begins with the same letters.
+      "/twinx/workbench",
+      "/twin-workbench",
+    ]
+    for (const path of foreign) {
+      expect(isTwinPagePath(path)).toBe(false)
+      expect(subpageReturnPath(params(`return_to=${encodeURIComponent(path)}`))).toBeNull()
     }
     expect(isTwinPagePath("/twin")).toBe(true)
     expect(isTwinPagePath("/twin/workbench?venue=lab-studio")).toBe(true)
+    // A colon inside what the address carries is no way to another place.
+    expect(isTwinPagePath("/twin/workbench?venue=lab-studio&note=a:b")).toBe(true)
   })
 
   it("reads how far down the workbench was, and says what the page's data comes from", () => {
