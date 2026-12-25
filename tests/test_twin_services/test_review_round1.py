@@ -505,9 +505,43 @@ def test_a_scene_that_changes_a_locked_station_s_second_interface_is_refUSED(
     assert refusals and refusals[0]["detail"]["violations"]
 
 
-def test_a_locked_station_may_not_be_moved_even_when_the_venue_names_no_factory_digest(
+def moved_station(scene: TwinSceneBundle) -> TwinSceneBundle:
+    """The scene with its first station — which the venue's Live Site locks — moved far away."""
+    scenario = scene.scenario
+    return scene.model_copy(
+        update={
+            "scenario": scenario.model_copy(
+                update={
+                    "nodes": {
+                        **scenario.nodes,
+                        "bs-1": scenario.nodes["bs-1"].model_copy(
+                            update={"position_m": (999.0, 999.0, 99.0)}
+                        ),
+                    }
+                }
+            )
+        }
+    )
+
+
+def refusing_refusals_of(client: TestClient, user_id: str, action: str) -> list[dict[str, Any]]:
+    return [
+        record
+        for record in audit_of(client, action)
+        if record["user_id"] == user_id
+        and record["outcome"] == "failure"
+        and record["detail"]["reason"] == "SITE_BOUNDARY_LOCKED"
+    ]
+
+
+def test_a_venue_that_locks_stations_without_naming_its_factory_default_admits_no_scene(
     as_alice: TestClient, as_admin: TestClient, accounts: Any
 ) -> None:
+    """A venue that locks nodes of its Live Site and names no factory default for them leaves the
+    gateway nothing to verify a scene against. No scene is stored for such a venue and no session
+    is opened on one — not even the first scene, which would otherwise become its own baseline,
+    nor a session on a scene that was never stored; both refusals are written down. A venue that
+    names the digest takes the scene as it is, and refuses one that moves the locked station."""
     venue = small_venue().model_copy(
         update={
             "venue_id": "no-digest-venue",
@@ -523,44 +557,47 @@ def test_a_locked_station_may_not_be_moved_even_when_the_venue_names_no_factory_
         == 201
     )
     scene = small_scene(venue)
+
+    for candidate in (scene, moved_station(scene)):
+        refused = as_alice.post(
+            "/api/v1/twin/scenes", json={"bundle": candidate.model_dump(mode="json")}
+        )
+        envelope(refused, 403, "SITE_BOUNDARY_LOCKED")
+        refused = as_alice.post(
+            "/api/v1/twin/sessions",
+            json={"bundle": candidate.model_dump(mode="json"), "engine_backend": "python_ref"},
+        )
+        envelope(refused, 403, "SITE_BOUNDARY_LOCKED")
+
+    alice = accounts.alice.user_id
+    assert len(refusing_refusals_of(as_admin, alice, "save_scene")) == 2
+    assert len(refusing_refusals_of(as_admin, alice, "open_session")) == 2
+    listed = as_alice.get("/api/v1/twin/scenes", params={"venue_id": "no-digest-venue"})
+    assert listed.status_code == 200 and listed.json()["bundles"] == []
+
+    # The same place with its factory default named: the scene as it is may be stored, and one
+    # that moves the locked station is refused on every route.
+    named = small_venue()
     assert (
         as_alice.post(
-            "/api/v1/twin/scenes", json={"bundle": scene.model_dump(mode="json")}
+            "/api/v1/twin/venues", json={"venue": named.model_dump(mode="json")}
         ).status_code
         == 201
     )
-    scenario = scene.scenario
-    moved = scenario.model_copy(
-        update={
-            "nodes": {
-                **scenario.nodes,
-                "bs-1": scenario.nodes["bs-1"].model_copy(
-                    update={"position_m": (999.0, 999.0, 99.0)}
-                ),
-            }
-        }
+    intact = small_scene(named)
+    assert (
+        as_alice.post(
+            "/api/v1/twin/scenes", json={"bundle": intact.model_dump(mode="json")}
+        ).status_code
+        == 201
     )
-    away = scene.model_copy(update={"scenario": moved})
-
-    refused = as_alice.post("/api/v1/twin/scenes", json={"bundle": away.model_dump(mode="json")})
-
-    envelope(refused, 403, "SITE_BOUNDARY_LOCKED")
     envelope(
-        as_alice.post("/api/v1/twin/sessions", json={"bundle": away.model_dump(mode="json")}),
+        as_alice.post(
+            "/api/v1/twin/scenes", json={"bundle": moved_station(intact).model_dump(mode="json")}
+        ),
         403,
         "SITE_BOUNDARY_LOCKED",
     )
-    refusals = [
-        record
-        for record in audit_of(as_admin, "save_scene")
-        if record["user_id"] == accounts.alice.user_id and record["outcome"] == "failure"
-    ]
-    assert refusals
-
-
-# --------------------------------------------------------------------------
-# 6. A venue id belongs to the platform or to one user
-# --------------------------------------------------------------------------
 
 
 def test_a_user_may_not_add_versions_to_a_venue_that_is_not_theirs(

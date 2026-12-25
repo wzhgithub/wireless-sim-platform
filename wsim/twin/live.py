@@ -917,10 +917,14 @@ def refuse_locked_scene(
     one. When the venue names the factory default of its site by digest, the site's state as the
     scene has it must hash to that digest; the state is written up as the venue's first version
     with a site (``baseline_venue``) names it, since that is the document the digest was taken
-    over, whatever later version the scene is bound to. And whatever the venue says, the locked
-    nodes' and obstacles' every field must be as they are in the baseline — the first scene
-    stored for the venue and the venue's first version with a site — whenever there is one: a
-    venue that names no digest is held to that baseline as strictly as one that does.
+    over, whatever later version the scene is bound to. And the locked nodes' and obstacles'
+    every field must be as they are in the baseline — the first scene stored for the venue and
+    the venue's first version with a site — whenever there is one.
+
+    A venue that locks nodes and names no factory default for them has nothing a scene can be
+    verified against, and no scene is taken for it at all: not the first, which would otherwise
+    stand as its own baseline. Its locked obstacles are still held to the venue's first version
+    with a site, since those live in the venue and not in a scene.
     """
     boundary = venue.site_boundary
     if not boundary.has_live_site:
@@ -939,6 +943,16 @@ def refuse_locked_scene(
         if action.target_id in boundary.locked_node_ids:
             found.append(f"a {action.kind} action of the timeline is aimed at {action.target_id!r}")
     factory = boundary.factory_default_snapshot_sha256
+    if boundary.locked_node_ids and factory is None:
+        # Nothing to verify the locked nodes against. The venue's own word that it locks them is
+        # all there is, and a scene brought by a client would be measured against nothing — or
+        # against an earlier scene a client brought, which says no more about the factory. So no
+        # scene is taken for such a venue: one that locks nodes names the factory default of its
+        # site, and a venue that names none is put right before its scenes are.
+        found.append(
+            "the venue locks nodes of its Live Site but names no factory default to verify them"
+            " against: " + ", ".join(boundary.locked_node_ids)
+        )
     named_as = baseline_venue if baseline_venue is not None else venue
     if factory is not None and _digest_of(live_site_state(named_as, scene)) != factory:
         found.append(

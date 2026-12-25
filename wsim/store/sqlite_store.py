@@ -1212,6 +1212,42 @@ class SqliteArtifactStore(ArtifactStore):
             return changed.rowcount == 1
 
     @_guarded
+    def finish_running_job(
+        self,
+        job_id: str,
+        *,
+        status: JobStatus,
+        error_code: str | None,
+        result: Mapping[str, Any],
+        target_ref_id: str | None,
+    ) -> bool:
+        """Record how a running job ended, in one statement; ``True`` if the record took effect.
+
+        The end is written only where the job is still running, and whether it was is read in the
+        same statement. So a job cancelled while it ran — a later edit of its session superseded
+        it — stays cancelled, whatever the caller read a moment before: reading a job and then
+        saving a copy of it would write ``succeeded`` over a cancellation that landed in between.
+        A job that is pending, or has already ended by another hand, is not ended here.
+
+        ``result`` replaces what the job's record held, as :meth:`save_job` would write it.
+        """
+        with self._write() as conn:
+            changed = conn.execute(
+                f"""UPDATE jobs SET status=?, error_code=?, result_json=?, target_ref_id=?,
+                           updated_at={NOW_SQL}
+                    WHERE job_id=? AND status=?""",
+                (
+                    status.value,
+                    error_code,
+                    canonical_json_bytes(dict(result)).decode("utf-8"),
+                    target_ref_id,
+                    job_id,
+                    JobStatus.RUNNING.value,
+                ),
+            )
+            return changed.rowcount == 1
+
+    @_guarded
     def count_jobs(self, *, status: JobStatus | None = None, user_id: str | None = None) -> int:
         """Count jobs host-wide or of one user, optionally restricted to one status.
 

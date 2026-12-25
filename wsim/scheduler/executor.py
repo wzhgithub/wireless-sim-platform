@@ -571,10 +571,10 @@ class RunExecutor:
         run stops as a cancelled one. ``venue_ref`` and ``window_ms`` are written on the manifest
         of a run made in a ``Twin Venue``.
 
-        A recomputation (``recompute`` true) has the job it belongs to (``job_id``) mixed into its
-        ``run_id``, and one that continues from a checkpoint the checkpoint too: two edits of one
-        session share everything else a run id is made of — the base run's plan, seed and parent
-        — and would otherwise overwrite one record, or the base run's, with another.
+        A run made for a twin session (``session_run`` true, with its ``job_id``) has the job it
+        belongs to mixed into its ``run_id``, and one that continues from a checkpoint the
+        checkpoint too: two sessions, or two edits of one session, share everything else a run id
+        is made of, and would otherwise overwrite one record, or the base run's, with another.
         """
         return self.execute_run(
             plan,
@@ -613,14 +613,15 @@ class RunExecutor:
             )
         checkpoint = options.get("checkpoint")
         checkpoints_every_s = options.get("checkpoints_every_s")
-        # The recomputation of an edit shares what a run id is made of with the run it continues
-        # or edits: a run continued from a checkpoint has the base run's plan, seed and parent, and
-        # an edit that changes only the venue leaves the plan as it was. What tells one such
-        # attempt from another — and from the run it came from — is the job it belongs to, and
-        # for one that continues from a checkpoint, the checkpoint it resumes from. A run that is
-        # nobody's recomputation has no identity, and the id it always had.
+        # A run made for a twin session — its first run, or the recomputation of an edit — is told
+        # from other runs by the job it belongs to. Sessions that run one and the same plan
+        # differ in what a plan does not hold: the venue they are in, the length of their
+        # statistics windows, the timed switches of their scene, or — for a run continued from a
+        # checkpoint — nothing at all but the edit and the checkpoint it resumes from. Left to
+        # the plan alone they would address one record, and one would overwrite another. A run
+        # that is no session's has no identity, and the id it always had.
         identity: Mapping[str, Any] | None = None
-        if options.get("recompute"):
+        if options.get("session_run"):
             identity = {"job_id": options.get("job_id")}
             if checkpoint is not None:
                 identity["resumed_from_checkpoint_sha256"] = checkpoint.sha256

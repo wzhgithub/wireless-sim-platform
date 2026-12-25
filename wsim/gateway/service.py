@@ -1074,7 +1074,7 @@ class GatewayService:
                     gpu_pool=pool,
                     engine_backend=backend,
                     job_id=job_id,
-                    recompute=options.edit_seq is not None,
+                    session_run=options.session_id is not None,
                     checkpoint=options.checkpoint,
                     checkpoints_every_s=options.checkpoints_every_s,
                     parent_run_id=options.parent_run_id,
@@ -1182,9 +1182,11 @@ class GatewayService:
     def _finish(self, job_id: str, outcome: _Outcome) -> bool:
         """Record how ``job_id`` ended; return whether the job is the one that ended.
 
-        Only a job that is running can end here. A job cancelled while it ran — an edit of its
-        session superseded it — keeps its cancellation: what its run managed to do before it
-        stopped is not its result.
+        Only a job that is running can end here, and whether it still is when the record is
+        written is decided by the store in the same statement that writes it: a job cancelled
+        while it ran — a later edit of its session superseded it, in the moment between the
+        gateway reading the job and recording its end — keeps its cancellation. What its run
+        managed to do before it stopped is not its result.
         """
         with self._jobs_lock:
             self._futures.pop(job_id, None)
@@ -1192,19 +1194,16 @@ class GatewayService:
         if current.status is not JobStatus.RUNNING:
             return False
         trace_id = current.result.get("trace_id")
-        self._store.save_job(
-            current.model_copy(
-                update={
-                    "status": outcome.status,
-                    "error_code": outcome.error_code,
-                    # What the run leaves replaces what admission wrote, except the trace the
-                    # job's call records are found by.
-                    "result": {**({"trace_id": trace_id} if trace_id else {}), **outcome.result},
-                    "target_ref_id": outcome.target_ref_id,
-                }
-            )
+        # What the run leaves replaces what admission wrote, except the trace the job's call
+        # records are found by.
+        result = {**({"trace_id": trace_id} if trace_id else {}), **outcome.result}
+        return self._store.finish_running_job(
+            job_id,
+            status=outcome.status,
+            error_code=outcome.error_code,
+            result=result,
+            target_ref_id=outcome.target_ref_id,
         )
-        return True
 
     def _after_success(self, job_id: str, outcome: _Outcome, options: JobRunOptions) -> None:
         if options.after_success is None or not isinstance(outcome.target_ref_id, str):
