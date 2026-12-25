@@ -16,6 +16,7 @@ from wsim.contracts.enums import (
     CpuArch,
     DataAssetKind,
     DirtyGraphKind,
+    EngineBackendKind,
     ExecutionIsolation,
     FailureReasonCode,
     GapPolicy,
@@ -520,8 +521,8 @@ class RunManifest(FrozenModel):
     artifact_checksums: dict[str, str] = Field(default_factory=dict)
     # The Digital Twin (ADR-0013). Every field below has a default, so that a manifest recorded
     # before it existed reads as it always did.
-    engine_backend: str = "python_ref"
-    """Which engine implementation ran the run: an ``EngineBackendKind`` value."""
+    engine_backend: EngineBackendKind = EngineBackendKind.PYTHON_REF
+    """Which engine implementation ran the run."""
     venue_ref: str | None = None
     """The ``Twin Venue`` the run was made in, as ``venue_id@version``.
 
@@ -545,8 +546,8 @@ class JobRecord(FrozenModel):
     submitted_by_user_id: str | None = Field(default=None, min_length=1)
     # The Digital Twin (ADR-0013). Every field below has a default, so that a job recorded
     # before it existed reads as it always did.
-    engine_backend: str = "python_ref"
-    """Which engine implementation the job asked for: an ``EngineBackendKind`` value."""
+    engine_backend: EngineBackendKind = EngineBackendKind.PYTHON_REF
+    """Which engine implementation the job asked for."""
     session_id: str | None = Field(default=None, min_length=1)
     """The twin session the job belongs to; ``None`` for a job submitted outside a session."""
     edit_seq: int | None = Field(default=None, ge=1)

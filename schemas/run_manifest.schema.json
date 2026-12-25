@@ -20,6 +20,15 @@
       "title": "CpuArch",
       "type": "string"
     },
+    "EngineBackendKind": {
+      "description": "Which of the platform's two engine implementations runs a job (ADR-0013).",
+      "enum": [
+        "python_ref",
+        "ns3_5g_lena"
+      ],
+      "title": "EngineBackendKind",
+      "type": "string"
+    },
     "InterferencePruningPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -270,9 +279,8 @@
       "title": "Cuda Version"
     },
     "engine_backend": {
-      "default": "python_ref",
-      "title": "Engine Backend",
-      "type": "string"
+      "$ref": "#/$defs/EngineBackendKind",
+      "default": "python_ref"
     },
     "engine_capability_api": {
       "minLength": 1,

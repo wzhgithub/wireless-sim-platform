@@ -56,7 +56,11 @@ The events arrive by one of three routes: pushed over HTTP as JSON or NDJSON, pu
 - A job may name an `Engine Backend` that the host cannot run. That job fails with `ENGINE_UNAVAILABLE`, and no other engine runs it.
 - `RunManifest` and `JobRecord` say which `Engine Backend` ran a job or was asked for, and a manifest may also name the venue and the length of the statistics windows of its playback. These fields have defaults, so a manifest or a job recorded earlier reads as before, as a run of the Python engine on a scenario alone.
 - `ScenarioSpec` and `BuildPlan` are unchanged. The venue, the scene that binds a venue to a scenario, snapshots, the frames of a playback, the requests and answers of the analyses, the results of algorithm benchmarks and the terminology profiles are models beside them. Each is frozen and refuses a field it does not declare.
-- The store has seven more tables, for venues, twin sessions, snapshots, real-time streams and their pollers, terminology profiles, and the call records of the job pipeline. They are created in the way the twelve before them were, and they change none of those.
+- The store has eight more tables: venues, twin sessions, the scene library, snapshots,
+  real-time streams and their pollers, terminology profiles, and the call records of the job
+  pipeline. A session is the workbench a user has open on a scene, and the scene library is
+  where a scene is kept for good. They are created in the way the twelve tables before them
+  were, and they change none of those.
 - An edit made to a scene while it runs takes effect at once as an estimate. The exact result comes from a recomputation that starts from the nearest checkpoint where the engine keeps one. An engine that keeps none is still an engine: saving and loading a checkpoint is a seam of its own, `CheckpointableEngineAdapter`, above the engine seam.
 - The console loads Three.js from its own build and from no other site. Its security policy is unchanged.
 - `websockets` is a dependency of the core, for the routes of the gateway and the console that run over a WebSocket. `sionna` is an optional dependency, and it is never installed with the core.

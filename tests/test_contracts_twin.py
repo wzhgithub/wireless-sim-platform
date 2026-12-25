@@ -14,7 +14,9 @@ against what today's models produce.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -116,6 +118,7 @@ from wsim.contracts import (
     TerminologyProfileResponse,
     TerminologyProfileUpsertRequest,
     TimelineAction,
+    TwinFrozenModel,
     TwinLiveEditEstimateResponse,
     TwinLiveEditRequest,
     TwinRecomputeResponse,
@@ -381,6 +384,30 @@ def test_a_job_submitted_as_the_console_submitted_it_reads_as_it_did() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("model", "payload"),
+    [
+        (RunManifest, RUN_MANIFEST_BEFORE_THE_TWIN),
+        (JobRecord, JOB_RECORD_BEFORE_THE_TWIN),
+        (JobSubmitRequest, JOB_SUBMIT_BEFORE_THE_TWIN),
+    ],
+    ids=lambda value: getattr(value, "__name__", ""),
+)
+def test_an_engine_backend_is_one_of_the_two_the_platform_runs(
+    model: type[BaseModel], payload: dict[str, Any]
+) -> None:
+    """A job, a run and a submission name the engine backend that runs them. A name the
+    platform does not have is refused when the record is read, not left for the scheduler to
+    find out; the name of the Python engine is what a record has when it says nothing."""
+    assert refusals(model, {**payload, "engine_backend": "fortran"}) == [("engine_backend",)]
+
+    for backend in ("python_ref", "ns3_5g_lena"):
+        kept = model.model_validate({**payload, "engine_backend": backend})
+
+        assert kept.model_dump(mode="json")["engine_backend"] == backend
+    assert model.model_validate(payload).model_dump(mode="json")["engine_backend"] == "python_ref"
+
+
 def test_a_scenario_spec_is_what_it_was() -> None:
     """A venue is described by a document of its own: nothing of it was added to a scenario."""
     restored = ScenarioSpec.model_validate(SCENARIO_BEFORE_THE_TWIN)
@@ -629,7 +656,7 @@ def test_the_twin_errors_survive_as_an_envelope_and_come_back_as_themselves(
 # The store: seven more tables, each enforcing what belongs to what
 # --------------------------------------------------------------------------
 
-#: Every table of the store's schema: the twelve it had, and the seven the Digital Twin adds.
+#: Every table of the store's schema: the twelve it had, and the eight the Digital Twin adds.
 STORE_TABLES = [
     "assets",
     "presets",
@@ -645,6 +672,7 @@ STORE_TABLES = [
     "audit_records",
     "venues",
     "twin_sessions",
+    "twin_scene_bundles",
     "twin_snapshots",
     "realtime_streams",
     "realtime_pollers",
@@ -665,7 +693,7 @@ def tables_of(conn: sqlite3.Connection) -> set[str]:
     return {row[0] for row in rows} - {"sqlite_sequence"}
 
 
-def test_the_store_schema_creates_its_nineteen_tables() -> None:
+def test_the_store_schema_creates_its_twenty_tables() -> None:
     conn = sqlite3.connect(":memory:")
 
     store_schema(conn)
@@ -693,6 +721,7 @@ def test_the_store_schema_applied_again_leaves_the_store_as_it_was() -> None:
 TWIN_TABLES = [
     "venues",
     "twin_sessions",
+    "twin_scene_bundles",
     "twin_snapshots",
     "realtime_streams",
     "realtime_pollers",
@@ -1074,17 +1103,13 @@ def sample_venue() -> TwinVenue:
 
 
 def sample_scene() -> TwinSceneBundle:
-    """The laboratory as an experiment: its venue, its network, its boundary and its script."""
+    """The laboratory as an experiment: its venue, its network and its script. The boundary of
+    its Live Site stays where it lives, in the venue."""
     return TwinSceneBundle(
         bundle_id="lab-patrol",
         name="Laboratory: AGV patrol",
         venue=TwinVenueRef(venue_id="lab", version="1.0.0", sha256=SHA),
         scenario=laboratory_scenario(),
-        site_boundary=SiteBoundaryConfig(
-            has_live_site=True,
-            locked_node_ids=("rru-live-1", "rru-live-2"),
-            boundary_statement="The two live RRUs are the site's own.",
-        ),
         timeline_actions=(
             TimelineAction(
                 action_id="move-1",
@@ -1216,7 +1241,7 @@ def sample_algorithm_result() -> AlgorithmBenchmarkResult:
 def samples() -> tuple[BaseModel, ...]:
     """One instance of every model the Digital Twin adds, nested ones included."""
     venue, scene, frame = sample_venue(), sample_scene(), sample_frame()
-    grid = CoverageGridSpec(bounds_m=(0.0, 0.0, 17.85, 6.9), step_m=0.25, height_m=1.5)
+    grid = CoverageGridSpec(bounds_m=(0.0, 17.85, 0.0, 6.9), step_m=0.25, height_m=1.5)
     candidate = StationCombinationCandidate(
         station_ids=("rru-live-1", "rru-live-2"),
         coverage_ratio=0.98,
@@ -1619,7 +1644,7 @@ def test_every_model_the_twin_contracts_define_is_written_out_above() -> None:
         for module in (twin, realtime)
         for cls in vars(module).values()
         if isinstance(cls, type)
-        and cls is not FrozenModel
+        and cls.__name__ != "TwinFrozenModel"
         and issubclass(cls, FrozenModel)
         and cls.__module__ == module.__name__
     }
@@ -1729,7 +1754,6 @@ SCENE_BUNDLE_JSON: dict[str, Any] = {
     "name": "Campus walk",
     "venue": {"venue_id": "campus", "version": "1.0.0", "sha256": SHA},
     "scenario": SCENARIO_BEFORE_THE_TWIN,
-    "site_boundary": {"has_live_site": False},
     "timeline_actions": [
         {
             "action_id": "sample-1",
@@ -1845,9 +1869,19 @@ def test_the_designs_own_batch_reads_as_the_event_it_describes() -> None:
     assert (event.object_id, event.interface_id, event.seq) == ("dog-01", "rf0", 182)
 
 
-def test_a_batch_names_the_python_schema_version_and_a_live_field_stream_by_default() -> None:
+def test_a_batch_declares_the_one_version_of_the_idl_the_platform_reads() -> None:
     """A collector that sends only a stream and its events sends version 1.0 of the IDL, from a
-    live site."""
+    live site. A batch that declares another version is refused, by the model and by the
+    exported schema alike, before any of its events is read."""
+    assert refusals(
+        RealtimeEventBatch, {"stream_id": "s", "schema_version": "99.0", "events": []}
+    ) == [("schema_version",)]
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(
+            instance={"stream_id": "s", "schema_version": "99.0"},
+            schema=schema_of("realtime_event_batch.schema.json"),
+        )
+
     batch = RealtimeEventBatch.model_validate({"stream_id": "site-lab-01", "events": []})
 
     assert batch.schema_version == "1.0"
@@ -1904,8 +1938,8 @@ def test_an_algorithm_result_read_from_json_says_which_numbers_were_measured() -
 def test_a_terminology_profile_read_from_json_keeps_each_term_with_its_own_aliases() -> None:
     profile = TerminologyProfile.model_validate(TERMINOLOGY_JSON)
 
-    assert profile.aliases["Terminal Node"] == ("异构终端", "高速终端", "UE")
-    assert profile.aliases["User"] == ("平台用户",)
+    assert profile.aliases["terminal node"] == ("异构终端", "高速终端", "UE")
+    assert profile.aliases["user"] == ("平台用户",)
 
 
 # --------------------------------------------------------------------------
@@ -2285,16 +2319,16 @@ def scene_payload(**changes: Any) -> dict[str, Any]:
     return {**SCENE_BUNDLE_JSON, **changes}
 
 
-def test_a_scene_locks_only_nodes_its_scenario_holds() -> None:
-    """The gateway refuses a change to a locked node with 403. A lock that named a node the
-    scenario does not have would be refused nowhere."""
-    boundary = {"has_live_site": True, "locked_node_ids": ["n0", "walker"]}
+def test_a_scene_does_not_carry_a_boundary_of_its_own() -> None:
+    """The boundary of a Live Site is the venue's and only the venue's. A scene that carried one
+    of its own could be the weaker of the two: saved, or imported, without the site's locks, it
+    would have unlocked the site for whoever opened it."""
+    assert "site_boundary" not in TwinSceneBundle.model_fields
+    assert "site_boundary" not in schema_of("twin_scene_bundle.schema.json")["properties"]
 
-    assert "walker" in refusal_of(TwinSceneBundle, scene_payload(site_boundary=boundary))
-    locked = TwinSceneBundle.model_validate(
-        scene_payload(site_boundary={"has_live_site": True, "locked_node_ids": ["n0"]})
-    )
-    assert locked.site_boundary.locked_node_ids == ("n0",)
+    assert refusals(TwinSceneBundle, scene_payload(site_boundary={"has_live_site": False})) == [
+        ("site_boundary",)
+    ]
 
 
 def test_a_timeline_action_names_a_node_its_scenario_holds() -> None:
@@ -2398,12 +2432,27 @@ def test_a_physical_resource_block_span_is_refused_that_is_empty_or_starts_below
 # -- Coverage fields -------------------------------------------------------
 
 
+def test_the_bounds_of_a_coverage_grid_are_written_in_the_order_of_a_venues() -> None:
+    """A grid's bounds are read as a venue's are: the least and the greatest ``x``, then the
+    least and the greatest ``y``. Written in another order, the grid would cover a different
+    area than the venue it was asked over."""
+    grid = CoverageGridSpec(bounds_m=(0.0, 17.85, 0.0, 6.9), step_m=0.25)
+
+    assert grid.bounds_m == (0.0, 17.85, 0.0, 6.9)
+    assert VENUE_JSON["bounds_m"][:4] == [0.0, 400.0, 0.0, 300.0]
+
+
 @pytest.mark.parametrize(
-    "bounds_m",
-    [[17.85, 0.0, 0.0, 6.9], [0.0, 6.9, 17.85, 0.0], [0.0, 0.0, 0.0, 6.9], [0.0, 0.0, 17.85, 0.0]],
+    ("bounds_m", "axis"),
+    [
+        ([17.85, 0.0, 0.0, 6.9], "x"),
+        ([0.0, 17.85, 6.9, 0.0], "y"),
+        ([0.0, 0.0, 0.0, 6.9], "x"),
+        ([0.0, 17.85, 0.0, 0.0], "y"),
+    ],
 )
-def test_a_coverage_grid_with_no_area_to_cover_is_refused(bounds_m: list[float]) -> None:
-    assert refusals(CoverageGridSpec, {"bounds_m": bounds_m, "step_m": 0.25}) == [()]
+def test_a_coverage_grid_with_no_area_to_cover_is_refused(bounds_m: list[float], axis: str) -> None:
+    assert f"'{axis}'" in refusal_of(CoverageGridSpec, {"bounds_m": bounds_m, "step_m": 0.25})
 
 
 def field_payload(**changes: Any) -> dict[str, Any]:
@@ -2411,7 +2460,7 @@ def field_payload(**changes: Any) -> dict[str, Any]:
         "field_id": "rt-2g4",
         "venue_id": "lab",
         "venue_version": "1.0.0",
-        "grid": {"bounds_m": [0.0, 0.0, 17.85, 6.9], "step_m": 0.25},
+        "grid": {"bounds_m": [0.0, 17.85, 0.0, 6.9], "step_m": 0.25},
         "source": "sionna_rt",
         "values": [[-85.5, -84.0, -83.2], [-80.1, -79.8, -79.9]],
         "confidence_level": "model_assumption",
@@ -2442,7 +2491,7 @@ def test_a_coverage_delta_is_refused_rows_of_different_lengths() -> None:
     delta = {
         "baseline_field_id": "rt-2g4",
         "field_id": "rt-2g4-on-3",
-        "grid": {"bounds_m": [0.0, 0.0, 17.85, 6.9], "step_m": 0.25},
+        "grid": {"bounds_m": [0.0, 17.85, 0.0, 6.9], "step_m": 0.25},
         "delta_db": [[0.0, 0.2], [3.1, 6.0, 5.2]],
         "mean_delta_db": 2.48,
         "min_delta_db": 0.0,
@@ -2450,6 +2499,27 @@ def test_a_coverage_delta_is_refused_rows_of_different_lengths() -> None:
     }
 
     assert refusals(CoverageDeltaResponse, delta) == [("delta_db",)]
+
+
+def test_a_coverage_delta_carries_the_confidence_of_its_field_unless_told_otherwise() -> None:
+    """A delta is drawn on a card like any other reading, and a card says how far its numbers
+    can be trusted: a delta that did not say would be the one number on the page without it."""
+    delta = {
+        "baseline_field_id": "rt-2g4",
+        "field_id": "rt-2g4-on-3",
+        "grid": {"bounds_m": [0.0, 17.85, 0.0, 6.9], "step_m": 0.25},
+        "delta_db": [[0.0, 0.2], [3.1, 6.0]],
+        "mean_delta_db": 2.48,
+        "min_delta_db": 0.0,
+        "max_delta_db": 6.0,
+    }
+
+    assumed = CoverageDeltaResponse.model_validate(delta)
+    assert assumed.confidence_level is ConfidenceLevel.MODEL_ASSUMPTION
+    calibrated = CoverageDeltaResponse.model_validate(
+        {**delta, "confidence_level": "hybrid_calibrated"}
+    )
+    assert calibrated.confidence_level is ConfidenceLevel.HYBRID_CALIBRATED
 
 
 def test_a_station_combination_is_refused_a_coverage_that_is_not_a_share() -> None:
@@ -2508,63 +2578,118 @@ def test_an_algorithm_benchmark_input_may_name_a_run_a_venue_or_a_dataset() -> N
         ("Terminal Node", "User"),
         ("Terminal Node", " user "),
         ("Terminal Node", "USER"),
-        ("Base Station", "用户"),
-        ("Run", "User"),
+        ("Terminal Node", "Ｕｓｅｒ"),
+        ("Terminal Node", "user\u200b"),
+        ("Terminal Node", "用户（步行）"),
         ("Terminal Node", "步行用户"),
+        ("Terminal Node", "步行用户群"),
+        ("Terminal Node", "步行终端（原称：步行用户）"),
         ("Terminal Node", "High-Speed User"),
         ("Terminal Node", "high-speed users"),
+        ("Terminal Node", "User Equipment"),
+        ("Base Station", "用户"),
+        ("Run", "User"),
+        ("Administrator", "Admin user"),
     ],
 )
 def test_no_term_but_the_signed_in_human_is_called_a_user(term: str, alias: str) -> None:
-    """``User`` is the person signed in to the platform, in every vocabulary. A terminal or a
-    base station given that name would have the console say that a simulated device submits
-    jobs and owns runs."""
+    """``User`` is the person signed in to the platform, in every vocabulary, so no other term
+    has a label with the word for that person in it. A terminal or a base station given that
+    word would have the console say that a simulated device submits jobs and owns runs."""
     with pytest.raises(ValidationError) as refused:
         TerminologyProfile(profile_id="p", version="1.0.0", name="P", aliases={term: (alias,)})
 
     assert "User" in str(refused.value.errors()[0]["msg"])
 
 
-def test_the_signed_in_human_may_be_called_a_user_in_any_vocabulary() -> None:
+@pytest.mark.parametrize("term", ["User", "user", "Ｕｓｅｒ", "User ", "User\u200b"])
+def test_the_signed_in_human_is_one_term_however_it_is_spelled(term: str) -> None:
+    """Under the human's term alone the word for the human is a label, in narrow or fullwidth
+    letters alike."""
     profile = TerminologyProfile(
-        profile_id="p", version="1.0.0", name="P", aliases={"User": ("用户", "User", "登录操作员")}
+        profile_id="p", version="1.0.0", name="P", aliases={term: ("用户", "User", "登录操作员")}
     )
 
-    assert profile.aliases["User"] == ("用户", "User", "登录操作员")
+    assert profile.aliases == {"user": ("用户", "User", "登录操作员")}
 
 
-def test_a_terminal_is_called_by_its_own_words_which_say_it_is_a_terminal() -> None:
-    """A subject's document may call a walking terminal ``步行用户``. The profile writes it so
-    that it reads as a terminal — keeping the subject's word as what it was first called."""
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("Terminal Node", "terminal node"),
+        ("Terminal Node", "Terminal Node "),
+        ("Terminal Node", "Ｔｅｒｍｉｎａｌ　Ｎｏｄｅ"),
+        ("Terminal Node", "Terminal\u200b Node"),
+    ],
+)
+def test_two_spellings_of_one_term_are_not_kept_as_two(one: str, other: str) -> None:
+    """Two keys that differ only in case, width or spacing name one term. Kept as two, the
+    second would have replaced the first when the profile was read, without a word said."""
+    profile = {"profile_id": "p", "version": "1.0.0", "name": "P"}
+
+    refused = refusals(
+        TerminologyProfile, {**profile, "aliases": {one: ("机器狗",), other: ("UE",)}}
+    )
+    assert refused == [("aliases",)]
+
+
+def test_a_term_is_kept_under_one_key_and_its_labels_in_normal_form() -> None:
+    """A term is kept under its name in lower case, and a label with its letters in fullwidth
+    and a zero-width character in it is kept as the same label plainly written. A profile
+    written on one keyboard then reads the same as the same profile written on another."""
     profile = TerminologyProfile(
         profile_id="p",
         version="1.0.0",
         name="P",
-        aliases={"Terminal Node": ("步行终端（原称：步行用户）", "UE")},
+        aliases={"Terminal Node ": ("ＵＥ", "Terminal\u200bNode"), "Base Station": ("RRU",)},
     )
 
-    assert profile.aliases["Terminal Node"][0] == "步行终端（原称：步行用户）"
+    assert profile.aliases == {
+        "terminal node": ("UE", "TerminalNode"),
+        "base station": ("RRU",),
+    }
 
 
-def test_an_administrator_may_still_be_called_a_kind_of_user() -> None:
-    """Only the terminal is never called a user. An Administrator is a User who may do more, so
-    a vocabulary may name the role that way."""
+def test_the_digest_of_a_profile_does_not_depend_on_the_width_of_its_letters() -> None:
+    """A profile is stored under the digest of its content: two writings of one profile are
+    one profile, and find one record."""
+    narrow = TerminologyProfile(
+        profile_id="p", version="1.0.0", name="P", aliases={"Terminal Node": ("UE",)}
+    )
+    wide = TerminologyProfile(
+        profile_id="p",
+        version="1.0.0",
+        name="P",
+        aliases={"Ｔｅｒｍｉｎａｌ Ｎｏｄｅ": ("ＵＥ",)},
+    )
+
+    assert narrow == wide
+    assert sha256_canonical(narrow) == sha256_canonical(wide)
+
+
+def test_a_terminal_is_called_by_a_word_that_says_terminal() -> None:
+    """A subject's document may call a walking terminal 步行用户. That word is not carried into
+    the profile, not even as a note of what the term was first called: the label says what the
+    thing is."""
     profile = TerminologyProfile(
-        profile_id="p", version="1.0.0", name="P", aliases={"Administrator": ("Admin user",)}
+        profile_id="p",
+        version="1.0.0",
+        name="P",
+        aliases={"Terminal Node": ("步行终端", "UE", "机器狗")},
     )
 
-    assert profile.aliases["Administrator"] == ("Admin user",)
+    assert profile.aliases["terminal node"] == ("步行终端", "UE", "机器狗")
 
 
 def test_a_terminology_profile_is_refused_a_term_with_no_name_or_a_blank_alias() -> None:
-    assert refusals(
-        TerminologyProfile,
-        {"profile_id": "p", "version": "1.0.0", "name": "P", "aliases": {"": ("x",)}},
-    ) == [("aliases", "", "[key]")]
-    assert refusals(
-        TerminologyProfile,
-        {"profile_id": "p", "version": "1.0.0", "name": "P", "aliases": {"Run": ("  ",)}},
-    ) == [("aliases", "Run", 0)]
+    profile = {"profile_id": "p", "version": "1.0.0", "name": "P"}
+
+    unnamed = refusals(TerminologyProfile, {**profile, "aliases": {"": ("x",)}})
+    assert len(unnamed) == 1 and unnamed[0][:2] == ("aliases", "")
+    blank = refusals(TerminologyProfile, {**profile, "aliases": {"Run": ("  ",)}})
+    assert len(blank) == 1 and blank[0][0] == "aliases" and blank[0][-1] == 0
+    invisible = refusals(TerminologyProfile, {**profile, "aliases": {"\u200b": ("x",)}})
+    assert len(invisible) == 1 and invisible[0][0] == "aliases"
 
 
 # -- A live edit ------------------------------------------------------------
@@ -2856,3 +2981,389 @@ def test_a_poller_answer_names_its_headers_but_has_nowhere_to_say_what_they_hold
     )
 
     assert "Authorization" in answer.model_dump_json()
+
+
+# --------------------------------------------------------------------------
+# A number that is not finite has no place in a twin contract
+# --------------------------------------------------------------------------
+
+#: A value that stands where a number goes, to be written as JSON text for a number Python
+#: cannot write in the usual way.
+NUMBER = "__A_NUMBER__"
+
+TYPED_NUMBER_PLACEMENTS: list[tuple[str, type[BaseModel], Callable[[Any], dict[str, Any]]]] = [
+    (
+        "obstacle.position_m",
+        TwinVenue,
+        lambda v: {
+            **VENUE_JSON,
+            "obstacles": [{**VENUE_JSON["obstacles"][0], "position_m": [v, 0, 0]}],
+        },
+    ),
+    (
+        "obstacle.size_m",
+        TwinVenue,
+        lambda v: {
+            **VENUE_JSON,
+            "obstacles": [{**VENUE_JSON["obstacles"][0], "size_m": [40, 30, v]}],
+        },
+    ),
+    (
+        "obstacle.rotation_deg",
+        TwinVenue,
+        lambda v: {
+            **VENUE_JSON,
+            "obstacles": [{**VENUE_JSON["obstacles"][0], "rotation_deg": [0, v, 0]}],
+        },
+    ),
+    (
+        "obstacle.attenuation_db",
+        TwinVenue,
+        lambda v: {
+            **VENUE_JSON,
+            "obstacles": [{**VENUE_JSON["obstacles"][0], "attenuation_db": v}],
+        },
+    ),
+    (
+        "route.waypoints_m",
+        TwinVenue,
+        lambda v: {
+            **VENUE_JSON,
+            "routes": [
+                {**VENUE_JSON["routes"][0], "waypoints_m": [[v, 20.0, 1.5], [380.0, 20.0, 1.5]]}
+            ],
+        },
+    ),
+    ("frame.stop_s", PlaybackFrame, lambda v: {**PLAYBACK_FRAME_JSON, "stop_s": v}),
+    (
+        "grid.height_m",
+        CoverageGridSpec,
+        lambda v: {"bounds_m": [0.0, 17.85, 0.0, 6.9], "step_m": 0.25, "height_m": v},
+    ),
+    ("field.values", CoverageFieldResponse, lambda v: field_payload(values=[[v, -84.0]])),
+    ("delta.delta_db", CoverageDeltaResponse, lambda v: delta_payload(delta_db=[[v]])),
+    (
+        "poller.poll_interval_ms",
+        RealtimePollerConfig,
+        lambda v: {
+            "poller_id": "p",
+            "stream_id": "s",
+            "url": "https://collector.example/events",
+            "poll_interval_ms": v,
+        },
+    ),
+]
+
+#: The fields that hold whatever a collector, a scene or the console puts in them. A number in
+#: one of these is checked nowhere by a field's type, so it is checked where it sits.
+OPEN_NUMBER_PLACEMENTS: list[tuple[str, type[BaseModel], Callable[[Any], dict[str, Any]]]] = [
+    (
+        "event.payload, in a list",
+        RealtimeEvent,
+        lambda v: realtime_event(1, payload={"position_m": [8.25, v, 0.5]}),
+    ),
+    (
+        "event.payload, in a list of objects",
+        RealtimeEvent,
+        lambda v: realtime_event(1, payload={"neighbors": [{"cell_id": "c1", "rsrp_dbm": v}]}),
+    ),
+    (
+        "entity.payloads",
+        RealtimeEntityState,
+        lambda v: {
+            "node_id": "dog-01",
+            "stream_id": "s",
+            "status": "live",
+            "payloads": {"kinematics": {"speed_mps": v}},
+        },
+    ),
+    (
+        "action.params",
+        TimelineAction,
+        lambda v: {
+            "action_id": "a",
+            "kind": "move",
+            "at_s": 0.0,
+            "target_id": "n",
+            "params": {"path": [[v]]},
+        },
+    ),
+    (
+        "snapshot.state",
+        TwinSnapshot,
+        lambda v: {
+            "snapshot_id": "s",
+            "name": "Halfway",
+            "session_id": "session-1",
+            "state": {"camera": {"azimuth_deg": v}},
+        },
+    ),
+    (
+        "edit.value",
+        LiveEditPatch,
+        lambda v: {
+            "target_kind": "obstacle",
+            "target_id": "partition",
+            "field": "size_m",
+            "value": [0.2, 6.9, v],
+        },
+    ),
+    (
+        "estimate.estimate",
+        TwinLiveEditEstimateResponse,
+        lambda v: {
+            "session_id": "session-1",
+            "edit_seq": 1,
+            "job_id": "job-1",
+            "estimate": {"dog-01": {"sinr_db": v}},
+        },
+    ),
+    (
+        "result.params",
+        AlgorithmBenchmarkResult,
+        lambda v: {"algorithm_id": "mc-fm", "algorithm_version": "1.0.0", "params": {"order": v}},
+    ),
+    (
+        "call.request_summary",
+        JobStageEvent,
+        lambda v: {
+            "event_id": 1,
+            "job_id": "job-1",
+            "stage": "engine_run",
+            "status": "started",
+            "started_at": "2026-12-25T10:30:00.000Z",
+            "request_summary": {"window_ms": v},
+        },
+    ),
+]
+
+NOT_FINITE = [("NaN", "NaN"), ("Infinity", "Infinity"), ("-Infinity", "-Infinity")]
+
+
+def written_as_json(payload: dict[str, Any], token: str) -> str:
+    """``payload`` as JSON text with the number placeholder written as ``token``, the way Python
+    writes a float that is not finite."""
+    return json.dumps(payload).replace(f'"{NUMBER}"', token)
+
+
+def delta_payload(**changes: Any) -> dict[str, Any]:
+    return {
+        "baseline_field_id": "rt-2g4",
+        "field_id": "rt-2g4-on-3",
+        "grid": {"bounds_m": [0.0, 17.85, 0.0, 6.9], "step_m": 0.25},
+        "delta_db": [[0.0, 0.2], [3.1, 6.0]],
+        "mean_delta_db": 2.48,
+        "min_delta_db": 0.0,
+        "max_delta_db": 6.0,
+        **changes,
+    }
+
+
+NUMBER_PLACEMENTS = TYPED_NUMBER_PLACEMENTS + OPEN_NUMBER_PLACEMENTS
+
+
+@pytest.mark.parametrize("placement", NUMBER_PLACEMENTS, ids=lambda item: item[0])
+@pytest.mark.parametrize(
+    ("name", "value"), [("NaN", math.nan), ("Infinity", math.inf), ("-Infinity", -math.inf)]
+)
+def test_a_number_that_is_not_finite_is_refused_wherever_it_sits(
+    placement: tuple[str, type[BaseModel], Callable[[Any], dict[str, Any]]],
+    name: str,
+    value: float,
+) -> None:
+    """A number that is NaN or infinite compares with nothing and sorts nowhere: a position, a
+    reading or a duration that held one would say nothing, and a canonical digest would depend
+    on how a writer spelled it. Python writes such a number into a model as plainly as any
+    other, so the model refuses it."""
+    _, model, put = placement
+
+    with pytest.raises(ValidationError) as refused:
+        model.model_validate(put(value))
+
+    assert "finite" in str(refused.value.errors()[0]["msg"]).lower(), name
+
+
+@pytest.mark.parametrize("placement", NUMBER_PLACEMENTS, ids=lambda item: item[0])
+@pytest.mark.parametrize(("name", "token"), NOT_FINITE)
+def test_a_number_that_is_not_finite_is_refused_in_the_json_text_a_model_is_read_from(
+    placement: tuple[str, type[BaseModel], Callable[[Any], dict[str, Any]]],
+    name: str,
+    token: str,
+) -> None:
+    """JSON has no way to write such a number, yet the text ``NaN`` is read as one. It is
+    refused as the model is read, and not stored to fail later at a comparison or a digest."""
+    _, model, put = placement
+
+    with pytest.raises(ValidationError) as refused:
+        model.model_validate_json(written_as_json(put(NUMBER), token))
+
+    assert "finite" in str(refused.value.errors()[0]["msg"]).lower(), name
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        VenueObstacle,
+        VenueRoute,
+        PlaybackFrame,
+        CoverageGridSpec,
+        CoverageFieldResponse,
+        CoverageDeltaResponse,
+        RealtimePollerConfig,
+    ],
+    ids=lambda cls: cls.__name__,
+)
+def test_a_model_that_refuses_a_number_that_is_not_finite_still_takes_the_others(
+    model: type[BaseModel],
+) -> None:
+    """A valid value is written to JSON text and read back as the same value."""
+    sample = COVERED[model]
+
+    assert model.model_validate_json(sample.model_dump_json()) == sample
+
+
+def test_every_model_of_the_twin_contracts_refuses_a_number_that_is_not_finite() -> None:
+    """The rule is a property of the base every twin contract shares, so that a model added
+    later has it without being remembered. A model of the gateway that carries a twin contract
+    is one of them: an answer is read back by the console, and a request comes from it."""
+    import wsim.contracts as contracts
+    import wsim.contracts.gateway_api as gateway_api
+    import wsim.contracts.realtime as realtime
+    import wsim.contracts.twin as twin
+
+    def models_of(module: Any) -> list[type[Any]]:
+        return [
+            cls
+            for cls in vars(module).values()
+            if isinstance(cls, type)
+            and hasattr(cls, "model_fields")
+            and cls.__module__ == module.__name__
+            and cls.__name__ != "TwinFrozenModel"
+        ]
+
+    of_the_twin = [*(models_of(twin)), *(models_of(realtime))]
+    of_the_gateway = [
+        cls
+        for name, cls in vars(gateway_api).items()
+        if isinstance(cls, type)
+        and cls.__module__ == gateway_api.__name__
+        and name.startswith(
+            ("Twin", "Coverage", "Algorithm", "Realtime", "Terminology", "EngineBackend")
+        )
+    ]
+
+    assert len(of_the_twin) == 56
+    assert len(of_the_gateway) == 28
+    for cls in [*of_the_twin, *of_the_gateway]:
+        assert issubclass(cls, contracts.TwinFrozenModel), cls.__name__
+
+
+def test_the_base_of_the_twin_contracts_is_frozen_and_refuses_a_field_it_does_not_know() -> None:
+    """The base keeps what every frozen contract has: nothing in it can be changed after it is
+    made, and a field it does not declare is refused."""
+    with pytest.raises(ValidationError):
+        TwinFrozenModel(not_a_field_of_this_model=1)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        TwinFrozenModel.model_construct(not_a_field_of_this_model=1).__setattr__("x", 1)
+
+
+# --------------------------------------------------------------------------
+# The scene library: saved scenes, apart from the sessions that work on them
+# --------------------------------------------------------------------------
+
+
+def save_scene(
+    conn: sqlite3.Connection,
+    bundle_id: str = "lab-patrol",
+    venue_version: str = "1.0.0",
+    digest: str = "a" * 64,
+    owner: str | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO twin_scene_bundles (bundle_id, name, venue_id, venue_version, sha256,"
+        " scene_json, owner_user_id)"
+        " VALUES (?, 'Laboratory: AGV patrol', 'lab', ?, ?, '{}', ?)",
+        (bundle_id, venue_version, digest, owner),
+    )
+
+
+def test_a_saved_scene_belongs_to_a_stored_version_of_a_venue_and_to_a_registered_user() -> None:
+    """A scene is saved for a venue the store holds: one saved against a version that is not
+    there would open on nothing. It belongs to the user who saved it, unless the platform
+    ships it."""
+    conn = sqlite3.connect(":memory:")
+    store_schema(conn)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        save_scene(conn, venue_version="9.9.9")
+    conn.execute(
+        "INSERT INTO venues (venue_id, version, kind, name, sha256, venue_json)"
+        " VALUES ('lab', '1.0.0', 'indoor_lab', 'Laboratory', ?, '{}')",
+        ("b" * 64,),
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        save_scene(conn, owner="missing-user")
+    conn.execute("INSERT INTO users (user_id, username, password_hash) VALUES ('u1', 'alice', 'h')")
+    save_scene(conn, owner="u1")
+    with pytest.raises(sqlite3.IntegrityError):
+        save_scene(conn)  # a bundle_id names one saved scene
+
+    # The same scene may be saved under another name: its digest is what finds it by.
+    save_scene(conn, bundle_id="lab-patrol-again")
+    assert conn.execute("SELECT count(*) FROM twin_scene_bundles").fetchone()[0] == 2
+
+
+def test_a_saved_scene_is_found_by_its_venue_its_owner_and_its_digest() -> None:
+    """The scene library lists the scenes of one version of a venue and of one user, and finds
+    a saved scene again by the digest of what is being saved: each is a read that goes through
+    a column, and each column leads an index."""
+    conn = sqlite3.connect(":memory:")
+    store_schema(conn)
+
+    def columns_of(index: str) -> list[str]:
+        return [row[2] for row in conn.execute(f"PRAGMA index_info({index})").fetchall()]
+
+    assert columns_of("idx_twin_scene_bundles_venue") == ["venue_id", "venue_version"]
+    assert columns_of("idx_twin_scene_bundles_owner") == ["owner_user_id"]
+    assert columns_of("idx_twin_scene_bundles_sha256") == ["sha256"]
+
+
+def test_a_store_on_disk_from_before_the_scene_library_gains_its_table_and_keeps_what_it_held(
+    tmp_path: Path,
+) -> None:
+    """A store opened on a host that ran the release before the scene library has that release's
+    tables on disk. The schema file is applied when the store opens, as it always is: the
+    library's table is added, and the sessions and venues already there are as they were. A
+    database of that release is made here by applying the schema file and removing the one table
+    it did not have."""
+    path = tmp_path / "authority.sqlite3"
+    conn = sqlite3.connect(path)
+    store_schema(conn)
+    conn.executescript("DROP TABLE twin_scene_bundles;")
+    conn.execute(
+        "INSERT INTO venues (venue_id, version, kind, name, sha256, venue_json)"
+        " VALUES ('lab', '1.0.0', 'indoor_lab', 'Laboratory', ?, '{}')",
+        ("b" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO twin_sessions (session_id, venue_id, venue_version, scenario_id, scene_json)"
+        " VALUES ('session-1', 'lab', '1.0.0', 'laboratory', '{}')"
+    )
+    conn.commit()
+    assert "twin_scene_bundles" not in tables_of(conn)
+    conn.close()
+
+    reopened = sqlite3.connect(path)
+    store_schema(reopened)
+
+    assert tables_of(reopened) == set(STORE_TABLES)
+    assert reopened.execute(
+        "SELECT session_id, venue_id, scenario_id FROM twin_sessions"
+    ).fetchall() == [("session-1", "lab", "laboratory")]
+    with pytest.raises(sqlite3.IntegrityError):
+        save_scene(reopened, venue_version="9.9.9")
+    save_scene(reopened)
+    assert reopened.execute("SELECT bundle_id FROM twin_scene_bundles").fetchall() == [
+        ("lab-patrol",)
+    ]
+    reopened.close()

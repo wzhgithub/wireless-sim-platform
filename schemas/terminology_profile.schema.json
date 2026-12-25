@@ -1,6 +1,6 @@
 {
   "additionalProperties": false,
-  "description": "A named vocabulary: for each canonical term, what a subject's own words call it.\n\n``User`` means the person signed in to the platform, in every vocabulary. So ``用户`` and\n``User`` are labels of that term alone, and the ``Terminal Node`` is never called a user: a\nsubject's word for a walking terminal is written so that it cannot be read as one, as\n``步行终端（原称：步行用户）`` is.",
+  "description": "A named vocabulary: for each canonical term, what a subject's own words call it.\n\n``User`` means the person signed in to the platform, in every vocabulary. No other term has\na label with ``用户`` anywhere in it, or with the word ``user`` standing on its own, however\nthe word is cased or however wide its letters are written: those belong to ``User`` alone. A\n``Terminal Node`` is therefore never called a user. Where a subject's document calls a\nwalking terminal ``步行用户``, its label says what the thing is, as ``步行终端``.\n\nA term is kept under the key that ``term_key`` gives it, and a label is kept in the Unicode\nnormal form NFKC without format characters. Two spellings of one term are refused rather than\nkept as two, since the second would replace the first.",
   "properties": {
     "aliases": {
       "additionalProperties": {

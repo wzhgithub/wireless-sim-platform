@@ -42,6 +42,7 @@ from wsim.contracts.twin import (
     EngineBackendStatus,
     Sha256Hex,
     TerminologyProfile,
+    TwinFrozenModel,
     TwinSceneBundle,
     TwinSnapshot,
     TwinVenue,
@@ -124,8 +125,8 @@ class JobSubmitRequest(FrozenModel):
     no_cache: bool = False
     # The Digital Twin (ADR-0013). Every field below has a default, so that a submission made
     # before it existed asks for what it always asked for.
-    engine_backend: str = "python_ref"
-    """The engine to run the job on: an ``EngineBackendKind`` value."""
+    engine_backend: EngineBackendKind = EngineBackendKind.PYTHON_REF
+    """The engine to run the job on. A name the platform does not have is refused here."""
     venue_ref: str | None = None
     """The ``Twin Venue`` to run the scenario in, as ``venue_id@version``."""
     window_ms: int = Field(default=100, gt=0)
@@ -394,17 +395,18 @@ class AssetSummary(FrozenModel):
 # What a request carries and what an answer repeats is a contract model from
 # ``wsim.contracts.twin`` or ``wsim.contracts.realtime``. A response adds only what the store
 # knows and a document does not: who owns a record, the digest it is stored under, and when it
-# was made.
+# was made. Each of these is a ``TwinFrozenModel``: a request and an answer are refused a number
+# that is not finite, as the twin contracts they carry are.
 # ---------------------------------------------------------------------------
 
 
-class TwinVenueUpsertRequest(FrozenModel):
+class TwinVenueUpsertRequest(TwinFrozenModel):
     """A Twin Venue to store: a new version, or the same version written again."""
 
     venue: TwinVenue
 
 
-class TwinVenueResponse(FrozenModel):
+class TwinVenueResponse(TwinFrozenModel):
     venue: TwinVenue
     sha256: Sha256Hex
     """The canonical digest of the venue, under which its version is stored."""
@@ -413,7 +415,7 @@ class TwinVenueResponse(FrozenModel):
     created_at: str
 
 
-class TwinVenueSummary(FrozenModel):
+class TwinVenueSummary(TwinFrozenModel):
     """One venue of the venue page's listing."""
 
     venue_id: str
@@ -425,17 +427,17 @@ class TwinVenueSummary(FrozenModel):
     created_at: str
 
 
-class TwinVenueListResponse(FrozenModel):
+class TwinVenueListResponse(TwinFrozenModel):
     venues: list[TwinVenueSummary] = Field(default_factory=list)
 
 
-class TwinSceneBundleSaveRequest(FrozenModel):
+class TwinSceneBundleSaveRequest(TwinFrozenModel):
     """A scene to save to the scene library under a name."""
 
     bundle: TwinSceneBundle
 
 
-class TwinSceneBundleResponse(FrozenModel):
+class TwinSceneBundleResponse(TwinFrozenModel):
     bundle: TwinSceneBundle
     sha256: Sha256Hex
     """The canonical digest of the scene, under which the library finds it again."""
@@ -443,7 +445,7 @@ class TwinSceneBundleResponse(FrozenModel):
     created_at: str
 
 
-class TwinSceneBundleSummary(FrozenModel):
+class TwinSceneBundleSummary(TwinFrozenModel):
     """One saved scene of the scene library's listing."""
 
     bundle_id: str
@@ -455,11 +457,11 @@ class TwinSceneBundleSummary(FrozenModel):
     created_at: str
 
 
-class TwinSceneBundleListResponse(FrozenModel):
+class TwinSceneBundleListResponse(TwinFrozenModel):
     bundles: list[TwinSceneBundleSummary] = Field(default_factory=list)
 
 
-class TwinSessionCreateRequest(FrozenModel):
+class TwinSessionCreateRequest(TwinFrozenModel):
     """A twin session to open on a scene: the engine to run it on and its statistics windows."""
 
     bundle: TwinSceneBundle
@@ -467,7 +469,7 @@ class TwinSessionCreateRequest(FrozenModel):
     window_ms: PositiveInt = 100
 
 
-class TwinSessionResponse(FrozenModel):
+class TwinSessionResponse(TwinFrozenModel):
     """A twin session as the workbench reads it back."""
 
     session_id: str
@@ -482,7 +484,7 @@ class TwinSessionResponse(FrozenModel):
     updated_at: str
 
 
-class TwinSnapshotCreateRequest(FrozenModel):
+class TwinSnapshotCreateRequest(TwinFrozenModel):
     """A snapshot to save: the session, the moment, and what was on screen."""
 
     session_id: str = Field(min_length=1)
@@ -492,23 +494,23 @@ class TwinSnapshotCreateRequest(FrozenModel):
     state: dict[str, Any] = Field(default_factory=dict)
 
 
-class TwinSnapshotResponse(FrozenModel):
+class TwinSnapshotResponse(TwinFrozenModel):
     snapshot: TwinSnapshot
     created_at: str
 
 
-class TwinSnapshotListResponse(FrozenModel):
+class TwinSnapshotListResponse(TwinFrozenModel):
     snapshots: list[TwinSnapshotResponse] = Field(default_factory=list)
 
 
-class CoverageRecomputeRequest(FrozenModel):
+class CoverageRecomputeRequest(TwinFrozenModel):
     """A request to compute a coverage field over a venue's grid, by one method."""
 
     venue_id: str = Field(min_length=1)
     grid: CoverageGridSpec
 
 
-class AlgorithmBenchmarkRunRequest(FrozenModel):
+class AlgorithmBenchmarkRunRequest(TwinFrozenModel):
     """A request to run one benchmark algorithm on an input, with values for its parameters."""
 
     algorithm_id: str = Field(min_length=1)
@@ -516,46 +518,46 @@ class AlgorithmBenchmarkRunRequest(FrozenModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
-class AlgorithmBenchmarkRunResponse(FrozenModel):
+class AlgorithmBenchmarkRunResponse(TwinFrozenModel):
     result: AlgorithmBenchmarkResult
 
 
-class AlgorithmListResponse(FrozenModel):
+class AlgorithmListResponse(TwinFrozenModel):
     """Every algorithm registered with the platform, as the comparison page offers them."""
 
     algorithms: list[AlgorithmSummary] = Field(default_factory=list)
 
 
-class AlgorithmCompareResponse(FrozenModel):
+class AlgorithmCompareResponse(TwinFrozenModel):
     """Several algorithms' results of one input, to read side by side."""
 
     results: list[AlgorithmBenchmarkResult] = Field(default_factory=list)
 
 
-class RealtimeStreamUpsertRequest(FrozenModel):
+class RealtimeStreamUpsertRequest(TwinFrozenModel):
     """A realtime stream to configure: a new one, or an existing one written again."""
 
     config: RealtimeStreamConfig
 
 
-class RealtimeStreamResponse(FrozenModel):
+class RealtimeStreamResponse(TwinFrozenModel):
     config: RealtimeStreamConfig
     created_at: str
     updated_at: str
 
 
-class RealtimeStreamListResponse(FrozenModel):
+class RealtimeStreamListResponse(TwinFrozenModel):
     streams: list[RealtimeStreamResponse] = Field(default_factory=list)
 
 
-class RealtimePollerCreateRequest(FrozenModel):
+class RealtimePollerCreateRequest(TwinFrozenModel):
     """A poller for an Administrator to create. The gateway checks the address for a public host
     before it stores the poller."""
 
     config: RealtimePollerConfig
 
 
-class RealtimePollerResponse(FrozenModel):
+class RealtimePollerResponse(TwinFrozenModel):
     """One poller as the API answers it: never the value of a header, only the headers' names."""
 
     poller_id: str
@@ -569,17 +571,17 @@ class RealtimePollerResponse(FrozenModel):
     updated_at: str
 
 
-class RealtimePollerListResponse(FrozenModel):
+class RealtimePollerListResponse(TwinFrozenModel):
     pollers: list[RealtimePollerResponse] = Field(default_factory=list)
 
 
-class TerminologyProfileUpsertRequest(FrozenModel):
+class TerminologyProfileUpsertRequest(TwinFrozenModel):
     """A terminology profile to store: one the platform ships a new version of, or one imported."""
 
     profile: TerminologyProfile
 
 
-class TerminologyProfileResponse(FrozenModel):
+class TerminologyProfileResponse(TwinFrozenModel):
     profile: TerminologyProfile
     sha256: Sha256Hex
     owner_user_id: str | None = None
@@ -587,11 +589,11 @@ class TerminologyProfileResponse(FrozenModel):
     created_at: str
 
 
-class TerminologyProfileListResponse(FrozenModel):
+class TerminologyProfileListResponse(TwinFrozenModel):
     profiles: list[TerminologyProfileResponse] = Field(default_factory=list)
 
 
-class EngineBackendListResponse(FrozenModel):
+class EngineBackendListResponse(TwinFrozenModel):
     """Every engine backend the platform knows, and whether this host can run it."""
 
     backends: list[EngineBackendStatus] = Field(default_factory=list)

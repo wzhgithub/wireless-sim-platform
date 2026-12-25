@@ -3,8 +3,9 @@
 A ``TwinVenue`` describes a place — its bounds, what stands in it, and what of it belongs to a
 ``Live Site`` and may never be changed. It is versioned on its own and never widens a
 ``ScenarioSpec``: a venue says where, a scenario says what communicates. A ``TwinSceneBundle`` is
-the two together with the site's boundary, a script of timed actions and the ``Binding Map``, and
-is what a twin session holds and the scene library saves.
+the two together with a script of timed actions and the ``Binding Map``, and is what a twin
+session holds and the scene library saves. The boundary of a ``Live Site`` lives in the venue
+alone: a scene does not carry one.
 
 Around them are what the twin services exchange with the console: the playback of a run window by
 window, coverage fields and the deltas between them, the analyses asked of a scene, the results of
@@ -12,21 +13,26 @@ the algorithms benchmarked against one another, the vocabulary the console label
 live edit and the recomputation it asks for, and the state of the job pipeline and of the engine
 backends.
 
-Every model is frozen and refuses a field it does not declare. A rule that needs more than one
-field is a validator on its model, so that it holds wherever the model is read — from a request,
-from the store, or from an imported file — and not only where a caller remembers to check.
+Every model is frozen, refuses a field it does not declare, and refuses a number that is NaN or
+infinite. A rule that needs more than one field is a validator on its model, so that it holds
+wherever the model is read — from a request, from the store, or from an imported file — and not
+only where a caller remembers to check.
 """
 
 from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
     Field,
     NonNegativeFloat,
     NonNegativeInt,
@@ -104,7 +110,58 @@ def _is_a_table(values: tuple[tuple[float, ...], ...]) -> bool:
     return bool(values) and bool(values[0]) and all(len(row) == len(values[0]) for row in values)
 
 
-class VenueTransform(FrozenModel):
+def _where_a_number_is_not_finite(value: Any) -> str | None:
+    """The path to the first float inside ``value`` that is NaN or infinite, or ``None`` when
+    there is none. ``value`` is walked through models, mappings and sequences however far they
+    nest; a container is visited once, so that one that holds itself ends the walk."""
+    seen: set[int] = set()
+    pending: list[tuple[Any, str]] = [(value, "")]
+    while pending:
+        item, path = pending.pop()
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return path
+        elif isinstance(item, BaseModel):
+            if id(item) not in seen:
+                seen.add(id(item))
+                pending.extend(
+                    (field_value, f"{path}.{field_name}" if path else field_name)
+                    for field_name, field_value in item.__dict__.items()
+                )
+        elif isinstance(item, dict):
+            if id(item) not in seen:
+                seen.add(id(item))
+                pending.extend((item_value, f"{path}[{key!r}]") for key, item_value in item.items())
+        elif isinstance(item, (list, tuple, set, frozenset)) and id(item) not in seen:
+            seen.add(id(item))
+            pending.extend((member, f"{path}[{index}]") for index, member in enumerate(item))
+    return None
+
+
+class TwinFrozenModel(FrozenModel):
+    """A frozen model of the twin contracts, which also refuses a number that is not finite.
+
+    JSON has no way to write NaN or an infinity, yet Python writes ``NaN`` and ``Infinity`` and
+    reads them back like any number. Such a number compares with nothing, not even with itself,
+    so a position or a reading that held one would say nothing; and a file holding one is not
+    JSON, so no other tool would read it. A field's type refuses it, and where a field holds
+    whatever a collector or the console put in it, the whole model is walked when it is read.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _its_numbers_are_finite(self) -> Self:
+        where = _where_a_number_is_not_finite(self)
+        if where is not None:
+            raise ValueError(
+                f"a number that is NaN or infinite is written at {where!r}: every number in a"
+                " twin contract is finite"
+            )
+        return self
+
+
+class VenueTransform(TwinFrozenModel):
     """Where an imported model stands in a venue: metres from the origin, degrees about each
     axis, and a factor to draw it by."""
 
@@ -113,14 +170,19 @@ class VenueTransform(FrozenModel):
     scale: PositiveFloat = 1.0
 
 
-class VenueObstacle(FrozenModel):
+class VenueObstacle(TwinFrozenModel):
     """A body in a venue that a radio wave may have to pass through: a building, a partition, a
     machine.
 
-    ``position_m`` is the centre of the body. ``size_m`` is its extent on the three axes — for a
-    cylinder its diameter twice and its height — and every one of the three is greater than zero.
-    A ``polygon`` gives the corners of its footprint in ``footprint_m``; the other shapes have
-    none.
+    ``position_m`` is in metres from the venue's origin. ``size_m`` is the body's extent on the
+    three axes — for a cylinder its diameter twice and its height — and each of the three is
+    greater than zero.
+
+    A ``box`` or a ``cylinder`` is centred on ``position_m``. A ``polygon`` is the area inside
+    ``footprint_m``: its corners as vertices in the venue's own XY plane, in metres, in either
+    order around it. A polygon rises from ``position_m[2]`` by ``size_m[2]``, so its base is at
+    that height and its top at ``position_m[2] + size_m[2]``. The other shapes have no
+    ``footprint_m``.
     """
 
     obstacle_id: str = Field(min_length=1)
@@ -150,7 +212,7 @@ class VenueObstacle(FrozenModel):
         return self
 
 
-class VenueSceneryItem(FrozenModel):
+class VenueSceneryItem(TwinFrozenModel):
     """Something drawn in a venue that a radio wave ignores: a road, a river, a lawn, a tree, a
     caption."""
 
@@ -164,7 +226,7 @@ class VenueSceneryItem(FrozenModel):
     attributes: dict[str, str] = Field(default_factory=dict)
 
 
-class GltfAssetRef(FrozenModel):
+class GltfAssetRef(TwinFrozenModel):
     """An imported glTF or GLB model that gives a venue part of its appearance. It is stored by
     the digest of its content, like every artifact."""
 
@@ -173,7 +235,7 @@ class GltfAssetRef(FrozenModel):
     transform: VenueTransform = Field(default_factory=VenueTransform)
 
 
-class VenueRoute(FrozenModel):
+class VenueRoute(TwinFrozenModel):
     """A named path in a venue that a node can be told to follow, through its waypoints."""
 
     route_id: str = Field(min_length=1)
@@ -183,7 +245,7 @@ class VenueRoute(FrozenModel):
     default_speed_mps: PositiveFloat = 1.0
 
 
-class SiteBoundaryConfig(FrozenModel):
+class SiteBoundaryConfig(TwinFrozenModel):
     """What of a scene belongs to a ``Live Site``: the nodes and obstacles that are looked at and
     never changed, the statement of that boundary, and the snapshot to restore the site from."""
 
@@ -194,7 +256,7 @@ class SiteBoundaryConfig(FrozenModel):
     factory_default_snapshot_sha256: Sha256Hex | None = None
 
 
-class PrecomputedFieldRef(FrozenModel):
+class PrecomputedFieldRef(TwinFrozenModel):
     """A field computed before a run and stored with a venue: a ray-traced field, or the record of
     a measured walk."""
 
@@ -209,7 +271,7 @@ class PrecomputedFieldRef(FrozenModel):
     source_note: str = ""
 
 
-class VenueCoordinateSystem(FrozenModel):
+class VenueCoordinateSystem(TwinFrozenModel):
     """The frame in which a venue's metres are read: a flat plane with the origin where the venue
     says, and the picture drawn under the venue in the console's two-dimensional view."""
 
@@ -218,7 +280,7 @@ class VenueCoordinateSystem(FrozenModel):
     origin_note: str = ""
 
 
-class TwinVenue(FrozenModel):
+class TwinVenue(TwinFrozenModel):
     """A place to simulate, as a document of its own: its bounds in metres, what stands in it,
     and what of it belongs to a ``Live Site``.
 
@@ -302,7 +364,7 @@ class TwinVenue(FrozenModel):
         return self
 
 
-class TwinVenueRef(FrozenModel):
+class TwinVenueRef(TwinFrozenModel):
     """One version of a ``TwinVenue``, by the digest of its content."""
 
     venue_id: str = Field(min_length=1)
@@ -315,7 +377,7 @@ class TwinVenueRef(FrozenModel):
 # ---------------------------------------------------------------------------
 
 
-class TimelineAction(FrozenModel):
+class TimelineAction(TwinFrozenModel):
     """One timed intervention in a scene: a node moved, a base station switched, interference
     injected, or a sample taken, at one virtual time."""
 
@@ -326,13 +388,19 @@ class TimelineAction(FrozenModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
-class TwinSceneBundle(FrozenModel):
-    """A twin configuration whole: one version of a venue, the scenario run in it, the boundary of
-    its ``Live Site``, its script of timed actions and its ``Binding Map``. It is what a scene
-    library saves, under the canonical digest of its content.
+class TwinSceneBundle(TwinFrozenModel):
+    """A twin configuration: one version of a venue, the scenario run in it, a script of timed
+    actions and the ``Binding Map``. It is what a twin session holds and what the scene library
+    saves, under the canonical digest of its content.
 
-    Every node the boundary locks and every node a timeline action names is a node of the
-    scenario, and no action is scheduled after the scenario ends.
+    The boundary of the ``Live Site`` is not part of a scene. It is in the venue the scene names,
+    in ``TwinVenue.site_boundary``, and nowhere else: what is locked is a property of the place,
+    not of one experiment made in it. Whatever enforces the boundary — the gateway first of all —
+    reads it from the stored version of that venue and never from a scene. A scene that was saved,
+    or imported, with fewer locks or none therefore changes nothing about what may not be changed.
+
+    Every node a timeline action names is a node of the scenario, and no action is scheduled after
+    the scenario ends.
     """
 
     bundle_id: str = Field(min_length=1)
@@ -340,19 +408,12 @@ class TwinSceneBundle(FrozenModel):
     description: str = ""
     venue: TwinVenueRef
     scenario: ScenarioSpec
-    site_boundary: SiteBoundaryConfig = Field(default_factory=SiteBoundaryConfig)
     timeline_actions: tuple[TimelineAction, ...] = ()
     binding_map: BindingMap = Field(default_factory=BindingMap)
 
     @model_validator(mode="after")
-    def _its_boundary_and_its_script_name_nodes_of_its_scenario(self) -> Self:
+    def _its_script_names_nodes_of_its_scenario(self) -> Self:
         node_ids = set(self.scenario.nodes)
-        unknown = sorted(set(self.site_boundary.locked_node_ids) - node_ids)
-        if unknown:
-            raise ValueError(
-                "site_boundary.locked_node_ids names nodes the scenario does not hold:"
-                f" {', '.join(unknown)}"
-            )
         unknown = sorted({action.target_id for action in self.timeline_actions} - node_ids)
         if unknown:
             raise ValueError(
@@ -380,7 +441,7 @@ class TwinSceneBundle(FrozenModel):
         return self
 
 
-class TwinSnapshot(FrozenModel):
+class TwinSnapshot(TwinFrozenModel):
     """The state of a twin session saved at one virtual time: the moment of the playback, the view
     and the parameters as they were, to be restored or downloaded later."""
 
@@ -397,7 +458,7 @@ class TwinSnapshot(FrozenModel):
 # ---------------------------------------------------------------------------
 
 
-class PrbAllocationEntry(FrozenModel):
+class PrbAllocationEntry(TwinFrozenModel):
     """One span of ``Physical Resource Blocks`` given to one node in one slot of a window."""
 
     slot_index: NonNegativeInt
@@ -407,7 +468,7 @@ class PrbAllocationEntry(FrozenModel):
     prb_count: PositiveInt
 
 
-class TerminalWindowSample(FrozenModel):
+class TerminalWindowSample(TwinFrozenModel):
     """One terminal node over one window of a run, as the playback draws it."""
 
     node_id: str = Field(min_length=1)
@@ -427,7 +488,7 @@ class TerminalWindowSample(FrozenModel):
     handover_count: NonNegativeInt = 0
 
 
-class StationWindowSample(FrozenModel):
+class StationWindowSample(TwinFrozenModel):
     """One base station over one window of a run: whether it is on, who it serves and how busy
     it is."""
 
@@ -440,7 +501,7 @@ class StationWindowSample(FrozenModel):
     load: Ratio = 0.0
 
 
-class HandoverEventRecord(FrozenModel):
+class HandoverEventRecord(TwinFrozenModel):
     """One ``Cell Handover``: a terminal's ``Serving Base Station`` changing at one virtual time."""
 
     sim_time_s: NonNegativeFloat
@@ -451,7 +512,7 @@ class HandoverEventRecord(FrozenModel):
     reason: str = ""
 
 
-class PlaybackEventMarker(FrozenModel):
+class PlaybackEventMarker(TwinFrozenModel):
     """A moment of a run that the playback's timeline marks, to jump to."""
 
     sim_time_s: NonNegativeFloat
@@ -460,7 +521,7 @@ class PlaybackEventMarker(FrozenModel):
     label: str = ""
 
 
-class PlaybackNodeInfo(FrozenModel):
+class PlaybackNodeInfo(TwinFrozenModel):
     """A node as the playback lists it before the first frame: what it is and where it starts."""
 
     node_id: str = Field(min_length=1)
@@ -470,7 +531,7 @@ class PlaybackNodeInfo(FrozenModel):
     serving_node_id: str | None = None
 
 
-class PlaybackFrame(FrozenModel):
+class PlaybackFrame(TwinFrozenModel):
     """One statistics window of a run: the network's totals over it, every base station, every
     terminal, and the handovers in it."""
 
@@ -505,7 +566,7 @@ class PlaybackFrame(FrozenModel):
         return self
 
 
-class PlaybackMeta(FrozenModel):
+class PlaybackMeta(TwinFrozenModel):
     """What the playback needs before its first frame: the shape of the run and its static cast."""
 
     run_id: str = Field(min_length=1)
@@ -519,7 +580,7 @@ class PlaybackMeta(FrozenModel):
     events: tuple[PlaybackEventMarker, ...] = ()
 
 
-class PlaybackFramesPage(FrozenModel):
+class PlaybackFramesPage(TwinFrozenModel):
     """One page of a run's frames, read from ``from_idx``."""
 
     run_id: str = Field(min_length=1)
@@ -531,7 +592,7 @@ class PlaybackFramesPage(FrozenModel):
     """Where the page after this one starts; ``None`` when this is the last."""
 
 
-class PlaybackDetailResponse(FrozenModel):
+class PlaybackDetailResponse(TwinFrozenModel):
     """The detail of one node in one window: its ``Physical Resource Blocks`` slot by slot and its
     packets one by one, read only when asked for."""
 
@@ -547,9 +608,14 @@ class PlaybackDetailResponse(FrozenModel):
 # ---------------------------------------------------------------------------
 
 
-class CoverageGridSpec(FrozenModel):
+class CoverageGridSpec(TwinFrozenModel):
     """A rectangular grid of points at one height over a venue, at which a coverage field is
-    given. ``bounds_m`` is ``[min_x, min_y, max_x, max_y]``."""
+    given.
+
+    ``bounds_m`` is ``[min_x, max_x, min_y, max_y]``, in the order of a venue's own bounds, which
+    are the same four followed by the least and the greatest ``z``. The grid's points start at
+    each minimum and follow in steps of ``step_m``.
+    """
 
     bounds_m: tuple[float, float, float, float]
     step_m: PositiveFloat
@@ -558,16 +624,17 @@ class CoverageGridSpec(FrozenModel):
 
     @model_validator(mode="after")
     def _its_bounds_enclose_an_area(self) -> Self:
-        min_x, min_y, max_x, max_y = self.bounds_m
-        if not (_has_extent(min_x, max_x) and _has_extent(min_y, max_y)):
-            raise ValueError(
-                f"bounds_m: a coverage grid covers from ({min_x}, {min_y}) to ({max_x}, {max_y});"
-                " on each axis the minimum must be a finite number below the maximum"
-            )
+        min_x, max_x, min_y, max_y = self.bounds_m
+        for axis, low, high in zip("xy", (min_x, min_y), (max_x, max_y), strict=True):
+            if not _has_extent(low, high):
+                raise ValueError(
+                    f"bounds_m: the grid's extent on {axis!r} runs from {low} to {high};"
+                    " its minimum must be a finite number below its maximum"
+                )
         return self
 
 
-class CoverageFieldResponse(FrozenModel):
+class CoverageFieldResponse(TwinFrozenModel):
     """A ``Coverage Field`` over a grid: one value per point, a row for every step in ``y``
     starting at ``min_y``, and in a row one value for every step in ``x`` starting at ``min_x``."""
 
@@ -596,7 +663,7 @@ class CoverageFieldResponse(FrozenModel):
         return values
 
 
-class CoverageDeltaResponse(FrozenModel):
+class CoverageDeltaResponse(TwinFrozenModel):
     """A coverage field against the baseline it was set from: at every point, the field minus the
     baseline, in dB."""
 
@@ -607,6 +674,8 @@ class CoverageDeltaResponse(FrozenModel):
     mean_delta_db: float
     min_delta_db: float
     max_delta_db: float
+    confidence_level: ConfidenceLevel = ConfidenceLevel.MODEL_ASSUMPTION
+    """How far the two fields can be trusted, which is no further than the less trusted of them."""
 
     @field_validator("delta_db")
     @classmethod
@@ -621,7 +690,7 @@ class CoverageDeltaResponse(FrozenModel):
         return values
 
 
-class BiasRegressionRequest(FrozenModel):
+class BiasRegressionRequest(TwinFrozenModel):
     """A request to fit how far a coverage field is from a measured walk, and so to calibrate it."""
 
     venue_id: str = Field(min_length=1)
@@ -632,7 +701,7 @@ class BiasRegressionRequest(FrozenModel):
     binding_map: BindingMap = Field(default_factory=BindingMap)
 
 
-class BiasRegressionResponse(FrozenModel):
+class BiasRegressionResponse(TwinFrozenModel):
     """A fitted offset between a model's field and a measured walk: the field is a multiple of
     the measurement plus a constant, as far as the points allow one to say."""
 
@@ -649,7 +718,7 @@ class BiasRegressionResponse(FrozenModel):
     confidence_level: ConfidenceLevel
 
 
-class StationRecommendationRequest(FrozenModel):
+class StationRecommendationRequest(TwinFrozenModel):
     """A request for the best set of base stations to leave on in a scene."""
 
     session_id: str = Field(min_length=1)
@@ -662,7 +731,7 @@ class StationRecommendationRequest(FrozenModel):
     max_combinations: PositiveInt = 1024
 
 
-class StationCombinationCandidate(FrozenModel):
+class StationCombinationCandidate(TwinFrozenModel):
     """One set of base stations left on, and how the scene does with it."""
 
     station_ids: tuple[str, ...] = ()
@@ -675,7 +744,7 @@ class StationCombinationCandidate(FrozenModel):
     """``True`` while the numbers are an estimate rather than those of a run."""
 
 
-class StationRecommendationResponse(FrozenModel):
+class StationRecommendationResponse(TwinFrozenModel):
     """The sets of base stations considered, best first, and the one recommended."""
 
     candidates: tuple[StationCombinationCandidate, ...] = ()
@@ -684,7 +753,7 @@ class StationRecommendationResponse(FrozenModel):
     is_estimate: bool = True
 
 
-class CorrelationFactor(FrozenModel):
+class CorrelationFactor(TwinFrozenModel):
     """One possible cause of a change in a metric, and how much it lines up with it."""
 
     kind: CorrelationFactorKind
@@ -694,7 +763,7 @@ class CorrelationFactor(FrozenModel):
     explanation: str = ""
 
 
-class CorrelationAnalysisResponse(FrozenModel):
+class CorrelationAnalysisResponse(TwinFrozenModel):
     """Why a metric moved between two runs: the factors considered, and the one that explains
     most of it."""
 
@@ -713,7 +782,7 @@ class CorrelationAnalysisResponse(FrozenModel):
 # ---------------------------------------------------------------------------
 
 
-class AlgorithmMetric(FrozenModel):
+class AlgorithmMetric(TwinFrozenModel):
     """One number of an algorithm's result, and where it comes from: measured on this host,
     modelled by the algorithm's own script, or taken from an archived curve."""
 
@@ -722,7 +791,7 @@ class AlgorithmMetric(FrozenModel):
     unit: str = ""
 
 
-class AlgorithmCurve(FrozenModel):
+class AlgorithmCurve(TwinFrozenModel):
     """One line of a benchmark chart: its values, and where they come from."""
 
     values: tuple[float, ...]
@@ -731,7 +800,7 @@ class AlgorithmCurve(FrozenModel):
     label: str = ""
 
 
-class AlgorithmPipelineStep(FrozenModel):
+class AlgorithmPipelineStep(TwinFrozenModel):
     """One step of an algorithm's pipeline: what it was given, what it produced and how long it
     took, each by digest where there is one."""
 
@@ -744,7 +813,7 @@ class AlgorithmPipelineStep(FrozenModel):
     elapsed_ms: NonNegativeFloat = 0.0
 
 
-class AlgorithmBenchmarkInput(FrozenModel):
+class AlgorithmBenchmarkInput(TwinFrozenModel):
     """What an algorithm is run on: the data of a run, of a venue, or a dataset named by its
     digest, and the seed to run it from."""
 
@@ -755,7 +824,7 @@ class AlgorithmBenchmarkInput(FrozenModel):
     seed: NonNegativeInt = 42
 
 
-class AlgorithmBenchmarkResult(FrozenModel):
+class AlgorithmBenchmarkResult(TwinFrozenModel):
     """What one algorithm made of one input. Every number says whether it was measured or
     modelled, and ``provenance`` says where the algorithm's implementation comes from."""
 
@@ -771,7 +840,7 @@ class AlgorithmBenchmarkResult(FrozenModel):
     confidence_level: ConfidenceLevel = ConfidenceLevel.MODEL_ASSUMPTION
 
 
-class AlgorithmSummary(FrozenModel):
+class AlgorithmSummary(TwinFrozenModel):
     """An algorithm as the comparison page lists it and draws its parameter controls from."""
 
     plugin_id: str = Field(min_length=1)
@@ -788,17 +857,36 @@ class AlgorithmSummary(FrozenModel):
 # ---------------------------------------------------------------------------
 
 
-#: The canonical term of the person signed in to the platform, and of the terminal it never names.
+#: The canonical term of the person signed in to the platform.
 HUMAN_TERM = "User"
-TERMINAL_TERM = "Terminal Node"
 
-#: What the signed-in human alone may be called. Compared after trimming and without regard to
-#: letter case.
-RESERVED_HUMAN_LABELS = frozenset({"用户", "user"})
+#: The word for that person in Chinese. No other term has it anywhere in a label.
+HUMAN_WORD = "用户"
 
-#: A label that ends with one of these calls what it names a user, as ``步行用户`` or
-#: ``High-Speed User`` does.
-_HUMAN_SUFFIX = re.compile(r"(?:用户|user)s?$")
+#: The same word in English, standing on its own: ``user`` or ``users``, in any letter case.
+_STANDALONE_USER = re.compile(r"(?<![a-z])users?(?![a-z])")
+
+
+def _without_format_characters(text: str) -> str:
+    """``text`` without the characters that format it and show nothing, as a zero-width space."""
+    return "".join(char for char in text if unicodedata.category(char) != "Cf")
+
+
+def term_key(term: str) -> str:
+    """The one key a terminology profile keeps a canonical term under.
+
+    The term is taken to the Unicode normal form NFKC, which writes fullwidth letters narrow;
+    its format characters are removed; and what is left is stripped and put in lower case. So
+    ``User``, ``user``, ``User`` in fullwidth letters and ``User`` followed by a zero-width space
+    all give ``user``. A profile is read with the same key for a term, whichever way it was
+    written.
+    """
+    return _without_format_characters(unicodedata.normalize("NFKC", term)).strip().casefold()
+
+
+def _label(alias: str) -> str:
+    """An alias as a profile keeps it: in the normal form NFKC and without format characters."""
+    return _without_format_characters(unicodedata.normalize("NFKC", alias))
 
 
 def _not_blank(text: str) -> str:
@@ -807,19 +895,24 @@ def _not_blank(text: str) -> str:
     return text
 
 
-#: A canonical term as a profile names it.
-TermName = Annotated[str, AfterValidator(_not_blank)]
+#: A canonical term as a profile names it, which is under one key for the term.
+TermName = Annotated[str, BeforeValidator(term_key), AfterValidator(_not_blank)]
 #: One label a vocabulary gives a term.
-Alias = Annotated[str, AfterValidator(_not_blank)]
+Alias = Annotated[str, BeforeValidator(_label), AfterValidator(_not_blank)]
 
 
-class TerminologyProfile(FrozenModel):
+class TerminologyProfile(TwinFrozenModel):
     """A named vocabulary: for each canonical term, what a subject's own words call it.
 
-    ``User`` means the person signed in to the platform, in every vocabulary. So ``用户`` and
-    ``User`` are labels of that term alone, and the ``Terminal Node`` is never called a user: a
-    subject's word for a walking terminal is written so that it cannot be read as one, as
-    ``步行终端（原称：步行用户）`` is.
+    ``User`` means the person signed in to the platform, in every vocabulary. No other term has
+    a label with ``用户`` anywhere in it, or with the word ``user`` standing on its own, however
+    the word is cased or however wide its letters are written: those belong to ``User`` alone. A
+    ``Terminal Node`` is therefore never called a user. Where a subject's document calls a
+    walking terminal ``步行用户``, its label says what the thing is, as ``步行终端``.
+
+    A term is kept under the key that ``term_key`` gives it, and a label is kept in the Unicode
+    normal form NFKC without format characters. Two spellings of one term are refused rather than
+    kept as two, since the second would replace the first.
     """
 
     profile_id: str = Field(min_length=1)
@@ -828,23 +921,35 @@ class TerminologyProfile(FrozenModel):
     description: str = ""
     aliases: dict[TermName, tuple[Alias, ...]] = Field(default_factory=dict)
 
+    @field_validator("aliases", mode="before")
+    @classmethod
+    def _one_term_is_not_named_under_two_spellings(cls, aliases: Any) -> Any:
+        if not isinstance(aliases, dict):
+            return aliases
+        first_spelling: dict[str, str] = {}
+        for term in aliases:
+            if not isinstance(term, str):
+                continue
+            key = term_key(term)
+            if key in first_spelling:
+                raise ValueError(
+                    "aliases names one term under two spellings, which would be kept as one and"
+                    f" the first of them lost: {first_spelling[key]!r} and {term!r}"
+                )
+            first_spelling[key] = term
+        return aliases
+
     @model_validator(mode="after")
     def _only_the_signed_in_human_is_called_a_user(self) -> Self:
         for term, aliases in self.aliases.items():
+            if term == term_key(HUMAN_TERM):
+                continue
             for alias in aliases:
-                label = alias.strip().casefold()
-                if term == HUMAN_TERM:
-                    continue
-                if label in RESERVED_HUMAN_LABELS:
+                if HUMAN_WORD in alias or _STANDALONE_USER.search(alias.casefold()):
                     raise ValueError(
-                        f"the alias {alias!r} for {term!r} names that term as the signed-in human:"
-                        f" 用户 and User, in any letter case, are labels of {HUMAN_TERM!r} alone"
-                    )
-                if term == TERMINAL_TERM and _HUMAN_SUFFIX.search(label):
-                    raise ValueError(
-                        f"the alias {alias!r} for {TERMINAL_TERM!r} calls a terminal a user:"
-                        f" {HUMAN_TERM!r} is the signed-in human alone. A subject's own word for"
-                        " it is written as what it is, as '步行终端（原称：步行用户）'"
+                        f"the alias {alias!r} for {term!r} calls something other than the"
+                        f" signed-in human a user: {HUMAN_WORD} and the word 'user' are labels"
+                        f" of {HUMAN_TERM!r} alone"
                     )
         return self
 
@@ -854,7 +959,7 @@ class TerminologyProfile(FrozenModel):
 # ---------------------------------------------------------------------------
 
 
-class LiveEditPatch(FrozenModel):
+class LiveEditPatch(TwinFrozenModel):
     """One change made to a scene as it runs: a field of one thing set, or a thing added or
     removed."""
 
@@ -872,7 +977,7 @@ class LiveEditPatch(FrozenModel):
         return self
 
 
-class TwinLiveEditRequest(FrozenModel):
+class TwinLiveEditRequest(TwinFrozenModel):
     """One edit of a running twin session, and the exact recomputation it asks for.
 
     ``edit_seq`` counts a session's edits from one, and each edit carries a number greater than
@@ -887,7 +992,7 @@ class TwinLiveEditRequest(FrozenModel):
     engine_backend: EngineBackendKind = EngineBackendKind.PYTHON_REF
 
 
-class TwinLiveEditEstimateResponse(FrozenModel):
+class TwinLiveEditEstimateResponse(TwinFrozenModel):
     """What is answered at once to an edit: the estimate of its effect, and the exact
     recomputation queued to replace it."""
 
@@ -903,7 +1008,7 @@ class TwinLiveEditEstimateResponse(FrozenModel):
     estimate: dict[str, Any] = Field(default_factory=dict)
 
 
-class TwinRecomputeResponse(FrozenModel):
+class TwinRecomputeResponse(TwinFrozenModel):
     """How the exact recomputation of one edit stands, or stood."""
 
     session_id: str = Field(min_length=1)
@@ -923,7 +1028,7 @@ class TwinRecomputeResponse(FrozenModel):
 # ---------------------------------------------------------------------------
 
 
-class JobStageEvent(FrozenModel):
+class JobStageEvent(TwinFrozenModel):
     """One call record of the job pipeline: one stage of one job, when it ran, for how long, and
     what it was given and answered. The summaries are redacted."""
 
@@ -953,7 +1058,7 @@ class JobStageEvent(FrozenModel):
         return self
 
 
-class SchedulerControlPatch(FrozenModel):
+class SchedulerControlPatch(TwinFrozenModel):
     """What an Administrator changes about the job scheduler. A field left out is left as it is;
     one of them is given."""
 
@@ -970,7 +1075,7 @@ class SchedulerControlPatch(FrozenModel):
         return self
 
 
-class SchedulerControlStatus(FrozenModel):
+class SchedulerControlStatus(TwinFrozenModel):
     """The job scheduler as it stands: how many jobs it runs at once, whether it takes new ones,
     and how many are waiting."""
 
@@ -982,7 +1087,7 @@ class SchedulerControlStatus(FrozenModel):
     gpu_slots_in_use: NonNegativeInt | None = None
 
 
-class EngineBackendStatus(FrozenModel):
+class EngineBackendStatus(TwinFrozenModel):
     """Whether one engine backend can be run on this host, and why it cannot when it cannot."""
 
     backend: EngineBackendKind

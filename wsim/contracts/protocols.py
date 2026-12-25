@@ -156,6 +156,14 @@ class CheckpointableEngineAdapter(SimulationEngineAdapter, Protocol):
     A live edit of a scene is recomputed from the checkpoint nearest before it rather than from
     the start, when the engine holds one. An engine that keeps none does not implement this, and
     is still an engine.
+
+    ``load_checkpoint`` may be called at two moments. On an engine that is prepared and holding a
+    run, it restores the state of that run. It may also be called before ``prepare``, on an engine
+    that holds nothing yet: the engine then takes note of the checkpoint, and ``prepare`` starts
+    the run from it. A backend that runs in another process, as the container of ``ns-3 +
+    5G-LENA`` does, needs the second moment, because its checkpoint is mounted with the run's
+    directory before the run is assembled. A caller that cannot tell which kind of engine it
+    holds therefore calls ``load_checkpoint`` before ``prepare``, which both kinds take.
     """
 
     def save_checkpoint(self, out_path: Path) -> tuple[float, str]:

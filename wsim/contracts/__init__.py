@@ -223,6 +223,7 @@ from wsim.contracts.twin import (
     TerminalWindowSample,
     TerminologyProfile,
     TimelineAction,
+    TwinFrozenModel,
     TwinLiveEditEstimateResponse,
     TwinLiveEditRequest,
     TwinRecomputeResponse,
@@ -235,6 +236,7 @@ from wsim.contracts.twin import (
     VenueRoute,
     VenueSceneryItem,
     VenueTransform,
+    term_key,
 )
 
 DB_SCHEMA_PATH = Path(__file__).with_name("db_schema.sql")
@@ -437,6 +439,7 @@ __all__ = [
     "TwinSceneBundleSummary",
     "TwinSessionCreateRequest",
     "TwinSessionResponse",
+    "TwinFrozenModel",
     "TwinSnapshot",
     "TwinSnapshotCreateRequest",
     "TwinSnapshotListResponse",
@@ -464,4 +467,5 @@ __all__ = [
     "canonical_json_bytes",
     "sha256_bytes",
     "sha256_canonical",
+    "term_key",
 ]

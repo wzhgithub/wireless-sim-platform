@@ -1,4 +1,4 @@
--- Authoritative SQLite Schema (19 tables, ADR-0003, ADR-0007, ADR-0009 & ADR-0013)
+-- Authoritative SQLite Schema (20 tables, ADR-0003, ADR-0007, ADR-0009 & ADR-0013)
 --
 -- Applied with CREATE TABLE IF NOT EXISTS on every store open, so new tables and
 -- indexes also reach databases created by earlier schema releases. New *columns* on
@@ -185,7 +185,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_records_user_id ON audit_records(user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_records_action ON audit_records(action);
 
--- The Digital Twin (ADR-0013): seven more tables, created like the twelve above so that a
+-- The Digital Twin (ADR-0013): eight more tables, created like the twelve above so that a
 -- database from an earlier release gains them the next time the store opens it. Each document
 -- they hold (venue, scene, snapshot, stream configuration, terminology profile) is a frozen
 -- contract model written as JSON; its columns beside it are what the store searches by.
@@ -206,7 +206,9 @@ CREATE TABLE IF NOT EXISTS venues (
     PRIMARY KEY (venue_id, version)
 );
 
--- A twin session: one stored version of a venue with the scenario a user works on in it.
+-- A twin session: the workbench a user has open, working on a scene. It holds one stored
+-- version of a venue together with the scenario being worked on, and nothing is kept here that
+-- a user meant to keep: a session is working state, and the scene library is the table below.
 -- scene_json holds the session's TwinSceneBundle. latest_edit_seq is the number of the newest
 -- edit the session has accepted (edits are counted from one); NULL before the first, which is
 -- also what tells an edit that arrives with a smaller number that it was superseded.
@@ -223,6 +225,24 @@ CREATE TABLE IF NOT EXISTS twin_sessions (
     scene_json TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    FOREIGN KEY (venue_id, venue_version) REFERENCES venues(venue_id, version)
+);
+
+-- The scene library: a scene saved under a name, to be opened again, exported or imported.
+-- This is where a scene is kept for good, where twin_sessions holds only the sessions working
+-- on one. A saved scene belongs to a version of a venue that the store holds, and to the user who
+-- saved it, or to the platform when the platform ships it. sha256 is the canonical digest of
+-- scene_json. It is indexed and not unique: the index lets a save tell whether the same scene is
+-- already stored, and the same scene may be kept under more than one name.
+CREATE TABLE IF NOT EXISTS twin_scene_bundles (
+    bundle_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    venue_id TEXT NOT NULL,
+    venue_version TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    owner_user_id TEXT REFERENCES users(user_id),
+    scene_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (venue_id, venue_version) REFERENCES venues(venue_id, version)
 );
 
@@ -303,6 +323,9 @@ CREATE INDEX IF NOT EXISTS idx_venues_owner ON venues(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_twin_sessions_owner ON twin_sessions(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_twin_sessions_venue ON twin_sessions(venue_id, venue_version);
 CREATE INDEX IF NOT EXISTS idx_twin_sessions_base_run ON twin_sessions(base_run_id);
+CREATE INDEX IF NOT EXISTS idx_twin_scene_bundles_venue ON twin_scene_bundles(venue_id, venue_version);
+CREATE INDEX IF NOT EXISTS idx_twin_scene_bundles_owner ON twin_scene_bundles(owner_user_id);
+CREATE INDEX IF NOT EXISTS idx_twin_scene_bundles_sha256 ON twin_scene_bundles(sha256);
 CREATE INDEX IF NOT EXISTS idx_twin_snapshots_session ON twin_snapshots(session_id);
 CREATE INDEX IF NOT EXISTS idx_twin_snapshots_run ON twin_snapshots(run_id);
 CREATE INDEX IF NOT EXISTS idx_realtime_streams_owner ON realtime_streams(owner_user_id);

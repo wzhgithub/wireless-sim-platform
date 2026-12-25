@@ -10,12 +10,13 @@ The envelope is one and the payloads are open: what each of the five event types
 defined by the IDL and checked where the events are taken in, one event at a time, so that one
 malformed event is refused on its own and does not take the rest of its batch with it.
 
-Every model is frozen and refuses a field it does not declare.
+Every model is frozen, refuses a field it does not declare, and refuses a number that is NaN or
+infinite.
 """
 
 from __future__ import annotations
 
-from typing import Any, Self
+from typing import Any, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -33,16 +34,17 @@ from wsim.contracts.enums import (
     RealtimeEventType,
     RealtimeSourceKind,
 )
-from wsim.contracts.models import BindingMap, FrozenModel
+from wsim.contracts.models import BindingMap
+from wsim.contracts.twin import TwinFrozenModel
 
 #: The version of the IDL a batch declares, and the only one the platform reads.
-REALTIME_IDL_VERSION = "1.0"
+REALTIME_IDL_VERSION: Literal["1.0"] = "1.0"
 
 #: The most events one batch holds. A larger push is refused whole, before any event is read.
 MAX_EVENTS_PER_BATCH = 5000
 
 
-class RealtimeEvent(FrozenModel):
+class RealtimeEvent(TwinFrozenModel):
     """One event from a live site or a replay: where an object is, what it measured, how its links
     stand, a fault or a jammer, or the state of a node.
 
@@ -63,17 +65,18 @@ class RealtimeEvent(FrozenModel):
     """What the event carries, by its ``event_type``: the fields the IDL defines for that type."""
 
 
-class RealtimeEventBatch(FrozenModel):
+class RealtimeEventBatch(TwinFrozenModel):
     """The envelope every push and every poll answers with: a stream's events under one version of
     the IDL. A batch holds at most 5,000 events."""
 
-    schema_version: str = REALTIME_IDL_VERSION
+    schema_version: Literal["1.0"] = REALTIME_IDL_VERSION
+    """The one version of the IDL the platform reads. A batch of another version is refused."""
     stream_id: str = Field(min_length=1)
     source_kind: RealtimeSourceKind = RealtimeSourceKind.LIVE_FIELD
     events: tuple[RealtimeEvent, ...] = Field(default=(), max_length=MAX_EVENTS_PER_BATCH)
 
 
-class RejectedRealtimeEvent(FrozenModel):
+class RejectedRealtimeEvent(TwinFrozenModel):
     """An event the platform refused, and why. Its identifiers are as the collector wrote them,
     so that the panel can show which event of the batch was refused; they are empty where the
     event named none."""
@@ -86,7 +89,7 @@ class RejectedRealtimeEvent(FrozenModel):
     message: str = ""
 
 
-class RealtimeIngestResult(FrozenModel):
+class RealtimeIngestResult(TwinFrozenModel):
     """What the platform made of one batch. The four statuses account for every event received."""
 
     stream_id: str = Field(min_length=1)
@@ -114,7 +117,7 @@ class RealtimeIngestResult(FrozenModel):
         return self
 
 
-class RealtimeStreamConfig(FrozenModel):
+class RealtimeStreamConfig(TwinFrozenModel):
     """A realtime stream: where its events come from, how they are bound to the scenario's nodes,
     and after how long an event counts as no longer current.
 
@@ -132,7 +135,7 @@ class RealtimeStreamConfig(FrozenModel):
     enabled: bool = True
 
 
-class RealtimePollerConfig(FrozenModel):
+class RealtimePollerConfig(TwinFrozenModel):
     """A poller: the gateway fetching a stream's events from an address on a period. The address
     is ``http`` or ``https`` and no other scheme.
 
@@ -160,7 +163,7 @@ class RealtimePollerConfig(FrozenModel):
         return url
 
 
-class RealtimeEntityState(FrozenModel):
+class RealtimeEntityState(TwinFrozenModel):
     """A canonical node as a stream last reported it, and whether what it reported still counts."""
 
     node_id: str = Field(min_length=1)
@@ -178,7 +181,7 @@ class RealtimeEntityState(FrozenModel):
     """The latest payload of each event type the node has reported, by ``event_type``."""
 
 
-class RealtimeStreamSnapshot(FrozenModel):
+class RealtimeStreamSnapshot(TwinFrozenModel):
     """A stream as it stands: its entities, how many events it has taken in, and when the last
     one came."""
 

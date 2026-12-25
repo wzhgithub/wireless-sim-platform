@@ -754,55 +754,6 @@
       "title": "ScenarioSpec",
       "type": "object"
     },
-    "SiteBoundaryConfig": {
-      "additionalProperties": false,
-      "description": "What of a scene belongs to a ``Live Site``: the nodes and obstacles that are looked at and\nnever changed, the statement of that boundary, and the snapshot to restore the site from.",
-      "properties": {
-        "boundary_statement": {
-          "default": "",
-          "title": "Boundary Statement",
-          "type": "string"
-        },
-        "factory_default_snapshot_sha256": {
-          "anyOf": [
-            {
-              "maxLength": 64,
-              "minLength": 64,
-              "pattern": "^[0-9a-f]{64}$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Factory Default Snapshot Sha256"
-        },
-        "has_live_site": {
-          "default": false,
-          "title": "Has Live Site",
-          "type": "boolean"
-        },
-        "locked_node_ids": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "title": "Locked Node Ids",
-          "type": "array"
-        },
-        "locked_obstacle_ids": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "title": "Locked Obstacle Ids",
-          "type": "array"
-        }
-      },
-      "title": "SiteBoundaryConfig",
-      "type": "object"
-    },
     "TimelineAction": {
       "additionalProperties": false,
       "description": "One timed intervention in a scene: a node moved, a base station switched, interference\ninjected, or a sample taken, at one virtual time.",
@@ -994,7 +945,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "A twin configuration whole: one version of a venue, the scenario run in it, the boundary of\nits ``Live Site``, its script of timed actions and its ``Binding Map``. It is what a scene\nlibrary saves, under the canonical digest of its content.\n\nEvery node the boundary locks and every node a timeline action names is a node of the\nscenario, and no action is scheduled after the scenario ends.",
+  "description": "A twin configuration: one version of a venue, the scenario run in it, a script of timed\nactions and the ``Binding Map``. It is what a twin session holds and what the scene library\nsaves, under the canonical digest of its content.\n\nThe boundary of the ``Live Site`` is not part of a scene. It is in the venue the scene names,\nin ``TwinVenue.site_boundary``, and nowhere else: what is locked is a property of the place,\nnot of one experiment made in it. Whatever enforces the boundary — the gateway first of all —\nreads it from the stored version of that venue and never from a scene. A scene that was saved,\nor imported, with fewer locks or none therefore changes nothing about what may not be changed.\n\nEvery node a timeline action names is a node of the scenario, and no action is scheduled after\nthe scenario ends.",
   "properties": {
     "binding_map": {
       "$ref": "#/$defs/BindingMap"
@@ -1016,9 +967,6 @@
     },
     "scenario": {
       "$ref": "#/$defs/ScenarioSpec"
-    },
-    "site_boundary": {
-      "$ref": "#/$defs/SiteBoundaryConfig"
     },
     "timeline_actions": {
       "default": [],

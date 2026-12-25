@@ -196,7 +196,7 @@
     },
     "VenueObstacle": {
       "additionalProperties": false,
-      "description": "A body in a venue that a radio wave may have to pass through: a building, a partition, a\nmachine.\n\n``position_m`` is the centre of the body. ``size_m`` is its extent on the three axes — for a\ncylinder its diameter twice and its height — and every one of the three is greater than zero.\nA ``polygon`` gives the corners of its footprint in ``footprint_m``; the other shapes have\nnone.",
+      "description": "A body in a venue that a radio wave may have to pass through: a building, a partition, a\nmachine.\n\n``position_m`` is in metres from the venue's origin. ``size_m`` is the body's extent on the\nthree axes — for a cylinder its diameter twice and its height — and each of the three is\ngreater than zero.\n\nA ``box`` or a ``cylinder`` is centred on ``position_m``. A ``polygon`` is the area inside\n``footprint_m``: its corners as vertices in the venue's own XY plane, in metres, in either\norder around it. A polygon rises from ``position_m[2]`` by ``size_m[2]``, so its base is at\nthat height and its top at ``position_m[2] + size_m[2]``. The other shapes have no\n``footprint_m``.",
       "properties": {
         "attenuation_db": {
           "default": 0.0,
