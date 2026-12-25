@@ -1,0 +1,184 @@
+/*
+ * The twin subpages' own styles: the lay of a subpage (its toolbar, its content and the report a
+ * printed page makes of it), and what the high-speed workbench, the demonstrations and the data
+ * center add to the console's shared parts. The panels, the tables, the badges and the fields come
+ * from those parts (`src/ui`); every colour here is one of the design system's variables, so the
+ * pages read as well on the dark scheme as on the light one.
+ */
+
+/* A subpage stacks its blocks as every page does, and lets its blocks be narrowed. */
+.subpage {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+/* The toolbar keeps the page's heading and what it offers on one line where the window allows. */
+.subpage-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+/* The report's own heading is for paper alone. */
+.subpage-print-only {
+  display: none;
+}
+
+/* Two blocks side by side on a wide window, one under the other on a narrow one. */
+.subpage-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+@media (min-width: 1280px) {
+  .subpage-columns {
+    grid-template-columns: minmax(0, 3fr) minmax(20rem, 2fr);
+  }
+}
+
+.subpage-columns > * {
+  min-width: 0;
+}
+
+/* The high-speed workbench's view of the corridor keeps a useful height on any window. */
+.subpage-viewport {
+  min-height: 22rem;
+}
+
+/* A list of a thousand terminals is as tall as a dozen rows; the rest of it is scrolled. */
+.subpage .terminal-list > [role="list"] {
+  height: 22rem;
+}
+
+/* The stage of a demonstration: what its script does, in time order, with the disturbances marked. */
+.demo-track {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* On paper the page is a report: the controls, the filters and the way back are left out, and what
+ * is left is drawn whole. */
+@media print {
+  /* Paper is white: the page takes the light scheme's values, whatever scheme it was shown in. */
+  :root,
+  .dark {
+    --background: #fafafa;
+    --foreground: #09090b;
+    --card: #ffffff;
+    --card-foreground: #09090b;
+    --muted: #f4f4f5;
+    --muted-foreground: #52525b;
+    --border: #e4e4e7;
+    --input: #d4d4d8;
+    --secondary: #f4f4f5;
+    --secondary-foreground: #18181b;
+    --link: #4338ca;
+    --success: #059669;
+    --warning: #d97706;
+    --info: #2563eb;
+    --success-text: #047857;
+    --warning-text: #92400e;
+    --info-text: #1d4ed8;
+    --destructive-text: #b91c1c;
+    color-scheme: light;
+  }
+
+  @page {
+    margin: 14mm;
+  }
+
+  .subpage-no-print,
+  .subpage-no-print * {
+    display: none !important;
+  }
+
+  .subpage-print-only {
+    display: block !important;
+  }
+
+  /* The controls of a page have nothing to do on paper. */
+  .subpage button,
+  .subpage input,
+  .subpage select,
+  .subpage textarea {
+    display: none !important;
+  }
+
+  /* A panel that was folded on screen is written whole. */
+  .subpage [hidden] {
+    display: block !important;
+  }
+
+  .subpage {
+    gap: 14px;
+  }
+
+  .subpage-report-header {
+    border-bottom: 2px solid var(--border);
+    padding-bottom: 8px;
+    margin-bottom: 4px;
+    color: var(--muted-foreground);
+    font-size: 11pt;
+    line-height: 1.5;
+  }
+
+  .subpage-report-title {
+    color: var(--foreground);
+    font-size: 18pt;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  .subpage-report-context:empty {
+    display: none;
+  }
+
+  /* A card keeps to one sheet: nothing of it is cut from one page to the next. */
+  .subpage section,
+  .subpage li,
+  .subpage figure {
+    break-inside: avoid;
+  }
+
+  .subpage section {
+    box-shadow: none !important;
+  }
+
+  /* The colours a state or a mark is drawn with are printed, so that a mark stays legible. */
+  .subpage * {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  /* The numbers of a report's tables line up, and its rules are drawn. */
+  .subpage table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9.5pt;
+  }
+
+  .subpage th,
+  .subpage td {
+    border: 1px solid var(--border);
+    padding: 3px 6px;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .subpage td.cell-number,
+  .subpage th.cell-number {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .subpage svg {
+    max-width: 100%;
+  }
+}
