@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest"
 import { GatewayError, GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
 import type { GatewayClient } from "../../api/gatewayClient"
-import { VENUE_ID, VENUE_VERSION, venueFixture } from "../api/twinFixtures"
+import { VENUE_ID, VENUE_VERSION } from "../api/twinFixtures"
+import { scenarioFixture, withoutKeys, workbenchBundleFixture, workbenchVenueFixture } from "./workbenchFixtures"
 import type { TwinSceneBundleJson } from "../api/types"
 import {
   BIAS_REGRESSION_PATH,
@@ -28,6 +29,7 @@ import {
   recomputeStatus,
   recommendStations,
   restoreSite,
+  spreadsheetSafe,
   runSession,
   sceneExportDocument,
   sessionPath,
@@ -294,13 +296,13 @@ describe("how the workbench tells a refusal", () => {
 
 describe("a scene file brought in by a person", () => {
   const good = (): string =>
-    JSON.stringify(sceneExportDocument(venueFixture(), bundleFixture()))
+    JSON.stringify(sceneExportDocument(workbenchVenueFixture(), workbenchBundleFixture()))
 
   it("is read as the venue and the scene it carries", () => {
     const read = readSceneBundleFile(good())
     expect(read.ok).toBe(true)
     if (read.ok) {
-      expect(read.bundle.bundle_id).toBe("lab-scene")
+      expect(read.bundle.bundle_id).toBe("lab-workbench")
       expect(read.venue?.venue_id).toBe(VENUE_ID)
     }
   })
@@ -314,7 +316,7 @@ describe("a scene file brought in by a person", () => {
 
   it("is refused when its scene names an action that cannot be read", () => {
     const broken = {
-      ...bundleFixture(),
+      ...workbenchBundleFixture(),
       timeline_actions: [{ action_id: "a", kind: "explode", at_s: -1, target_id: "", params: {} }],
     }
     const read = readSceneBundleFile(JSON.stringify({ format: "wsim.twin.scene-bundle", version: 1, bundle: broken }))
@@ -323,7 +325,7 @@ describe("a scene file brought in by a person", () => {
 
   it("keeps a hostile key as an ordinary property and puts nothing of it on a prototype", () => {
     const text = '{"__proto__":{"polluted":true},"format":"wsim.twin.scene-bundle","version":1,"bundle":'
-      .concat(JSON.stringify(bundleFixture()))
+      .concat(JSON.stringify(workbenchBundleFixture()))
       .concat("}")
     const read = readSceneBundleFile(text)
     expect(read.ok).toBe(true)
@@ -356,5 +358,90 @@ describe("a table the workbench writes as CSV", () => {
     const csv = buildWorkbenchCsv(["delta_db", "note"], [{ delta_db: -3.5, note: "a,b" }])
     expect(csv).toContain("-3.5,\"a,b\"")
     expect(csv).not.toContain("'-3.5")
+  })
+})
+
+describe("a scene document read before any of it is trusted", () => {
+  const refused = (document: unknown): { readonly ok: false; readonly problem: string } | null => {
+    const read = readSceneBundleFile(JSON.stringify(document))
+    return read.ok ? null : { ok: false, problem: read.problem }
+  }
+  const venueOf = (change: Record<string, unknown>): Record<string, unknown> => ({ ...workbenchVenueFixture(), ...change })
+
+  it("is refused when its script is missing, or is not a list", () => {
+    const withoutScript = withoutKeys(workbenchBundleFixture(), "timeline_actions")
+    expect(refused({ bundle: withoutScript })).toMatchObject({ problem: "no_scene" })
+    expect(refused({ bundle: { ...workbenchBundleFixture(), timeline_actions: "none" } })).toMatchObject({ problem: "no_scene" })
+  })
+
+  it("is refused when its scenario does not read as one", () => {
+    const bad = (scenario: Record<string, unknown>): ReturnType<typeof refused> =>
+      refused({ bundle: { ...workbenchBundleFixture(), scenario: { ...scenarioFixture(), ...scenario } } })
+    expect(bad({ duration_s: "sixty" })).toMatchObject({ problem: "no_scene" })
+    expect(bad({ base_seed: -1 })).toMatchObject({ problem: "no_scene" })
+    expect(bad({ nodes: { "rru-1": { node_id: "rru-1", profile_id: "branch", position_m: ["1", 2, 3] } } })).toMatchObject({ problem: "no_scene" })
+    expect(bad({ nodes: { "rru-1": { node_id: "rru-1", profile_id: "no-such-profile", position_m: [1, 2, 3] } } })).toMatchObject({ problem: "no_scene" })
+    expect(bad({ node_profiles: { branch: { profile_id: "branch", role: "gateway", interfaces: [{ interface_id: "rf0", band_center_hz: 2.4e9, bandwidth_hz: 0, tx_power_dbm: 10 }] } } })).toMatchObject({
+      problem: "no_scene",
+    })
+    expect(bad({ traffic_flows: { "flow-1": { flow_id: "flow-1", src_node_id: "rru-1", dst_node_id: "rru-2", model: { params: { rate_pps: "fast" } } } } })).toMatchObject({
+      problem: "no_scene",
+    })
+    expect(bad({ jammers: { "jammer-1": { jammer_id: "jammer-1", node_id: "rru-1", interface_id: "rf0", waveform: {}, start_s: 15, stop_s: 10 } } })).toMatchObject({
+      problem: "no_scene",
+    })
+  })
+
+  it("is refused when an action of its script is aimed at a node the scenario has not, or after the run ends", () => {
+    const aimed = workbenchBundleFixture({
+      timeline_actions: [{ action_id: "a", kind: "move", at_s: 1, target_id: "no-such-node", params: {} }],
+    })
+    expect(refused({ bundle: aimed })).toMatchObject({ problem: "bad_timeline_action" })
+    const late = workbenchBundleFixture({
+      timeline_actions: [{ action_id: "a", kind: "sample", at_s: 61, target_id: "rru-live-1", params: {} }],
+    })
+    expect(refused({ bundle: late })).toMatchObject({ problem: "bad_timeline_action" })
+  })
+
+  it("is refused when its venue has no boundary, or bounds that do not enclose a place", () => {
+    const withoutBoundary = withoutKeys(workbenchVenueFixture(), "site_boundary")
+    expect(refused({ ...sceneExportDocument(workbenchVenueFixture(), workbenchBundleFixture()), venue: withoutBoundary })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ bounds_m: [0, 40, 0, 24, 0] }) })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ bounds_m: [40, 0, 0, 24, 0, 4] }) })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ site_boundary: { ...workbenchVenueFixture().site_boundary, locked_node_ids: "rru-live-1" } }) })).toMatchObject({
+      problem: "bad_venue",
+    })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ site_boundary: { ...workbenchVenueFixture().site_boundary, factory_default_snapshot_sha256: "not-a-digest" } }) })).toMatchObject({
+      problem: "bad_venue",
+    })
+  })
+
+  it("is refused when a body or a route of its venue cannot stand", () => {
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ obstacles: "a wall" }) })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ obstacles: [{ ...workbenchVenueFixture().obstacles[0], size_m: [8, 6, 0] }] }) })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ obstacles: [{ ...workbenchVenueFixture().obstacles[0], size_m: [8, 6, "tall"] }] }) })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ obstacles: [{ ...workbenchVenueFixture().obstacles[0], attenuation_db: -1 }] }) })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ obstacles: [{ ...workbenchVenueFixture().obstacles[0], editable: true }] }) })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ obstacles: [workbenchVenueFixture().obstacles[0], workbenchVenueFixture().obstacles[0]] }) })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ routes: "a path" }) })).toMatchObject({ problem: "bad_venue" })
+    const route = { route_id: "r", name: "", waypoints_m: [[0, 0, 0]], closed_loop: false, default_speed_mps: 1 }
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ routes: [route] }) })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ routes: [{ ...route, waypoints_m: [[0, 0, 0], [1, 1]], default_speed_mps: 1 }] }) })).toMatchObject({ problem: "bad_venue" })
+    expect(refused({ bundle: workbenchBundleFixture(), venue: venueOf({ routes: [{ ...route, waypoints_m: [[0, 0, 0], [1, 1, 1]], default_speed_mps: 0 }] }) })).toMatchObject({ problem: "bad_venue" })
+  })
+
+  it("is taken when every part of it reads as the contracts say", () => {
+    const read = readSceneBundleFile(JSON.stringify(sceneExportDocument(workbenchVenueFixture(), workbenchBundleFixture())))
+    expect(read.ok).toBe(true)
+  })
+})
+
+describe("a cell that begins with a tab or a carriage return", () => {
+  it("is kept from being read as a formula, and quoted for the comma it rides in", () => {
+    expect(spreadsheetSafe("\t=cmd")).toBe("'\t=cmd")
+    expect(spreadsheetSafe("\rcmd")).toBe("'\rcmd")
+    expect(spreadsheetSafe("a\tb")).toBe("a\tb")
+    const csv = buildWorkbenchCsv(["name"], [{ name: "\t=1+1" }])
+    expect(csv).toContain("\"'\t=1+1\"")
   })
 })

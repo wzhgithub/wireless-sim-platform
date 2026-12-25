@@ -20,7 +20,7 @@ import type { ReactElement } from "react"
 import { Button, CheckField, Panel, StatusTag } from "../../ui/kit"
 import type { PlaybackNodeInfoJson, TerminalWindowSampleJson } from "../api/types"
 import { useTerminology } from "../terminology/TerminologyProvider"
-import { jammerIdsOf, profileOf } from "./liveEditModel"
+import { jammerIdsOf, jammerIsEmittingAt, nearestJammerOf, profileOf } from "./liveEditModel"
 import type { WorkbenchDraft } from "./liveEditModel"
 import { terminalTypeWord } from "../shared/twinScene"
 import { LockBadge } from "./LiveSiteGuard"
@@ -65,6 +65,17 @@ export function LiveEventTriggers({
   const info = cast.find((node) => node.node_id === target) ?? null
   const lockedSite = target !== null && draft.lockedNodeIds.includes(target)
   const jammers = jammerIdsOf(draft)
+  // The jammer a disturbance would switch on: the one nearest to the monitored terminal.
+  const nearestJammerId = target === null ? null : nearestJammerOf(draft, sample?.position_m ?? draft.scenario.nodes[target]?.position_m ?? null)
+  const nearestJammer = nearestJammerId === null ? undefined : draft.scenario.jammers[nearestJammerId]
+  const nearestNode = nearestJammer?.node_id ?? ""
+  const jammerWindow =
+    nearestJammer === undefined
+      ? ""
+      : nearestJammer.stop_s === null
+        ? `从 ${nearestJammer.start_s} s 起发射`
+        : `发射窗口 ${nearestJammer.start_s}–${nearestJammer.stop_s} s`
+  const nearestEmitsNow = nearestJammerId !== null && jammerIsEmittingAt(draft, nearestJammerId, simTimeS)
   const noFlows = target === null || !Object.values(draft.scenario.traffic_flows).some((flow) => flow.src_node_id === target || flow.dst_node_id === target)
   const cannot = disabled || target === null || lockedSite
 
@@ -130,7 +141,11 @@ export function LiveEventTriggers({
               ? "这个终端属于现场（Live Site），只被监测，不被扰动。"
               : jammers.length === 0
                 ? "这个场景没有干扰机，无法注入邻区干扰。"
-                : `邻区干扰会开启场景里的干扰机 ${jammers.join("、")}。`}
+                : `邻区干扰会开启离监测对象最近的干扰机 ${nearestJammerId ?? ""}（节点 ${nearestNode}，${jammerWindow}）。${
+                    nearestEmitsNow
+                      ? "它此刻正在发射：这个动作作为此刻的改动立即生效。"
+                      : `播放头在 ${simTimeS.toFixed(1)} s，它此刻不发射：这个动作会写进场景的脚本，并把它的发射窗口挪到这一刻。`
+                  }`}
           </p>
         </div>
       </div>

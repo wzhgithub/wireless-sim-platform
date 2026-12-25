@@ -521,7 +521,9 @@ export function workbenchErrorMessage(error: unknown): string {
     return "现场设备只读：这项改动属于现场（Live Site），网关已拒绝；现场设备只被读取，不被修改。"
   }
   if (error instanceof GatewayError && error.status === 503) {
-    return "引擎当前不可用，这次改动没有计算；请稍后用「立即应用并重算」再试。"
+    return error.code === "ENGINE_UNAVAILABLE"
+      ? "引擎当前不可用，这次改动没有计算；请稍后用「立即应用并重算」再试。"
+      : "网关暂时无法完成这项请求，请稍后重试。"
   }
   if (error instanceof GatewayError && error.status === 404) {
     return "网关中没有这条记录。"
@@ -543,10 +545,25 @@ export const MAX_SCENE_FILE_CHARS = 5 * 1024 * 1024
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 const isText = (value: unknown): value is string => typeof value === "string" && value.trim() !== ""
-const isCount = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0
+const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value)
+const isCount = (value: unknown): value is number => isNumber(value) && value >= 0
+const isWhole = (value: unknown): value is number => isCount(value) && Number.isInteger(value)
+const isDigest = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
+const isOneOf =
+  (words: readonly string[]) =>
+  (value: unknown): value is string =>
+    typeof value === "string" && words.includes(value)
+const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string")
+const isPoint = (value: unknown, positive = false): value is [number, number, number] =>
+  Array.isArray(value) && value.length === 3 && value.every((axis) => isNumber(axis) && (!positive || axis > 0))
+const isModelRef = (value: unknown): boolean => isObject(value) && isText(value["type"]) && isObject(value["params"])
 
 const ACTION_KINDS: readonly string[] = ["move", "station_switch", "interference", "sample"]
+const NODE_ROLES: readonly string[] = ["terminal", "relay", "gateway", "passive_monitor", "jammer"]
+const VENUE_KINDS: readonly string[] = ["campus_3d", "indoor_lab", "factory", "high_speed_corridor"]
+const OBSTACLE_SHAPES: readonly string[] = ["box", "polygon", "cylinder"]
+const SCENERY_KINDS: readonly string[] = ["road", "river", "green", "tree", "label"]
+const FIELD_KINDS: readonly string[] = ["ray_field", "measured_walk"]
 
 export interface SceneExportDocument {
   readonly format: typeof SCENE_FILE_FORMAT
@@ -574,52 +591,262 @@ export function sceneFileProblemWord(problem: SceneFileProblem): string {
     not_json: "这个文件不是 JSON 文本。",
     too_large: "这个文件超过 5 MiB，没有读取。",
     not_a_document: "这个文件不是一个场景文档（一个 JSON 对象）。",
-    no_scene: "这个文件里没有可读取的场景（TwinSceneBundle）。",
+    no_scene: "这个文件里的场景（TwinSceneBundle）不完整：场景、场景规格或定时动作无法读取。",
     bad_timeline_action: "场景时间轴里有一个动作无法读取：动作的编号、类型、时刻或目标不完整。",
     bad_venue: "文件里的场所文档（TwinVenue）无法读取。",
   }
   return words[problem]
 }
 
-/** Whether a scene names its venue and its scenario as the contract does. */
-function readsAsScene(value: Record<string, unknown>): boolean {
-  if (!isText(value["bundle_id"]) || !isText(value["name"]) || !isObject(value["scenario"])) {
-    return false
-  }
-  const venue = value["venue"]
-  return isObject(venue) && isText(venue["venue_id"]) && isText(venue["version"]) && isText(venue["sha256"])
+/** Whether every value of a table is of one shape. */
+const tableOf = (value: unknown, member: (item: unknown, key: string) => boolean): boolean =>
+  isObject(value) && Object.entries(value).every(([key, item]) => member(item, key))
+
+/** Whether a Radio Interface reads as the scenario's contract writes one. */
+function readsAsInterface(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    isText(value["interface_id"]) &&
+    isCount(value["band_center_hz"]) &&
+    value["band_center_hz"] > 0 &&
+    isCount(value["bandwidth_hz"]) &&
+    value["bandwidth_hz"] > 0 &&
+    isNumber(value["tx_power_dbm"]) &&
+    isModelRef(value["antenna"]) &&
+    isModelRef(value["protocol_stack"])
+  )
 }
 
-/** Whether every timed action of a scene can be read: an id, a known kind, a moment and a target. */
-function readsAsTimeline(value: unknown): boolean {
-  if (value === undefined) {
-    return true
+/** Whether a node profile reads as the scenario's contract writes one. */
+function readsAsProfile(value: unknown, profileId: string): boolean {
+  return (
+    isObject(value) &&
+    value["profile_id"] === profileId &&
+    isOneOf(NODE_ROLES)(value["role"]) &&
+    isModelRef(value["mobility"]) &&
+    Array.isArray(value["interfaces"]) &&
+    value["interfaces"].every(readsAsInterface)
+  )
+}
+
+/** Whether a node reads as the scenario's contract writes one, and mounts a profile the scenario holds. */
+function readsAsNode(value: unknown, nodeId: string, profiles: Record<string, unknown>): boolean {
+  return (
+    isObject(value) &&
+    value["node_id"] === nodeId &&
+    isText(value["profile_id"]) &&
+    isObject(profiles[value["profile_id"]]) &&
+    isPoint(value["position_m"]) &&
+    isStringList(value["subnet_ids"])
+  )
+}
+
+/** Whether the scenario of a scene reads as `ScenarioSpec`, in every part the workbench and the gateway read. */
+export function scenarioProblem(value: unknown): "no_scene" | null {
+  if (!isObject(value) || !isText(value["scenario_id"]) || !isNumber(value["duration_s"]) || value["duration_s"] <= 0 || !isWhole(value["base_seed"])) {
+    return "no_scene"
   }
-  if (!Array.isArray(value)) {
+  const profiles = value["node_profiles"]
+  const nodes = value["nodes"]
+  if (!isObject(profiles) || !isObject(nodes) || !tableOf(profiles, readsAsProfile) || !tableOf(nodes, (node, key) => readsAsNode(node, key, profiles))) {
+    return "no_scene"
+  }
+  const known = new Set(Object.keys(nodes))
+  const flows = value["traffic_flows"]
+  if (
+    !isObject(flows) ||
+    !Object.values(flows).every(
+      (flow) =>
+        isObject(flow) &&
+        isText(flow["flow_id"]) &&
+        known.has(String(flow["src_node_id"])) &&
+        known.has(String(flow["dst_node_id"])) &&
+        isObject(flow["model"]) &&
+        isObject(flow["model"]["params"]) &&
+        (flow["model"]["params"]["rate_pps"] === undefined || (isNumber(flow["model"]["params"]["rate_pps"]) && flow["model"]["params"]["rate_pps"] > 0)) &&
+        isCount(flow["start_s"]) &&
+        (flow["stop_s"] === null || isCount(flow["stop_s"])) &&
+        isWhole(flow["packet_size_bytes"]) &&
+        flow["packet_size_bytes"] > 0 &&
+        isWhole(flow["mcs"]),
+    )
+  ) {
+    return "no_scene"
+  }
+  const jammers = value["jammers"]
+  if (
+    !isObject(jammers) ||
+    !Object.values(jammers).every(
+      (jammer) =>
+        isObject(jammer) &&
+        isText(jammer["jammer_id"]) &&
+        known.has(String(jammer["node_id"])) &&
+        isText(jammer["interface_id"]) &&
+        isObject(jammer["waveform"]) &&
+        isCount(jammer["start_s"]) &&
+        (jammer["stop_s"] === null || (isNumber(jammer["stop_s"]) && jammer["stop_s"] > Number(jammer["start_s"]))),
+    )
+  ) {
+    return "no_scene"
+  }
+  if (!isObject(value["faults"]) || !isObject(value["plugin_bindings"]) || !Array.isArray(value["logical_links"])) {
+    return "no_scene"
+  }
+  return null
+}
+
+/** Whether every timed action of a scene can be read, and is aimed at a node of the scene before it ends. */
+export function timelineProblem(value: readonly unknown[], scenario: unknown): "bad_timeline_action" | null {
+  const nodes = isObject(scenario) && isObject(scenario["nodes"]) ? scenario["nodes"] : {}
+  const duration = isObject(scenario) && isNumber(scenario["duration_s"]) ? scenario["duration_s"] : Number.POSITIVE_INFINITY
+  const ids = new Set<string>()
+  for (const item of value) {
+    if (!isObject(item) || !isText(item["action_id"]) || ids.has(item["action_id"]) || !isOneOf(ACTION_KINDS)(item["kind"])) {
+      return "bad_timeline_action"
+    }
+    ids.add(item["action_id"])
+    const params = item["params"]
+    if (!isCount(item["at_s"]) || item["at_s"] > duration || !isText(item["target_id"]) || !isObject(nodes[item["target_id"]]) || (params !== undefined && !isObject(params))) {
+      return "bad_timeline_action"
+    }
+  }
+  return null
+}
+
+/** Whether a scene names its venue and carries a scenario and a script as the contracts write them. */
+export function sceneBundleProblem(value: unknown): SceneFileProblem | null {
+  if (!isObject(value)) {
+    return "no_scene"
+  }
+  const venue = value["venue"]
+  if (!isText(value["bundle_id"]) || !isText(value["name"]) || !isObject(venue) || !isText(venue["venue_id"]) || !isText(venue["version"]) || !isDigest(venue["sha256"])) {
+    return "no_scene"
+  }
+  const map = value["binding_map"]
+  if (!isObject(map) || !isObject(map["raw_to_node_id"]) || !isObject(map["raw_to_interface_id"]) || typeof map["raw_time_origin_iso"] !== "string") {
+    return "no_scene"
+  }
+  const scenario = scenarioProblem(value["scenario"])
+  if (scenario !== null) {
+    return scenario
+  }
+  // A scene carries its script, if only as an empty list: one that carries none is not whole.
+  if (!Array.isArray(value["timeline_actions"])) {
+    return "no_scene"
+  }
+  return timelineProblem(value["timeline_actions"], value["scenario"])
+}
+
+/** Whether a body reads as `VenueObstacle`. */
+function readsAsObstacle(value: unknown): boolean {
+  if (
+    !isObject(value) ||
+    !isText(value["obstacle_id"]) ||
+    !isOneOf(OBSTACLE_SHAPES)(value["shape"]) ||
+    !isPoint(value["position_m"]) ||
+    !isPoint(value["size_m"], true) ||
+    !isPoint(value["rotation_deg"]) ||
+    typeof value["material"] !== "string" ||
+    !isCount(value["attenuation_db"]) ||
+    typeof value["editable"] !== "boolean" ||
+    typeof value["site_locked"] !== "boolean" ||
+    (value["site_locked"] && value["editable"])
+  ) {
     return false
   }
-  return value.every((item: unknown) => {
-    if (!isObject(item)) {
-      return false
-    }
-    const params = item["params"]
-    return (
-      isText(item["action_id"]) &&
-      typeof item["kind"] === "string" &&
-      ACTION_KINDS.includes(item["kind"]) &&
-      isCount(item["at_s"]) &&
-      isText(item["target_id"]) &&
-      (params === undefined || isObject(params))
-    )
-  })
+  const footprint = value["footprint_m"]
+  if (value["shape"] === "polygon") {
+    return Array.isArray(footprint) && footprint.length >= 3 && footprint.every((corner) => Array.isArray(corner) && corner.length === 2 && corner.every(isNumber))
+  }
+  return footprint === null
+}
+
+/** Whether a route reads as `VenueRoute`: at least two corners, and a speed a thing can walk. */
+function readsAsRoute(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    isText(value["route_id"]) &&
+    typeof value["name"] === "string" &&
+    Array.isArray(value["waypoints_m"]) &&
+    value["waypoints_m"].length >= 2 &&
+    value["waypoints_m"].every((corner) => isPoint(corner)) &&
+    typeof value["closed_loop"] === "boolean" &&
+    isNumber(value["default_speed_mps"]) &&
+    value["default_speed_mps"] > 0
+  )
+}
+
+/** Whether a place reads as `TwinVenue`: bounds that enclose it, bodies and routes that stand, and a boundary that agrees with them. */
+export function venueDocumentProblem(value: unknown): SceneFileProblem | null {
+  if (!isObject(value) || !isText(value["venue_id"]) || !isText(value["version"]) || !isText(value["name"]) || !isOneOf(VENUE_KINDS)(value["kind"]) || !isWhole(value["seed"])) {
+    return "bad_venue"
+  }
+  const bounds = value["bounds_m"]
+  const [minX, maxX, minY, maxY, minZ, maxZ] = Array.isArray(bounds) ? bounds : []
+  if (![minX, maxX, minY, maxY, minZ, maxZ].every(isNumber) || !(minX < maxX) || !(minY < maxY) || !(minZ < maxZ)) {
+    return "bad_venue"
+  }
+  const frame = value["coordinate_system"]
+  const basemap = isObject(frame) ? frame["basemap_sha256"] : undefined
+  if (!isObject(frame) || !(frame["basemap_uri"] === null || isText(frame["basemap_uri"])) || !(basemap === null || isDigest(basemap)) || typeof frame["origin_note"] !== "string") {
+    return "bad_venue"
+  }
+  const obstacles = value["obstacles"]
+  const routes = value["routes"]
+  if (!Array.isArray(obstacles) || !obstacles.every(readsAsObstacle) || !Array.isArray(routes) || !routes.every(readsAsRoute)) {
+    return "bad_venue"
+  }
+  if (!Array.isArray(value["scenery"]) || !value["scenery"].every((item) => isObject(item) && isText(item["scenery_id"]) && isOneOf(SCENERY_KINDS)(item["kind"]))) {
+    return "bad_venue"
+  }
+  if (
+    !Array.isArray(value["gltf_assets"]) ||
+    !value["gltf_assets"].every((asset) => isObject(asset) && isDigest(asset["asset_sha256"]) && isText(asset["uri"]))
+  ) {
+    return "bad_venue"
+  }
+  const fields = value["precomputed_fields"]
+  if (!Array.isArray(fields) || !fields.every((field) => isObject(field) && isText(field["field_id"]) && isOneOf(FIELD_KINDS)(field["kind"]) && isText(field["uri"]) && isDigest(field["artifact_sha256"]))) {
+    return "bad_venue"
+  }
+  const boundary = value["site_boundary"]
+  if (
+    !isObject(boundary) ||
+    typeof boundary["has_live_site"] !== "boolean" ||
+    !isStringList(boundary["locked_node_ids"]) ||
+    !isStringList(boundary["locked_obstacle_ids"]) ||
+    typeof boundary["boundary_statement"] !== "string" ||
+    !(boundary["factory_default_snapshot_sha256"] === null || isDigest(boundary["factory_default_snapshot_sha256"]))
+  ) {
+    return "bad_venue"
+  }
+  const ids = (items: readonly unknown[], key: string): string[] => items.map((item) => (isObject(item) ? String(item[key]) : ""))
+  if (new Set(ids(obstacles, "obstacle_id")).size !== obstacles.length || new Set(ids(routes, "route_id")).size !== routes.length) {
+    return "bad_venue"
+  }
+  const lockedBodies = new Set<string>(boundary["locked_obstacle_ids"])
+  const lockedNodes = boundary["locked_node_ids"]
+  // A place with no Live Site locks nothing, and what it locks is a body the place holds.
+  if (boundary["has_live_site"] === false && (lockedBodies.size > 0 || lockedNodes.length > 0)) {
+    return "bad_venue"
+  }
+  if (lockedBodies.size > 0 && ids(obstacles, "obstacle_id").filter((id) => lockedBodies.has(id)).length !== lockedBodies.size) {
+    return "bad_venue"
+  }
+  // A body is the site's own exactly when the boundary lists it, and the site's own is never editable.
+  return obstacles.every(
+    (obstacle) => isObject(obstacle) && obstacle["site_locked"] === lockedBodies.has(String(obstacle["obstacle_id"])),
+  )
+    ? null
+    : "bad_venue"
 }
 
 /**
- * Reads the text of a scene file a person brought in. Nothing of it is trusted: the document is
- * read field by field, and anything that is not a scene document is refused whole before any of
- * it is sent to the gateway — which then holds it to the frozen contract. A key that happens to
- * be `__proto__` stays an ordinary property of the object it was written in: nothing here copies
- * a file's keys onto anything else.
+ * Reads the text of a scene file a person brought in. Nothing of it is trusted: the scene and the
+ * venue it carries are read field by field against the shapes the contracts name, and anything
+ * that does not read is refused whole before any of it is sent to the gateway — which then holds
+ * it to the frozen contract once more. A key that happens to be `__proto__` stays an ordinary
+ * property of the object it was written in: nothing here copies a file's keys onto anything else.
  */
 export function readSceneBundleFile(text: string): SceneFileRead {
   if (text.length > MAX_SCENE_FILE_CHARS) {
@@ -634,46 +861,47 @@ export function readSceneBundleFile(text: string): SceneFileRead {
   if (!isObject(parsed)) {
     return { ok: false, problem: "not_a_document", detail: typeof parsed }
   }
-  const bundle = parsed["bundle"]
-  if (!isObject(bundle) || !readsAsScene(bundle) || !readsAsTimeline(bundle["timeline_actions"])) {
-    if (isObject(bundle) && readsAsScene(bundle)) {
-      return { ok: false, problem: "bad_timeline_action", detail: "timeline_actions" }
-    }
-    return { ok: false, problem: "no_scene", detail: "bundle" }
+  const problem = sceneBundleProblem(parsed["bundle"])
+  if (problem !== null) {
+    return { ok: false, problem, detail: "bundle" }
   }
   const venue = parsed["venue"]
   if (venue !== null && venue !== undefined) {
-    if (!isObject(venue) || !isText(venue["venue_id"]) || !isText(venue["version"]) || !isText(venue["name"])) {
-      return { ok: false, problem: "bad_venue", detail: "venue" }
+    const venueFault = venueDocumentProblem(venue)
+    if (venueFault !== null) {
+      return { ok: false, problem: venueFault, detail: "venue" }
     }
-    return { ok: true, venue: venue as unknown as TwinVenueJson, bundle: bundle as unknown as TwinSceneBundleJson }
+    // A venue carried beside a scene is the place the scene was made in.
+    if ((venue as Record<string, unknown>)["venue_id"] !== (parsed["bundle"] as { venue: { venue_id: string } }).venue.venue_id) {
+      return { ok: false, problem: "bad_venue", detail: "venue.venue_id" }
+    }
+    return { ok: true, venue: venue as unknown as TwinVenueJson, bundle: parsed["bundle"] as unknown as TwinSceneBundleJson }
   }
-  return { ok: true, venue: null, bundle: bundle as unknown as TwinSceneBundleJson }
+  return { ok: true, venue: null, bundle: parsed["bundle"] as unknown as TwinSceneBundleJson }
 }
 
 // -- a table the workbench writes as CSV ---------------------------------------------------
 
-/** Text that begins the way a formula does in a spreadsheet: after any whitespace, one of the marks a formula starts with. */
-const FORMULA_START = /^\s*[=+\-@]/
+/** Text that begins the way a formula does in a spreadsheet: after any spaces, one of the marks a formula starts with — or with a tab or a carriage return, which a spreadsheet skips before it reads the first mark. */
+const FORMULA_START = /^[\t\r]|^\s*[=+\-@]/
 
 /**
  * Text that cannot be taken for a formula when the file is opened in a spreadsheet: one that
  * begins the way a formula does is written with an apostrophe before it, which every spreadsheet
- * reads as "the text that follows". Leading tabs and carriage returns count as whitespace, since
- * a spreadsheet skips them before it reads the mark.
+ * reads as "the text that follows".
  */
 export function spreadsheetSafe(text: string): string {
   return FORMULA_START.test(text) ? `'${text}` : text
 }
 
-/** One cell as CSV writes it: quoted when it holds a comma, a quote or a new line. */
+/** One cell as CSV writes it: quoted when it holds a comma, a quote, a tab, a carriage return or a new line. */
 function csvCell(value: string | number | boolean | null | undefined): string {
   if (value === null || value === undefined) {
     return ""
   }
   // Only text can be taken for a formula: a negative number is written as the number it is.
   const text = typeof value === "string" ? spreadsheetSafe(value) : String(value)
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+  return /[",\t\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 
 /** The rows as a CSV table: the column names, then one line for each row. Every text cell is kept from being read as a formula. */

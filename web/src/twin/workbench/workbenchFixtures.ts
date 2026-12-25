@@ -36,6 +36,9 @@ export const VIRTUAL_STATION = "rru-5"
 export const OTHER_STATION = "rru-3"
 
 export const DOG = "dog-01"
+/** The scene's jammer, by its id and by the node that emits for it. */
+export const JAMMER_ID = "jammer-00"
+export const JAMMER_NODE = "jam-00"
 
 export const PARTITION_ID = "partition"
 export const CABINET_ID = "rack-west"
@@ -127,8 +130,8 @@ export function scenarioFixture(): Record<string, unknown> {
         position_m: [10, 1, 0.5],
         metadata: { terminal_type: "robot_dog" },
       },
-      "jam-1": {
-        node_id: "jam-1",
+      "jam-00": {
+        node_id: "jam-00",
         profile_id: "jammer",
         subnet_ids: ["lab-air"],
         position_m: [14, 3, 1],
@@ -168,7 +171,8 @@ export function scenarioFixture(): Record<string, unknown> {
       },
     },
     jammers: {
-      "jam-1": { jammer_id: "jam-1", node_id: "jam-1", interface_id: "rf0", waveform: { type: "wave.noise.v1", version: "1.0.0", params: {} }, start_s: 0, stop_s: null },
+      // The jammer's id is not its node's, and it emits only inside its own window.
+      "jammer-00": { jammer_id: "jammer-00", node_id: "jam-00", interface_id: "rf0", waveform: { type: "wave.noise.v1", version: "1.0.0", params: {} }, start_s: 15, stop_s: 30 },
     },
     faults: {},
     interference_pruning: {},
@@ -294,7 +298,7 @@ export const NODE_POSITIONS: Readonly<Record<string, readonly [number, number, n
   [VIRTUAL_STATION]: [12, 6, 2.8],
   [DOG]: [3, 1, 0.5],
   "dog-02": [10, 1, 0.5],
-  "jam-1": [14, 3, 1],
+  "jam-00": [14, 3, 1],
 }
 
 /** The shape of a run of the small laboratory, before its first frame is read. */
@@ -320,7 +324,7 @@ export function workbenchMeta(runId: string, durationS = 60): PlaybackMetaJson {
       node(VIRTUAL_STATION, "gateway", "base_station"),
       node(DOG, "terminal", "robot_dog"),
       node("dog-02", "terminal", "robot_dog"),
-      node("jam-1", "jammer", "jammer"),
+      node("jam-00", "jammer", "jammer"),
     ],
     events: [],
   }
@@ -545,4 +549,41 @@ export function runSummaryFixture(runId: string): RunSummaryJson {
     confidence_level: "model_assumption",
     metrics: metricsSummaryFixture(),
   }
+}
+
+/** A smallest valid glTF 2.0 binary container: the twelve-byte header and one chunk, the glTF JSON. */
+export function minimalGlbFixture(): Uint8Array<ArrayBuffer> {
+  const json = new TextEncoder().encode(JSON.stringify({ asset: { version: "2.0" }, scenes: [{ nodes: [] }] }))
+  const bytes = new Uint8Array(12 + 8 + json.length)
+  bytes.set([0x67, 0x6c, 0x54, 0x46], 0)
+  const view = new DataView(bytes.buffer)
+  view.setUint32(4, 2, true)
+  view.setUint32(8, bytes.length, true)
+  view.setUint32(12, json.length, true)
+  view.setUint32(16, 0x4e4f534a, true)
+  bytes.set(json, 20)
+  return bytes
+}
+
+/** A glTF 2.0 binary container with the given fault, for a test of what the gateway refuses. */
+export function brokenGlbFixture(fault: "magic" | "version" | "length" | "chunk" | "short" | "json"): Uint8Array<ArrayBuffer> {
+  const bytes = minimalGlbFixture()
+  const view = new DataView(bytes.buffer)
+  if (fault === "magic") {
+    bytes.set([0x67, 0x6c, 0x54, 0x45], 0)
+  } else if (fault === "version") {
+    view.setUint32(4, 1, true)
+  } else if (fault === "length") {
+    view.setUint32(8, bytes.length + 8, true)
+  } else if (fault === "chunk") {
+    view.setUint32(16, 0x0042494e, true)
+  } else if (fault === "json") {
+    bytes.set([0x7b, 0x22, 0x61, 0x73, 0x73, 0x65, 0x74, 0x22, 0x3a, 0x7b, 0x22, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x22, 0x3a, 0x22, 0x31, 0x2e, 0x30], 20)
+  }
+  return fault === "short" ? bytes.slice(0, 14) : bytes
+}
+
+/** A copy of a document without some of its keys, for a test of what the page makes of a document that lacks them. */
+export function withoutKeys<T extends object>(document: T, ...keys: readonly (keyof T)[]): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(document).filter(([key]) => !(keys as readonly string[]).includes(key)))
 }

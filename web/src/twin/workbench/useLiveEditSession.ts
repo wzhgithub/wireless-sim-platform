@@ -9,16 +9,18 @@
  * **Nothing waits for a person.** A change is sent as it is made. No dialog stands between the
  * change and the request.
  *
- * **The newest edit is the one that counts.** A later edit supersedes an earlier one: the gateway
- * cancels the earlier recomputation, and an answer that arrives for an earlier edit — its estimate
- * or the state of its job — is let pass, since it no longer describes the scene. The requests
- * themselves are sent one after another, so that the gateway writes the edits into its scene in
- * the order they were made.
+ * **The newest edit the gateway has taken is the one that counts.** A later edit supersedes an
+ * earlier one: once the gateway has taken it, it cancels the earlier recomputation, and an answer
+ * that arrives for an earlier edit — its estimate or the state of its job — is let pass, since it
+ * no longer describes the scene. The requests themselves are sent one after another, so that the
+ * gateway writes the edits into its scene in the order they were made.
  *
  * **A refused edit changed nothing.** When the gateway refuses an edit — because it would change
  * what belongs to a Live Site, or names something the scene has not — the caller is told, and
  * takes the edit out of what it holds as the scene. The scene the workbench shows is then again
- * the scene the gateway holds.
+ * the scene the gateway holds. The gateway checks an edit before it cancels anything, so an edit
+ * it refuses leaves the edit before it running: that edit's estimate stays on screen and its
+ * recomputation is still followed to its exact run.
  *
  * A change no live edit can carry is made by opening a session on the scene as it then stands
  * (`rebuild`); an estimate is still shown at once, asked of the new session with an edit that
@@ -27,24 +29,28 @@
  */
 
 import { useEffect, useRef, useState } from "react"
-import { GatewayError } from "../../api/gatewayClient"
+import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import type { GatewayClient } from "../../api/gatewayClient"
 import type {
   LiveEditPatchJson,
   TwinRecomputeResponseJson,
   TwinSceneBundleJson,
   TwinSessionResponseJson,
+  TwinVenueJson,
 } from "../api/types"
 import type { EstimateJson, TwinJobJson, TwinLiveEditEstimateJson, TwinRestoreSiteResponseJson } from "./workbenchApi"
 import {
   estimateEdit,
   fetchJob,
   fetchSession,
+  fetchVenueDocument,
+  isSupersededEditRefusal,
   openSession,
   recomputeEdit,
   recomputeStatus,
   restoreSite,
   runSession,
+  saveVenue,
   workbenchErrorMessage,
 } from "./workbenchApi"
 import type { EditGroup } from "./liveEditModel"
@@ -90,9 +96,14 @@ export interface LiveEditOptions {
   readonly engineBackend?: "python_ref" | "ns3_5g_lena"
   /** The length of the statistics windows the session's runs are aggregated into, in milliseconds. */
   readonly windowMs?: number
+  /** The least time between two readings of how a job stands; a test may make it short. */
+  readonly leastPollMs?: number
   /** Told as the session goes: when an estimate is replaced, and when a recomputation ends without a run. */
   readonly onEvent?: (event: LiveEditEvent) => void
 }
+
+/** How a scene brought in as a file was taken. */
+export type ImportedScene = { readonly ok: true; readonly venue: TwinVenueJson } | { readonly ok: false; readonly error: unknown }
 
 interface SessionState {
   readonly session: TwinSessionResponseJson | null
@@ -126,6 +137,8 @@ const START: SessionState = {
 /** The least and the most time between two readings of how a job stands. */
 const LEAST_POLL_MS = 250
 const MOST_POLL_MS = 2000
+/** How often a reading is asked for again when no answer arrives, before the gateway is given up as unreachable. */
+const UNREACHABLE_TRIES = 5
 
 export interface LiveEditController {
   readonly session: TwinSessionResponseJson | null
@@ -159,6 +172,12 @@ export interface LiveEditController {
   ): Promise<boolean>
   /** Computes the session's scene exactly from the beginning, as it stands. */
   runNow(): Promise<boolean>
+  /**
+   * Opens a session on a scene brought in as a file. The venue the file carries is stored through
+   * the gateway when the gateway has no such venue, and only what the gateway took is shown. When
+   * any step is refused, the session and the scene on screen are left as they were.
+   */
+  openImported(bundle: TwinSceneBundleJson, venueDocument: TwinVenueJson | null, label: string): Promise<ImportedScene>
   /** Puts the Live Site of the session's scene back as its factory default has it. */
   restoreSite(): Promise<TwinRestoreSiteResponseJson>
   /** Reads the session again: which venue version its scene names, and the run it shows. */
@@ -194,6 +213,7 @@ function jobFailureMessage(job: TwinJobJson): string {
 export function useLiveEditSession(client: GatewayClient, options: LiveEditOptions = {}): LiveEditController {
   const engineBackend = options.engineBackend ?? "python_ref"
   const windowMs = options.windowMs ?? 100
+  const leastPollMs = options.leastPollMs ?? LEAST_POLL_MS
   const [state, setState] = useState<SessionState>(START)
   const latest = useRef(state)
   latest.current = state
@@ -201,10 +221,10 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
   const onEvent = useRef(options.onEvent)
   onEvent.current = options.onEvent
 
-  // The number of the next edit of the session, and of the newest edit whose result is awaited.
+  // The number of the next edit of the session, and of the newest edit the gateway has taken.
   const nextSeq = useRef(0)
-  const newestSeq = useRef<number | null>(null)
-  // Everything that waits on the gateway for one session is let go when another is opened.
+  const newestAccepted = useRef<number | null>(null)
+  // Everything that waits on the gateway for one session is let go when the session is left or computed anew.
   const generation = useRef(0)
   const pollTimer = useRef<number | null>(null)
   const queued = useRef<Promise<unknown>>(Promise.resolve())
@@ -233,7 +253,7 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
       }, ms)
     })
 
-  const nextDelay = (delay: number): number => Math.min(MOST_POLL_MS, delay * 2)
+  const nextDelay = (delay: number): number => Math.min(MOST_POLL_MS, Math.max(leastPollMs, delay * 2))
 
   /** Sends work one piece at a time, in the order it was asked for. */
   const enqueue = <T,>(work: () => Promise<T>): Promise<T> => {
@@ -270,12 +290,22 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     }
   }
 
-  /** A new session is being opened: what was shown for the one before is let go. */
-  const beginSession = (): number => {
+  /**
+   * Another session is opened, or the open one is computed anew: what was shown for the one before
+   * is let go. The edits of a session are counted on when the session stays the same.
+   */
+  const beginSession = (sameSession: boolean): number => {
     generation.current += 1
-    nextSeq.current = 0
-    newestSeq.current = null
+    newestAccepted.current = null
+    if (!sameSession) {
+      nextSeq.current = 0
+    }
     return generation.current
+  }
+
+  /** An edit is numbered after every edit the session has taken, as the gateway itself counts them. */
+  const countFrom = (session: TwinSessionResponseJson): void => {
+    nextSeq.current = Math.max(nextSeq.current, session.latest_edit_seq ?? 0)
   }
 
   /**
@@ -306,13 +336,15 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
   }
 
   const open = async (bundle: TwinSceneBundleJson, label: string): Promise<boolean> => {
-    const born = beginSession()
-    setState({ ...START, pinnedBaselineRunId: latest.current.pinnedBaselineRunId, busy: true })
+    const born = beginSession(false)
+    // A scene opened starts with nothing of the one before: no run kept as the one to compare with.
+    setState({ ...START, busy: true })
     try {
       const session = await openSession(client, { bundle, engine_backend: engineBackend, window_ms: windowMs })
       if (!alive.current || born !== generation.current) {
         return false
       }
+      countFrom(session)
       setState((current) => ({ ...current, session, computing: label }))
       const job = await runSession(client, session.session_id)
       const runId = await awaitJob(job.job_id, born)
@@ -356,7 +388,7 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
         delta_patch: group.patches,
         engine_backend: engineBackend,
       })
-      if (alive.current && key === newestSeq.current) {
+      if (alive.current && key === newestAccepted.current) {
         stand(key, { estimate: answer.estimate })
       }
     } catch {
@@ -364,39 +396,44 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     }
   }
 
-  /** Reads how the newest edit's recomputation stands until it ends or a later edit supersedes it. */
-  const poll = async (sessionId: string, seq: number, label: string, delay: number): Promise<void> => {
+  /**
+   * Reads how the recomputation of the newest edit the gateway has taken stands, until it ends or a
+   * later edit is taken. A reading that cannot be had is asked for again a few times; a refusal is
+   * final, and the edit is then said to have failed.
+   */
+  const poll = async (sessionId: string, seq: number, label: string, delay: number, tries: number): Promise<void> => {
     let answer: TwinRecomputeResponseJson
     try {
       answer = await recomputeStatus(client, sessionId, seq)
     } catch (error) {
-      // A gateway that cannot be reached just now is asked again; one that has forgotten the edit is not.
-      if (!alive.current || seq !== newestSeq.current || (error instanceof GatewayError && error.status !== 0)) {
+      if (!alive.current || seq !== newestAccepted.current) {
+        return
+      }
+      const unreachable = error instanceof GatewayUnreachableError || (error instanceof GatewayError && error.status === 0)
+      if (!unreachable || tries >= UNREACHABLE_TRIES) {
+        // Nothing more will be learnt of this recomputation: the page must not wait for ever.
+        giveUp(sessionId, seq, error)
         return
       }
       await wait(delay)
-      if (alive.current && seq === newestSeq.current) {
-        void poll(sessionId, seq, label, nextDelay(delay))
+      if (alive.current && seq === newestAccepted.current) {
+        void poll(sessionId, seq, label, nextDelay(delay), tries + 1)
       }
       return
     }
-    if (!alive.current || seq !== newestSeq.current) {
+    if (!alive.current || seq !== newestAccepted.current) {
       return
     }
     if (answer.status === "succeeded") {
       if (answer.run_id !== null && answer.run_id !== "") {
         swapTo(answer.run_id, { label, kind: "edit" }, true)
       } else {
-        const message = "精确重算结束了，但没有产生运行。"
-        stand(seq, { phase: "failed", message })
-        emit({ type: "failed", message })
+        endWithoutRun(seq, "精确重算结束了，但没有产生运行。")
       }
       return
     }
     if (answer.status === "failed") {
-      const message = answer.error_message === "" ? "精确重算失败。" : `精确重算失败：${answer.error_message}`
-      stand(seq, { phase: "failed", message })
-      emit({ type: "failed", message })
+      endWithoutRun(seq, answer.error_message === "" ? "精确重算失败。" : `精确重算失败：${answer.error_message}`)
       return
     }
     if (answer.status === "cancelled") {
@@ -406,9 +443,36 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     }
     stand(seq, { phase: answer.status === "running" ? "running" : "queued" })
     await wait(delay)
-    if (alive.current && seq === newestSeq.current) {
-      void poll(sessionId, seq, label, nextDelay(delay))
+    if (alive.current && seq === newestAccepted.current) {
+      void poll(sessionId, seq, label, nextDelay(delay), 0)
     }
+  }
+
+  /** The recomputation of an edit ended without a run: its estimate is said to have failed, with the gateway's words. */
+  const endWithoutRun = (seq: number, message: string): void => {
+    stand(seq, { phase: "failed", message })
+    emit({ type: "failed", message })
+  }
+
+  /**
+   * Nothing more can be learnt of an edit's recomputation — the gateway refused to say, or cannot
+   * be reached. The page leaves the estimate, and the failure is told of with the way to compute
+   * the scene again.
+   */
+  const giveUp = (sessionId: string, seq: number, error: unknown): void => {
+    if (!alive.current || sessionId !== latest.current.session?.session_id) {
+      return
+    }
+    const message = workbenchErrorMessage(error)
+    setState((current) =>
+      current.pending?.seq === seq
+        ? {
+            ...current,
+            failure: message,
+            pending: { ...current.pending, phase: "failed", message: "网关没有再回答这次精确重算的结果。" },
+          }
+        : { ...current, failure: message },
+    )
   }
 
   const refreshSession = async (): Promise<void> => {
@@ -419,6 +483,9 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     try {
       const session = await fetchSession(client, sessionId)
       if (alive.current && latest.current.session?.session_id === session.session_id) {
+        // The edits of the session are counted from where the gateway says it stands: another
+        // client may have taken edits this page knows nothing of.
+        countFrom(session)
         setState((current) => ({ ...current, session }))
       }
     } catch {
@@ -440,19 +507,19 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
       nextSeq.current += 1
       return nextSeq.current
     })
-    const newest = seqs[seqs.length - 1] as number
-    newestSeq.current = newest
-    if (alive.current) {
-      setState((now) => ({
-        ...now,
-        failure: null,
-        // What was estimated before is still the best reading there is until the new estimate arrives.
-        pending: { seq: newest, label, phase: "estimating", estimate: now.pending?.estimate ?? null, message: "" },
-      }))
+    const firstSeq = seqs[0]
+    const firstGroup = groups[0]
+    // The estimate of the first moment is asked for at the same time as its recomputation. Nothing
+    // is shown for an edit until the gateway has taken it: an edit it refuses is not an estimate.
+    if (firstSeq !== undefined && firstGroup !== undefined) {
+      void estimateOf(sessionId, firstSeq, firstSeq, firstGroup, baseRunId)
     }
     return enqueue(async (): Promise<EditOutcome> => {
       for (const [index, group] of groups.entries()) {
-        const seq = seqs[index] as number
+        const seq = seqs[index]
+        if (seq === undefined) {
+          continue
+        }
         const edit = {
           session_id: sessionId,
           edit_seq: seq,
@@ -461,28 +528,32 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
           delta_patch: group.patches,
           engine_backend: engineBackend,
         }
-        // The first moment's estimate is asked for at the same time as its recomputation; a later
-        // one once the gateway has taken the moment before it, so that it is asked of the scene as it then stands.
-        const estimate = index === 0 ? estimateOf(sessionId, seq, seq, group, baseRunId) : null
         let answer: TwinLiveEditEstimateJson
         try {
           answer = await recomputeEdit(client, sessionId, edit)
         } catch (error) {
-          if (alive.current && seq === newestSeq.current) {
-            setState((now) => ({ ...now, pending: null }))
+          // The session has taken later edits than this page counted: it is read again, and the
+          // next edit is counted from where the session stands.
+          if (isSupersededEditRefusal(error)) {
+            void refreshSession()
           }
           return { ok: false, error }
         }
+        // Taken. It is the edit whose exact result is awaited now; the edit before it is let go,
+        // as the gateway has cancelled its recomputation.
+        newestAccepted.current = seq
+        if (index > 0) {
+          void estimateOf(sessionId, seq, seq, group, baseRunId)
+        }
         if (alive.current) {
-          setState((now) => ({ ...now, editsTaken: now.editsTaken + 1 }))
+          setState((now) => ({
+            ...now,
+            failure: null,
+            editsTaken: now.editsTaken + 1,
+            pending: { seq, label, phase: "queued", estimate: answer.estimate, message: "" },
+          }))
         }
-        if (alive.current && seq === newestSeq.current) {
-          if (estimate === null) {
-            void estimateOf(sessionId, seq, seq, group, baseRunId)
-          }
-          stand(seq, { phase: "queued", estimate: answer.estimate })
-          void poll(sessionId, seq, label, LEAST_POLL_MS)
-        }
+        void poll(sessionId, seq, label, leastPollMs, 0)
         // An edit to the place makes the gateway a new version of the venue: the session names it now.
         if (group.patches.some((patch) => patch.target_kind === "obstacle" || patch.target_kind === "route")) {
           void refreshSession()
@@ -497,16 +568,19 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     label: string,
     probe: { readonly patch: LiveEditPatchJson; readonly atS: number } | null,
   ): Promise<boolean> => {
-    const previousRun = latest.current.activeRunId
-    const previousSession = latest.current.session
-    const born = beginSession()
+    const before = latest.current
+    const previousRun = before.activeRunId
+    const born = beginSession(false)
     if (alive.current) {
       setState((current) => ({ ...current, pending: null, computing: label, busy: true, failure: null }))
     }
-    /** No session was opened on the change, or its run was not made: the session before is the one still edited. */
-    const keepPreviousSession = (): void => {
+    /**
+     * No session was opened on the change, or its run was not made: the session before is the one
+     * still edited, and what was shown for it is shown again — with the failure, if there was one.
+     */
+    const keepPrevious = (message: string | null): void => {
       if (alive.current && born === generation.current) {
-        setState((current) => ({ ...current, session: previousSession }))
+        setState({ ...before, failure: message })
       }
     }
     try {
@@ -514,10 +588,11 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
       if (!alive.current || born !== generation.current) {
         return false
       }
+      countFrom(session)
       if (probe !== null) {
         // The key 0 stands for the scene as a whole; the gateway is asked with the edit number one,
         // which it does not keep, since an estimate stores nothing.
-        newestSeq.current = 0
+        newestAccepted.current = 0
         setState((current) => ({
           ...current,
           session,
@@ -525,23 +600,88 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
         }))
         void estimateOf(session.session_id, 0, 1, { atS: probe.atS, patches: [probe.patch] }, previousRun ?? "none")
       } else {
-        newestSeq.current = null
+        newestAccepted.current = null
         setState((current) => ({ ...current, session }))
       }
       const job = await runSession(client, session.session_id)
       const runId = await awaitJob(job.job_id, born)
       if (runId === null) {
-        keepPreviousSession()
+        // The job's own failure has been told of already; it is kept.
+        keepPrevious(latest.current.failure)
         return false
       }
       swapTo(runId, { label, kind: "edit" }, probe !== null)
       return true
     } catch (error) {
       if (alive.current && born === generation.current) {
-        fail(workbenchErrorMessage(error))
-        keepPreviousSession()
+        keepPrevious(workbenchErrorMessage(error))
       }
       return false
+    }
+  }
+
+  const openImported = async (
+    bundle: TwinSceneBundleJson,
+    venueDocument: TwinVenueJson | null,
+    label: string,
+  ): Promise<ImportedScene> => {
+    const before = latest.current
+    const born = beginSession(false)
+    // Nothing may be changed while the scene is being brought in: on a refusal everything goes back.
+    if (alive.current) {
+      setState((current) => ({ ...current, busy: true, computing: label, failure: null }))
+    }
+    const refused = (error: unknown): ImportedScene => {
+      if (alive.current && born === generation.current) {
+        setState(before)
+      }
+      return { ok: false, error }
+    }
+    let venue: TwinVenueJson
+    try {
+      venue = (await fetchVenueDocument(client, bundle.venue.venue_id, bundle.venue.version)).venue
+    } catch (missing) {
+      if (venueDocument === null) {
+        return refused(missing)
+      }
+      // The venue the file carries is stored through the gateway first, which holds it to the
+      // contract: only what the gateway took is shown.
+      try {
+        venue = (await saveVenue(client, { ...venueDocument, venue_id: bundle.venue.venue_id, version: bundle.venue.version })).venue
+      } catch (error) {
+        return refused(error)
+      }
+    }
+    if (!alive.current || born !== generation.current) {
+      return { ok: false, error: new GatewayError(0, "LEFT", "another session was opened while this scene was brought in") }
+    }
+    try {
+      const session = await openSession(client, { bundle, engine_backend: engineBackend, window_ms: windowMs })
+      if (!alive.current || born !== generation.current) {
+        return { ok: false, error: new GatewayError(0, "LEFT", "another session was opened while this scene was brought in") }
+      }
+      countFrom(session)
+      newestAccepted.current = null
+      setState((current) => ({ ...current, session }))
+      const job = await runSession(client, session.session_id)
+      const runId = await awaitJob(job.job_id, born)
+      if (runId === null) {
+        const failure = latest.current.failure
+        if (alive.current && born === generation.current) {
+          setState({ ...before, failure })
+        }
+        return { ok: false, error: new GatewayError(0, "NO_RUN", failure ?? "the scene's run was not made") }
+      }
+      setState((current) => ({
+        ...current,
+        busy: false,
+        computing: null,
+        activeRunId: runId,
+        runs: [...current.runs, { runId, label, kind: "scene" }],
+      }))
+      return { ok: true, venue }
+    } catch (error) {
+      return refused(error)
     }
   }
 
@@ -550,7 +690,8 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     if (sessionId === undefined) {
       return false
     }
-    const born = beginSession()
+    // The same session is computed again: its edits go on being counted from where they stand.
+    const born = beginSession(true)
     if (alive.current) {
       setState((current) => ({ ...current, pending: null, computing: "立即应用并重算", busy: true, failure: null }))
     }
@@ -593,6 +734,7 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     submit,
     rebuild,
     runNow,
+    openImported,
     restoreSite: restore,
     refreshSession,
     pinBaseline,

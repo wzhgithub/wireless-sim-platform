@@ -5,31 +5,26 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { SessionProvider } from "../../session/SessionContext"
 import { FakeGateway } from "../../testing/fakeGateway"
 import type { FakeRequest } from "../../testing/fakeGateway"
-import type { TwinRecomputeResponseJson } from "../../twin/api/types"
+import { letRejectionsSurface, serveWorkbenchGateway, watchUnhandledRejections } from "../../twin/workbench/workbenchStandIn"
+import type { StandInOptions, WorkbenchStandIn } from "../../twin/workbench/workbenchStandIn"
 import {
   BASE_RUN_ID,
   DOG,
   EDIT_RUN_ID,
-  SECOND_RUN_ID,
+  JAMMER_ID,
+  JAMMER_NODE,
   OTHER_STATION,
+  SECOND_RUN_ID,
   SESSION_ID,
   VIRTUAL_STATION,
-  biasFitFixture,
-  comparisonFixture,
-  coverageFieldFixture,
-  estimateFixture,
-  labFieldRefsFixture,
-  recommendationFixture,
-  runSummaryFixture,
-  walkRoutesFixture,
+  brokenGlbFixture,
+  minimalGlbFixture,
+  withoutKeys,
   workbenchBundleFixture,
-  workbenchFrame,
-  workbenchMeta,
   workbenchVenueFixture,
 } from "../../twin/workbench/workbenchFixtures"
 import { readSceneBundleFile as readScene, sceneExportDocument as exportDocument } from "../../twin/workbench/workbenchApi"
 
-const metaOfRun = workbenchMeta
 import { TwinWorkbenchPage } from "./TwinWorkbenchPage"
 
 // The simulated browser draws a coverage field of a thousand cells and every panel for each step a test takes.
@@ -47,246 +42,39 @@ configure({ asyncUtilTimeout: LOOKUP_MS })
 const SESSIONS = "/api/v1/twin/sessions"
 const sessionRoute = (part: string): string => `${SESSIONS}/${SESSION_ID}/${part}`
 
-interface Answers {
-  /** How the recomputation of an edit stands, by the edit's number; an edit named here is answered as given, every time. */
-  readonly recompute?: Readonly<Record<number, Readonly<Record<string, unknown>>>>
-  /** The first edit's recomputation waits until the second edit has been sent, and is then cancelled as superseded. */
-  readonly supersedeFirst?: boolean
-  /** While this answers false, every recomputation is answered as pending: a test holds the engine until it has looked at the estimate. */
-  readonly hold?: () => boolean
-  /** Refuse the edits with these numbers as the gateway would. */
-  readonly refused?: Readonly<Record<number, { readonly status: number; readonly code: string }>>
-  /** What the gateway answers the first run of the session with. */
-  readonly firstRun?: { readonly status: number; readonly body: unknown }
-  readonly venueStatus?: number
-  /** The venue ships the laboratory's eleven ray fields and three measured walks. */
-  readonly labFields?: boolean
-}
-
 /** Whether a box is ticked, a control is disabled, and what an element says: this console's tests use no matcher library. */
 const checked = (element: HTMLElement): boolean => (element as HTMLInputElement).checked
 const isDisabled = (element: HTMLElement): boolean => (element as HTMLButtonElement).disabled
 const textOf = (element: HTMLElement): string => element.textContent ?? ""
 
-const sent = (gateway: FakeGateway, method: string, path: string): FakeRequest[] =>
-  gateway.requests.filter((request) => request.method === method && request.path === path)
+const sent = (network: Network, method: string, path: string): FakeRequest[] =>
+  requestsOf(network).filter((request) => request.method === method && request.path === path)
 
 const bodyOf = (request: FakeRequest | undefined): Record<string, unknown> =>
   typeof request?.body === "object" && request.body !== null ? (request.body as Record<string, unknown>) : {}
 
-/** Serves the scene library, the small laboratory, its sessions, runs and playback. */
-function serveWorkbench(gateway: FakeGateway, answers: Answers = {}): void {
-  const bundle = workbenchBundleFixture()
-  const venue = workbenchVenueFixture(
-    answers.labFields ? { precomputed_fields: labFieldRefsFixture(), routes: [...workbenchVenueFixture().routes, ...walkRoutesFixture()] } : {},
-  )
-  gateway.answer("GET", "/api/v1/twin/scenes", () => ({
-    status: 200,
-    body: {
-      bundles: [
-        {
-          bundle_id: bundle.bundle_id,
-          name: bundle.name,
-          venue_id: bundle.venue.venue_id,
-          venue_version: bundle.venue.version,
-          sha256: "e".repeat(64),
-          owner_user_id: null,
-          created_at: "2026-12-25T08:00:00Z",
-        },
-      ],
-    },
-  }))
-  gateway.answer("GET", `/api/v1/twin/scenes/${bundle.bundle_id}`, () => ({
-    status: 200,
-    body: { bundle, sha256: "e".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" },
-  }))
-  gateway.answer("GET", "/api/v1/twin/venues/lab-studio/versions/1.0.0", () =>
-    answers.venueStatus === undefined
-      ? { status: 200, body: { venue, sha256: "d".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" } }
-      : { status: answers.venueStatus, body: { error_code: "RESOURCE_NOT_FOUND", message: "no venue", details: {} } },
-  )
-  gateway.answer("POST", SESSIONS, () => ({
-    status: 201,
-    body: {
-      session_id: SESSION_ID,
-      owner_user_id: "usr-researcher",
-      engine_backend: "python_ref",
-      window_ms: 100,
-      venue: bundle.venue,
-      latest_edit_seq: null,
-      base_run_id: null,
-      created_at: "2026-12-25T08:00:00Z",
-      updated_at: "2026-12-25T08:00:00Z",
-    },
-  }))
-  gateway.answer("GET", SESSIONS, () => ({ status: 200, body: [] }))
-  gateway.answer("GET", `/api/v1/twin/sessions/${SESSION_ID}`, () => ({
-    status: 200,
-    body: {
-      session_id: SESSION_ID,
-      owner_user_id: "usr-researcher",
-      engine_backend: "python_ref",
-      window_ms: 100,
-      venue: bundle.venue,
-      latest_edit_seq: sent(gateway, "POST", sessionRoute("recompute")).length,
-      base_run_id: BASE_RUN_ID,
-      created_at: "2026-12-25T08:00:00Z",
-      updated_at: "2026-12-25T08:00:00Z",
-    },
-  }))
-  let runsQueued = 0
-  gateway.answer("POST", sessionRoute("run"), () => {
-    runsQueued += 1
-    const runId = runsQueued === 1 ? BASE_RUN_ID : `run-scene-${runsQueued}`
-    return answers.firstRun === undefined
-      ? { status: 202, body: { job_id: runsQueued === 1 ? "job-base" : `job-${runId}`, status: "pending", target_ref_id: "", error_code: null, result: {} } }
-      : answers.firstRun
-  })
-  gateway.answer("GET", "/api/v1/jobs/job-base", () => ({
-    status: 200,
-    body: { job_id: "job-base", status: "succeeded", target_ref_id: "", error_code: null, result: { run_id: BASE_RUN_ID } },
-  }))
-  for (const runId of ["run-scene-2", "run-scene-3", "run-scene-4", "run-now"]) {
-    gateway.answer("GET", `/api/v1/jobs/job-${runId}`, () => ({
-      status: 200,
-      body: { job_id: `job-${runId}`, status: "succeeded", target_ref_id: "", error_code: null, result: { run_id: runId } },
-    }))
-  }
-  gateway.answer("POST", sessionRoute("estimate"), (request) => ({
-    status: 200,
-    body: {
-      session_id: SESSION_ID,
-      edit_seq: bodyOf(request)["edit_seq"],
-      base_run_id: bodyOf(request)["base_run_id"],
-      edit_time_s: bodyOf(request)["edit_time_s"],
-      engine_backend: "python_ref",
-      is_estimate: true,
-      provenance: "estimate",
-      estimate: estimateFixture(),
-    },
-  }))
-  gateway.answer("POST", sessionRoute("recompute"), (request) => {
-    const seq = Number(bodyOf(request)["edit_seq"])
-    const refusal = answers.refused?.[seq]
-    if (refusal !== undefined) {
-      return { status: refusal.status, body: { error_code: refusal.code, message: "the gateway's own words", details: { reason: "live_site_changed" } } }
-    }
-    return {
-      status: 202,
-      body: {
-        session_id: SESSION_ID,
-        edit_seq: seq,
-        job_id: `job-edit-${seq}`,
-        superseded_job_ids: seq > 1 ? [`job-edit-${seq - 1}`] : [],
-        resumed_from_s: null,
-        estimate: estimateFixture(),
-      },
-    }
-  })
-  // The stand-in matches a route by its path alone, so every edit's status route is registered by its number.
-  for (const seq of [1, 2, 3, 4, 5, 6]) {
-    gateway.answer("GET", `${sessionRoute("recompute")}/${seq}`, (): { readonly status: number; readonly body: unknown } => {
-      const custom = answers.recompute?.[seq]
-      const runId = seq === 1 ? EDIT_RUN_ID : seq === 2 ? SECOND_RUN_ID : `run-edit-${seq}`
-      if (custom !== undefined) {
-        return { status: 200, body: custom }
-      }
-      if (answers.supersedeFirst && seq === 1) {
-        // The gateway cancels the recomputation of an edit a later one supersedes, whatever it had reached.
-        return sent(gateway, "POST", sessionRoute("recompute")).length < 2
-          ? { status: 200, body: standOf(1, "pending", null) }
-          : { status: 200, body: standOf(1, "cancelled", null) }
-      }
-      if (answers.hold?.() === false) {
-        return { status: 200, body: standOf(seq, "pending", null) }
-      }
-      return { status: 200, body: standOf(seq, "succeeded", runId) }
-    })
-  }
-  const runs: readonly string[] = [BASE_RUN_ID, EDIT_RUN_ID, SECOND_RUN_ID, "run-edit-3", "run-scene-2", "run-scene-3", "run-scene-4", "run-now"]
-  for (const runId of runs) {
-    const meta = metaOfRun(runId)
-    gateway.answer("GET", `/api/v1/twin/runs/${runId}/playback/meta`, () => ({ status: 200, body: meta }))
-    gateway.answer("GET", `/api/v1/twin/runs/${runId}/playback/frames`, (request) => {
-      const url = new URL(request.path, "https://console.local")
-      const fromIdx = Number(url.searchParams.get("from_idx"))
-      const limit = Number(url.searchParams.get("limit"))
-      const count = Math.max(0, Math.min(limit, meta.frame_count - fromIdx))
-      return {
-        status: 200,
-        body: {
-          run_id: runId,
-          from_idx: fromIdx,
-          limit,
-          total_frames: meta.frame_count,
-          frames: Array.from({ length: count }, (_, index) => workbenchFrame("", fromIdx + index)),
-          next_from_idx: fromIdx + count < meta.frame_count ? fromIdx + count : null,
-        },
-      }
-    })
-    gateway.answer("GET", `/api/v1/twin/runs/${runId}/playback/detail`, () => ({ status: 200, body: { run_id: runId, window_idx: 0, node_id: "dog-01", prb_allocations: [], packets: [] } }))
-  }
-  gateway.answer("POST", "/api/v1/twin/coverage", (request) => {
-    const body = bodyOf(request)
-    const grid = body["grid"] as { method?: "builtin_ray_caster" | "sionna_rt" } | undefined
-    const index = gateway.requests.filter((asked) => asked.method === "POST" && asked.path.startsWith("/api/v1/twin/coverage?")).length
-    return { status: 200, body: coverageFieldFixture(`coverage-${index}`, 0, grid?.method ?? "builtin_ray_caster") }
-  })
-  gateway.answer("POST", "/api/v1/twin/coverage/delta", (request) => ({
-    status: 200,
-    body: {
-      baseline_field_id: bodyOf(request)["baseline_field_id"],
-      field_id: bodyOf(request)["current_field_id"],
-      grid: { bounds_m: [0, 40, 0, 24], step_m: 1, height_m: 1.5, method: "builtin_ray_caster" },
-      delta_db: Array.from({ length: 25 }, () => Array.from({ length: 41 }, () => 2.5)),
-      mean_delta_db: 2.5,
-      min_delta_db: 2.5,
-      max_delta_db: 2.5,
-      confidence_level: "model_assumption",
-    },
-  }))
-  gateway.answer("POST", "/api/v1/twin/coverage/bias-regression", (request) => ({
-    status: 200,
-    body: biasFitFixture(String(bodyOf(request)["field_id"]), String(bodyOf(request)["asset_id"])),
-  }))
-  gateway.answer("POST", "/api/v1/twin/compare", (request) => ({ status: 200, body: comparisonFixture(bodyOf(request)["run_ids"] as string[]) }))
-  gateway.answer("POST", "/api/v1/twin/recommend-stations", () => ({ status: 200, body: recommendationFixture() }))
-  gateway.answer("GET", "/api/v1/runs", () => ({ status: 200, body: [runSummaryFixture(BASE_RUN_ID), runSummaryFixture(EDIT_RUN_ID)] }))
-  gateway.answer("POST", "/api/v1/twin/scenes", (request) => ({
-    status: 201,
-    body: { bundle: bodyOf(request)["bundle"], sha256: "9".repeat(64), owner_user_id: "usr-researcher", created_at: "2026-12-25T09:00:00Z" },
-  }))
-  gateway.answer("POST", "/api/v1/twin/venues/lab-studio/gltf", () => ({
-    status: 201,
-    body: { uri: "objects/gltf/ab/hall", sha256: "a".repeat(64), size_bytes: 4 },
-  }))
+/** Serves the workbench from a stand-in gateway that keeps the gateway's state and holds the page to its rules. */
+function serveWorkbench(options: StandInOptions = {}): WorkbenchStandIn {
+  return serveWorkbenchGateway(options)
 }
 
-function standOf(seq: number, status: string, runId: string | null): TwinRecomputeResponseJson {
-  return {
-    session_id: SESSION_ID,
-    edit_seq: seq,
-    job_id: `job-edit-${seq}`,
-    status: status as TwinRecomputeResponseJson["status"],
-    run_id: runId,
-    base_run_id: BASE_RUN_ID,
-    resumed_from_s: null,
-    error_code: null,
-    error_message: "",
-  }
-}
+/** Either network a test runs the page against. */
+type Network = WorkbenchStandIn | FakeGateway
 
-async function openWorkbench(gateway: FakeGateway, path = "/twin/workbench"): Promise<void> {
-  vi.stubGlobal("fetch", gateway.fetch)
+const requestsOf = (network: Network): FakeRequest[] => ("gateway" in network ? network.gateway : network).requests
+
+async function openWorkbench(network: Network, path = "/twin/workbench", page: { readonly pollMs?: number } = {}): Promise<void> {
+  const fetchImpl = "gateway" in network ? network.fetch : network.fetch
+  vi.stubGlobal("fetch", fetchImpl)
   render(
     <MemoryRouter initialEntries={[path]}>
-      <SessionProvider fetch={gateway.fetch}>
-        <TwinWorkbenchPage />
+      <SessionProvider fetch={fetchImpl}>
+        <TwinWorkbenchPage pollMs={page.pollMs} />
       </SessionProvider>
     </MemoryRouter>,
   )
   // The scene is open once its first exact run is being read.
-  await waitFor(() => expect(sent(gateway, "GET", `/api/v1/twin/runs/${BASE_RUN_ID}/playback/meta`)).toHaveLength(1), {
+  await waitFor(() => expect(sent(network, "GET", `/api/v1/twin/runs/${BASE_RUN_ID}/playback/meta`)).toHaveLength(1), {
     timeout: 15000,
   })
 }
@@ -301,8 +89,7 @@ afterEach(() => {
 
 describe("opening the workbench", () => {
   it("opens the first scene of the library in a session and computes it exactly", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
     expect(within(screen.getByRole("combobox", { name: "场景" })).getAllByRole("option").map((option) => option.textContent)).toEqual([
@@ -311,7 +98,7 @@ describe("opening the workbench", () => {
     const [opened] = sent(gateway, "POST", SESSIONS)
     expect(bodyOf(opened)).toMatchObject({ engine_backend: "python_ref", window_ms: 100, bundle: { bundle_id: "lab-workbench" } })
     expect(sent(gateway, "POST", sessionRoute("run"))).toHaveLength(1)
-    expect(sent(gateway, "GET", "/api/v1/jobs/job-base")).toHaveLength(1)
+    expect(sent(gateway, "GET", "/api/v1/jobs/job-sess-1-run")).toHaveLength(1)
     // The plan draws the venue's bodies and the run's cast.
     const plan = screen.getByRole("application", { name: "场所平面图" })
     expect(plan.querySelector('[data-obstacle-id="partition"]')).not.toBeNull()
@@ -336,8 +123,7 @@ describe("opening the workbench", () => {
 
 describe("opening the workbench", () => {
   it("says when the scene's venue is not there, and offers to try again", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway, { venueStatus: 404 })
+    const gateway = serveWorkbench({ venueStatus: 404 })
     render(
       <MemoryRouter initialEntries={["/twin/workbench"]}>
         <SessionProvider fetch={gateway.fetch}>
@@ -353,8 +139,7 @@ describe("opening the workbench", () => {
   })
 
   it("says when the engine cannot compute the scene, and keeps the page whole", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway, { firstRun: { status: 503, body: { error_code: "ENGINE_UNAVAILABLE", message: "no engine", details: {} } } })
+    const gateway = serveWorkbench({ firstRun: { status: 503, body: { error_code: "ENGINE_UNAVAILABLE", message: "no engine", details: {} } } })
     vi.stubGlobal("fetch", gateway.fetch)
     render(
       <MemoryRouter initialEntries={["/twin/workbench"]}>
@@ -371,10 +156,9 @@ describe("opening the workbench", () => {
 
 describe("a change made to the scene", () => {
   it("switches a station at once: the estimate is shown while the engine recomputes, and is replaced by the exact run", async () => {
-    const gateway = new FakeGateway()
     // The engine is held until the estimate has been read, so that the test does not race its exact result.
     let released = false
-    serveWorkbench(gateway, { hold: () => released })
+    const gateway = serveWorkbench({ hold: () => released })
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -405,8 +189,7 @@ describe("a change made to the scene", () => {
   })
 
   it("ignores what the gateway answers of an edit that a later one has superseded", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway, { supersedeFirst: true })
+    const gateway = serveWorkbench({ supersedeFirst: true })
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -423,8 +206,7 @@ describe("a change made to the scene", () => {
   })
 
   it("refuses before any request the change of a station the Live Site owns", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     expect(checked(switchOf("rru-live-1"))).toBe(true)
     expect(isDisabled(switchOf("rru-live-1"))).toBe(true)
@@ -433,8 +215,7 @@ describe("a change made to the scene", () => {
   })
 
   it("takes an edit back when the gateway refuses it, and says why the Live Site is protected", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway, { refused: { 1: { status: 403, code: "SITE_BOUNDARY_LOCKED" } } })
+    const gateway = serveWorkbench({ refused: { 1: { status: 403, code: "SITE_BOUNDARY_LOCKED" } } })
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -453,8 +234,7 @@ describe("the playhead and an edit", () => {
   const clockText = (): string => textOf(screen.getByRole("status", { name: "虚拟时钟" }))
 
   it("makes an edit where the playhead stands, and carries the playhead over to the exact run that replaces it", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -476,8 +256,7 @@ describe("the playhead and an edit", () => {
 
 describe("undo, redo and the way back", () => {
   it("undoes a switch by asking the gateway for the opposite, and makes the edit again", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -503,8 +282,7 @@ describe("undo, redo and the way back", () => {
   })
 
   it("restores the defaults by taking every edit back in one edit", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -525,19 +303,7 @@ describe("undo, redo and the way back", () => {
   })
 
   it("puts the Live Site back through the gateway, and says what it found", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
-    gateway.answer("POST", sessionRoute("restore-site"), () => ({
-      status: 200,
-      body: {
-        session_id: SESSION_ID,
-        restored_node_ids: ["rru-live-1"],
-        factory_default_snapshot_sha256: "f".repeat(64),
-        live_site_snapshot_sha256: "f".repeat(64),
-        at_factory_default: true,
-        changed: false,
-      },
-    }))
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -548,8 +314,7 @@ describe("undo, redo and the way back", () => {
   })
 
   it("computes the scene exactly from the beginning when asked", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -562,8 +327,7 @@ describe("undo, redo and the way back", () => {
 
 describe("a station's parameters and an experiment's", () => {
   it("changes a station's transmitting power as the field is left, with no dialog to confirm", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -584,8 +348,7 @@ describe("a station's parameters and an experiment's", () => {
   })
 
   it("raises a flow's rate and a body's attenuation from sliders as they are let go", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
 
     const rate = screen.getByRole("slider", { name: "业务速率 (包/秒)" }) as HTMLInputElement
@@ -606,8 +369,7 @@ describe("the place itself: bodies, routes and terminals", () => {
   }
 
   it("adds a body where the plan is clicked, changes what it costs a wave, and takes it away", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -646,8 +408,7 @@ describe("the place itself: bodies, routes and terminals", () => {
   })
 
   it("marks the partition the Live Site owns as read-only, with no way to change it", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const row = within(bodies()).getByText("现场隔断").closest("li") as HTMLElement
     expect(within(row).getByText("现场锁定 · 只读")).not.toBeNull()
@@ -656,8 +417,7 @@ describe("the place itself: bodies, routes and terminals", () => {
   })
 
   it("appends a corner to a route where the plan is clicked, opens the loop and sets its speed", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -684,8 +444,7 @@ describe("the place itself: bodies, routes and terminals", () => {
   })
 
   it("moves a terminal by dragging its mark on the plan, and leaves one of the Live Site where it is", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
 
     const handle = plan().querySelector('[data-drag-node="dog-01"]')
@@ -702,8 +461,7 @@ describe("the place itself: bodies, routes and terminals", () => {
   })
 
   it("locks the target being watched and injects disturbances at the playhead", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -722,23 +480,25 @@ describe("the place itself: bodies, routes and terminals", () => {
     const block = bodyOf(sent(gateway, "POST", sessionRoute("recompute"))[1])["delta_patch"] as Record<string, unknown>[]
     expect(block[0]).toMatchObject({ target_kind: "obstacle", op: "add" })
 
+    // The jammer emits only from 15 s, and the playhead stands at 0 s: the gateway refuses a live edit that switches it
+    // outside its window, so the action is written into the scene's script and a session is opened on that scene.
     await user.click(screen.getByRole("button", { name: "邻区干扰" }))
-    await waitFor(() => expect(sent(gateway, "POST", sessionRoute("recompute"))).toHaveLength(3))
-    expect(bodyOf(sent(gateway, "POST", sessionRoute("recompute"))[2])["delta_patch"]).toEqual([
-      { target_kind: "jammer", target_id: "jam-1", field: "enabled", op: "set", value: true },
-    ])
+    await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(2))
+    const script = (bodyOf(sent(gateway, "POST", SESSIONS)[1])["bundle"] as { timeline_actions: Record<string, unknown>[] }).timeline_actions
+    expect(script.at(-1)).toMatchObject({ kind: "interference", at_s: 0, target_id: JAMMER_NODE, params: { jammer_id: JAMMER_ID, on: true } })
+    expect(sent(gateway, "POST", sessionRoute("recompute")).map((request) => request.status)).toEqual([202, 202])
+    await waitFor(() => expect(screen.getByRole("list", { name: "轨道：干扰" }).querySelectorAll("li")).toHaveLength(1))
   })
 })
 
 describe("the coverage of the place", () => {
   /** Every coverage field asked for: the route carries its query in the path, so the match is by the path alone. */
-  const coverageAsks = (gateway: FakeGateway): FakeRequest[] =>
-    gateway.requests.filter((request) => request.method === "POST" && request.path.split("?")[0] === "/api/v1/twin/coverage")
+  const coverageAsks = (gateway: Network): FakeRequest[] =>
+    requestsOf(gateway).filter((request) => request.method === "POST" && request.path.split("?")[0] === "/api/v1/twin/coverage")
   const plan = (): HTMLElement => screen.getByRole("application", { name: "场所平面图" })
 
   it("draws the coverage field over the plan, with its legend and who traced it", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
 
     await waitFor(() => expect(coverageAsks(gateway).length).toBeGreaterThan(0))
@@ -754,8 +514,7 @@ describe("the coverage of the place", () => {
   })
 
   it("keeps a field as the baseline and draws how the next one differs from it", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
@@ -780,8 +539,7 @@ describe("the coverage of the place", () => {
   })
 
   it("retraces the rays through Sionna RT when asked, and says which of the two answered", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
 
@@ -793,8 +551,7 @@ describe("the coverage of the place", () => {
   })
 
   it("fits the field to the laboratory's three measured walks and shows how far it was off", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway, { labFields: true })
+    const gateway = serveWorkbench({ labFields: true })
     await openWorkbench(gateway)
     const user = userEvent.setup()
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
@@ -814,8 +571,7 @@ describe("the coverage of the place", () => {
   })
 
   it("reads the walks against one of the laboratory's precomputed ray fields when one is chosen", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway, { labFields: true })
+    const gateway = serveWorkbench({ labFields: true })
     await openWorkbench(gateway)
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
 
@@ -830,8 +586,7 @@ describe("the coverage of the place", () => {
   })
 
   it("draws each walk's route against the model field, and the line fitted to what was measured", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway, { labFields: true })
+    const gateway = serveWorkbench({ labFields: true })
     await openWorkbench(gateway)
     const user = userEvent.setup()
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
@@ -878,8 +633,7 @@ const choose = (element: HTMLElement, value: string): void => {
 
 describe("the experiment timeline and the action director", () => {
   it("lays the scene's timed actions on one track for each kind", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
 
     const timeline = screen.getByRole("group", { name: "实验时间轴" })
@@ -891,8 +645,7 @@ describe("the experiment timeline and the action director", () => {
   })
 
   it("schedules a station switch at a later moment, which the gateway takes as an edit at that moment", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -914,8 +667,7 @@ describe("the experiment timeline and the action director", () => {
   })
 
   it("schedules a move and a reading: they are written into the scene's script, and a session is opened on that scene", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -948,8 +700,7 @@ describe("the experiment timeline and the action director", () => {
 
 describe("scheduling strategies and which stations to leave on", () => {
   it("enables PRB scheduling on the stations, switches the scheduler, compares the runs and adopts one", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -969,8 +720,9 @@ describe("scheduling strategies and which stations to leave on", () => {
     await waitFor(() => expect(isDisabled(screen.getByRole("radio", { name: /等权轮询 RR/ }))).toBe(false))
     await user.click(screen.getByRole("radio", { name: /等权轮询 RR/ }))
 
-    await waitFor(() => expect(sent(gateway, "POST", sessionRoute("recompute"))).toHaveLength(1))
-    const patches = bodyOf(sent(gateway, "POST", sessionRoute("recompute"))[0])["delta_patch"] as Record<string, unknown>[]
+    // The rebuilt scene was opened in a session of its own: the edit goes to that session, numbered from one there.
+    await waitFor(() => expect(recomputeAsks(gateway).map((request) => request.path)).toEqual([`${SESSIONS}/sess-2/recompute`]))
+    const patches = bodyOf(recomputeAsks(gateway)[0])["delta_patch"] as Record<string, unknown>[]
     expect(patches).toHaveLength(2)
     for (const patch of patches) {
       expect(patch).toMatchObject({ target_kind: "radio_interface", field: "prb_scheduler", op: "set", value: "rr" })
@@ -979,20 +731,20 @@ describe("scheduling strategies and which stations to leave on", () => {
     // The exact run of the new strategy is compared with the one before it as soon as it is shown.
     await waitFor(() => expect(sent(gateway, "POST", "/api/v1/twin/compare").length).toBeGreaterThanOrEqual(2))
     const comparisons = sent(gateway, "POST", "/api/v1/twin/compare").map((request) => bodyOf(request)["run_ids"])
-    expect(comparisons.at(-1)).toEqual([EDIT_RUN_ID, "run-scene-2"])
+    expect(comparisons.at(-1)).toEqual(["run-sess-2-edit-1", "run-scene-2"])
     // One row for each of the two runs compared, under the row of column names.
     const table = await waitFor(() => screen.getByRole("table", { name: "运行对比" }), { timeout: LOOKUP_MS })
     expect(within(table).getAllByRole("row")).toHaveLength(3)
 
     await user.click(within(table).getByRole("button", { name: "采纳为当前配置 run-scene-2" }))
-    await waitFor(() => expect(sent(gateway, "POST", sessionRoute("recompute"))).toHaveLength(2))
-    const adopted = bodyOf(sent(gateway, "POST", sessionRoute("recompute"))[1])["delta_patch"] as Record<string, unknown>[]
+    await waitFor(() => expect(recomputeAsks(gateway)).toHaveLength(2))
+    expect(bodyOf(recomputeAsks(gateway)[1])["edit_seq"]).toBe(2)
+    const adopted = bodyOf(recomputeAsks(gateway)[1])["delta_patch"] as Record<string, unknown>[]
     expect(adopted[0]).toMatchObject({ field: "prb_scheduler", value: "pf" })
   })
 
   it("recommends which stations to leave on without ever offering the site's own, and applies a combination", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
 
@@ -1018,8 +770,7 @@ describe("scheduling strategies and which stations to leave on", () => {
 
 describe("the scene library, the files and the runs", () => {
   it("saves the scene as it stands to the library, under the fingerprint the gateway gives it", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     const user = userEvent.setup()
     await user.click(switchOf("rru-5"))
@@ -1036,8 +787,7 @@ describe("the scene library, the files and the runs", () => {
   })
 
   it("exports the scene and its venue as one file, and the script as CSV a spreadsheet cannot run", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     const downloads = catchDownloads()
     await openWorkbench(gateway)
     const user = userEvent.setup()
@@ -1054,8 +804,7 @@ describe("the scene library, the files and the runs", () => {
   })
 
   it("opens a scene brought in as a file, and refuses one that is not a scene document", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
 
     const imported = workbenchBundleFixture({ bundle_id: "brought-in", name: "带来的一条路线" })
@@ -1071,30 +820,34 @@ describe("the scene library, the files and the runs", () => {
   })
 
   it("uploads an appearance model as its bytes, and refuses another kind of file before any request leaves", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
 
     fireEvent.change(screen.getByLabelText("上传外观模型"), { target: { files: [new File([new Uint8Array([103, 108, 84, 70])], "hall.obj")] } })
     expect(textOf(await waitFor(() => screen.getByRole("alert"), { timeout: LOOKUP_MS }))).toContain("glTF")
-    expect(gateway.requests.filter((request) => request.path.includes("/gltf"))).toHaveLength(0)
+    expect(requestsOf(gateway).filter((request) => request.path.includes("/gltf"))).toHaveLength(0)
 
-    fireEvent.change(screen.getByLabelText("上传外观模型"), { target: { files: [new File([new Uint8Array([103, 108, 84, 70])], "hall.glb")] } })
-    await waitFor(() => expect(gateway.requests.filter((request) => request.path.includes("/gltf"))).toHaveLength(1))
-    const upload = gateway.requests.find((request) => request.path.includes("/gltf")) as FakeRequest
+    // A container whose lengths do not add up is refused by the gateway, and the page says so.
+    fireEvent.change(screen.getByLabelText("上传外观模型"), { target: { files: [new File([brokenGlbFixture("length")], "hall.glb")] } })
+    await waitFor(() => expect(requestsOf(gateway).filter((request) => request.path.includes("/gltf")).map((request) => request.status)).toEqual([400]))
+    expect(screen.getAllByRole("alert").map(textOf).join(" ")).toContain("没有上传")
+
+    fireEvent.change(screen.getByLabelText("上传外观模型"), { target: { files: [new File([minimalGlbFixture()], "hall.glb")] } })
+    await waitFor(() => expect(requestsOf(gateway).filter((request) => request.path.includes("/gltf")).map((request) => request.status)).toEqual([400, 201]))
+    const upload = requestsOf(gateway).filter((request) => request.path.includes("/gltf"))[1] as FakeRequest
     expect(upload.path).toBe("/api/v1/twin/venues/lab-studio/gltf?filename=hall.glb")
     expect(upload.body).toBeInstanceOf(Uint8Array)
-    expect(textOf(screen.getByRole("status", { name: "外观模型" }))).toContain("a".repeat(16))
+    await waitFor(() => expect(textOf(screen.getByRole("status", { name: "外观模型" }))).toContain("已存储"))
   })
 
   it("lists the runs of the user, newest first, with the workbench's own marked", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
 
+    // The listing holds the runs the gateway has made: so far the one this workbench opened the scene with.
     const table = await waitFor(() => screen.getByRole("table", { name: "运行记录" }), { timeout: LOOKUP_MS })
     const rows = within(table).getAllByRole("row")
-    expect(rows).toHaveLength(3)
+    expect(rows).toHaveLength(2)
     expect(textOf(rows[1] as HTMLElement)).toContain(BASE_RUN_ID)
     expect(textOf(rows[1] as HTMLElement)).toContain("本次工作台")
   })
@@ -1102,8 +855,7 @@ describe("the scene library, the files and the runs", () => {
 
 describe("words and refusals", () => {
   it("names each thing as the chosen vocabulary does, and never calls a terminal a user", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
 
     choose(screen.getByRole("combobox", { name: "术语显示风格" }), "lab-workbench")
@@ -1114,8 +866,7 @@ describe("words and refusals", () => {
   })
 
   it("keeps the scene as it was when the engine cannot run, and says so", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway, { refused: { 1: { status: 503, code: "ENGINE_UNAVAILABLE" } } })
+    const gateway = serveWorkbench({ refused: { 1: { status: 503, code: "ENGINE_UNAVAILABLE" } } })
     await openWorkbench(gateway)
 
     fireEvent.click(switchOf("rru-5"))
@@ -1127,14 +878,15 @@ describe("words and refusals", () => {
   })
 
   it("says when an exact recomputation ends without a run, and shows the engine's numbers until it is asked again", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway, { recompute: { 1: { status: "failed", run_id: null, error_message: "the engine stopped" } } })
+    const gateway = serveWorkbench({ recompute: { 1: { status: "failed", run_id: null, error_message: "the engine stopped" } } })
     await openWorkbench(gateway)
 
     fireEvent.click(switchOf("rru-5"))
 
     await waitFor(() => expect(textOf(screen.getByRole("status", { name: "改动状态" }))).toContain("精确重算失败"))
     // Nothing of the failed edit is passed off as the engine's result, and nothing reads as a number that is not one.
+    // What the status says of the numbers agrees with what their badge says: they are the engine's, not an estimate.
+    expect(document.body.textContent).not.toContain("当前为估算")
     const cards = textOf(screen.getByRole("region", { name: "关键指标" }))
     expect(cards).not.toMatch(/NaN|Infinity/)
     expect(cards).toContain("-82.0 dBm")
@@ -1144,8 +896,7 @@ describe("words and refusals", () => {
   })
 
   it("writes no remark of its own on the page and loads nothing from another site", async () => {
-    const gateway = new FakeGateway()
-    serveWorkbench(gateway)
+    const gateway = serveWorkbench()
     await openWorkbench(gateway)
     expect(document.body.textContent).not.toContain("//")
     const addresses = Array.from(document.querySelectorAll("[src], [href]")).flatMap((element) => [
@@ -1153,5 +904,455 @@ describe("words and refusals", () => {
       element.getAttribute("href") ?? "",
     ])
     expect(addresses.filter((address) => /^https?:\/\//.test(address))).toEqual([])
+  })
+})
+
+/** Every edit the page sent, to whichever session: the gateway gives each session an id of its own. */
+const recomputeAsks = (network: Network): FakeRequest[] =>
+  requestsOf(network).filter((request) => request.method === "POST" && /\/api\/v1\/twin\/sessions\/[^/]+\/recompute$/.test(request.path))
+const seqsOf = (network: Network): number[] => recomputeAsks(network).map((request) => Number(bodyOf(request)["edit_seq"]))
+const statusAsks = (network: Network, seq: number): FakeRequest[] =>
+  requestsOf(network).filter((request) => request.method === "GET" && request.path.endsWith(`/recompute/${seq}`))
+const noticesOf = (word: string): number => screen.queryAllByText(word).length
+const statusText = (): string => textOf(screen.getByRole("status", { name: "改动状态" }))
+const kpiText = (): string => textOf(screen.getByRole("region", { name: "关键指标" }))
+const REPLACED = "精确结果已替换估算"
+
+/** Hands the file chooser's input a file, as a person choosing any file would. */
+const uploadFile = (label: string, file: File): void => {
+  fireEvent.change(screen.getByLabelText(label), { target: { files: [file] } })
+}
+
+describe("the numbers of a session's edits", () => {
+  it("goes on counting the edits of a session after its scene is computed again from the beginning", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(seqsOf(gateway)).toEqual([1]))
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+
+    await user.click(screen.getByRole("button", { name: "立即应用并重算" }))
+    await waitFor(() => expect(sent(gateway, "POST", sessionRoute("run"))).toHaveLength(2))
+    await waitFor(() => expect(sent(gateway, "GET", "/api/v1/twin/runs/run-scene-2/playback/meta")).toHaveLength(1))
+
+    await user.click(switchOf("rru-5"))
+
+    // The session is the same one, so the next edit is the second: the gateway refuses an edit numbered with one it took.
+    await waitFor(() => expect(seqsOf(gateway)).toEqual([1, 2]))
+    expect(recomputeAsks(gateway).map((request) => request.status)).toEqual([202, 202])
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(2))
+    expect(sent(gateway, "GET", "/api/v1/twin/runs/run-edit-2/playback/meta")).toHaveLength(1)
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("counts the next edit from where the session stands once it is read again, after another client took edits", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+
+    // Another client took six edits of this session while the page was open; the page still counts from one.
+    gateway.takeEdit(SESSION_ID, 6)
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(recomputeAsks(gateway).map((request) => request.status)).toEqual([422]))
+    await waitFor(() => expect(textOf(screen.getByRole("alert"))).toContain("取代"))
+    await waitFor(() => expect(checked(switchOf("rru-5"))).toBe(true))
+
+    // The page read the session again: the next edit is counted after the six the session took.
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(seqsOf(gateway)).toEqual([1, 7]))
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+  })
+
+  it("keeps recomputing the edit before a later one the gateway refuses, and shows the refused one its refusal", async () => {
+    let released = false
+    const gateway = serveWorkbench({ hold: () => released, refused: { 2: { status: 503, code: "ENGINE_UNAVAILABLE" } } })
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(seqsOf(gateway)).toEqual([1]))
+    await waitFor(() => expect(screen.getAllByText(/估算中/).length).toBeGreaterThan(0))
+
+    // The gateway checks the second edit before it touches the first: refused, it leaves the first running.
+    await user.click(switchOf("rru-3"))
+    await waitFor(() => expect(seqsOf(gateway)).toEqual([1, 2]))
+    await waitFor(() => expect(textOf(screen.getByRole("alert"))).toContain("引擎当前不可用"))
+    await waitFor(() => expect(checked(switchOf("rru-3"))).toBe(true))
+    await waitFor(() => expect(checked(switchOf("rru-5"))).toBe(false))
+    const pollsSoFar = statusAsks(gateway, 1).length
+    expect(statusText()).toMatch(/估算/)
+
+    released = true
+
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+    expect(statusAsks(gateway, 1).length).toBeGreaterThan(pollsSoFar)
+    expect(sent(gateway, "GET", `/api/v1/twin/runs/${EDIT_RUN_ID}/playback/meta`)).toHaveLength(1)
+    expect(statusText()).not.toMatch(/估算/)
+  })
+
+  it("ignores a late estimate and a late exact result of an edit that a later one has superseded", async () => {
+    const gateway = serveWorkbench()
+    // The first edit's estimate and the first reading of its job are held back until the second edit has had its result.
+    const releaseEstimate = gateway.defer({ method: "POST", path: sessionRoute("estimate"), times: 1 })
+    const releaseStatus = gateway.defer({ method: "GET", path: `${sessionRoute("recompute")}/1`, times: 1 })
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(sent(gateway, "POST", sessionRoute("estimate"))).toHaveLength(1))
+    await waitFor(() => expect(statusAsks(gateway, 1)).toHaveLength(1))
+    await user.click(switchOf("rru-3"))
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+    await waitFor(() => expect(sent(gateway, "GET", `/api/v1/twin/runs/${SECOND_RUN_ID}/playback/meta`)).toHaveLength(1))
+
+    // The first edit's answers arrive now: an estimate that reads -61.0 dBm, and a job that ended in its own run.
+    releaseEstimate()
+    releaseStatus()
+    await letRejectionsSurface()
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 80)
+    })
+
+    expect(sent(gateway, "GET", `/api/v1/twin/runs/${EDIT_RUN_ID}/playback/meta`)).toHaveLength(0)
+    expect(noticesOf(REPLACED)).toBe(1)
+    expect(screen.queryByText(/估算中/)).toBeNull()
+    expect(kpiText()).toContain("-82.0 dBm")
+    expect(kpiText()).not.toContain("-61.0")
+  })
+})
+
+describe("asking the gateway how an edit's recomputation stands", () => {
+  const refusals: readonly (readonly [number, string, string])[] = [
+    [404, "RESOURCE_NOT_FOUND", "没有这条记录"],
+    [403, "FORBIDDEN", "权限"],
+    [422, "SEMANTIC_VALIDATION_ERROR", "拒绝"],
+  ]
+
+  it.each(refusals)("stops waiting when the gateway answers %s, and says so", async (status, code, word) => {
+    const gateway = serveWorkbench()
+    const rejections = watchUnhandledRejections()
+    await openWorkbench(gateway, "/twin/workbench", { pollMs: 5 })
+    const user = userEvent.setup()
+    gateway.refuse({ method: "GET", path: `${sessionRoute("recompute")}/1` }, { status, code })
+
+    await user.click(switchOf("rru-5"))
+
+    // The page does not wait for ever for a recomputation it can no longer ask about.
+    await waitFor(() => expect(document.body.textContent).toContain(word), { timeout: LOOKUP_MS })
+    expect(screen.queryByText(/估算中/)).toBeNull()
+    const polls = statusAsks(gateway, 1).length
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 60)
+    })
+    expect(statusAsks(gateway, 1).length).toBe(polls)
+    await letRejectionsSurface()
+    expect(rejections.count()).toBe(0)
+    rejections.stop()
+    expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
+  })
+
+  it("stops asking after a bounded number of tries when the gateway cannot be reached", async () => {
+    const gateway = serveWorkbench()
+    const rejections = watchUnhandledRejections()
+    await openWorkbench(gateway, "/twin/workbench", { pollMs: 5 })
+    const user = userEvent.setup()
+    // Only this one route dies: the rest of the gateway answers.
+    gateway.cut({ method: "GET", path: `${sessionRoute("recompute")}/1` })
+
+    await user.click(switchOf("rru-5"))
+
+    await waitFor(() => expect(screen.queryByText(/估算中/)).toBeNull(), { timeout: LOOKUP_MS })
+    const polls = statusAsks(gateway, 1).length
+    expect(polls).toBeGreaterThanOrEqual(2)
+    expect(polls).toBeLessThanOrEqual(8)
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 60)
+    })
+    expect(statusAsks(gateway, 1).length).toBe(polls)
+    // What is shown is said to have failed, with the way to compute the scene again.
+    expect(screen.getAllByRole("alert").map(textOf).join(" ")).toMatch(/没有完成|无法|没有/)
+    expect(isDisabled(screen.getByRole("button", { name: "立即应用并重算" }))).toBe(false)
+    await letRejectionsSurface()
+    expect(rejections.count()).toBe(0)
+    rejections.stop()
+  })
+})
+
+describe("a scene brought in as a file", () => {
+  const library = (): HTMLSelectElement => screen.getByRole("combobox", { name: "场景" }) as HTMLSelectElement
+  const venueWithoutBoundary = (): Record<string, unknown> => {
+    return withoutKeys(workbenchVenueFixture(), "site_boundary")
+  }
+
+  it("is refused when its venue has no boundary, and the scene on the page stays as it was", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const rejections = watchUnhandledRejections()
+    const hostile = {
+      bundle: { ...workbenchBundleFixture(), bundle_id: "hostile", venue: { venue_id: "lab-studio", version: "0.0.9", sha256: "a".repeat(64) } },
+      venue: { ...venueWithoutBoundary(), version: "0.0.9" },
+    }
+
+    uploadFile("导入场景文件", new File([JSON.stringify(hostile)], "scene.json"))
+
+    await waitFor(() => expect(textOf(screen.getByRole("alert"))).toContain("场所文档"))
+    expect(sent(gateway, "POST", SESSIONS)).toHaveLength(1)
+    expect(sent(gateway, "POST", "/api/v1/twin/venues")).toHaveLength(0)
+    expect(library().value).toBe("lab-workbench")
+    expect(within(switches()).getByRole("checkbox", { name: "开关 rru-5" })).not.toBeNull()
+    await letRejectionsSurface()
+    expect(rejections.count()).toBe(0)
+    rejections.stop()
+  })
+
+  it("is refused when it carries no script at all", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const withoutScript = withoutKeys(workbenchBundleFixture(), "timeline_actions")
+
+    uploadFile("导入场景文件", new File([JSON.stringify({ bundle: withoutScript })], "scene.json"))
+
+    await waitFor(() => expect(textOf(screen.getByRole("alert"))).toContain("场景"))
+    expect(sent(gateway, "POST", SESSIONS)).toHaveLength(1)
+  })
+
+  it("stores the sound venue it carries before a session is opened on it, when the gateway has no such venue", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const venue = workbenchVenueFixture({ venue_id: "annex", version: "1.0.0", name: "附楼" })
+    const brought = {
+      bundle: { ...workbenchBundleFixture(), bundle_id: "annex-scene", name: "附楼的场景", venue: { venue_id: "annex", version: "1.0.0", sha256: "b".repeat(64) } },
+      venue,
+    }
+
+    uploadFile("导入场景文件", new File([JSON.stringify(brought)], "scene.json"))
+
+    await waitFor(() => expect(sent(gateway, "POST", "/api/v1/twin/venues")).toHaveLength(1))
+    await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(2))
+    expect(bodyOf(sent(gateway, "POST", SESSIONS)[1])["bundle"]).toMatchObject({ bundle_id: "annex-scene" })
+    await waitFor(() => expect(sent(gateway, "GET", "/api/v1/twin/runs/run-scene-2/playback/meta")).toHaveLength(1))
+    expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
+  })
+
+  it("keeps the scene on the page when the gateway refuses to store the venue it carries", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    // A version under the platform's own venue id is an Administrator's alone to add.
+    const brought = {
+      bundle: { ...workbenchBundleFixture(), bundle_id: "wont-store", venue: { venue_id: "lab-studio", version: "9.9.9", sha256: "b".repeat(64) } },
+      venue: workbenchVenueFixture({ version: "9.9.9" }),
+    }
+
+    uploadFile("导入场景文件", new File([JSON.stringify(brought)], "scene.json"))
+
+    await waitFor(() => expect(textOf(screen.getByRole("alert"))).toContain("权限"))
+    expect(sent(gateway, "POST", SESSIONS)).toHaveLength(1)
+    expect(library().value).toBe("lab-workbench")
+  })
+
+  it("keeps the scene on the page when the gateway refuses to open a session on it", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    // A script that switches the Live Site's own station: the gateway refuses the scene.
+    const aimed = workbenchBundleFixture({
+      bundle_id: "aimed-at-site",
+      timeline_actions: [{ action_id: "a", kind: "station_switch", at_s: 5, target_id: "rru-live-1", params: { on: false } }],
+    })
+
+    uploadFile("导入场景文件", new File([JSON.stringify({ bundle: aimed })], "scene.json"))
+
+    await waitFor(() => expect(textOf(screen.getByRole("alert"))).toContain("现场设备只读"))
+    expect(sent(gateway, "POST", SESSIONS).map((request) => request.status)).toEqual([201, 403])
+    expect(sent(gateway, "POST", "/api/v1/twin/sessions/sess-2/run")).toHaveLength(0)
+    expect(sent(gateway, "POST", sessionRoute("run"))).toHaveLength(1)
+    expect(library().value).toBe("lab-workbench")
+    expect(statusText()).toContain("引擎")
+  })
+})
+
+describe("refusals across the gateway's routes", () => {
+  const refusals: readonly (readonly [number, string, string])[] = [
+    [401, "UNAUTHENTICATED", "重新登录"],
+    [403, "FORBIDDEN", "权限"],
+    [404, "RESOURCE_NOT_FOUND", "没有这条记录"],
+    [503, "SERVICE_UNAVAILABLE", "稍后"],
+  ]
+  const routes: readonly { readonly name: string; readonly path: string; readonly run: (user: ReturnType<typeof userEvent.setup>) => Promise<void> }[] = [
+    { name: "a coverage field", path: "/api/v1/twin/coverage", run: async (user) => void (await user.click(screen.getByRole("button", { name: "重算射线" }))) },
+    {
+      name: "a coverage delta",
+      path: "/api/v1/twin/coverage/delta",
+      run: async (user) => {
+        await waitFor(() => expect(screen.getAllByText("内置射线追踪").length).toBeGreaterThan(0))
+        await user.click(screen.getByRole("button", { name: "设为对照" }))
+        await user.click(screen.getByRole("button", { name: "重算射线" }))
+      },
+    },
+    { name: "a measured-walk fit", path: "/api/v1/twin/coverage/bias-regression", run: async (user) => void (await user.click(screen.getByRole("checkbox", { name: "实测偏置回归" }))) },
+    { name: "a comparison of runs", path: "/api/v1/twin/compare", run: async (user) => void (await user.click(screen.getByRole("button", { name: "对比运行" }))) },
+    { name: "a station recommendation", path: "/api/v1/twin/recommend-stations", run: async (user) => void (await user.click(screen.getByRole("button", { name: "推荐基站组合" }))) },
+    { name: "a restoration of the Live Site", path: sessionRoute("restore-site"), run: async (user) => void (await user.click(screen.getByRole("button", { name: "恢复现场" }))) },
+  ]
+
+  const cases = routes.flatMap((route) => refusals.map(([status, code, word]) => ({ route, status, code, word })))
+
+  it.each(cases)("says so, and stays whole, when the gateway answers $status to $route.name", async ({ route, status, code, word }) => {
+    const gateway = serveWorkbench({ labFields: true })
+    const rejections = watchUnhandledRejections()
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+    gateway.refuse({ method: "POST", path: route.path }, { status, code })
+
+    await route.run(user)
+
+    await waitFor(() => expect(document.body.textContent).toContain(word), { timeout: LOOKUP_MS })
+    expect(screen.queryByRole("table", { name: "运行对比" })).toBeNull()
+    await letRejectionsSurface()
+    expect(rejections.count()).toBe(0)
+    rejections.stop()
+    expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
+    expect(isDisabled(switchOf("rru-5"))).toBe(false)
+  })
+
+  it.each(refusals)("says so when the gateway answers %s to an appearance model", async (status, code, word) => {
+    const gateway = serveWorkbench()
+    const rejections = watchUnhandledRejections()
+    await openWorkbench(gateway)
+    gateway.refuse({ method: "POST", path: "/api/v1/twin/venues/lab-studio/gltf" }, { status, code })
+
+    uploadFile("上传外观模型", new File([minimalGlbFixture()], "hall.glb"))
+
+    await waitFor(() => expect(document.body.textContent).toContain(word), { timeout: LOOKUP_MS })
+    await letRejectionsSurface()
+    expect(rejections.count()).toBe(0)
+    rejections.stop()
+  })
+})
+
+describe("a jammer that emits only inside a window", () => {
+  const clockText = (): string => textOf(screen.getByRole("status", { name: "虚拟时钟" }))
+  const broughtScript = (gateway: Network): { timeline_actions: Record<string, unknown>[]; scenario: { jammers: Record<string, { start_s: number; stop_s: number | null }> } } =>
+    bodyOf(sent(gateway, "POST", SESSIONS).at(-1))["bundle"] as never
+
+  it("is switched by a live edit while it emits, at the moment the playhead stands at", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+
+    fireEvent.change(screen.getByRole("slider", { name: "时间轴" }), { target: { value: "20" } })
+    await waitFor(() => expect(clockText()).toContain("00:20.0"))
+    await user.click(within(screen.getByRole("list", { name: "终端" })).getByRole("button", { name: `选择 ${DOG}` }))
+    expect(textOf(screen.getByText(/邻区干扰会开启离监测对象最近的干扰机/))).toContain(`干扰机 ${JAMMER_ID}`)
+    expect(textOf(screen.getByText(/邻区干扰会开启离监测对象最近的干扰机/))).toContain(`节点 ${JAMMER_NODE}`)
+
+    await user.click(screen.getByRole("button", { name: "邻区干扰" }))
+
+    await waitFor(() => expect(recomputeAsks(gateway)).toHaveLength(1))
+    expect(recomputeAsks(gateway)[0]?.status).toBe(202)
+    expect(bodyOf(recomputeAsks(gateway)[0])).toMatchObject({
+      edit_seq: 1,
+      edit_time_s: 20,
+      delta_patch: [{ target_kind: "jammer", target_id: JAMMER_ID, field: "enabled", op: "set", value: true }],
+    })
+    expect(sent(gateway, "POST", SESSIONS)).toHaveLength(1)
+  })
+
+  it("has an action written into the scene's script when it is scheduled outside its window, and the window moves to that moment", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+
+    choose(screen.getByRole("combobox", { name: "动作类型" }), "interference")
+    choose(screen.getByRole("combobox", { name: "目标" }), JAMMER_ID)
+    const moment = screen.getByRole("spinbutton", { name: "动作时刻 (s)" })
+    await user.type(moment, "10")
+    await user.keyboard("{Enter}")
+    await user.click(screen.getByRole("button", { name: "加入时间轴" }))
+
+    // The gateway would refuse a live edit at 10 s: the jammer emits only from 15 s. The action is a
+    // timed action of the scene instead, which the gateway applies at any moment.
+    await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(2))
+    const rebuilt = broughtScript(gateway)
+    expect(rebuilt.timeline_actions.at(-1)).toMatchObject({ kind: "interference", at_s: 10, target_id: JAMMER_NODE, params: { jammer_id: JAMMER_ID, on: true } })
+    // The jammer is set to emit from the action's moment, for as long as it emitted before.
+    expect(rebuilt.scenario.jammers[JAMMER_ID]).toMatchObject({ start_s: 10, stop_s: 25 })
+    expect(recomputeAsks(gateway)).toHaveLength(0)
+    await waitFor(() => expect(sent(gateway, "GET", "/api/v1/twin/runs/run-scene-2/playback/meta")).toHaveLength(1))
+  })
+
+  it("is set to emit from the playhead when a disturbance is let in before its window opens", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+    await user.click(within(screen.getByRole("list", { name: "终端" })).getByRole("button", { name: `选择 ${DOG}` }))
+
+    await user.click(screen.getByRole("button", { name: "邻区干扰" }))
+
+    await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(2))
+    const rebuilt = broughtScript(gateway)
+    expect(rebuilt.timeline_actions.at(-1)).toMatchObject({ kind: "interference", at_s: 0, target_id: JAMMER_NODE, params: { jammer_id: JAMMER_ID, on: true } })
+    expect(rebuilt.scenario.jammers[JAMMER_ID]).toMatchObject({ start_s: 0, stop_s: 15 })
+  })
+})
+
+describe("what carries over, and what is sent again", () => {
+  const picker = (): HTMLSelectElement => screen.getByRole("combobox", { name: "场景" }) as HTMLSelectElement
+
+  it("sends a field's value again when it is entered again after the gateway refused it the first time", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+    // The first edit the gateway cannot take; the ones after it it can.
+    gateway.refuse({ method: "POST", path: sessionRoute("recompute"), times: 1 }, { status: 503, code: "ENGINE_UNAVAILABLE" })
+    await user.click(screen.getByRole("button", { name: "工参 rru-5" }))
+    const power = () => screen.getByRole("spinbutton", { name: "发射功率 (dBm)" }) as HTMLInputElement
+    await user.clear(power())
+    await user.type(power(), "18")
+    await user.keyboard("{Enter}")
+    await waitFor(() => expect(recomputeAsks(gateway).map((request) => request.status)).toEqual([503]))
+    await waitFor(() => expect(Number(power().value)).toBe(10))
+
+    await user.clear(power())
+    await user.type(power(), "18")
+    await user.keyboard("{Enter}")
+
+    await waitFor(() => expect(recomputeAsks(gateway).map((request) => request.status)).toEqual([503, 202]))
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+  })
+
+  it("carries nothing of one scene over to the next, and opens the scene a link of the library names", async () => {
+    const gateway = serveWorkbench({ otherScenes: [workbenchBundleFixture({ bundle_id: "other-scene", name: "另一个场景" })] })
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+
+    // In the first scene: a run kept as the one to compare with, and a terminal locked as the monitored target.
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+    await user.click(screen.getByRole("button", { name: "锁定当前运行为对照" }))
+    await user.click(within(screen.getByRole("list", { name: "终端" })).getByRole("button", { name: `选择 ${DOG}` }))
+    await user.click(screen.getByRole("checkbox", { name: "锁定监测对象" }))
+    expect(screen.getAllByText("已锁定监测对象").length).toBeGreaterThan(0)
+    expect(screen.getByRole("button", { name: "取消锁定对照" })).not.toBeNull()
+
+    await user.selectOptions(picker(), "other-scene")
+
+    await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(2))
+    expect(bodyOf(sent(gateway, "POST", SESSIONS)[1])["bundle"]).toMatchObject({ bundle_id: "other-scene" })
+    await waitFor(() => expect(picker().value).toBe("other-scene"))
+    // Nothing chosen or kept in the first scene is carried into the second.
+    await waitFor(() => expect(screen.queryByText("已锁定监测对象")).toBeNull())
+    expect(checked(screen.getByRole("checkbox", { name: "锁定监测对象" }))).toBe(false)
+    expect(screen.getByRole("button", { name: "锁定当前运行为对照" })).not.toBeNull()
+    expect(textOf(screen.getByRole("status", { name: "改动状态" }))).toContain("引擎")
+
+    // The library lists the first scene with a link to it, and the link opens it.
+    const row = within(screen.getByRole("table", { name: "场景库" })).getByText("实验室：工作台").closest("tr") as HTMLElement
+    await user.click(within(row).getByRole("link", { name: "打开" }))
+
+    await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(3))
+    expect(bodyOf(sent(gateway, "POST", SESSIONS)[2])["bundle"]).toMatchObject({ bundle_id: "lab-workbench" })
+    await waitFor(() => expect(picker().value).toBe("lab-workbench"))
   })
 })

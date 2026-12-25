@@ -62,7 +62,7 @@ import type { ActionRequest } from "../../twin/workbench/ActionDirector"
 import { StrategyComparePanel } from "../../twin/workbench/StrategyComparePanel"
 import { StationRecommenderPanel } from "../../twin/workbench/StationRecommenderPanel"
 import { SceneLibraryPanel } from "../../twin/workbench/SceneLibraryPanel"
-import { prbInterfacesOf, stationInService } from "../../twin/workbench/liveEditModel"
+import { jammerIsEmittingAt, nearestJammerOf, prbInterfacesOf, stationInService } from "../../twin/workbench/liveEditModel"
 import type { PrbScheduler } from "../../twin/workbench/liveEditModel"
 import { useCoverageField } from "../../twin/workbench/useCoverageField"
 import { CoverageOverlay } from "../../twin/workbench/CoverageOverlay"
@@ -116,11 +116,16 @@ function blockAt(draft: NonNullable<ReturnType<typeof useWorkbenchEdits>["draft"
   }
 }
 
+export interface TwinWorkbenchPageProps {
+  /** The least time between two readings of how a recomputation stands; short where a test has no time to wait. */
+  readonly pollMs?: number
+}
+
 /** The twin workbench. */
-export function TwinWorkbenchPage(): ReactElement {
+export function TwinWorkbenchPage({ pollMs }: TwinWorkbenchPageProps = {}): ReactElement {
   return (
     <TwinPageProviders>
-      <Workbench />
+      <Workbench pollMs={pollMs} />
       <ToastStack />
     </TwinPageProviders>
   )
@@ -163,16 +168,17 @@ function PlaybackSource({
 }
 
 /** The workbench on the scene it has opened. */
-function Workbench(): ReactElement {
+function Workbench({ pollMs }: TwinWorkbenchPageProps): ReactElement {
   const client = useGatewayClient()
   const toasts = useToasts()
   const { t } = useTerminology()
-  const [searchParams] = useSearchParams()
+  // The page's address names the scene that is open: the scene chosen in the picker is written
+  // there, so that a link to another scene and the picker agree on which scene is open.
+  const [searchParams, setSearchParams] = useSearchParams()
   const [scenes, setScenes] = useState<readonly TwinSceneBundleSummaryJson[] | null>(null)
   const [scenesFailure, setScenesFailure] = useState<unknown>(null)
   const [sceneFailure, setSceneFailure] = useState<unknown>(null)
   const [attempt, setAttempt] = useState(0)
-  const [chosenBundleId, setChosenBundleId] = useState<string | null>(null)
   const [scene, setScene] = useState<OpenedScene | null>(null)
   const [simTimeS, setSimTimeS] = useState(0)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
@@ -194,8 +200,17 @@ function Workbench(): ReactElement {
   const strategyAwaited = useRef<PrbScheduler | null>(null)
   const strategySeen = useRef<string | null>(null)
   const reportedFailure = useRef<string | null>(null)
+  /** Each edit of a session gets a number of its own, for the names the gateway gives its actions. */
+  const nextEditNumber = useRef(1)
+  const newEditNumber = (): number => {
+    const number = nextEditNumber.current
+    nextEditNumber.current += 1
+    return number
+  }
+  /** A scene brought in as a file, whose session was opened by the page itself. */
+  const adoptedScene = useRef<OpenedScene | null>(null)
 
-  const live = useLiveEditSession(client, { onEvent: (event) => tellOfEvent(event, toasts) })
+  const live = useLiveEditSession(client, { onEvent: (event) => tellOfEvent(event, toasts), leastPollMs: pollMs })
   const liveRef = useRef(live)
   liveRef.current = live
 
@@ -220,7 +235,13 @@ function Workbench(): ReactElement {
     }
   }, [client, attempt])
 
-  const wantedBundleId = chosenBundleId ?? searchParams.get(SCENE_PARAMETER) ?? scenes?.[0]?.bundle_id ?? null
+  const wantedBundleId = searchParams.get(SCENE_PARAMETER) ?? scenes?.[0]?.bundle_id ?? null
+
+  const chooseScene = (bundleId: string): void => {
+    const next = new URLSearchParams(searchParams)
+    next.set(SCENE_PARAMETER, bundleId)
+    setSearchParams(next, { replace: true })
+  }
 
   // The scene to open, with the venue it was made in.
   useEffect(() => {
@@ -246,12 +267,30 @@ function Workbench(): ReactElement {
     }
   }, [client, wantedBundleId, attempt])
 
-  // A scene opened is computed exactly before anything may be changed in it.
+  // A scene opened is computed exactly before anything may be changed in it. A scene brought in
+  // as a file has had its session opened already.
   useEffect(() => {
     if (scene === null) {
       return
     }
+    if (adoptedScene.current === scene) {
+      adoptedScene.current = null
+      return
+    }
     void liveRef.current.open(scene.bundle, "打开场景")
+  }, [scene])
+
+  // Another scene: nothing chosen or armed in the one before carries over to it.
+  useEffect(() => {
+    setSelectedNodeId(null)
+    setLockedNodeId(null)
+    setObstacleId(null)
+    setRouteId(null)
+    setWalkId(null)
+    setTool(null)
+    setStrategies(new Map())
+    strategyAwaited.current = null
+    strategySeen.current = null
   }, [scene])
 
   /** The virtual time a change made now takes effect at: where the playhead stands, within the run. */
@@ -277,7 +316,7 @@ function Workbench(): ReactElement {
   useEffect(() => {
     if (failure !== null && reportedFailure.current !== failure) {
       reportedFailure.current = failure
-      toasts.push({ tone: "error", title: "场景没有计算", body: failure })
+      toasts.push({ tone: "error", title: "精确计算没有完成", body: failure })
     }
     if (failure === null) {
       reportedFailure.current = null
@@ -432,21 +471,37 @@ function Workbench(): ReactElement {
     }
   }
 
-  /** The jammer nearest the monitored terminal is switched on. */
+  /**
+   * Switches a jammer at a moment. The gateway lets a live edit switch a jammer only while the
+   * jammer emits, so inside its window the switch is a live edit, estimated at once and recomputed
+   * from the checkpoint before the moment; outside it the switch is written into the scene's script,
+   * which the gateway applies at any moment, and a session is opened on that scene.
+   */
+  const interfereWith = (jammerId: string, on: boolean, atS: number, label: string): void => {
+    const jammer = draft?.scenario.jammers[jammerId]
+    if (draft === null || jammer === undefined) {
+      return
+    }
+    if (jammerIsEmittingAt(draft, jammerId, atS)) {
+      void edits.commit(oneEdit(newEditNumber(), label, atS, [{ target_kind: "jammer", target_id: jammerId, field: "enabled", op: "set", value: on }]))
+      return
+    }
+    void edits.commit({
+      kind: "timeline",
+      id: newEditNumber(),
+      label,
+      action: { action_id: `plan-${newEditNumber()}`, kind: "interference", at_s: atS, target_id: jammer.node_id, params: { jammer_id: jammerId, on } },
+    })
+  }
+
+  /** The jammer nearest the monitored terminal is switched on at the moment the playhead stands at. */
   const onJam = (): void => {
     if (draft === null || monitored === null) {
       return
     }
-    const jammers = Object.values(draft.scenario.jammers)
-    if (jammers.length === 0) {
-      return
-    }
-    const where = sample?.position_m ?? draft.scenario.nodes[monitored]?.position_m ?? [0, 0, 0]
-    const nearest = jammers
-      .map((jammer) => ({ jammer, at: draft.scenario.nodes[jammer.node_id]?.position_m ?? [0, 0, 0] }))
-      .sort((left, right) => Math.hypot(left.at[0] - where[0], left.at[1] - where[1]) - Math.hypot(right.at[0] - where[0], right.at[1] - where[1]))[0]
-    if (nearest !== undefined) {
-      now(`开启干扰机 ${nearest.jammer.jammer_id}`, { target_kind: "jammer", target_id: nearest.jammer.jammer_id, field: "enabled", op: "set", value: true })
+    const jammerId = nearestJammerOf(draft, sample?.position_m ?? draft.scenario.nodes[monitored]?.position_m ?? [0, 0, 0])
+    if (jammerId !== null) {
+      interfereWith(jammerId, true, editTime(), `开启干扰机 ${jammerId}`)
     }
   }
 
@@ -459,7 +514,7 @@ function Workbench(): ReactElement {
       return
     }
     if (request.kind === "interference") {
-      void edits.commit(oneEdit(newEditNumber(), word, request.atS, [{ target_kind: "jammer", target_id: request.targetId, field: "enabled", op: "set", value: request.on }]))
+      interfereWith(request.targetId, request.on, request.atS, word)
       return
     }
     const params = request.kind === "move" ? (request.routeId === null ? {} : { route_id: request.routeId }) : { metric: request.metric }
@@ -514,22 +569,21 @@ function Workbench(): ReactElement {
     }
   }
 
-  /** Opens a scene brought in as a file, with the venue document the file carried if the gateway has none. */
+  /**
+   * Opens a scene brought in as a file. The gateway is asked for the venue the scene names, and
+   * stores the venue the file carries when it has none; the scene is shown only from what the
+   * gateway took, and when any step is refused the scene on the page stays as it was.
+   */
   const openBroughtScene = (bundle: TwinSceneBundleJson, venueDocument: VenueJson | null): void => {
-    void (async () => {
-      let venue: VenueJson
-      try {
-        venue = (await fetchVenueDocument(client, bundle.venue.venue_id, bundle.venue.version)).venue
-      } catch (error) {
-        if (venueDocument === null) {
-          toasts.push({ tone: "error", title: "场景没有打开", body: workbenchErrorMessage(error) })
-          return
-        }
-        venue = venueDocument
+    void live.openImported(bundle, venueDocument, "打开带入的场景").then((opened) => {
+      if (opened.ok) {
+        const next = { bundle, venue: opened.venue }
+        adoptedScene.current = next
+        setScene(next)
+      } else {
+        toasts.push({ tone: "error", title: "带入的场景没有打开", body: workbenchErrorMessage(opened.error) })
       }
-      setChosenBundleId(null)
-      setScene({ bundle, venue })
-    })()
+    })
   }
 
   const restoreSite = (): void => {
@@ -571,6 +625,7 @@ function Workbench(): ReactElement {
     venueId: live.session?.venue.venue_id ?? null,
     venueVersion: live.session?.venue.version ?? null,
     revision,
+    onNotice: (notice) => toasts.push(notice),
   })
   const chosenWalk = walkIdsOf(draft?.venue ?? null).find((id) => id === walkId) ?? walkIdsOf(draft?.venue ?? null)[0] ?? null
   const chosenFit = chosenWalk === null ? undefined : coverage.fits.get(chosenWalk)
@@ -620,7 +675,7 @@ function Workbench(): ReactElement {
         <Panel label="场景" description="从场景库打开一个场景；工作台为它新建一个会话并精确计算。">
           <div className="flex flex-wrap items-end gap-3">
             <LabeledField label="场景" className="w-full max-w-xs">
-              <SelectBox value={wantedBundleId ?? ""} disabled={scenes === null} onChange={(event) => setChosenBundleId(event.target.value)}>
+              <SelectBox value={wantedBundleId ?? ""} disabled={scenes === null} onChange={(event) => chooseScene(event.target.value)}>
                 {(scenes ?? []).map((summary) => (
                   <option key={summary.bundle_id} value={summary.bundle_id}>
                     {summary.name}
@@ -636,6 +691,12 @@ function Workbench(): ReactElement {
           </div>
           {scenesFailure !== null && <ErrorNotice error={scenesFailure} headline="无法读取场景库：" />}
           {sceneFailure !== null && <ErrorNotice error={sceneFailure} headline="无法打开这个场景：" onRetry={() => setAttempt((tries) => tries + 1)} />}
+          {/* A scene brought in as a file is not in the library's list, so the scene open on the page is named here. */}
+          {scene !== null && (
+            <p role="status" aria-label="当前打开的场景" className="text-xs leading-5 text-muted-foreground">
+              当前打开：{scene.bundle.name}（{scene.bundle.bundle_id}）
+            </p>
+          )}
         </Panel>
       </div>
 
@@ -877,14 +938,6 @@ function Workbench(): ReactElement {
       )}
     </div>
   )
-}
-
-/** Each edit of a session gets a number of its own, for the names the gateway gives its actions. */
-let nextEditNumber = 1
-function newEditNumber(): number {
-  const number = nextEditNumber
-  nextEditNumber += 1
-  return number
 }
 
 /** One live edit made at one moment. */

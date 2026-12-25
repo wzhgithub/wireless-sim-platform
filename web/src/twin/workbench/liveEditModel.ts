@@ -260,8 +260,18 @@ export function stationInService(draft: WorkbenchDraft, nodeId: string, atS: num
   return inService
 }
 
-/** Whether a jammer is emitting at a virtual time by the timeline's word: on unless a timed action switched it off. */
-function jammerOn(draft: WorkbenchDraft, jammerId: string, atS: number): boolean {
+/**
+ * Whether a jammer is emitting at a virtual time. It emits only inside the window the scenario
+ * gives it, `[start_s, stop_s)`, and within that window a timed action of the scene's timeline —
+ * the scene's own or one the session's edits added — switches it off or on from its moment on.
+ * The gateway refuses a live edit that switches a jammer outside its window, so an action outside
+ * it is written into the scene's script instead.
+ */
+export function jammerIsEmittingAt(draft: WorkbenchDraft, jammerId: string, atS: number): boolean {
+  const jammer = draft.scenario.jammers[jammerId]
+  if (jammer === undefined || atS < jammer.start_s || (jammer.stop_s !== null && atS >= jammer.stop_s)) {
+    return false
+  }
   let on = true
   for (const action of draft.timeline) {
     if (action.kind === "interference" && action.params["jammer_id"] === jammerId && action.at_s <= atS) {
@@ -269,6 +279,31 @@ function jammerOn(draft: WorkbenchDraft, jammerId: string, atS: number): boolean
     }
   }
   return on
+}
+
+/** The jammer nearest to a point of the place, by its id; null when the scene has none. */
+export function nearestJammerOf(draft: WorkbenchDraft, where: ReadonlyArray<number> | null): string | null {
+  const distance = (jammer: JammerDocument): number => {
+    const at = draft.scenario.nodes[jammer.node_id]?.position_m ?? [0, 0, 0]
+    return where === null ? 0 : Math.hypot((at[0] ?? 0) - (where[0] ?? 0), (at[1] ?? 0) - (where[1] ?? 0))
+  }
+  const nearest = Object.values(draft.scenario.jammers).sort((left, right) => distance(left) - distance(right))[0]
+  return nearest === undefined ? null : nearest.jammer_id
+}
+
+/**
+ * The scenario with a jammer set to emit at a moment the scene's script switches it on at. The
+ * gateway applies a timed switch to a run only while the jammer emits, so an action outside the
+ * jammer's window would change nothing: the window is moved to begin at the action's moment, and
+ * lasts as long as it did. An action inside the window leaves it where it is.
+ */
+export function jammerEmitsAt(scenario: ScenarioDocument, jammerId: string, atS: number): ScenarioDocument {
+  const jammer = scenario.jammers[jammerId]
+  if (jammer === undefined || atS < 0 || (atS >= jammer.start_s && (jammer.stop_s === null || atS < jammer.stop_s))) {
+    return scenario
+  }
+  const stop = jammer.stop_s === null ? null : atS + (jammer.stop_s - jammer.start_s)
+  return { ...scenario, jammers: { ...scenario.jammers, [jammerId]: { ...jammer, start_s: atS, stop_s: stop } } }
 }
 
 // -- locks ------------------------------------------------------------------------------
@@ -490,7 +525,7 @@ export function applyPatches(draft: WorkbenchDraft, patches: readonly LiveEditPa
       if (jammer === undefined) {
         continue
       }
-      const wasOn = jammerOn({ ...draft, scenario, timeline }, patch.target_id, atS)
+      const wasOn = jammerIsEmittingAt({ ...draft, scenario, timeline }, patch.target_id, atS)
       timeline = [
         ...timeline,
         { action_id: `edit-${editId}-${patch.target_id}`, kind: "interference", at_s: atS, target_id: jammer.node_id, params: { jammer_id: patch.target_id, on: patch.value === true } },
@@ -697,6 +732,9 @@ export function foldEdits(initial: WorkbenchDraft, edits: readonly WorkbenchEdit
     } else if (edit.kind === "timeline") {
       const kept = draft.timeline.filter((action) => action.action_id !== edit.action.action_id)
       draft = withParts(draft, { timeline: [...kept, edit.action] })
+      if (edit.action.kind === "interference" && edit.action.params["on"] !== false) {
+        draft = withParts(draft, { scenario: jammerEmitsAt(draft.scenario, String(edit.action.params["jammer_id"] ?? ""), edit.action.at_s) })
+      }
       steps.push({ edit, before, after: draft, inverses: [] })
     } else {
       const change = edit.change
@@ -780,7 +818,8 @@ export function coverageGridFor(
  * estimate stores nothing, so an edit that changes nothing is a true reading of the scene.
  */
 export function estimateProbePatch(draft: WorkbenchDraft, atS: number): LiveEditPatchJson | null {
-  const stationId = draft.stationIds[0]
+  // A station the Live Site owns is never named by an edit, not even one that changes nothing.
+  const stationId = draft.stationIds.find((nodeId) => !draft.lockedNodeIds.includes(nodeId))
   if (stationId === undefined) {
     return null
   }

@@ -55,25 +55,32 @@ export function MeasuredWalkCompare({ venue, field, fits, walkId, simTimeS, onSe
     const samples = fieldAlongRoute(field, field.values, route.waypoints_m, route.closed_loop, count)
     const corrected = fit === undefined ? null : calibratedValues(field, fit)
     const fitted = corrected === null ? null : fieldAlongRoute(field, corrected, route.waypoints_m, route.closed_loop, count)
-    const model = samples.map((sample) => sample.valueDbm).filter((value): value is number => value !== null)
-    const calibrated = fitted?.map((sample) => sample.valueDbm).filter((value): value is number => value !== null) ?? []
+    // Each point keeps its place on the route beside the fitted line's point for the same place: a
+    // sample the field has no reading for is left out of both lines, not of one.
+    const pairs = samples.flatMap((sample, index) => {
+      const fittedValue = fitted?.[index]?.valueDbm ?? null
+      return sample.valueDbm === null || fittedValue === null ? [] : [{ distanceM: sample.distanceM, model: sample.valueDbm, fitted: fittedValue }]
+    })
+    const model = pairs.map((point) => point.model)
+    const calibrated = fit === undefined ? [] : pairs.map((point) => point.fitted)
     const values = [...model, ...calibrated]
     const low = values.length === 0 ? -100 : Math.min(...values) - 4 - (fit?.rmse_db ?? 0)
     const high = values.length === 0 ? -60 : Math.max(...values) + 4 + (fit?.rmse_db ?? 0)
     const x = (distanceM: number): number => LEFT + ((WIDTH - LEFT - 12) * distanceM) / Math.max(1, samples.at(-1)?.distanceM ?? 1)
     const y = (valueDbm: number): number => TOP + ((HEIGHT - TOP - 26) * (high - valueDbm)) / Math.max(1e-9, high - low)
-    const line = (series: readonly number[]): string => series.map((value, index) => `${x(samples[index]?.distanceM ?? 0).toFixed(1)},${y(value).toFixed(1)}`).join(" ")
+    const line = (series: readonly number[]): string => series.map((value, index) => `${x(pairs[index]?.distanceM ?? 0).toFixed(1)},${y(value).toFixed(1)}`).join(" ")
     const band =
       fit === undefined || calibrated.length === 0
         ? null
-        : `${calibrated.map((value, index) => `${x(samples[index]?.distanceM ?? 0).toFixed(1)},${y(value + fit.rmse_db).toFixed(1)}`).join(" ")} ${calibrated
-            .map((value, index) => `${x(samples[index]?.distanceM ?? 0).toFixed(1)},${y(value - fit.rmse_db).toFixed(1)}`)
+        : `${calibrated.map((value, index) => `${x(pairs[index]?.distanceM ?? 0).toFixed(1)},${y(value + fit.rmse_db).toFixed(1)}`).join(" ")} ${calibrated
+            .map((value, index) => `${x(pairs[index]?.distanceM ?? 0).toFixed(1)},${y(value - fit.rmse_db).toFixed(1)}`)
             .reverse()
             .join(" ")}`
     const total = routeLengths(route.waypoints_m, route.closed_loop).total
     const walked = route.default_speed_mps * simTimeS
     const at = pointAlongRoute(route.waypoints_m, route.closed_loop, walked)
-    const distance = route.closed_loop ? (((walked % total) + total) % total) : Math.min(walked, total)
+    // A route of no length is stood on, not walked round: there is nothing to take a remainder of.
+    const distance = total <= 0 ? 0 : route.closed_loop ? (((walked % total) + total) % total) : Math.min(walked, total)
     const along = samples.reduce((best, sample) => (Math.abs(sample.distanceM - distance) < Math.abs(best.distanceM - distance) ? sample : best), samples[0] ?? { distanceM: 0, valueDbm: null, x: 0, y: 0 })
     readout = `${walk.name === "" ? walk.field_id : walk.name} · 全长 ${total.toFixed(1)} m · ${count} 个采样点 · 播放头对应第 ${Math.round((distance / Math.max(total, 1e-9)) * (count - 1)) + 1} 个采样点（${distance.toFixed(1)} m）`
     chart = (

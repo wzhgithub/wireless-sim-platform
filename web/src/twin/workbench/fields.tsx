@@ -91,7 +91,15 @@ export interface NumberFieldProps {
 /** A number that is sent when the field is left or Enter is pressed in it, and only if it changed. */
 export function NumberField({ label, value, step = 1, disabled = false, hint, onCommit }: NumberFieldProps): ReactElement {
   const [text, setText] = useState<string | null>(null)
+  // A number left in the field is sent once. What was sent is forgotten as soon as the field's
+  // value changes — when the gateway refuses the edit and the field goes back, or the edit is undone
+  // — so that the same number may be entered again, and is sent again.
   const lastSent = useRef<number | null>(null)
+  const shown = useRef(value)
+  if (shown.current !== value) {
+    shown.current = value
+    lastSent.current = null
+  }
   const commit = (): void => {
     if (text === null) {
       return

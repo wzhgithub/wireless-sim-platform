@@ -18,6 +18,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import { GatewayError } from "../../api/gatewayClient"
 import type { GatewayClient } from "../../api/gatewayClient"
 import type { BiasRegressionResponseJson, CoverageDeltaResponseJson, CoverageFieldResponseJson } from "../api/types"
 import type { TwinVenueJson } from "../api/types"
@@ -66,6 +67,8 @@ export interface CoverageQuery {
   readonly venueVersion: string | null
   /** Rises whenever the scene may have changed. */
   readonly revision: number
+  /** Told of what went wrong with a comparison of fields, for the page to show. */
+  readonly onNotice?: (notice: { readonly tone: "warning" | "error"; readonly title: string; readonly body: string }) => void
 }
 
 /** How long the scene rests before its field is computed, so that one change is one field. */
@@ -122,6 +125,8 @@ export function useCoverageField(client: GatewayClient, query: CoverageQuery): C
   latest.current = state
   const alive = useRef(true)
   const retraces = useRef(0)
+  const notice = useRef(query.onNotice)
+  notice.current = query.onNotice
   /** The id of the field shown, kept as soon as it arrives: an answer that follows at once is read against it. */
   const shownField = useRef<string | null>(null)
 
@@ -150,11 +155,23 @@ export function useCoverageField(client: GatewayClient, query: CoverageQuery): C
         if (alive.current && shownField.current === field.field_id) {
           setState((current) => ({ ...current, delta, layer: current.layer === "field" ? "delta" : current.layer }))
         }
-      } catch {
-        // The gateway no longer keeps the baseline: the comparison is let go, and the field stays.
-        if (alive.current && shownField.current === field.field_id) {
-          setState((current) => ({ ...current, baselineId: null, delta: null, layer: "field" }))
+      } catch (error) {
+        // A baseline the gateway no longer keeps is let go of, and the field stays; any other
+        // refusal is told of. Either way the page does not wait for a difference that will not come.
+        if (!alive.current || shownField.current !== field.field_id) {
+          return
         }
+        const forgotten = error instanceof GatewayError && error.status === 404
+        setState((current) =>
+          forgotten
+            ? { ...current, baselineId: null, delta: null, layer: "field" }
+            : { ...current, failure: workbenchErrorMessage(error) },
+        )
+        notice.current?.({
+          tone: forgotten ? "warning" : "error",
+          title: forgotten ? "对照场已取消" : "覆盖差值没有算出",
+          body: `${workbenchErrorMessage(error)}${forgotten ? " 网关不再保留设为对照的那个覆盖场，对照已取消。" : ""}`,
+        })
       }
     },
     [client],

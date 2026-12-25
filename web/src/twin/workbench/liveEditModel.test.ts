@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest"
 import type { LiveEditPatchJson, TimelineActionJson } from "../api/types"
-import { CABINET_ID, DOG, LIVE_STATION, OTHER_STATION, PARTITION_ID, VIRTUAL_STATION } from "./workbenchFixtures"
+import { CABINET_ID, DOG, JAMMER_ID, LIVE_STATION, OTHER_STATION, PARTITION_ID, VIRTUAL_STATION } from "./workbenchFixtures"
 import { workbenchBundleFixture, workbenchVenueFixture } from "./workbenchFixtures"
 import {
   a3ParamsOf,
   applyPatches,
+  jammerIsEmittingAt,
+  nearestJammerOf,
   coalescePatches,
   coverageGridFor,
   draftBundle,
@@ -104,8 +106,8 @@ describe("a live edit written into the scene", () => {
   })
 
   it("starts or stops a jammer as an interference action of the timeline", () => {
-    const stopped = applyPatches(initial(), [set("jammer", "jam-1", "enabled", false)], 8, 6)
-    expect(stopped.draft.timeline.at(-1)).toMatchObject({ kind: "interference", at_s: 8, target_id: "jam-1", params: { jammer_id: "jam-1", on: false } })
+    const stopped = applyPatches(initial(), [set("jammer", JAMMER_ID, "enabled", false)], 20, 6)
+    expect(stopped.draft.timeline.at(-1)).toMatchObject({ kind: "interference", at_s: 20, target_id: "jam-00", params: { jammer_id: JAMMER_ID, on: false } })
   })
 
   it("raises a body, moves it and changes what it costs a wave", () => {
@@ -145,6 +147,28 @@ describe("a live edit written into the scene", () => {
     const opened = applyPatches(redrawn.draft, [set("route", "dog-01-patrol", "closed_loop", false)], 0, 13)
     const faster = applyPatches(opened.draft, [set("route", "dog-01-patrol", "default_speed_mps", 1.5)], 0, 14)
     expect(faster.draft.venue.routes[0]).toMatchObject({ closed_loop: false, default_speed_mps: 1.5 })
+  })
+})
+
+describe("a jammer", () => {
+  it("emits only inside the window the scenario gives it, whatever the timeline says", () => {
+    const draft = initial()
+    expect(jammerIsEmittingAt(draft, JAMMER_ID, 0)).toBe(false)
+    expect(jammerIsEmittingAt(draft, JAMMER_ID, 14.9)).toBe(false)
+    expect(jammerIsEmittingAt(draft, JAMMER_ID, 15)).toBe(true)
+    expect(jammerIsEmittingAt(draft, JAMMER_ID, 29.9)).toBe(true)
+    expect(jammerIsEmittingAt(draft, JAMMER_ID, 30)).toBe(false)
+    expect(jammerIsEmittingAt(draft, "no-such-jammer", 20)).toBe(false)
+  })
+
+  it("is switched off by a timed action inside its window, and switched on again", () => {
+    const off = applyPatches(initial(), [set("jammer", JAMMER_ID, "enabled", false)], 20, 1)
+    expect(jammerIsEmittingAt(off.draft, JAMMER_ID, 20)).toBe(false)
+    expect(jammerIsEmittingAt(off.draft, JAMMER_ID, 16)).toBe(true)
+    expect(off.inverses).toEqual([set("jammer", JAMMER_ID, "enabled", true)])
+    const on = applyPatches(off.draft, [set("jammer", JAMMER_ID, "enabled", true)], 22, 2)
+    expect(jammerIsEmittingAt(on.draft, JAMMER_ID, 22)).toBe(true)
+    expect(jammerIsEmittingAt(on.draft, JAMMER_ID, 21)).toBe(false)
   })
 })
 
@@ -292,5 +316,45 @@ describe("what the workbench asks of a scene", () => {
   it("finds an edit that changes nothing, for asking an estimate of a scene as it stands", () => {
     const probe = estimateProbePatch(initial(), 25)
     expect(probe).toEqual(set("node", OTHER_STATION, "enabled", true))
+  })
+
+  it("asks that estimate of a station a person may change, never of one the Live Site owns", () => {
+    const lockedFirst = initialDraft(workbenchBundleFixture(), workbenchVenueFixture({ site_boundary: { ...workbenchVenueFixture().site_boundary, locked_node_ids: [OTHER_STATION] } }))
+    // The station is off at 25 s by the scene's own timeline, so the edit that changes nothing keeps it off.
+    expect(estimateProbePatch(lockedFirst, 25)).toEqual(set("node", VIRTUAL_STATION, "enabled", false))
+    expect(estimateProbePatch(lockedFirst, 10)).toEqual(set("node", VIRTUAL_STATION, "enabled", true))
+    const allLocked = initialDraft(workbenchBundleFixture(), workbenchVenueFixture({ site_boundary: { ...workbenchVenueFixture().site_boundary, locked_node_ids: [LIVE_STATION, OTHER_STATION, VIRTUAL_STATION] } }))
+    expect(estimateProbePatch(allLocked, 25)).toBeNull()
+  })
+})
+
+describe("a jammer switched by the scene's script", () => {
+  const scripted = (atS: number, on = true): Parameters<typeof foldEdits>[1][number] => ({
+    kind: "timeline",
+    id: 1,
+    label: "interference",
+    action: { action_id: "plan-1", kind: "interference", at_s: atS, target_id: "jam-00", params: { jammer_id: JAMMER_ID, on } },
+  })
+
+  it("is set to emit from the action's moment, for as long as it emitted before, when the moment lies before its window", () => {
+    const before = initial().scenario.jammers[JAMMER_ID]
+    expect(before).toMatchObject({ start_s: 15, stop_s: 30 })
+    const moved = foldEdits(initial(), [scripted(10)]).draft.scenario.jammers[JAMMER_ID]
+    expect(moved).toMatchObject({ start_s: 10, stop_s: 25 })
+    expect(jammerIsEmittingAt(foldEdits(initial(), [scripted(10)]).draft, JAMMER_ID, 12)).toBe(true)
+  })
+
+  it("keeps its window when the action lies inside it, or switches the jammer off", () => {
+    expect(foldEdits(initial(), [scripted(20)]).draft.scenario.jammers[JAMMER_ID]).toMatchObject({ start_s: 15, stop_s: 30 })
+    expect(foldEdits(initial(), [scripted(40, false)]).draft.scenario.jammers[JAMMER_ID]).toMatchObject({ start_s: 15, stop_s: 30 })
+    // An action after the window closed moves the window to begin there.
+    expect(foldEdits(initial(), [scripted(40)]).draft.scenario.jammers[JAMMER_ID]).toMatchObject({ start_s: 40, stop_s: 55 })
+  })
+
+  it("is found by its distance to a point of the place", () => {
+    expect(nearestJammerOf(initial(), [14, 3])).toBe(JAMMER_ID)
+    expect(nearestJammerOf(initial(), [0, 0])).toBe(JAMMER_ID)
+    const none = initialDraft(workbenchBundleFixture(), workbenchVenueFixture())
+    expect(nearestJammerOf({ ...none, scenario: { ...none.scenario, jammers: {} } }, [0, 0])).toBeNull()
   })
 })

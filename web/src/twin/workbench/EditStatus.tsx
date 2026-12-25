@@ -32,7 +32,7 @@ export function PendingBadge({ pending }: { readonly pending: PendingEdit }): Re
     return (
       <span role="note" aria-label="数据来源与置信级别" className="inline-flex flex-wrap items-center gap-1.5">
         <StatusTag tone={pending.phase === "failed" ? "error" : "warning"}>
-          {pending.phase === "failed" ? "精确重算失败 · 当前为估算" : "精确重算已取消 · 当前为估算"}
+          {pending.phase === "failed" ? "精确重算失败" : "精确重算已取消"}
         </StatusTag>
       </span>
     )
@@ -47,7 +47,7 @@ export function EditStatus({ busy, computing, failure, pending, onRunNow }: Edit
   if (failure !== null) {
     return (
       <p role="alert" className="flex flex-wrap items-center gap-2 text-foreground">
-        <span className="font-medium text-destructive">场景没有计算：</span>
+        <span className="font-medium text-destructive">精确计算没有完成：</span>
         <span className="min-w-0 flex-1">{failure}</span>
         <RetryNowButton disabled={busy} onClick={onRunNow} />
       </p>
@@ -60,7 +60,7 @@ export function EditStatus({ busy, computing, failure, pending, onRunNow }: Edit
         <PendingBadge pending={pending} />
         <span>
           {ended
-            ? `「${pending.label}」的精确重算${pending.phase === "failed" ? "没有完成" : "已取消"}，画面上的数字仍是估算。`
+            ? `「${pending.label}」的精确重算${pending.phase === "failed" ? "没有完成" : "已取消"}；画面上的数字是改动之前那次运行的精确结果，不是这次改动的。`
             : `「${pending.label}」已按估算显示，引擎正在精确重算。`}
         </span>
         {ended && pending.message !== "" && <span className="text-muted-foreground">{pending.message}</span>}

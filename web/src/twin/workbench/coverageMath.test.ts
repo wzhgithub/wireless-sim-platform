@@ -104,3 +104,16 @@ describe("the numbers of the cards", () => {
     expect(kpiDeltas(now, was)).toEqual({ coverage: expect.closeTo(-0.1), meanRsrpDbm: null, meanSinrDb: -2, throughputMbps: -1 })
   })
 })
+
+describe("a walk along a route that goes nowhere", () => {
+  it("stands still rather than divide by a length of nothing, and leaves no reading out of place", () => {
+    const nowhere = square([[3, 3], [3, 3]])
+    expect(routeLengths(nowhere, true).total).toBe(0)
+    expect(pointAlongRoute(nowhere, true, 5)).toEqual([3, 3, 0])
+    expect(pointAlongRoute(nowhere, false, 5)).toEqual([3, 3, 0])
+    const field = coverageFieldFixture("f1")
+    const samples = fieldAlongRoute(field, field.values, nowhere, true, 4)
+    expect(samples.map((sample) => sample.distanceM)).toEqual([0, 0, 0, 0])
+    expect(samples.every((sample) => sample.valueDbm !== null && Number.isFinite(sample.valueDbm))).toBe(true)
+  })
+})

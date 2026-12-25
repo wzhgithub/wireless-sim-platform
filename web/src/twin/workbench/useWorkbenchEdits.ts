@@ -75,7 +75,11 @@ export function tellOfEvent(event: LiveEditEvent, toasts: Toasts): void {
   } else if (event.type === "failed") {
     toasts.push({ tone: "error", title: "精确重算失败", body: event.message })
   } else {
-    toasts.push({ tone: "warning", title: "精确重算已取消", body: "画面上的数字仍是估算；可以用「立即应用并重算」重新计算。" })
+    toasts.push({
+      tone: "warning",
+      title: "精确重算已取消",
+      body: "画面上的数字是改动之前那次运行的精确结果，不是这次改动的；可以用「立即应用并重算」重新计算。",
+    })
   }
 }
 
