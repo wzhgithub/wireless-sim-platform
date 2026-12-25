@@ -69,6 +69,16 @@ export interface PendingEdit {
   readonly message: string
 }
 
+/**
+ * A scene on its way to replacing the one on screen: its session has been opened and its exact
+ * result is being computed. Its estimate is shown at once, apart from the edits of the session on
+ * screen, which go on being followed until the new session takes over.
+ */
+export interface SceneEstimate {
+  readonly label: string
+  readonly estimate: EstimateJson | null
+}
+
 /** One exact run the workbench has shown, and what brought it about. */
 export interface SessionRun {
   readonly runId: string
@@ -105,12 +115,18 @@ export interface LiveEditOptions {
 /** How a scene brought in as a file was taken. */
 export type ImportedScene = { readonly ok: true; readonly venue: TwinVenueJson } | { readonly ok: false; readonly error: unknown }
 
+/** A session on its way to replacing the one on screen. */
+interface Switch {
+  readonly label: string
+}
+
 interface SessionState {
   readonly session: TwinSessionResponseJson | null
   readonly activeRunId: string | null
   readonly baselineRunId: string | null
   readonly pinnedBaselineRunId: string | null
   readonly pending: PendingEdit | null
+  readonly sceneEstimate: SceneEstimate | null
   readonly runs: readonly SessionRun[]
   /** What is being computed, for which no estimate is shown; null when nothing is. */
   readonly computing: string | null
@@ -127,6 +143,7 @@ const START: SessionState = {
   baselineRunId: null,
   pinnedBaselineRunId: null,
   pending: null,
+  sceneEstimate: null,
   runs: [],
   computing: null,
   busy: false,
@@ -148,6 +165,8 @@ export interface LiveEditController {
   readonly baselineRunId: string | null
   readonly pinnedBaselineRunId: string | null
   readonly pending: PendingEdit | null
+  /** The estimate of a scene whose session was opened and whose exact result is not made yet; null when none is. */
+  readonly sceneEstimate: SceneEstimate | null
   readonly runs: readonly SessionRun[]
   readonly computing: string | null
   readonly busy: boolean
@@ -226,6 +245,8 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
   const newestAccepted = useRef<number | null>(null)
   // Everything that waits on the gateway for one session is let go when the session is left or computed anew.
   const generation = useRef(0)
+  // The session being switched to, while it is not adopted yet: null when the session on screen is simply used.
+  const switching = useRef<Switch | null>(null)
   const pollTimer = useRef<number | null>(null)
   const queued = useRef<Promise<unknown>>(Promise.resolve())
 
@@ -234,6 +255,7 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     return () => {
       alive.current = false
       generation.current += 1
+      switching.current = null
       if (pollTimer.current !== null) {
         window.clearTimeout(pollTimer.current)
       }
@@ -274,8 +296,10 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     setState((current) => ({
       ...current,
       pending: null,
-      computing: null,
-      busy: false,
+      sceneEstimate: switching.current === null ? null : current.sceneEstimate,
+      // An edit of the session on screen, ending while another is being switched to, does not end that.
+      computing: switching.current?.label ?? null,
+      busy: switching.current !== null,
       failure: null,
       activeRunId: runId,
       baselineRunId: current.pinnedBaselineRunId ?? current.activeRunId,
@@ -286,7 +310,7 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
 
   const fail = (message: string): void => {
     if (alive.current) {
-      setState((current) => ({ ...current, pending: null, computing: null, busy: false, failure: message }))
+      setState((current) => ({ ...current, pending: null, sceneEstimate: null, computing: null, busy: false, failure: message }))
     }
   }
 
@@ -297,6 +321,8 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
   const beginSession = (sameSession: boolean): number => {
     generation.current += 1
     newestAccepted.current = null
+    // No session is being switched to any more: the one adopted, or the one kept, is the session on screen.
+    switching.current = null
     if (!sameSession) {
       nextSeq.current = 0
     }
@@ -306,6 +332,52 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
   /** An edit is numbered after every edit the session has taken, as the gateway itself counts them. */
   const countFrom = (session: TwinSessionResponseJson): void => {
     nextSeq.current = Math.max(nextSeq.current, session.latest_edit_seq ?? 0)
+  }
+
+  /** Whether a session being switched to is still the one being switched to. */
+  const isSwitching = (to: Switch): boolean => alive.current && switching.current === to
+
+  /**
+   * Starts switching to another session. The page is busy from here on; nothing else of the session
+   * on screen is given up — its edits are still counted and its recomputations still followed — until
+   * the other session has a run to show.
+   */
+  const beginSwitch = (label: string): Switch => {
+    const to: Switch = { label }
+    switching.current = to
+    if (alive.current) {
+      setState((current) => ({ ...current, busy: true, computing: label, failure: null }))
+    }
+    return to
+  }
+
+  /**
+   * The switch did not lead to another session. The session on screen is the one there was, with
+   * whatever happened to it meanwhile: an edit of it that ended in the meantime is shown, and one
+   * still being recomputed is followed on.
+   */
+  const endSwitch = (to: Switch, failure: string | null): void => {
+    if (!isSwitching(to)) {
+      return
+    }
+    switching.current = null
+    setState((current) => ({
+      ...current,
+      busy: false,
+      computing: null,
+      sceneEstimate: null,
+      failure: failure ?? current.failure,
+    }))
+  }
+
+  /**
+   * Another session takes the place of the one on screen: its edits are counted from where it
+   * stands, and the recomputations of the session before are followed no more.
+   */
+  const adopt = (session: TwinSessionResponseJson): void => {
+    beginSession(false)
+    countFrom(session)
+    setState((current) => ({ ...current, session }))
   }
 
   /**
@@ -329,6 +401,32 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
       if (job.status === "failed" || job.status === "cancelled") {
         fail(jobFailureMessage(job))
         return null
+      }
+      await wait(delay)
+      delay = nextDelay(delay)
+    }
+  }
+
+  /**
+   * Reads the job of a session not adopted yet until it ends. Its failure is the switch's to
+   * report, not the session's on screen; null when another session took over meanwhile.
+   */
+  const awaitSwitchedJob = async (
+    jobId: string,
+    to: Switch,
+  ): Promise<{ readonly runId: string } | { readonly failure: string } | null> => {
+    let delay = leastPollMs
+    for (;;) {
+      const job = await fetchJob(client, jobId)
+      if (!isSwitching(to)) {
+        return null
+      }
+      if (job.status === "succeeded") {
+        const runId = runOfJob(job)
+        return runId === null ? { failure: "精确计算结束了，但没有产生运行。可以用「立即应用并重算」再试。" } : { runId }
+      }
+      if (job.status === "failed" || job.status === "cancelled") {
+        return { failure: jobFailureMessage(job) }
       }
       await wait(delay)
       delay = nextDelay(delay)
@@ -563,125 +661,135 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     })
   }
 
+  /**
+   * Makes a change no live edit can carry by opening a session on the scene as it now stands.
+   * The session on screen is left alone until the new one has computed its scene: should the
+   * gateway refuse the scene, or fail to run it, the session on screen is still the one in use,
+   * its edits still counted and its recomputations still followed.
+   */
   const rebuild = async (
     bundle: TwinSceneBundleJson,
     label: string,
     probe: { readonly patch: LiveEditPatchJson; readonly atS: number } | null,
   ): Promise<boolean> => {
-    const before = latest.current
-    const previousRun = before.activeRunId
-    const born = beginSession(false)
-    if (alive.current) {
-      setState((current) => ({ ...current, pending: null, computing: label, busy: true, failure: null }))
-    }
-    /**
-     * No session was opened on the change, or its run was not made: the session before is the one
-     * still edited, and what was shown for it is shown again — with the failure, if there was one.
-     */
-    const keepPrevious = (message: string | null): void => {
-      if (alive.current && born === generation.current) {
-        setState({ ...before, failure: message })
-      }
-    }
+    const previousRun = latest.current.activeRunId
+    const to = beginSwitch(label)
     try {
       const session = await openSession(client, { bundle, engine_backend: engineBackend, window_ms: windowMs })
-      if (!alive.current || born !== generation.current) {
+      if (!isSwitching(to)) {
         return false
       }
-      countFrom(session)
       if (probe !== null) {
-        // The key 0 stands for the scene as a whole; the gateway is asked with the edit number one,
-        // which it does not keep, since an estimate stores nothing.
-        newestAccepted.current = 0
-        setState((current) => ({
-          ...current,
-          session,
-          pending: { seq: 0, label, phase: "running", estimate: current.pending?.estimate ?? null, message: "" },
-        }))
-        void estimateOf(session.session_id, 0, 1, { atS: probe.atS, patches: [probe.patch] }, previousRun ?? "none")
-      } else {
-        newestAccepted.current = null
-        setState((current) => ({ ...current, session }))
+        // The scene's estimate is shown at once. It is asked with the edit number one, which the
+        // gateway does not keep, since an estimate stores nothing.
+        setState((current) => ({ ...current, sceneEstimate: { label, estimate: null } }))
+        void estimateSceneOf(session.session_id, probe, previousRun ?? "none", to)
       }
       const job = await runSession(client, session.session_id)
-      const runId = await awaitJob(job.job_id, born)
-      if (runId === null) {
-        // The job's own failure has been told of already; it is kept.
-        keepPrevious(latest.current.failure)
+      const made = await awaitSwitchedJob(job.job_id, to)
+      if (!isSwitching(to) || made === null) {
         return false
       }
-      swapTo(runId, { label, kind: "edit" }, probe !== null)
+      if ("failure" in made) {
+        endSwitch(to, made.failure)
+        return false
+      }
+      // The scene is computed: its session takes the place of the one before.
+      adopt(session)
+      swapTo(made.runId, { label, kind: "edit" }, probe !== null)
       return true
     } catch (error) {
-      if (alive.current && born === generation.current) {
-        keepPrevious(workbenchErrorMessage(error))
-      }
+      endSwitch(to, workbenchErrorMessage(error))
       return false
     }
   }
 
+  /** Asks the estimate of a scene whose session was just opened, and shows it while its exact result is computed. */
+  const estimateSceneOf = async (
+    sessionId: string,
+    probe: { readonly patch: LiveEditPatchJson; readonly atS: number },
+    baseRunId: string,
+    to: Switch,
+  ): Promise<void> => {
+    try {
+      const answer = await estimateEdit(client, sessionId, {
+        session_id: sessionId,
+        edit_seq: 1,
+        base_run_id: baseRunId,
+        edit_time_s: probe.atS,
+        delta_patch: [probe.patch],
+        engine_backend: engineBackend,
+      })
+      if (isSwitching(to)) {
+        setState((current) =>
+          current.sceneEstimate === null ? current : { ...current, sceneEstimate: { ...current.sceneEstimate, estimate: answer.estimate } },
+        )
+      }
+    } catch {
+      // The estimate is a courtesy shown while the exact result is computed; its refusal is the run's to report.
+    }
+  }
+
+  /**
+   * Opens a session on a scene brought in as a file. The venue the file carries is stored through
+   * the gateway when the gateway has no such venue, and only what the gateway took is shown. The
+   * session on screen is left alone until the new one has computed its scene: when any step is
+   * refused, that session and the scene on screen are as they were.
+   */
   const openImported = async (
     bundle: TwinSceneBundleJson,
     venueDocument: TwinVenueJson | null,
     label: string,
   ): Promise<ImportedScene> => {
-    const before = latest.current
-    const born = beginSession(false)
-    // Nothing may be changed while the scene is being brought in: on a refusal everything goes back.
-    if (alive.current) {
-      setState((current) => ({ ...current, busy: true, computing: label, failure: null }))
-    }
-    const refused = (error: unknown): ImportedScene => {
-      if (alive.current && born === generation.current) {
-        setState(before)
-      }
-      return { ok: false, error }
-    }
+    const to = beginSwitch(label)
+    /** Another session took over while this scene was being brought in: nothing more is done. */
+    const left = (): ImportedScene => ({ ok: false, error: new GatewayError(0, "LEFT", "another session was opened while this scene was brought in") })
     let venue: TwinVenueJson
     try {
       venue = (await fetchVenueDocument(client, bundle.venue.venue_id, bundle.venue.version)).venue
     } catch (missing) {
       if (venueDocument === null) {
-        return refused(missing)
+        endSwitch(to, null)
+        return { ok: false, error: missing }
       }
       // The venue the file carries is stored through the gateway first, which holds it to the
       // contract: only what the gateway took is shown.
       try {
         venue = (await saveVenue(client, { ...venueDocument, venue_id: bundle.venue.venue_id, version: bundle.venue.version })).venue
       } catch (error) {
-        return refused(error)
+        endSwitch(to, null)
+        return { ok: false, error }
       }
     }
-    if (!alive.current || born !== generation.current) {
-      return { ok: false, error: new GatewayError(0, "LEFT", "another session was opened while this scene was brought in") }
+    if (!isSwitching(to)) {
+      return left()
     }
     try {
       const session = await openSession(client, { bundle, engine_backend: engineBackend, window_ms: windowMs })
-      if (!alive.current || born !== generation.current) {
-        return { ok: false, error: new GatewayError(0, "LEFT", "another session was opened while this scene was brought in") }
+      if (!isSwitching(to)) {
+        return left()
       }
-      countFrom(session)
-      newestAccepted.current = null
-      setState((current) => ({ ...current, session }))
       const job = await runSession(client, session.session_id)
-      const runId = await awaitJob(job.job_id, born)
-      if (runId === null) {
-        const failure = latest.current.failure
-        if (alive.current && born === generation.current) {
-          setState({ ...before, failure })
-        }
-        return { ok: false, error: new GatewayError(0, "NO_RUN", failure ?? "the scene's run was not made") }
+      const made = await awaitSwitchedJob(job.job_id, to)
+      if (!isSwitching(to) || made === null) {
+        return left()
       }
-      setState((current) => ({
-        ...current,
-        busy: false,
-        computing: null,
-        activeRunId: runId,
-        runs: [...current.runs, { runId, label, kind: "scene" }],
+      if ("failure" in made) {
+        endSwitch(to, made.failure)
+        return { ok: false, error: new GatewayError(0, "NO_RUN", made.failure) }
+      }
+      adopt(session)
+      // A scene brought in is another scene: no run of the one before is kept to read it against.
+      setState(() => ({
+        ...START,
+        session,
+        activeRunId: made.runId,
+        runs: [{ runId: made.runId, label, kind: "scene" }],
       }))
       return { ok: true, venue }
     } catch (error) {
-      return refused(error)
+      endSwitch(to, null)
+      return { ok: false, error }
     }
   }
 
@@ -693,7 +801,7 @@ export function useLiveEditSession(client: GatewayClient, options: LiveEditOptio
     // The same session is computed again: its edits go on being counted from where they stand.
     const born = beginSession(true)
     if (alive.current) {
-      setState((current) => ({ ...current, pending: null, computing: "立即应用并重算", busy: true, failure: null }))
+      setState((current) => ({ ...current, pending: null, sceneEstimate: null, computing: "立即应用并重算", busy: true, failure: null }))
     }
     try {
       const job = await runSession(client, sessionId)

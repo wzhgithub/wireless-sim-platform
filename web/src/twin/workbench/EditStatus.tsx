@@ -12,7 +12,7 @@ import type { ReactElement } from "react"
 import { Spinner, StatusTag } from "../../ui/kit"
 import { ConfidenceBadge } from "../shared/ConfidenceBadge"
 import type { ConfidenceLevel } from "../api/types"
-import type { PendingEdit } from "./useLiveEditSession"
+import type { PendingEdit, SceneEstimate } from "./useLiveEditSession"
 
 export interface EditStatusProps {
   /** A session is being opened or a new scene computed: nothing may be changed. */
@@ -22,6 +22,8 @@ export interface EditStatusProps {
   /** Why the scene could not be computed; null when it could. */
   readonly failure: string | null
   readonly pending: PendingEdit | null
+  /** The estimate of a scene whose session was opened and whose exact result is not made yet; null when none is. */
+  readonly sceneEstimate: SceneEstimate | null
   /** Asks for the session's scene to be computed exactly now. */
   readonly onRunNow: () => void
 }
@@ -43,13 +45,30 @@ export function PendingBadge({ pending }: { readonly pending: PendingEdit }): Re
 }
 
 /** How the scene's numbers stand: estimated, being computed, or the engine's own. */
-export function EditStatus({ busy, computing, failure, pending, onRunNow }: EditStatusProps): ReactElement {
+export function EditStatus({
+  busy,
+  computing,
+  failure,
+  pending,
+  sceneEstimate = null,
+  onRunNow,
+}: EditStatusProps): ReactElement {
   if (failure !== null) {
     return (
       <p role="alert" className="flex flex-wrap items-center gap-2 text-foreground">
         <span className="font-medium text-destructive">精确计算没有完成：</span>
         <span className="min-w-0 flex-1">{failure}</span>
         <RetryNowButton disabled={busy} onClick={onRunNow} />
+      </p>
+    )
+  }
+  // A scene being switched to is the newest thing going on: its estimate is shown while its exact
+  // result is computed, before the estimate of any edit of the session on screen.
+  if (sceneEstimate !== null) {
+    return (
+      <p role="status" aria-label="改动状态" className="flex flex-wrap items-center gap-2 text-foreground">
+        <PendingBadge pending={{ seq: 0, label: sceneEstimate.label, phase: "running", estimate: sceneEstimate.estimate, message: "" }} />
+        <span>「{sceneEstimate.label}」{sceneEstimate.estimate === null ? "正在估算" : "已按估算显示"}，引擎正在精确重算。</span>
       </p>
     )
   }

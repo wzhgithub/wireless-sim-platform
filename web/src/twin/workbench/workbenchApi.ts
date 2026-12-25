@@ -592,7 +592,7 @@ export function sceneFileProblemWord(problem: SceneFileProblem): string {
     too_large: "这个文件超过 5 MiB，没有读取。",
     not_a_document: "这个文件不是一个场景文档（一个 JSON 对象）。",
     no_scene: "这个文件里的场景（TwinSceneBundle）不完整：场景、场景规格或定时动作无法读取。",
-    bad_timeline_action: "场景时间轴里有一个动作无法读取：动作的编号、类型、时刻或目标不完整。",
+    bad_timeline_action: "场景时间轴的定时动作里有一个动作无法读取：动作的编号、类型、时刻、目标或参数不完整。",
     bad_venue: "文件里的场所文档（TwinVenue）无法读取。",
   }
   return words[problem]
@@ -706,7 +706,9 @@ export function timelineProblem(value: readonly unknown[], scenario: unknown): "
     }
     ids.add(item["action_id"])
     const params = item["params"]
-    if (!isCount(item["at_s"]) || item["at_s"] > duration || !isText(item["target_id"]) || !isObject(nodes[item["target_id"]]) || (params !== undefined && !isObject(params))) {
+    // The parameters are carried even when there are none: a switch without them says not whether
+    // it switches the station on or off.
+    if (!isCount(item["at_s"]) || item["at_s"] > duration || !isText(item["target_id"]) || !isObject(nodes[item["target_id"]]) || !isObject(params)) {
       return "bad_timeline_action"
     }
   }

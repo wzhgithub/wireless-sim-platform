@@ -33,20 +33,26 @@ export const ACTION_TRACKS: readonly (readonly [TimelineActionJson["kind"], stri
   ["sample", "采样"],
 ]
 
+/** What an action of a script carries, when it carries anything: one that reached the page without its parameters says nothing. */
+function paramsOf(action: TimelineActionJson): Readonly<Record<string, unknown>> {
+  return action.params ?? {}
+}
+
 /** What an action does, in a few words: where a terminal is moved, whether a station is switched on or off. */
 export function actionWord(action: TimelineActionJson): string {
+  const params = paramsOf(action)
   if (action.kind === "station_switch") {
-    return action.params["on"] === false ? "关闭" : "开启"
+    return params["on"] === false ? "关闭" : "开启"
   }
   if (action.kind === "interference") {
-    const jammer = action.params["jammer_id"]
-    return action.params["on"] === false ? `关闭干扰机 ${String(jammer ?? "")}`.trim() : `开启干扰机 ${String(jammer ?? "")}`.trim()
+    const jammer = params["jammer_id"]
+    return params["on"] === false ? `关闭干扰机 ${String(jammer ?? "")}`.trim() : `开启干扰机 ${String(jammer ?? "")}`.trim()
   }
   if (action.kind === "move") {
-    const route = action.params["route_id"]
+    const route = params["route_id"]
     return route === undefined ? "移动" : `沿路线 ${String(route)} 移动`
   }
-  const metric = action.params["metric"]
+  const metric = params["metric"]
   return metric === undefined ? "采样" : `采样 ${String(metric)}`
 }
 

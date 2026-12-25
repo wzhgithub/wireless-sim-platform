@@ -255,7 +255,7 @@ export function stationInService(draft: WorkbenchDraft, nodeId: string, atS: num
     .sort((left, right) => left.action.at_s - right.action.at_s || left.index - right.index)
   const last = switches.at(-1)?.action
   if (last !== undefined) {
-    inService = last.params["on"] !== false
+    inService = paramsOf(last)["on"] !== false
   }
   return inService
 }
@@ -274,8 +274,8 @@ export function jammerIsEmittingAt(draft: WorkbenchDraft, jammerId: string, atS:
   }
   let on = true
   for (const action of draft.timeline) {
-    if (action.kind === "interference" && action.params["jammer_id"] === jammerId && action.at_s <= atS) {
-      on = action.params["on"] !== false
+    if (action.kind === "interference" && paramsOf(action)["jammer_id"] === jammerId && action.at_s <= atS) {
+      on = paramsOf(action)["on"] !== false
     }
   }
   return on
@@ -680,6 +680,11 @@ function routeById(routes: readonly VenueRouteJson[], routeId: string): VenueRou
   return routes.find((route) => route.route_id === routeId) ?? { route_id: routeId, name: "", waypoints_m: [[0, 0, 0], [0, 0, 0]], closed_loop: false, default_speed_mps: 1 }
 }
 
+/** What an action of a scene's script carries, when it carries anything: a document that reached the page without its parameters says nothing. */
+function paramsOf(action: TimelineActionJson): Readonly<Record<string, unknown>> {
+  return action.params ?? {}
+}
+
 /** The Event A3 policy's parameters as the scene binds them, or null when the scene binds the policy to nothing. */
 export function a3ParamsOf(draft: WorkbenchDraft): Record<string, unknown> | null {
   const binding = Object.values(draft.scenario.plugin_bindings).find((item) => item.plugin_id === A3_PLUGIN_ID)
@@ -732,8 +737,9 @@ export function foldEdits(initial: WorkbenchDraft, edits: readonly WorkbenchEdit
     } else if (edit.kind === "timeline") {
       const kept = draft.timeline.filter((action) => action.action_id !== edit.action.action_id)
       draft = withParts(draft, { timeline: [...kept, edit.action] })
-      if (edit.action.kind === "interference" && edit.action.params["on"] !== false) {
-        draft = withParts(draft, { scenario: jammerEmitsAt(draft.scenario, String(edit.action.params["jammer_id"] ?? ""), edit.action.at_s) })
+      const params = paramsOf(edit.action)
+      if (edit.action.kind === "interference" && params["on"] !== false) {
+        draft = withParts(draft, { scenario: jammerEmitsAt(draft.scenario, String(params["jammer_id"] ?? ""), edit.action.at_s) })
       }
       steps.push({ edit, before, after: draft, inverses: [] })
     } else {

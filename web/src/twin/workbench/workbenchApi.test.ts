@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { GatewayError, GatewayUnreachableError, NotSignedInError } from "../../api/gatewayClient"
 import type { GatewayClient } from "../../api/gatewayClient"
 import { VENUE_ID, VENUE_VERSION } from "../api/twinFixtures"
+import type { TimelineActionJson } from "../api/types"
 import { scenarioFixture, withoutKeys, workbenchBundleFixture, workbenchVenueFixture } from "./workbenchFixtures"
 import type { TwinSceneBundleJson } from "../api/types"
 import {
@@ -401,6 +402,16 @@ describe("a scene document read before any of it is trusted", () => {
       timeline_actions: [{ action_id: "a", kind: "sample", at_s: 61, target_id: "rru-live-1", params: {} }],
     })
     expect(refused({ bundle: late })).toMatchObject({ problem: "bad_timeline_action" })
+  })
+
+  it("is refused when an action of its script carries no parameters", () => {
+    // A switch with nothing that says whether it switches the station on or off cannot be read.
+    const bareAction = { action_id: "act-np", kind: "station_switch", at_s: 1, target_id: "rru-live-1" } as unknown as TimelineActionJson
+    expect(refused({ bundle: workbenchBundleFixture({ timeline_actions: [bareAction] }) })).toMatchObject({
+      problem: "bad_timeline_action",
+    })
+    const withParameters = workbenchBundleFixture({ timeline_actions: [{ action_id: "act-1", kind: "station_switch", at_s: 1, target_id: "rru-5", params: {} }] })
+    expect(refused({ bundle: withParameters })).toBeNull()
   })
 
   it("is refused when its venue has no boundary, or bounds that do not enclose a place", () => {

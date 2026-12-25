@@ -719,7 +719,7 @@ export class WorkbenchStandIn {
       job_id: job.jobId,
       superseded_job_ids: superseded.map((item) => item.jobId),
       resumed_from_s: null,
-      estimate: estimateFixture(),
+      estimate: this.estimateOf(seq),
     })
   }
 

@@ -606,13 +606,16 @@ function Workbench({ pollMs }: TwinWorkbenchPageProps): ReactElement {
     () => buildTwinScene({ venue: draft?.venue ?? null, meta: playback?.meta ?? null, frame: playback?.frame ?? null, selectedNodeId }),
     [draft?.venue, playback?.meta, playback?.frame, selectedNodeId],
   )
-  // While an edit's exact result is awaited its estimate is shown; once its recomputation has
+  // A scene being switched to is the newest thing going on, so its estimate is read first; then
+  // the estimate of an edit whose exact result is awaited; and once an edit's recomputation has
   // ended without a run, the engine's last exact window is what the cards hold again.
   const pending = live.pending
+  const sceneEstimate = live.sceneEstimate
   const awaiting = pending !== null && pending.phase !== "failed" && pending.phase !== "cancelled"
-  const estimate = awaiting ? (pending.estimate ?? null) : null
+  const estimate = sceneEstimate?.estimate ?? (awaiting ? (pending.estimate ?? null) : null)
   const kpis = estimate !== null ? kpisOfEstimate(estimate) : playback?.frame ? kpisOfFrame(playback.frame) : null
-  const source: ConfidenceSource = !awaiting ? "engine" : pending.phase === "running" ? "recomputing" : "estimate"
+  const source: ConfidenceSource =
+    sceneEstimate?.estimate != null ? "recomputing" : !awaiting ? "engine" : pending.phase === "running" ? "recomputing" : "estimate"
   const level = confidenceLevelOf(playback?.meta?.confidence_level ?? "") ?? "model_assumption"
   const baselineKpis = useBaselineKpis(client, live.baselineRunId, playback?.frameIndex ?? null)
 
@@ -703,7 +706,14 @@ function Workbench({ pollMs }: TwinWorkbenchPageProps): ReactElement {
       {scene !== null && (
         <>
           <div className="workbench-status rounded-lg border border-border bg-card px-3 py-2">
-            <EditStatus busy={live.busy} computing={live.computing} failure={live.failure} pending={live.pending} onRunNow={() => void live.runNow()} />
+            <EditStatus
+              busy={live.busy}
+              computing={live.computing}
+              failure={live.failure}
+              pending={live.pending}
+              sceneEstimate={live.sceneEstimate}
+              onRunNow={() => void live.runNow()}
+            />
           </div>
           {live.activeRunId !== null && (
             <PlaybackSource

@@ -179,7 +179,8 @@ describe("a change made to the scene", () => {
 
     // The estimate is on screen, and says of itself that it is one.
     await waitFor(() => expect(screen.getAllByText(/估算中/).length).toBeGreaterThan(0))
-    expect(textOf(screen.getByRole("region", { name: "关键指标" }))).toContain("-70.0 dBm")
+    // The estimate the cards hold is the first edit's own: the gateway answers it alike with the edit and to the estimate's request.
+    expect(textOf(screen.getByRole("region", { name: "关键指标" }))).toContain("-61.0 dBm")
 
     released = true
     await waitFor(() => screen.getByText("精确结果已替换估算"), { timeout: LOOKUP_MS })
@@ -1354,5 +1355,174 @@ describe("what carries over, and what is sent again", () => {
     await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(3))
     expect(bodyOf(sent(gateway, "POST", SESSIONS)[2])["bundle"]).toMatchObject({ bundle_id: "lab-workbench" })
     await waitFor(() => expect(picker().value).toBe("lab-workbench"))
+  })
+})
+
+describe("a scene the gateway refused to open", () => {
+  /** A scene file whose venue is a new version under the platform's own venue id: the gateway refuses to store it. */
+  const refusedImport = (): void => {
+    const brought = {
+      bundle: { ...workbenchBundleFixture(), bundle_id: "wont-store", venue: { venue_id: "lab-studio", version: "9.9.9", sha256: "b".repeat(64) } },
+      venue: workbenchVenueFixture({ version: "9.9.9" }),
+    }
+    uploadFile("导入场景文件", new File([JSON.stringify(brought)], "scene.json"))
+  }
+
+  it("leaves the counting of the session's edits where it stood", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+    // Two edits of the first session, both taken and recomputed.
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+    await user.click(switchOf("rru-3"))
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(2))
+    expect(seqsOf(gateway)).toEqual([1, 2])
+
+    // A scene brought in as a file, whose venue the gateway refuses to store.
+    refusedImport()
+    await waitFor(() => expect(textOf(screen.getByRole("alert"))).toContain("权限"))
+
+    // A change made by opening the session anew on the rebuilt scene, which the gateway refuses.
+    gateway.refuse({ method: "POST", path: SESSIONS, times: 1 }, { status: 403, code: "SITE_BOUNDARY_LOCKED" })
+    await user.click(screen.getByRole("button", { name: "为场景加入 A3 切换策略" }))
+    await waitFor(() => expect(sent(gateway, "POST", SESSIONS).map((request) => request.status)).toEqual([201, 403]))
+
+    // The session on screen is still the first one, and its next edit is its third: nothing is numbered from the beginning again.
+    await waitFor(() => expect(isDisabled(switchOf("rru-5"))).toBe(false))
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(seqsOf(gateway)).toEqual([1, 2, 3]))
+    expect(recomputeAsks(gateway).map((request) => request.status)).toEqual([202, 202, 202])
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(3))
+  })
+
+  it("leaves the counting alone when the session it opened could not compute its scene", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const user = userEvent.setup()
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+    await user.click(switchOf("rru-3"))
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(2))
+
+    // The gateway opens a session on the rebuilt scene, but cannot run it.
+    gateway.refuse({ method: "POST", path: "/api/v1/twin/sessions/sess-2/run", times: 1 }, { status: 503, code: "ENGINE_UNAVAILABLE" })
+    await user.click(screen.getByRole("button", { name: "为场景加入 A3 切换策略" }))
+    await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(2))
+    // The failure is told of on the page, and nothing else is: the session on screen is still the first one.
+    await waitFor(() => expect(screen.getAllByRole("alert").map(textOf).join(" ")).toContain("引擎当前不可用"))
+    expect(sent(gateway, "POST", "/api/v1/twin/sessions/sess-2/recompute")).toHaveLength(0)
+
+    await waitFor(() => expect(isDisabled(switchOf("rru-5"))).toBe(false))
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(seqsOf(gateway)).toEqual([1, 2, 3]))
+    expect(recomputeAsks(gateway).every((request) => request.path === sessionRoute("recompute") && request.status === 202)).toBe(true)
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(3))
+  })
+
+  it("keeps following the recomputation of the session's edit through the refusals", async () => {
+    let released = false
+    const gateway = serveWorkbench({ hold: () => released })
+    const rejections = watchUnhandledRejections()
+    await openWorkbench(gateway, "/twin/workbench", { pollMs: 5 })
+    const user = userEvent.setup()
+
+    // The first edit's recomputation is still running.
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(statusAsks(gateway, 1).length).toBeGreaterThan(1))
+    await waitFor(() => expect(screen.getAllByText(/估算中/).length).toBeGreaterThan(0))
+
+    refusedImport()
+    await waitFor(() => expect(textOf(screen.getByRole("alert"))).toContain("权限"))
+    gateway.refuse({ method: "POST", path: SESSIONS, times: 1 }, { status: 403, code: "SITE_BOUNDARY_LOCKED" })
+    await user.click(screen.getByRole("button", { name: "为场景加入 A3 切换策略" }))
+    await waitFor(() => expect(sent(gateway, "POST", SESSIONS).map((request) => request.status)).toEqual([201, 403]))
+
+    // The gateway went on being asked how the first edit stands, all through the two refusals.
+    const pollsAtRefusal = statusAsks(gateway, 1).length
+    await waitFor(() => expect(statusAsks(gateway, 1).length).toBeGreaterThan(pollsAtRefusal + 1), { timeout: LOOKUP_MS })
+    await waitFor(() => expect(isDisabled(switchOf("rru-5"))).toBe(false))
+    expect(screen.getAllByText(/估算中/).length).toBeGreaterThan(0)
+
+    released = true
+
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+    expect(sent(gateway, "GET", `/api/v1/twin/runs/${EDIT_RUN_ID}/playback/meta`)).toHaveLength(1)
+    expect(screen.queryByText(/估算中/)).toBeNull()
+    await letRejectionsSurface()
+    expect(rejections.count()).toBe(0)
+    rejections.stop()
+  })
+
+  it("shows the estimate of a rebuilt scene at once, ahead of the estimate of the session's own edit", async () => {
+    const gateway = serveWorkbench({ hold: () => false })
+    await openWorkbench(gateway, "/twin/workbench", { pollMs: 5 })
+    const user = userEvent.setup()
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(statusText()).toContain("关闭基站 rru-5"))
+    // The session's own edit is still being recomputed (its reading is held), and the rebuilt scene's
+    // exact run is held back too, so that the rebuilt scene's estimate is what is on screen meanwhile.
+    const releaseRun = gateway.defer({ method: "GET", path: "/api/v1/jobs/job-sess-2-run", times: 1 })
+
+    await user.click(screen.getByRole("button", { name: "为场景加入 A3 切换策略" }))
+
+    await waitFor(() => expect(sent(gateway, "POST", "/api/v1/twin/sessions/sess-2/estimate")).toHaveLength(1))
+    // The estimate on screen is the rebuilt scene's, not the session's own edit's.
+    await waitFor(() => expect(statusText()).toContain("A3 切换策略参数"))
+    expect(statusText()).not.toContain("关闭基站 rru-5")
+    expect(statusText()).toContain("估算")
+    expect(kpiText()).toContain("-61.0 dBm")
+
+    releaseRun()
+
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+    expect(sent(gateway, "GET", "/api/v1/twin/runs/run-scene-2/playback/meta")).toHaveLength(1)
+  })
+
+  it("keeps the estimate of the session's own edit on screen when the gateway refuses the rebuilt scene", async () => {
+    let released = false
+    const gateway = serveWorkbench({ hold: () => released })
+    await openWorkbench(gateway, "/twin/workbench", { pollMs: 5 })
+    const user = userEvent.setup()
+    await user.click(switchOf("rru-5"))
+    await waitFor(() => expect(statusText()).toContain("关闭基站 rru-5"))
+    await waitFor(() => expect(kpiText()).toContain("-61.0 dBm"))
+
+    gateway.refuse({ method: "POST", path: SESSIONS, times: 1 }, { status: 403, code: "SITE_BOUNDARY_LOCKED" })
+    await user.click(screen.getByRole("button", { name: "为场景加入 A3 切换策略" }))
+    await waitFor(() => expect(sent(gateway, "POST", SESSIONS).map((request) => request.status)).toEqual([201, 403]))
+    await waitFor(() => expect(isDisabled(switchOf("rru-5"))).toBe(false))
+
+    // The cards still hold the estimate of the session's own edit, badged as one.
+    expect(kpiText()).toContain("-61.0 dBm")
+    expect(screen.getAllByText(/估算中/).length).toBeGreaterThan(0)
+
+    released = true
+
+    await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
+    expect(sent(gateway, "GET", `/api/v1/twin/runs/${EDIT_RUN_ID}/playback/meta`)).toHaveLength(1)
+  })
+})
+
+describe("an action of a scene's script that carries no parameters", () => {
+  it("is refused when it is brought in as a file, and the scene on the page stays as it was", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const rejections = watchUnhandledRejections()
+    const bare = {
+      ...workbenchBundleFixture(),
+      bundle_id: "no-params",
+      timeline_actions: [{ action_id: "act-np", kind: "station_switch", at_s: 1, target_id: "rru-5" }],
+    }
+
+    uploadFile("导入场景文件", new File([JSON.stringify({ bundle: bare })], "scene.json"))
+
+    await waitFor(() => expect(screen.getAllByRole("alert").map(textOf).join(" ")).toContain("定时动作"))
+    expect(sent(gateway, "POST", SESSIONS)).toHaveLength(1)
+    expect(textOf(screen.getByRole("status", { name: "当前打开的场景" }))).toContain("lab-workbench")
+    await letRejectionsSurface()
+    expect(rejections.count()).toBe(0)
+    rejections.stop()
+    expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
   })
 })

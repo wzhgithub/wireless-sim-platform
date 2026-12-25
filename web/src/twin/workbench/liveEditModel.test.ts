@@ -150,6 +150,21 @@ describe("a live edit written into the scene", () => {
   })
 })
 
+describe("an action of the script that carries no parameters", () => {
+  it("reads as a switch that changes nothing, and never throws", () => {
+    const bare = { action_id: "bare", kind: "station_switch", at_s: 1, target_id: VIRTUAL_STATION } as unknown as TimelineActionJson
+    const withBare = initialDraft(workbenchBundleFixture({ timeline_actions: [bare] }), workbenchVenueFixture())
+    expect(() => stationInService(withBare, VIRTUAL_STATION, 2)).not.toThrow()
+    expect(stationInService(withBare, VIRTUAL_STATION, 2)).toBe(true)
+    expect(() => jammerIsEmittingAt(withBare, JAMMER_ID, 20)).not.toThrow()
+    expect(jammerIsEmittingAt(withBare, JAMMER_ID, 20)).toBe(true)
+    const folded = foldEdits(withBare, [
+      { kind: "timeline", id: 1, label: "bare", action: { ...bare, kind: "interference", target_id: "jam-00" } as unknown as TimelineActionJson },
+    ])
+    expect(folded.draft.scenario.jammers[JAMMER_ID]).toMatchObject({ start_s: 15, stop_s: 30 })
+  })
+})
+
 describe("a jammer", () => {
   it("emits only inside the window the scenario gives it, whatever the timeline says", () => {
     const draft = initial()
