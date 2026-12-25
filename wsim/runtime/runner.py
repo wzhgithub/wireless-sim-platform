@@ -36,9 +36,9 @@ from __future__ import annotations
 import math
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from packaging.version import InvalidVersion, Version
 
@@ -49,6 +49,7 @@ from wsim.contracts import (
     BuildPlan,
     CapabilityMismatchError,
     ControlReplayEntry,
+    EngineBackendKind,
     ModelSpecRef,
     PluginKind,
     ReplayMode,
@@ -72,6 +73,7 @@ from wsim.runtime.trace import (
     EVENT_TRACE_CATEGORY,
     PACKET_TRACE_CATEGORY,
     TRACE_SUFFIX,
+    TraceEvent,
     TraceEventSource,
     packet_trace_uri,
     read_event_trace_parquet,
@@ -147,14 +149,62 @@ class _Cancelled(Exception):
     """The run was cancelled through :meth:`SimulationRunner.cancel`."""
 
 
+class RunStages(Protocol):
+    """What the runner reports of one run while it drives it, to whoever asks to hear.
+
+    Nothing in the runner depends on the observer: a run recorded by nobody runs exactly as one
+    that is, and computes nothing for it. The moments are reported in this order::
+
+        engine_started    before the engine is given the plan
+        engine_finished   once the engine has handed over what it made
+        analysis_started  when the run's traces begin to be written
+        analysis_finished once each trace has been read back and found to be what was written
+        archive_started   when the control log and the manifest begin to be written
+        archive_finished  once the manifest is in the store
+        failed            when the run stops before that, with what stopped it
+    """
+
+    def engine_started(self) -> None: ...
+
+    def engine_finished(self) -> None: ...
+
+    def analysis_started(self) -> None: ...
+
+    def analysis_finished(
+        self, output: SimulationRunOutput, events: Sequence[TraceEvent] | None
+    ) -> None: ...
+
+    def archive_started(self) -> None: ...
+
+    def archive_finished(self, manifest: RunManifest) -> None: ...
+
+    def failed(self, error: BaseException) -> None: ...
+
+
 class SimulationRunner(RunSimulator):
     """Executes exactly one simulation run and archives it; see the module docstring."""
 
-    def __init__(self, *, timeout_s: float | None = None, persist_failed_runs: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_s: float | None = None,
+        persist_failed_runs: bool = True,
+        stages: RunStages | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> None:
+        """
+        ``stages`` is told when the engine's phase, the traces' check and the archiving of the
+        run begin and end (see :class:`RunStages`); a run reported to nobody behaves the same.
+        ``should_cancel`` is asked at the same instants as the run's wall-clock budget, and a
+        ``True`` ends the run as :meth:`cancel` would: as one cancelled, which computes nothing
+        further.
+        """
         if timeout_s is not None and timeout_s <= 0.0:
             raise ValueError("timeout_s must be positive")
         self._timeout_s = timeout_s
         self._persist_failed_runs = persist_failed_runs
+        self._stages = stages
+        self._should_cancel = should_cancel
         self._lifecycle = RunnerLifecycle()
         self._cancel_requested = False
         self._started_monotonic = 0.0
@@ -191,12 +241,27 @@ class SimulationRunner(RunSimulator):
         parent_run_id: str | None = None,
         experiment_id: str | None = None,
         control_hook: ControlStepHook | None = None,
+        identity: Mapping[str, Any] | None = None,
+        venue_ref: str | None = None,
+        window_ms: int | None = None,
     ) -> RunManifest:
+        """Execute one run and archive it; see the module docstring.
+
+        ``identity`` tells one attempt at a run from another that shares everything else: two
+        edits that each continue the same run from one of its checkpoints have the same plan,
+        seed and parent, and would otherwise address the same record. It is mixed into the
+        ``run_id`` only when given, so that a run made without it keeps the id it always had.
+        ``venue_ref`` and ``window_ms`` are written on the manifest of the run, whichever way it
+        ends.
+        """
         if self._lifecycle.state is not RunnerState.CREATED:
             raise WsimError(
                 "a SimulationRunner executes exactly one run; create a new runner for the next",
                 details={"state": self.state.value},
             )
+        self._identity = dict(identity) if identity else None
+        self._venue_ref = venue_ref
+        self._window_ms = window_ms
         self._started_monotonic = time.monotonic()
         archiving = False
         succeeded = False
@@ -216,8 +281,11 @@ class SimulationRunner(RunSimulator):
                 replay_mode=replay_mode,
                 parent_run_id=parent_run_id,
                 experiment_id=experiment_id,
+                identity=self._identity,
             )
             self._lifecycle.move(RunnerState.BUILDING_SCENARIO)
+            if self._stages is not None:
+                self._stages.engine_started()
             engine_adapter.prepare(build_plan, ir_paths, build_plan.expanded_scenario.base_seed)
             self._lifecycle.move(RunnerState.READY)
             self._lifecycle.move(RunnerState.RUNNING)
@@ -229,6 +297,8 @@ class SimulationRunner(RunSimulator):
             )
             self._lifecycle.move(RunnerState.FINALIZING)
             output = engine_adapter.collect_results()
+            if self._stages is not None:
+                self._stages.engine_finished()
             replay_entries = (
                 list(control_hook.replay_entries())
                 if control_hook is not None
@@ -306,6 +376,8 @@ class SimulationRunner(RunSimulator):
                 experiment_id,
             )
             self._raised = self._as_domain_error(error)
+            if self._stages is not None:
+                self._stages.failed(self._raised)
             raise self._raised from error
         finally:
             close_failures.extend(_close(engine_adapter))
@@ -317,7 +389,7 @@ class SimulationRunner(RunSimulator):
     # -- stages ----------------------------------------------------------------------
 
     def _check_budget(self) -> None:
-        if self._cancel_requested:
+        if self._cancel_requested or (self._should_cancel is not None and self._should_cancel()):
             raise _Cancelled()
         if (
             self._timeout_s is not None
@@ -341,7 +413,13 @@ class SimulationRunner(RunSimulator):
         if not self._persist_failed_runs or self.run_id is None:
             return
         manifest = _manifest_skeleton(
-            build_plan, engine_adapter, replay_mode, parent_run_id, experiment_id
+            build_plan,
+            engine_adapter,
+            replay_mode,
+            parent_run_id,
+            experiment_id,
+            venue_ref=self._venue_ref,
+            window_ms=self._window_ms,
         ).model_copy(
             update={
                 "run_id": self.run_id,
@@ -381,6 +459,9 @@ class SimulationRunner(RunSimulator):
         experiment_id: str | None,
     ) -> RunManifest:
         """Store the run's traces, verify them, and build the ``RunManifest``."""
+        stages = self._stages
+        if stages is not None:
+            stages.analysis_started()
         metrics = output.metrics_summary.model_copy(
             update={
                 "control_decisions_count": self._decisions,
@@ -413,6 +494,12 @@ class SimulationRunner(RunSimulator):
                 EVENT_TRACE_CATEGORY,
             )
             checksums[EVENT_TRACE_CATEGORY] = event_sha
+        else:
+            events = None
+        if stages is not None:
+            stages.analysis_finished(output, events)
+        if stages is not None:
+            stages.archive_started()
         replay_uri: str | None = None
         if replay_entries:
             replay_sha = _store_trace(
@@ -423,7 +510,13 @@ class SimulationRunner(RunSimulator):
             replay_uri = trace_uri(CONTROL_LOG_CATEGORY, replay_sha)
             checksums[CONTROL_LOG_CATEGORY] = replay_sha
         manifest = _manifest_skeleton(
-            build_plan, engine_adapter, replay_mode, parent_run_id, experiment_id
+            build_plan,
+            engine_adapter,
+            replay_mode,
+            parent_run_id,
+            experiment_id,
+            venue_ref=self._venue_ref,
+            window_ms=self._window_ms,
         ).model_copy(
             update={
                 "run_id": self.run_id,
@@ -435,6 +528,8 @@ class SimulationRunner(RunSimulator):
             }
         )
         store.save_run_manifest(manifest)
+        if stages is not None:
+            stages.archive_finished(manifest)
         return manifest
 
 
@@ -671,23 +766,30 @@ def derive_run_id(
     replay_mode: ReplayMode,
     parent_run_id: str | None,
     experiment_id: str | None,
+    identity: Mapping[str, Any] | None = None,
 ) -> str:
     """The ``run_id`` of a run: a digest of everything that identifies it as a submission.
 
     Repeating the same plan on the same engine with the same seed and replay context therefore
     addresses the same run record, while a reproduction (``parent_run_id``) or a submission under
     another experiment gets its own.
+
+    ``identity`` is what else tells one attempt from another that shares all of that — two edits
+    that each continue the same run from one of its checkpoints, say, by the checkpoint they
+    resume from and the job that resumes it. It is part of the id only when given: a run made
+    without it has the id it always had.
     """
-    digest = sha256_canonical(
-        {
-            "build_plan_digest": build_plan.build_plan_digest,
-            "engine_image_digest": engine_adapter.engine_image_digest(),
-            "base_seed": build_plan.expanded_scenario.base_seed,
-            "replay_mode": replay_mode.value,
-            "parent_run_id": parent_run_id,
-            "experiment_id": experiment_id,
-        }
-    )
+    named: dict[str, Any] = {
+        "build_plan_digest": build_plan.build_plan_digest,
+        "engine_image_digest": engine_adapter.engine_image_digest(),
+        "base_seed": build_plan.expanded_scenario.base_seed,
+        "replay_mode": replay_mode.value,
+        "parent_run_id": parent_run_id,
+        "experiment_id": experiment_id,
+    }
+    if identity is not None:
+        named["identity"] = dict(identity)
+    digest = sha256_canonical(named)
     return f"run-{digest[:32]}"
 
 
@@ -697,11 +799,25 @@ def _manifest_skeleton(
     replay_mode: ReplayMode,
     parent_run_id: str | None,
     experiment_id: str | None,
+    *,
+    venue_ref: str | None = None,
+    window_ms: int | None = None,
 ) -> RunManifest:
     from wsim.engine_ref.capability import detect_cpu_arch
 
     manifest = engine_adapter.capability_manifest()
     scenario = build_plan.expanded_scenario
+    # Which engine ran the run is the adapter's to say (ADR-0013): the containerized engine
+    # declares itself, and an adapter that declares nothing is the reference engine. A job that
+    # asked for one engine must never read as one the other ran.
+    declared = getattr(engine_adapter, "engine_backend", EngineBackendKind.PYTHON_REF)
+    engine_backend = (
+        declared if isinstance(declared, EngineBackendKind) else EngineBackendKind(declared)
+    )
+    # The architecture is the one the engine's own manifest declares. A containerized engine runs
+    # in the architecture of its image, which need not be this host's; an engine whose manifest
+    # says none is taken to run in this host's.
+    cpu_arch = getattr(manifest, "cpu_arch", None) or detect_cpu_arch()
     return RunManifest(
         run_id="run-pending",
         scenario_id=scenario.scenario_id,
@@ -711,7 +827,7 @@ def _manifest_skeleton(
         ns3_baseline_id=manifest.ns3_baseline_id,
         engine_capability_api=manifest.engine_capability_api,
         sdk_version=wsim.__version__,
-        cpu_arch=detect_cpu_arch(),
+        cpu_arch=cpu_arch,
         replay_mode=replay_mode,
         scenario_canonical_digest=build_plan.scenario_canonical_digest,
         build_plan_digest=build_plan.build_plan_digest,
@@ -723,6 +839,11 @@ def _manifest_skeleton(
         base_seed=scenario.base_seed,
         pruning_threshold_snapshot=scenario.interference_pruning,
         confidence_level=build_plan.confidence_level,
+        engine_backend=engine_backend,
+        # Written here, at the run's first and only save: a manifest that has succeeded is kept
+        # as it was recorded, so nothing is added to it afterwards.
+        venue_ref=venue_ref,
+        window_ms=window_ms if window_ms is not None else 100,
     )
 
 

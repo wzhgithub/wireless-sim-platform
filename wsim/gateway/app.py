@@ -40,6 +40,14 @@ At the root the application serves the Web Console's built front end when its di
 exists (see :mod:`wsim.gateway.console`), and every response carries that module's security
 headers.
 
+The Digital Twin
+----------------
+The routes of the Digital Twin (ADR-0013) are in three modules of their own, each of which lists
+its routes: the twin's venues, scenes, sessions, live edits, playback and analyses
+(``wsim.gateway.twin_routes``, under ``/api/v1/twin``); the Realtime Ingest over HTTP and
+WebSocket (``wsim.gateway.realtime_routes``, under ``/api/v1/realtime``); and the administrator's
+control of the job scheduler (``wsim.gateway.scheduler_routes``, under ``/api/v1/admin``).
+
 Credentials
 -----------
 Every route — health and capabilities included — requires an identified user. A request presents
@@ -131,7 +139,10 @@ from wsim.contracts.gateway_api import (
 from wsim.gateway import identity, listings, results
 from wsim.gateway.assets import DEFAULT_MAX_UPLOAD_BYTES, assets_router
 from wsim.gateway.console import add_console, add_security_headers, default_console_directory
+from wsim.gateway.realtime_routes import realtime_router
+from wsim.gateway.scheduler_routes import scheduler_router
 from wsim.gateway.service import GatewayService
+from wsim.gateway.twin_routes import twin_router
 from wsim.scheduler import RunExecutor, envelope_of
 from wsim.scheduler.store_root import default_store_root
 from wsim.store import SqliteArtifactStore
@@ -291,6 +302,17 @@ def create_gateway_app(
         assets_router(service, max_upload_bytes=max_upload_bytes, user_dependency=_identified_user),
         prefix=API_PREFIX,
     )
+    # The Digital Twin (ADR-0013): its own routes, its realtime routes, and the administrator's
+    # routes for the job scheduler. Each reads a request's identity through the application's own
+    # reading of its credentials (see ``wsim.gateway.route_identity``).
+    resolve_user = _resolve_user_of(service)
+    app.include_router(twin_router(service, resolve_user=resolve_user, bearer_token=_bearer_token))
+    app.include_router(
+        realtime_router(service, resolve_user=resolve_user, bearer_token=_bearer_token)
+    )
+    app.include_router(
+        scheduler_router(service, resolve_user=resolve_user, bearer_token=_bearer_token)
+    )
     _guard_documentation(app, service)
     add_security_headers(app)
     add_console(app, default_console_directory() if console_dir is None else Path(console_dir))
@@ -299,6 +321,11 @@ def create_gateway_app(
     app.add_exception_handler(StarletteHTTPException, http_error_handler)
     app.add_exception_handler(Exception, unhandled_error_handler)
     return app
+
+
+def _resolve_user_of(service: GatewayService) -> Callable[[Request], UserRecord | None]:
+    """The application's reading of a request's credentials, bound to its service."""
+    return lambda request: _resolve_user(service, request)
 
 
 def _open_store(store: SqliteArtifactStore | Path | str | None) -> SqliteArtifactStore:

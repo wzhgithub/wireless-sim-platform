@@ -9,6 +9,7 @@ fast with ``CapabilityMismatchError``.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -28,6 +29,36 @@ from wsim.contracts.models import (
 )
 
 
+def where_a_number_is_not_finite(value: Any) -> str | None:
+    """The path to the first float inside ``value`` that is NaN or infinite, or ``None`` when
+    there is none.
+
+    ``value`` is walked through mappings and sequences however far they nest; a container is
+    visited once, so one that holds itself ends the walk. The path names each step from the root,
+    as ``exponent`` or ``velocity_mps[1]``, so that a refusal can say where the number was written.
+    """
+    seen: set[int] = set()
+    pending: list[tuple[Any, str]] = [(value, "")]
+    while pending:
+        item, path = pending.pop()
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return path
+        elif isinstance(item, Mapping):
+            if id(item) not in seen:
+                seen.add(id(item))
+                pending.extend(
+                    (item_value, f"{path}.{key}" if path else str(key))
+                    for key, item_value in reversed(list(item.items()))
+                )
+        elif isinstance(item, (list, tuple)) and id(item) not in seen:
+            seen.add(id(item))
+            pending.extend(
+                (member, f"{path}[{index}]") for index, member in reversed(list(enumerate(item)))
+            )
+    return None
+
+
 def validate_against_schema(
     instance: Any,
     schema: dict[str, Any],
@@ -42,7 +73,20 @@ def validate_against_schema(
     offending slot. Every violation is reported with its property path. Format assertions are
     deliberately *not* enforced: their availability depends on optional packages and would make
     the outcome differ between machines.
+
+    A float inside ``instance`` that is NaN or infinite is refused first, wherever it is written.
+    JSON has no way to write such a number, and it compares with nothing: a schema that bounds a
+    value lets a NaN through, because a NaN is neither below nor above the bound. So a parameter
+    of a model, a plugin binding or a generator that is not finite reaches no engine and no
+    materializer.
     """
+    not_finite = where_a_number_is_not_finite(instance)
+    if not_finite is not None:
+        raise SchemaValidationError(
+            f"{subject} holds a number that is NaN or infinite at {not_finite}: every number must"
+            " be finite",
+            details={**(context or {}), "path": not_finite, "reason": "not_finite_number"},
+        )
     try:
         validator_cls = validators.validator_for(schema)
         validator_cls.check_schema(schema)

@@ -9,7 +9,9 @@ Everything a store-backed run needs about ``Python Plugin`` instances lives in o
   ``control_plugins`` (policies that run ``in_process``, and the fallback of an isolated policy),
   ``pool_policies`` (the factories a ``shared_gpu_pool`` builds its slot instances from) and
   ``analyzer_factories``;
-* ``data_adapters`` — the ``DataAdapterPlugin`` instances an ingestion command can choose from.
+* ``data_adapters`` — the ``DataAdapterPlugin`` instances an ingestion command can choose from;
+* ``algorithm_plugins`` — the ``AlgorithmBenchmarkPlugin`` instances behind the manifests of kind
+  ``ALGORITHM_BENCHMARK``, which a host's algorithm registry runs.
 
 A catalog is data: it is safe to share between runs and threads, and it is picklable, which is what
 lets process workers rebuild the same registry. :func:`wsim.scheduler.official_plugins` returns the
@@ -23,6 +25,7 @@ from dataclasses import dataclass, field, replace
 
 from wsim.contracts import PluginManifest, RunManifest
 from wsim.contracts.protocols import (
+    AlgorithmBenchmarkPlugin,
     AnalyzerPlugin,
     ControlPolicyPlugin,
     DataAdapterPlugin,
@@ -49,6 +52,10 @@ class PluginCatalog:
     pool_policies: Mapping[tuple[str, str], PolicyFactory] = field(default_factory=dict)
     analyzer_factories: Mapping[tuple[str, str], AnalyzerFactory] = field(default_factory=dict)
     data_adapters: Mapping[str, DataAdapterPlugin] = field(default_factory=dict)
+    algorithm_plugins: Mapping[tuple[str, str], AlgorithmBenchmarkPlugin] = field(
+        default_factory=dict
+    )
+    #: The algorithm benchmarks of the host, by ``(plugin_id, version)``.
     #: The analyzer an experiment runs when its plan locks none, as ``(plugin_id, version)``.
     default_analyzer: tuple[str, str] | None = None
 

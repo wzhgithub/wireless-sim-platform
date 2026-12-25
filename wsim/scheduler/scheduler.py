@@ -57,7 +57,7 @@ from wsim.contracts import (
     SimulationMetricsSummary,
     WsimError,
 )
-from wsim.contracts.enums import ExecutionIsolation, PluginKind
+from wsim.contracts.enums import EngineBackendKind, ExecutionIsolation, PluginKind
 from wsim.contracts.ipc import GpuPoolStats
 from wsim.contracts.models import FrozenModel, sha256_canonical
 from wsim.contracts.protocols import GpuInferencePool, Materializer
@@ -206,6 +206,8 @@ class VariantRequest(FrozenModel):
     scenario: ScenarioSpec
     experiment_id: str
     no_cache: bool = False
+    engine_backend: EngineBackendKind = EngineBackendKind.PYTHON_REF
+    """Which ``Engine Backend`` the run of this variant is compiled for and executed on."""
 
 
 def run_variant(
@@ -230,7 +232,11 @@ def run_variant(
     try:
         scenario = scenario_for(request.scenario, variant)
         plan = executor.compile(
-            scenario, store, no_cache=request.no_cache, materializer=materializer
+            scenario,
+            store,
+            no_cache=request.no_cache,
+            materializer=materializer,
+            engine_backend=request.engine_backend,
         )
         _require_pool(plan, store, executor, gpu_pool, owned_pool)
         manifest = executor.execute(
@@ -239,6 +245,7 @@ def run_variant(
             replay_mode=ReplayMode.LIVE_REEXEC,
             experiment_id=request.experiment_id,
             gpu_pool=gpu_pool,
+            engine_backend=request.engine_backend,
         )
         reports = {
             name: factory(baseline).analyze(manifest, store.root)
@@ -425,11 +432,15 @@ class ExperimentScheduler:
         *,
         no_cache: bool = False,
         gpu_pool: GpuInferencePool | None = None,
+        engine_backend: EngineBackendKind = EngineBackendKind.PYTHON_REF,
     ) -> ExperimentReport:
         """Execute every run of ``spec`` against ``store`` and return the report.
 
         ``gpu_pool`` replaces the bounded pool the scheduler would otherwise build for this
         experiment with ``spec.gpu_worker_slots`` slots; a supplied pool is not closed here.
+        Every run is compiled for, and executed on, ``engine_backend``: one that cannot be run on
+        this host fails every run with :class:`~wsim.contracts.EngineUnavailableError`, and no
+        run is made on another engine in its place.
 
         The experiment is recorded in ``store`` while it runs and ends ``succeeded`` when every
         run did, ``failed`` otherwise. Every run's ``RunManifest`` is archived under
@@ -447,6 +458,7 @@ class ExperimentScheduler:
                 scenario=spec.scenario,
                 experiment_id=spec.experiment_id,
                 no_cache=no_cache,
+                engine_backend=engine_backend,
             )
             for variant in variants
         ]

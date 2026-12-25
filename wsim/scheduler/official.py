@@ -14,6 +14,8 @@ one of them.
 
 from __future__ import annotations
 
+from typing import Any
+
 from plugins_examples import PATCH_ANTENNA, PLUGIN_VERSION, official_manifests
 from plugins_examples.analyzers import (
     COMPARISON_ANALYZER,
@@ -36,9 +38,27 @@ from plugins_examples.control_policies import (
     TxPowerControlPolicy,
 )
 from plugins_examples.data_adapters import VENDOR_TELEMETRY, VendorTelemetryAdapter
+from plugins_examples.geometry_propagation import PLUGIN_ID as GEOMETRY_PROPAGATION
+from plugins_examples.geometry_propagation import GeometryPropagationMaterializer
+from plugins_examples.handover_a3 import PLUGIN_ID as HANDOVER_A3
+from plugins_examples.handover_a3 import HandoverA3Policy
 from plugins_examples.measured_replay import MEASURED_REPLAY, MeasuredReplayPlugin
 from plugins_examples.patch_antenna import DirectionalPatchAntennaPlugin
-from wsim.contracts import RunManifest
+from plugins_examples.sionna_rt_adapter import PLUGIN_ID as SIONNA_RT_CHANNEL
+from plugins_examples.sionna_rt_adapter import SionnaRtMaterializer
+from plugins_examples.twin_algorithms import (
+    MC_FM,
+    RA_CTC,
+    VI_RT,
+    BenchRun,
+    McFmBenchmark,
+    RaCtcBenchmark,
+    VirtRtBenchmark,
+)
+from plugins_examples.twin_window_analyzer import PLUGIN_ID as TWIN_WINDOW_ANALYZER
+from plugins_examples.twin_window_analyzer import TwinWindowAnalyzer
+from wsim.adapters import ArchiveCurveAdapter
+from wsim.contracts import DataAssetKind, RunManifest, VenueObstacle
 from wsim.contracts.protocols import AnalyzerPlugin
 from wsim.scheduler.plugins import PluginCatalog
 
@@ -56,6 +76,25 @@ def delivery_stats_analyzer(baseline: RunManifest | None) -> AnalyzerPlugin:
     return DeliveryStatsAnalyzer()
 
 
+def twin_window_analyzer(baseline: RunManifest | None) -> AnalyzerPlugin:
+    """The window analyzer, folding a run into 100 ms windows; it takes no baseline."""
+    del baseline
+    return TwinWindowAnalyzer()
+
+
+class _NoBenchmarkData:
+    """What the catalog's own algorithm benchmarks read: nothing, for a catalog that is data."""
+
+    def run(self, run_id: str) -> BenchRun | None:
+        return None
+
+    def venue_obstacles(self, venue_id: str) -> tuple[VenueObstacle, ...]:
+        return ()
+
+    def archive(self, dataset_uri: str, dataset_sha256: str | None) -> Any:
+        return None
+
+
 def official_plugins() -> PluginCatalog:
     """Manifests and implementations of every official reference plugin."""
     version = PLUGIN_VERSION
@@ -64,6 +103,9 @@ def official_plugins() -> PluginCatalog:
         materialized_plugins={
             (PATCH_ANTENNA, version): DirectionalPatchAntennaPlugin(),
             (RAY_TRACED_CHANNEL, version): RayTracedChannelPlugin(),
+            # The Digital Twin (ADR-0013): a venue's buildings as two materializers write them.
+            (GEOMETRY_PROPAGATION, version): GeometryPropagationMaterializer(),
+            (SIONNA_RT_CHANNEL, version): SionnaRtMaterializer(),
             # Built without a store: the MaterializationRunner hands it the store it reads from.
             (MEASURED_REPLAY, version): MeasuredReplayPlugin(),
         },
@@ -76,12 +118,29 @@ def official_plugins() -> PluginCatalog:
             (SPECTRUM_POWER_CONTROL, version): TxPowerControlPolicy,
             (REACTIVE_JAMMING, version): ReactiveJammingPolicy,
             (PER_TARGET_MARL_POWER, version): PerTargetMarlPowerPolicy,
+            (HANDOVER_A3, version): HandoverA3Policy,
         },
         pool_policies={(PER_TARGET_MARL_POWER, version): PerTargetMarlPowerPolicy},
         analyzer_factories={
             (COMPARISON_ANALYZER, version): comparison_analyzer,
             (DELIVERY_STATS, version): delivery_stats_analyzer,
+            (TWIN_WINDOW_ANALYZER, version): twin_window_analyzer,
         },
-        data_adapters={VENDOR_TELEMETRY: VendorTelemetryAdapter()},
+        # The algorithm benchmarks of the comparison page, with their manifests. These read
+        # nothing from a store: a gateway's own registry builds them again over its store, and
+        # the ones here let the catalog — which is data — be pickled to a worker process. Their
+        # manifests are not among ``official_manifests()``: no scenario binds an algorithm, and
+        # the kinds of the manifests a scenario may bind are a contract that predates them.
+        algorithm_plugins={
+            (VI_RT, version): VirtRtBenchmark(_NoBenchmarkData()),
+            (MC_FM, version): McFmBenchmark(),
+            (RA_CTC, version): RaCtcBenchmark(_NoBenchmarkData()),
+        },
+        # The archive curve is named by its kind: the command line and the gateway's upload
+        # both fall back to these adapters when a name is not in their own tables.
+        data_adapters={
+            VENDOR_TELEMETRY: VendorTelemetryAdapter(),
+            DataAssetKind.ARCHIVE_CURVE.value: ArchiveCurveAdapter(),
+        },
         default_analyzer=(COMPARISON_ANALYZER, version),
     )
