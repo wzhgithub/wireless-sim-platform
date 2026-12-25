@@ -570,6 +570,11 @@ class RunExecutor:
         session that way. ``should_cancel`` is asked while the run advances; when it says so the
         run stops as a cancelled one. ``venue_ref`` and ``window_ms`` are written on the manifest
         of a run made in a ``Twin Venue``.
+
+        A recomputation (``recompute`` true) has the job it belongs to (``job_id``) mixed into its
+        ``run_id``, and one that continues from a checkpoint the checkpoint too: two edits of one
+        session share everything else a run id is made of — the base run's plan, seed and parent
+        — and would otherwise overwrite one record, or the base run's, with another.
         """
         return self.execute_run(
             plan,
@@ -608,7 +613,17 @@ class RunExecutor:
             )
         checkpoint = options.get("checkpoint")
         checkpoints_every_s = options.get("checkpoints_every_s")
-        stages = options.get("stages")
+        # The recomputation of an edit shares what a run id is made of with the run it continues
+        # or edits: a run continued from a checkpoint has the base run's plan, seed and parent, and
+        # an edit that changes only the venue leaves the plan as it was. What tells one such
+        # attempt from another — and from the run it came from — is the job it belongs to, and
+        # for one that continues from a checkpoint, the checkpoint it resumes from. A run that is
+        # nobody's recomputation has no identity, and the id it always had.
+        identity: Mapping[str, Any] | None = None
+        if options.get("recompute"):
+            identity = {"job_id": options.get("job_id")}
+            if checkpoint is not None:
+                identity["resumed_from_checkpoint_sha256"] = checkpoint.sha256
         engine = self.engine_for(engine_backend)
         resumed_from_s: float | None = None
         resumable = keeps_checkpoints(engine)
@@ -666,6 +681,9 @@ class RunExecutor:
                 parent_run_id=options.get("parent_run_id"),
                 experiment_id=options.get("experiment_id"),
                 control_hook=hook,
+                identity=identity,
+                venue_ref=options.get("venue_ref"),
+                window_ms=options.get("window_ms"),
             )
         except WsimError as error:
             if stages is not None:
@@ -673,16 +691,6 @@ class RunExecutor:
             if runner.run_id is not None:
                 error.details.setdefault("run_id", runner.run_id)
             raise
-        venue_ref = options.get("venue_ref")
-        window_ms = options.get("window_ms")
-        if venue_ref is not None or (window_ms is not None and window_ms != manifest.window_ms):
-            manifest = manifest.model_copy(
-                update={
-                    "venue_ref": venue_ref if venue_ref is not None else manifest.venue_ref,
-                    "window_ms": window_ms if window_ms is not None else manifest.window_ms,
-                }
-            )
-            store.save_run_manifest(manifest)
         return ExecutedRun(
             manifest=manifest, checkpoints=tuple(checkpoints), resumed_from_s=resumed_from_s
         )

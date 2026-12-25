@@ -454,8 +454,29 @@ def records_digest(events: Sequence[JobStageEvent]) -> str:
     return sha256_canonical([event.model_dump(mode="json") for event in events])
 
 
+_FORMULA_LEADS = ("=", "+", "-", "@")
+
+
+def spreadsheet_safe(value: Any) -> Any:
+    """A cell as a spreadsheet may read it without acting on it.
+
+    A spreadsheet evaluates a cell that begins with ``=``, ``+``, ``-`` or ``@`` — after any
+    whitespace — as a formula, and a formula can reach further than the cell: follow a link, or
+    call out to the host. A name that reaches a CSV export is the client's to choose, so every
+    text cell that reads as a formula is written with a leading apostrophe, which spreadsheets
+    take as "this is text". Numbers are left as they are: a negative number written as a number
+    is not a formula, and a negative number written as text was never meant to be calculated.
+    """
+    if isinstance(value, str) and value.lstrip()[:1] in _FORMULA_LEADS:
+        return "'" + value
+    return value
+
+
 def events_csv(events: Sequence[JobStageEvent]) -> str:
-    """Call records as CSV: a header naming each field of a record, then one row per record."""
+    """Call records as CSV: a header naming each field of a record, then one row per record.
+
+    A text cell that a spreadsheet would read as a formula is written so that it is read as text.
+    """
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(
@@ -476,7 +497,8 @@ def events_csv(events: Sequence[JobStageEvent]) -> str:
     )
     for event in events:
         writer.writerow(
-            (
+            spreadsheet_safe(cell)
+            for cell in (
                 event.event_id,
                 event.job_id,
                 event.run_id or "",

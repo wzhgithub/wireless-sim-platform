@@ -29,7 +29,7 @@ from wsim.contracts.enums import MaterializedIrKind
 from wsim.contracts.realtime import RealtimeEventBatch
 from wsim.contracts.twin import PlaybackFrame, TwinFrozenModel
 from wsim.runtime.trace import event_trace_table, packet_trace_schema
-from wsim.scheduler.pipeline import ExportDocument
+from wsim.scheduler.pipeline import ExportDocument, spreadsheet_safe
 from wsim.twin.replay import AggregatedRun
 
 __all__ = [
@@ -575,8 +575,9 @@ def _run_csv(run: AggregatedRun, header: Mapping[str, Any], frames: range) -> st
 
 
 def _cell(value: Any) -> Any:
-    """A CSV cell: an absent value is empty, and a real one is written as it reads."""
-    return "" if value is None else value
+    """A CSV cell: an absent value is empty, and a real one is written as it reads — unless a
+    spreadsheet would read it as a formula, when it is written as the text it is."""
+    return spreadsheet_safe("" if value is None else value)
 
 
 def _run_json(run: AggregatedRun, header: Mapping[str, Any], frames: range) -> str:

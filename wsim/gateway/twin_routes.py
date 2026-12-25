@@ -117,6 +117,7 @@ from wsim.gateway.twin_analysis import CompareRunsRequest, CoverageDeltaRequest
 from wsim.store.identity import UserRecord
 from wsim.twin.compare import CompareRunsResponse
 from wsim.twin.pipeline import DataDictionary
+from wsim.twin.replay import MAX_WINDOW_MS
 
 __all__ = [
     "AlgorithmCompareRequest",
@@ -391,7 +392,9 @@ def twin_router(
         summary="Playback, tier 1: the run's shape and cast",
     )
     def playback_meta(
-        run_id: str, actor: Actor, window_ms: int | None = Query(default=None, gt=0)
+        run_id: str,
+        actor: Actor,
+        window_ms: int | None = Query(default=None, ge=1, le=MAX_WINDOW_MS),
     ) -> PlaybackMeta:
         return analyses.playback_meta(actor, run_id, window_ms)
 
@@ -405,7 +408,7 @@ def twin_router(
         actor: Actor,
         from_idx: int = Query(default=0, ge=0),
         limit: int = Query(default=50, ge=1, le=500),
-        window_ms: int | None = Query(default=None, gt=0),
+        window_ms: int | None = Query(default=None, ge=1, le=MAX_WINDOW_MS),
     ) -> PlaybackFramesPage:
         return analyses.playback_frames(
             actor, run_id, from_idx=from_idx, limit=limit, window_ms=window_ms
@@ -421,7 +424,7 @@ def twin_router(
         actor: Actor,
         node_id: str = Query(min_length=1),
         window_idx: int = Query(ge=0),
-        window_ms: int | None = Query(default=None, gt=0),
+        window_ms: int | None = Query(default=None, ge=1, le=MAX_WINDOW_MS),
     ) -> PlaybackDetailResponse:
         return analyses.playback_detail(
             actor, run_id, window_idx=window_idx, node_id=node_id, window_ms=window_ms
@@ -551,7 +554,9 @@ def twin_router(
     )
     def register_algorithm(actor: Actor, body: AlgorithmRegisterRequest) -> AlgorithmSummary:
         """Register an algorithm from now on: listed with the others and run like them. An
-        Administrator's alone, since it puts code into the gateway's process."""
+        Administrator's alone, since it puts code into the gateway's process; anyone else is
+        refused before the module the algorithm lives in is loaded."""
+        analyses.require_algorithm_registrar(actor, body.manifest)
         return analyses.register_algorithm(
             actor,
             body.manifest,

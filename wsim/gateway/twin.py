@@ -35,7 +35,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from wsim.contracts import (
@@ -250,14 +250,103 @@ class TwinGateway:
     def save_venue(self, actor: UserRecord, venue: TwinVenue) -> TwinVenueResponse:
         """Store a version of a ``Twin Venue``. A version already stored is never replaced (409).
 
-        A new version of a venue does not make its ``Live Site`` smaller: every node and obstacle
-        an earlier version with a site locks stays locked, and each locked obstacle stays as it was.
+        A venue id belongs to the platform or to the user who first stored a version under it:
+        another user may not add a version under it, since that would make the id theirs to
+        refuse (404 for another user's venue, 403 for the platform's).
+
+        A new version of a venue does not make its ``Live Site`` smaller or other: every node and
+        obstacle an earlier version with a site locks stays locked, and each locked obstacle stays
+        exactly as it was, in position, size, turn, material and attenuation.
         """
-        lost = _boundary_lost(venue, self._site_boundaries_of(venue.venue_id))
+        self._refuse_venue_that_is_not_actors(actor, venue.venue_id)
+        earlier = self._venue_versions_with_a_site(venue.venue_id, actor)
+        lost = [
+            *_boundary_lost(venue, [version.site_boundary for version in earlier]),
+            *_locked_obstacles_changed(venue, earlier),
+        ]
         if lost:
             raise self._locked_refusal(actor, "save_venue", venue, lost)
         self._twin.save_venue(venue, self._owner_for(actor), **self._as(actor))
         return self.get_venue(actor, venue.venue_id, venue.version)
+
+    def _refuse_venue_that_is_not_actors(self, actor: UserRecord, venue_id: str) -> None:
+        """Refuse a new version under a venue id that is the platform's or another user's.
+
+        An Administrator may add a version to any venue. Anyone else may add one only to a venue
+        whose stored versions are all their own; a venue id nobody has used yet is theirs to
+        start. The platform's venues are public knowledge and are refused as such (403); another
+        user's venue id is not found (404), as anything else of theirs is.
+        """
+        if actor.is_admin:
+            return
+        stored = self._twin.list_venues(venue_id=venue_id)
+        if not stored:
+            return
+        owners = {version.owner_user_id for version in stored}
+        if owners == {actor.user_id}:
+            return
+        if None in owners:
+            self._audit(
+                actor,
+                "save_venue",
+                identity.OUTCOME_FAILURE,
+                {"venue_id": venue_id, "reason": "platform_venue"},
+            )
+            raise ForbiddenError(
+                f"venue {venue_id!r} belongs to the platform, and only an Administrator may add a"
+                " version to it; store your own venue to change it",
+                details={"venue_id": venue_id, "reason": "platform_venue"},
+            )
+        raise ResourceNotFoundError(
+            f"venue venue_id={venue_id!r} is not registered",
+            details={"venue_id": venue_id},
+        )
+
+    def _venue_versions_with_a_site(self, venue_id: str, actor: UserRecord) -> list[TwinVenue]:
+        """The stored versions of a venue that have a ``Live Site``, as ``actor`` may see them.
+
+        Only the platform's versions and the venue owner's own are among them: what another user
+        stored under the same id — which the gateway no longer lets anyone do — is not a venue's
+        baseline.
+        """
+        summaries = self._twin.list_venues(venue_id=venue_id, **self._as(actor))
+        return [
+            version
+            for version in (
+                self._twin.get_venue(venue_id, summary.version) for summary in summaries
+            )
+            if version.site_boundary.has_live_site
+        ]
+
+    def _baseline_venue_of(self, venue_id: str) -> TwinVenue | None:
+        """The first version of a venue that has a ``Live Site``, read as the platform reads it.
+
+        It is what the locked obstacles of every later version of the venue, and of every scene
+        bound to one, are measured against.
+        """
+        with_sites = [
+            summary
+            for summary in self._twin.list_venues(venue_id=venue_id)
+            if self._twin.get_venue(venue_id, summary.version).site_boundary.has_live_site
+        ]
+        if not with_sites:
+            return None
+        first = min(with_sites, key=lambda summary: (summary.created_at, summary.version))
+        return self._twin.get_venue(venue_id, first.version)
+
+    def _baseline_scene_of(self, venue_id: str) -> TwinSceneBundle | None:
+        """The first scene stored for a venue, read as the platform reads it.
+
+        It is what the locked nodes of every later scene for the venue are measured against,
+        field by field. The scenes the platform ships for its venues are stored before any user
+        can save one, so for those the baseline is the platform's; for a venue a user starts, it
+        is the first scene they save.
+        """
+        summaries = self._twin.list_scene_bundles(venue_id=venue_id)
+        if not summaries:
+            return None
+        first = min(summaries, key=lambda summary: (summary.created_at, summary.bundle_id))
+        return self._twin.get_scene_bundle(first.bundle_id)
 
     def get_venue(self, actor: UserRecord, venue_id: str, version: str) -> TwinVenueResponse:
         record = self._twin.get_venue_record(venue_id, version, **self._as(actor))
@@ -267,19 +356,6 @@ class TwinGateway:
             owner_user_id=record.owner_user_id,
             created_at=record.created_at,
         )
-
-    def _site_boundaries_of(self, venue_id: str) -> list[SiteBoundaryConfig]:
-        """The ``Live Site`` boundaries of the stored versions of a venue that have one.
-
-        They are read as the platform reads, whoever asks: the boundary is a property of the
-        place, and a new version of a venue is measured against every earlier one.
-        """
-        boundaries: list[SiteBoundaryConfig] = []
-        for summary in self._twin.list_venues(venue_id=venue_id):
-            boundary = self._twin.get_venue(venue_id, summary.version).site_boundary
-            if boundary.has_live_site and boundary not in boundaries:
-                boundaries.append(boundary)
-        return boundaries
 
     def put_gltf(self, data: bytes, filename: str) -> dict[str, Any]:
         """Store an imported glTF or GLB appearance model; return where and under what digest."""
@@ -324,7 +400,7 @@ class TwinGateway:
         a scene the library already holds is returned as it is stored.
         """
         venue = self._twin.get_venue(bundle.venue.venue_id, bundle.venue.version, **self._as(actor))
-        found = refuse_locked_scene(venue, bundle)
+        found = self._what_scene_does_to_live_site(venue, bundle)
         if found:
             raise self._locked_refusal(actor, "save_scene", venue, found)
         digest = sha256_canonical(bundle)
@@ -401,7 +477,7 @@ class TwinGateway:
         """
         self._require_backend(engine_backend)
         venue = self._twin.get_venue(bundle.venue.venue_id, bundle.venue.version, **self._as(actor))
-        found = refuse_locked_scene(venue, bundle)
+        found = self._what_scene_does_to_live_site(venue, bundle)
         if found:
             raise self._locked_refusal(actor, "open_session", venue, found)
         record = self._twin.create_session(
@@ -605,16 +681,38 @@ class TwinGateway:
                     },
                 )
             self._refuse_locked_edit(actor, "recompute", venue, record.scene, edit)
+            self._require_edit_engine(record, edit)
             self._require_base_of_session(actor, record, edit.base_run_id)
-            plan = self._plan_of(record, venue, edit)
-            # Everything that can be refused is refused before anything is changed: a run that
-            # starts from the beginning is compiled here, as the job will compile it. (A run that
-            # continues from a checkpoint runs a plan the store already holds.)
+            plan = self._venue_of_edit(actor, record, self._plan_of(record, venue, edit))
+            # Everything that can be refused is refused before anything is changed. The scene the
+            # edit leaves is held to the venue's Live Site as a whole scene is, and a run that
+            # starts from the beginning is compiled here, as the job will compile it, for the
+            # engine the session runs on. (A run that continues from a checkpoint runs a plan the
+            # store already holds.)
+            found = self._what_scene_does_to_live_site(plan.applied.venue, plan.applied.scene)
+            if found:
+                raise self._locked_refusal(actor, "recompute", plan.applied.venue, found)
             if plan.checkpoint is None:
                 self._require_compilable(plan.applied.scene.scenario, record.engine_backend)
             superseded = self._store.cancel_superseded_session_jobs(session_id, edit.edit_seq)
             if plan.applied.venue_changed:
-                self._twin.save_venue(plan.applied.venue, actor.user_id, **self._as(actor))
+                self.save_venue(actor, plan.applied.venue)
+                # From here the scene names the new version by the digest the store keeps it
+                # under: an edited scene carries a placeholder until the version is stored.
+                plan = replace(
+                    plan,
+                    applied=EditApplied(
+                        plan.applied.scene.model_copy(
+                            update={
+                                "venue": plan.applied.scene.venue.model_copy(
+                                    update={"sha256": sha256_canonical(plan.applied.venue)}
+                                )
+                            }
+                        ),
+                        plan.applied.venue,
+                        True,
+                    ),
+                )
             estimate = self._estimate_of(record, plan.applied, edit.edit_time_s)
             job = self._submit(record, plan, edit, actor)
             self._twin.update_session(
@@ -730,7 +828,9 @@ class TwinGateway:
         restored = (
             _restore_locked(scene, venue, factory_scene) if factory_scene is not None else scene
         )
-        state = live_site_state(venue, restored)
+        # The digest names the venue as its first version with a site names it: the factory
+        # default was taken over that document, whatever version the session's scene is bound to.
+        state = live_site_state(self._baseline_venue_of(venue.venue_id) or venue, restored)
         digest = sha256_canonical(state)
         factory = boundary.factory_default_snapshot_sha256
         at_default = factory is None or digest == factory
@@ -768,6 +868,18 @@ class TwinGateway:
             else None
         )
 
+    def _what_scene_does_to_live_site(
+        self, venue: TwinVenue, scene: TwinSceneBundle
+    ) -> tuple[str, ...]:
+        """What a scene as a whole does to its venue's ``Live Site``, measured against the venue's
+        baseline: the first scene stored for the venue and the venue's first version with a site."""
+        return refuse_locked_scene(
+            venue,
+            scene,
+            baseline_scene=self._baseline_scene_of(venue.venue_id),
+            baseline_venue=self._baseline_venue_of(venue.venue_id),
+        )
+
     def _refuse_locked_edit(
         self,
         actor: UserRecord,
@@ -801,15 +913,103 @@ class TwinGateway:
                 },
             )
 
+    def _require_edit_engine(self, record: TwinSessionRecord, edit: TwinLiveEditRequest) -> None:
+        """Hold an edit to the engine it names, and that engine to what the host can run.
+
+        The engine an edit asks for is never set aside for another: one this host cannot run is
+        refused with :class:`~wsim.contracts.EngineUnavailableError` (503) — the Python engine
+        does not run the edit in its place — and an engine other than the session's is refused
+        (422), since an edit continues a session on the session's engine.
+        """
+        self._require_backend(edit.engine_backend)
+        if edit.engine_backend is not record.engine_backend:
+            raise SemanticValidationError(
+                f"the edit asks for the {edit.engine_backend.value!r} engine, but the session runs"
+                f" on {record.engine_backend.value!r}: an edit continues a session on the"
+                " session's engine",
+                details={
+                    "session_id": record.session_id,
+                    "requested": edit.engine_backend.value,
+                    "session": record.engine_backend.value,
+                    "reason": "engine_backend_mismatch",
+                },
+            )
+
+    def _venue_of_edit(
+        self, actor: UserRecord, record: TwinSessionRecord, plan: _EditPlan
+    ) -> _EditPlan:
+        """The plan of an edit that changes the venue, with the venue the change is made in.
+
+        A user's edit of a venue the platform ships is made in a copy of the venue that is the
+        user's own: what everyone is shown stays as the platform has it, and the user is not
+        stopped from editing it. The copy keeps the site's boundary, and its factory digest is
+        taken again over the copy, since that digest names the venue. An Administrator's edit, or
+        one to a venue the user already owns, stays in the venue itself.
+        """
+        applied = plan.applied
+        if not applied.venue_changed:
+            return plan
+        reference = record.scene.venue
+        owner = self._twin.get_venue_record(reference.venue_id, reference.version).owner_user_id
+        if actor.is_admin or owner == actor.user_id:
+            return plan
+        source = applied.venue
+        copy_id = _copy_venue_id(source.venue_id, actor)
+        version = source.version
+        taken = {item.version for item in self._twin.list_venues(venue_id=copy_id)}
+        suffix = 0
+        while version in taken:
+            suffix += 1
+            version = f"{source.version}-{suffix}"
+        copy = source.model_copy(update={"venue_id": copy_id, "version": version})
+        if source.site_boundary.factory_default_snapshot_sha256 is not None:
+            copy = copy.model_copy(
+                update={
+                    "site_boundary": copy.site_boundary.model_copy(
+                        update={
+                            "factory_default_snapshot_sha256": sha256_canonical(
+                                live_site_state(copy, applied.scene)
+                            )
+                        }
+                    )
+                }
+            )
+        scene = applied.scene.model_copy(
+            update={"venue": applied.scene.venue.model_copy(update={"venue_id": copy_id})}
+        )
+        return replace(plan, applied=EditApplied(scene, copy, True))
+
     def _require_compilable(self, scenario: Any, backend: EngineBackendKind) -> None:
-        """Refuse a scene the host cannot compile for ``backend``, before anything is changed."""
+        """Refuse a scene the host cannot compile for ``backend``, before anything is changed.
+
+        The two backends do not offer the same primitives, so the scene is compiled for the
+        engine the session runs on: one the Python engine runs may be refused by the containerized
+        engine.
+        """
         from wsim.contracts import ValidateRequest
         from wsim.scheduler import error_from_envelope
 
-        answer = self._service.validate(ValidateRequest(scenario=scenario, no_cache=False))
+        answer = self._service.validate(
+            ValidateRequest(scenario=scenario, no_cache=False), engine_backend=backend
+        )
         if not answer.valid:
             assert answer.error is not None
             raise error_from_envelope(answer.error)
+
+    def _show_run_of(self, session_id: str, run_id: str) -> None:
+        """Make a finished job's run the one its session shows, while that job is the newest.
+
+        Only the recomputation of the session's newest edit moves the session forward: an earlier
+        edit's job that ended just as a later edit was taken leaves the session alone.
+        """
+        with self._locks.held(session_id):
+            job = self._store.session_job_of_run(session_id, run_id)
+            if job is None:
+                return
+            record = self._twin.get_session(session_id)
+            if job.edit_seq != record.latest_edit_seq:
+                return
+            self._twin.update_session(session_id, base_run_id=run_id)
 
     def _estimate_of(
         self, record: TwinSessionRecord, applied: EditApplied, at_s: float
@@ -952,7 +1152,7 @@ class TwinGateway:
             }
 
         def after_success(manifest: RunManifest) -> None:
-            self._twin.update_session(session_id, base_run_id=manifest.run_id)
+            self._show_run_of(session_id, manifest.run_id)
 
         options = JobRunOptions(
             session_id=session_id,
@@ -1044,7 +1244,13 @@ def _profile_response(record: TerminologyProfileRecord) -> TerminologyProfileRes
 
 def _boundary_lost(venue: TwinVenue, earlier: Sequence[SiteBoundaryConfig]) -> list[str]:
     """What a new version of ``venue`` no longer locks, or has changed, of an earlier ``Live
-    Site``."""
+    Site``.
+
+    Besides the locks themselves, two things of the site are not a version's to change: the
+    digest of its factory default — which is what every scene bound to the venue is measured
+    against — and its boundary statement, which is part of the document that digest is taken
+    over. A version that dropped or replaced either would leave the site unchecked.
+    """
     boundary = venue.site_boundary
     lost: list[str] = []
     for old in earlier:
@@ -1061,7 +1267,43 @@ def _boundary_lost(venue: TwinVenue, earlier: Sequence[SiteBoundaryConfig]) -> l
             for item in old.locked_obstacle_ids
             if item not in boundary.locked_obstacle_ids
         )
+        if (
+            old.factory_default_snapshot_sha256 is not None
+            and boundary.factory_default_snapshot_sha256 != old.factory_default_snapshot_sha256
+        ):
+            lost.append("the digest of the Live Site's factory default is changed")
+        if old.boundary_statement != boundary.boundary_statement:
+            lost.append("the boundary statement of the Live Site is changed")
     return list(dict.fromkeys(lost))
+
+
+def _locked_obstacles_changed(venue: TwinVenue, earlier: Sequence[TwinVenue]) -> list[str]:
+    """The locked obstacles of ``venue`` that are not as an earlier version with a site has them.
+
+    A locked obstacle is the site's own body: its position, size, turn, footprint, material and
+    attenuation are not a user's to change, in any version of the venue.
+    """
+    found: list[str] = []
+    for version in earlier:
+        was = {obstacle.obstacle_id: obstacle for obstacle in version.obstacles}
+        is_now = {obstacle.obstacle_id: obstacle for obstacle in venue.obstacles}
+        for obstacle_id in version.site_boundary.locked_obstacle_ids:
+            if obstacle_id not in was or obstacle_id not in is_now:
+                continue  # a version that no longer locks it, or lacks it, is refused elsewhere
+            before = was[obstacle_id].model_dump(mode="json")
+            after = is_now[obstacle_id].model_dump(mode="json")
+            changed = [key for key in sorted(before) if before[key] != after[key]]
+            if changed:
+                found.append(
+                    f"obstacle {obstacle_id!r} is not as the venue's Live Site has it:"
+                    f" {', '.join(changed)} differ"
+                )
+    return list(dict.fromkeys(found))
+
+
+def _copy_venue_id(venue_id: str, actor: UserRecord) -> str:
+    """The id of a user's copy of a venue: the venue's own id and who holds the copy."""
+    return f"{venue_id}--{sha256_canonical({'copy_of': venue_id, 'for': actor.user_id})[:10]}"
 
 
 def _scene_id_of(bundle: TwinSceneBundle, actor: UserRecord) -> str:

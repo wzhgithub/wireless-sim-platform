@@ -17,11 +17,13 @@ job leaves through the six stages of the pipeline are read at ``/api/v1/twin/pip
 """
 
 from collections.abc import Callable
-from typing import Annotated
+from typing import Annotated, Self
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import Field, StrictBool, StrictInt, model_validator
 
 from wsim.contracts import ForbiddenError, JobResponse, SchedulerControlPatch
+from wsim.contracts.twin import TwinFrozenModel
 from wsim.gateway import identity
 from wsim.gateway.route_identity import UNSAFE_METHODS, identified_user
 from wsim.gateway.service import GatewayService, SchedulerAdminStatus
@@ -36,6 +38,24 @@ ACTION_OF = {
     "/api/v1/admin/scheduler": "scheduler_control",
     "/api/v1/admin/scheduler/diagnostic-step": "diagnostic_step",
 }
+
+
+class StrictSchedulerControlPatch(TwinFrozenModel):
+    """What the scheduler may be asked to change, read strictly.
+
+    The shared contract's model reads ``true`` as ``1`` and ``"yes"`` as ``true``, which is well
+    enough for a document written by hand; on an administrator's route a limit that is a boolean,
+    or a switch that is a string, is a mistake to be refused (400), not guessed at.
+    """
+
+    max_job_workers: StrictInt | None = Field(default=None, ge=1)
+    paused: StrictBool | None = Field(default=None)
+
+    @model_validator(mode="after")
+    def _names_one_thing(self) -> Self:
+        if self.max_job_workers is None and self.paused is None:
+            raise ValueError("name max_job_workers or paused")
+        return self
 
 
 def scheduler_router(
@@ -84,12 +104,17 @@ def scheduler_router(
         summary="Set how many jobs run at once, or pause or resume the scheduler (administrator)",
     )
     def control_scheduler(
-        actor: Administrator, body: SchedulerControlPatch
+        actor: Administrator, body: StrictSchedulerControlPatch
     ) -> SchedulerAdminStatus:
-        """``max_job_workers`` is from 1 to 32. ``paused`` true leaves new jobs pending; false
-        starts the waiting jobs in the order they were submitted. A limit outside its range is a
-        400 and changes nothing. Every change is audited with what it changed from and to."""
-        return service.control_scheduler(actor, body)
+        """``max_job_workers`` is from 1 to 32, and must be written as a number. ``paused`` true
+        leaves new jobs pending; false starts the waiting jobs in the order they were submitted,
+        and must be written as a boolean. A limit outside its range, a limit that is not a number
+        or a switch that is not a boolean is a 400 and changes nothing. Every change is audited
+        with what it changed from and to."""
+        return service.control_scheduler(
+            actor,
+            SchedulerControlPatch(max_job_workers=body.max_job_workers, paused=body.paused),
+        )
 
     @router.post(
         "/scheduler/diagnostic-step",

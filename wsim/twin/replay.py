@@ -55,6 +55,7 @@ from wsim.contracts.enums import (
     MaterializedIrKind,
     NodeRole,
 )
+from wsim.contracts.errors import SchemaValidationError
 from wsim.contracts.protocols import ArtifactStore
 from wsim.contracts.twin import (
     HandoverEventRecord,
@@ -82,6 +83,8 @@ from wsim.runtime.trace import (
 
 __all__ = [
     "DEFAULT_WINDOW_MS",
+    "MAX_REPLAY_CELLS",
+    "MAX_WINDOW_MS",
     "AggregatedRun",
     "AggregationCache",
     "RunDirectory",
@@ -92,6 +95,17 @@ __all__ = [
 
 #: Length of the statistics windows a run is folded into unless a session asks for another.
 DEFAULT_WINDOW_MS = 100
+
+#: The shortest statistics window a run is folded into, in milliseconds: one.
+MIN_WINDOW_MS = 1
+
+#: The longest statistics window a run is folded into, in milliseconds: one minute.
+MAX_WINDOW_MS = 60_000
+
+#: The most cells one aggregation of a run holds — its windows times its nodes. A window shorter
+#: than a run needs would ask for more than the host could hold, and is refused before a single
+#: array is made for it.
+MAX_REPLAY_CELLS = 4_000_000
 
 #: The ``event_kind`` of each engine event the playback reads.
 _PRB_ALLOCATION_EVENT = "prb_allocation"
@@ -376,10 +390,21 @@ def aggregate_run(traces: RunTraces, *, window_ms: int = DEFAULT_WINDOW_MS) -> A
     length does not divide evenly; a record dated past the end lies in the last window. The node
     columns are every ``Base Station`` and every ``Terminal Node`` of the run's scenario, in id
     order; where the scenario cannot be read, they are whoever the packet trace names.
+
+    ``window_ms`` is a whole number of milliseconds from :data:`MIN_WINDOW_MS` to
+    :data:`MAX_WINDOW_MS`, and folding the run into windows of it must take no more than
+    :data:`MAX_REPLAY_CELLS` cells; either is refused with :class:`SchemaValidationError` before
+    the run's first array is made.
     """
-    if not isinstance(window_ms, int) or isinstance(window_ms, bool) or window_ms < 1:
-        raise ValueError(
-            f"a statistics window is a whole number of milliseconds, not {window_ms!r}"
+    if (
+        not isinstance(window_ms, int)
+        or isinstance(window_ms, bool)
+        or not MIN_WINDOW_MS <= window_ms <= MAX_WINDOW_MS
+    ):
+        raise SchemaValidationError(
+            f"a statistics window is a whole number of milliseconds from {MIN_WINDOW_MS} to"
+            f" {MAX_WINDOW_MS}, not {window_ms!r}",
+            details={"window_ms": str(window_ms), "reason": "window_out_of_range"},
         )
     return _Folder(traces, window_ms).fold()
 
@@ -413,6 +438,18 @@ class _Folder:
         }
         self.frame_count = max(1, int(math.ceil(self.duration_s / self.window_s - 1e-9)))
         self.shape = (self.frame_count, len(self.names))
+        cells = self.frame_count * max(len(self.names), 1)
+        if cells > MAX_REPLAY_CELLS:
+            raise SchemaValidationError(
+                f"folding this run into windows of {window_ms} ms takes {cells} cells, and one"
+                f" aggregation holds at most {MAX_REPLAY_CELLS}: widen the window",
+                details={
+                    "window_ms": window_ms,
+                    "cells": cells,
+                    "max_cells": MAX_REPLAY_CELLS,
+                    "reason": "playback_too_large",
+                },
+            )
         self.c: dict[str, Any] = {}
         self.serving: dict[int, dict[str, str | None]] = {}
 

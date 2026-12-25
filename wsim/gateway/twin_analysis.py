@@ -89,7 +89,8 @@ class TwinAnalyses:
         self._twin = twin
         self.coverage = CoverageService()
         self.compare = CompareService(self._store)
-        self.algorithms = AlgorithmRegistry(StoreBenchmarkData(self._store, self._twin_store))
+        self._benchmarks = StoreBenchmarkData(self._store, self._twin_store)
+        self.algorithms = AlgorithmRegistry(self._benchmarks)
 
     # -- what a user may read ----------------------------------------------------------
 
@@ -372,7 +373,8 @@ class TwinAnalyses:
         params: Mapping[str, Any],
     ) -> AlgorithmBenchmarkResult:
         self._require_visible_inputs(actor, inputs)
-        return self.algorithms.run(algorithm_id, inputs, params)
+        with self._benchmarks.reading_as(actor):
+            return self.algorithms.run(algorithm_id, inputs, params)
 
     def compare_algorithms(
         self,
@@ -382,26 +384,36 @@ class TwinAnalyses:
         params: Mapping[str, Any],
     ) -> list[AlgorithmBenchmarkResult]:
         self._require_visible_inputs(actor, inputs)
-        return self.algorithms.compare(algorithm_ids, inputs, params)
+        with self._benchmarks.reading_as(actor):
+            return self.algorithms.compare(algorithm_ids, inputs, params)
+
+    def require_algorithm_registrar(self, actor: UserRecord, manifest: PluginManifest) -> None:
+        """Refuse, and write down the refusal, unless ``actor`` may register an algorithm.
+
+        Registering an algorithm puts code into the gateway's process, so it is an Administrator's
+        alone. This is asked before anything of the algorithm is loaded: for anyone else the
+        module its entrypoint names is never imported.
+        """
+        if actor.is_admin:
+            return
+        self._service.record_audit(
+            actor.user_id,
+            "register_algorithm",
+            identity.OUTCOME_FAILURE,
+            {"plugin_id": manifest.plugin_id, "reason": "administrator_required"},
+        )
+        raise ForbiddenError(
+            "registering an algorithm puts code into the gateway's process, which an Administrator"
+            " alone may do",
+            details={"plugin_id": manifest.plugin_id, "reason": "administrator_required"},
+        )
 
     def register_algorithm(
         self, actor: UserRecord, manifest: PluginManifest, plugin: AlgorithmBenchmarkPlugin
     ) -> AlgorithmSummary:
         """Register an algorithm while the platform runs. An Administrator's alone: it puts code
         into the gateway's process."""
-        if not actor.is_admin:
-            error = ForbiddenError(
-                "registering an algorithm puts code into the gateway's process, which an"
-                " Administrator alone may do",
-                details={"reason": "administrator_required", "plugin_id": manifest.plugin_id},
-            )
-            self._service.record_audit(
-                actor.user_id,
-                "register_algorithm",
-                identity.OUTCOME_FAILURE,
-                {"plugin_id": manifest.plugin_id, "reason": "administrator_required"},
-            )
-            raise error
+        self.require_algorithm_registrar(actor, manifest)
         summary = self.algorithms.register(manifest, plugin)
         self._service.record_audit(
             actor.user_id,

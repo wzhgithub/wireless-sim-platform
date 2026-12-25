@@ -326,17 +326,28 @@ class GatewayService:
         return PresetSummary(preset_id=preset.preset_id, version=preset.version, sha256=digest)
 
     def validate(
-        self, request: ValidateRequest, *, actor: UserRecord | None = None
+        self,
+        request: ValidateRequest,
+        *,
+        actor: UserRecord | None = None,
+        engine_backend: EngineBackendKind = EngineBackendKind.PYTHON_REF,
     ) -> ValidateResponse:
         """Dry-run compilation: the preview ``BuildPlan``, or the typed error that stopped it.
 
         With an ``actor``, an asset the actor may not use is refused before compilation —
-        see :meth:`_check_scenario_assets`.
+        see :meth:`_check_scenario_assets`. The scenario is compiled for ``engine_backend``,
+        since the two backends do not offer the same primitives: a scene is worth what the
+        engine that will run it can make of it.
         """
         if actor is not None:
             self._check_scenario_assets(request.scenario, actor)
         try:
-            plan = self._executor.compile(request.scenario, self._store, no_cache=request.no_cache)
+            plan = self._executor.compile(
+                request.scenario,
+                self._store,
+                no_cache=request.no_cache,
+                engine_backend=engine_backend,
+            )
         except WsimError as error:
             return ValidateResponse(valid=False, error=envelope_of(error))
         return ValidateResponse(valid=True, build_plan=plan)
@@ -1010,10 +1021,23 @@ class GatewayService:
         recorder: JobStageRecorder | None = None,
         options: JobRunOptions | None = None,
     ) -> None:
-        """Run one admitted job to its end and record how it ended; never raises."""
+        """Run one admitted job to its end and record how it ended; never raises.
+
+        The job is claimed first — pending becomes running in one step — and a job that is no
+        longer pending is not run at all: one cancelled while it waited behind the scheduler, or
+        behind other jobs, stays cancelled, records no execution stage, and never becomes a
+        session's run.
+        """
         settings = options if options is not None else JobRunOptions()
         try:
-            self._set_status(job_id, JobStatus.RUNNING)
+            claimed = self._store.claim_pending_job(job_id)
+        except WsimError:
+            claimed = False  # a job the store no longer holds is not one to run
+        if not claimed:
+            with self._jobs_lock:
+                self._futures.pop(job_id, None)
+            return
+        try:
             outcome = self._run_job(
                 job_id, request, prepared, settings, recorder, submitted_by_user_id
             )
@@ -1049,6 +1073,8 @@ class GatewayService:
                     self._store,
                     gpu_pool=pool,
                     engine_backend=backend,
+                    job_id=job_id,
+                    recompute=options.edit_seq is not None,
                     checkpoint=options.checkpoint,
                     checkpoints_every_s=options.checkpoints_every_s,
                     parent_run_id=options.parent_run_id,
@@ -1156,13 +1182,14 @@ class GatewayService:
     def _finish(self, job_id: str, outcome: _Outcome) -> bool:
         """Record how ``job_id`` ended; return whether the job is the one that ended.
 
-        A job cancelled while it ran — an edit of its session superseded it — keeps its
-        cancellation: what its run managed to do before it stopped is not its result.
+        Only a job that is running can end here. A job cancelled while it ran — an edit of its
+        session superseded it — keeps its cancellation: what its run managed to do before it
+        stopped is not its result.
         """
         with self._jobs_lock:
             self._futures.pop(job_id, None)
         current = self._store.get_job(job_id)
-        if current.status is JobStatus.CANCELLED:
+        if current.status is not JobStatus.RUNNING:
             return False
         trace_id = current.result.get("trace_id")
         self._store.save_job(
@@ -1271,6 +1298,16 @@ def _gpu_slots_in_use(slots: HostGpuSlots) -> int | None:
     return slots.total_slots - free
 
 
+def asset_readable_by(actor: UserRecord, owner_user_id: str | None) -> bool:
+    """Whether ``actor`` may read an asset that belongs to ``owner_user_id``.
+
+    An administrator may read anything; a user only their own; an unowned asset — one the
+    command line ingested — belongs to the administrators. This is the one rule of asset
+    visibility, for every route that reads an asset, directly or through a benchmark.
+    """
+    return actor.is_admin or owner_user_id == actor.user_id
+
+
 def _visible_asset(
     store: SqliteArtifactStore, actor: UserRecord, asset_id: str, version: str
 ) -> None:
@@ -1281,7 +1318,7 @@ def _visible_asset(
     the store itself, so the answer never reveals whose assets exist.
     """
     owner = store.get_asset_owner(asset_id, version)  # 404 when the version is unknown
-    if actor.is_admin:
+    if asset_readable_by(actor, owner):
         return
     if owner != actor.user_id:
         raise ResourceNotFoundError(

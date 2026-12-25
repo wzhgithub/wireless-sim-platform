@@ -660,6 +660,24 @@ def test_rapid_edits_cancel_every_superseded_recompute_and_leave_the_newest(
         as_admin.patch("/api/v1/admin/scheduler", json={"paused": False})
     finished = wait_for_job(as_alice, newest)
     assert finished["status"] == "succeeded", finished
+    # Once the scheduler resumed, nothing that was cancelled came back to life. Each superseded
+    # job is still cancelled, with no stage a worker runs written for it, and the session shows
+    # the newest edit's run — not that of an edit which merely waited in the queue.
+    for seq in accepted:
+        if seq == edits:
+            continue
+        job = as_alice.get(f"/api/v1/jobs/{jobs[seq]['job_id']}").json()
+        assert job["status"] == "cancelled", job
+        stages = {
+            record["stage"]
+            for record in as_alice.get(
+                "/api/v1/twin/pipeline/events", params={"job_id": job["job_id"]}
+            ).json()
+        }
+        assert not stages & {"engine_run", "analyze_verify", "archive"}, stages
+    session = as_alice.get(f"/api/v1/twin/sessions/{session_id}").json()
+    assert session["latest_edit_seq"] == edits
+    assert session["base_run_id"] == finished["result"]["run_id"]
 
 
 def test_a_recomputation_that_is_running_when_a_later_edit_arrives_is_cancelled(

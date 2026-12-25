@@ -22,7 +22,9 @@ not know by name.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -78,8 +80,26 @@ class BenchmarkSource(Protocol):
     def list_assets(self) -> list[Any]: ...
 
 
+class BenchmarkViewer(Protocol):
+    """Who is asking for a benchmark to run, when the answer may depend on it.
+
+    A ``UserRecord`` of the identity store is one.
+    """
+
+    @property
+    def user_id(self) -> str: ...
+
+    @property
+    def is_admin(self) -> bool: ...
+
+
 class StoreBenchmarkData:
-    """The store as a benchmark's :class:`~plugins_examples.twin_algorithms.BenchmarkData`."""
+    """The store as a benchmark's :class:`~plugins_examples.twin_algorithms.BenchmarkData`.
+
+    A benchmark reads what it is told to: the run, the venue or the archived curve an input
+    names. Who is asking is bound for the length of one request with :meth:`reading_as`;
+    while it is, an asset that is not theirs is not found, exactly as one that does not exist.
+    """
 
     def __init__(self, store: BenchmarkSource, twin_store: Any = None) -> None:
         """
@@ -88,6 +108,21 @@ class StoreBenchmarkData:
         """
         self._store = store
         self._twin_store = twin_store
+        self._viewer: ContextVar[BenchmarkViewer | None] = ContextVar(
+            "benchmark_viewer", default=None
+        )
+
+    @contextmanager
+    def reading_as(self, viewer: BenchmarkViewer) -> Iterator[None]:
+        """Run the block with ``viewer`` as the one asking: what is not theirs is not found.
+
+        Each thread of the gateway has its own asking user, since two requests may run at once.
+        """
+        token = self._viewer.set(viewer)
+        try:
+            yield
+        finally:
+            self._viewer.reset(token)
 
     def run(self, run_id: str) -> BenchRun | None:
         """A finished run's manifest and its packet records, read through the store's own door."""
@@ -147,6 +182,14 @@ class StoreBenchmarkData:
                 (item for item in self._store.list_assets() if item.sha256 == digest), None
             )
         if record is None:
+            raise ResourceNotFoundError(
+                f"no archived curve asset is named {dataset_uri!r}",
+                details={"dataset_uri": dataset_uri, "reason": "unknown_dataset"},
+            )
+        # An asset belongs to one user or to the platform, which is the administrators'. For
+        # anyone else it is not found, in the same words as an asset that does not exist.
+        viewer = self._viewer.get()
+        if viewer is not None and not (viewer.is_admin or record.owner_user_id == viewer.user_id):
             raise ResourceNotFoundError(
                 f"no archived curve asset is named {dataset_uri!r}",
                 details={"dataset_uri": dataset_uri, "reason": "unknown_dataset"},

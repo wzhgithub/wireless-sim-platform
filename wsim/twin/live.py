@@ -34,8 +34,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal
+
+from pydantic import BaseModel, ValidationError
 
 from wsim.compiler import expand_control_scope, validate_against_schema
 from wsim.contracts import (
@@ -190,12 +193,15 @@ def apply_live_edit(
             venue_changed = venue_changed or changed
         else:  # pragma: no cover - the contract names the six kinds and refuses any other
             raise _no_such("target_kind", str(patch.target_kind))
-    edited = TwinSceneBundle.model_validate(
+    edited = _validated(
+        TwinSceneBundle,
         {
             **scene.model_dump(mode="python"),
             "timeline_actions": timeline,
             "scenario": scenario.model_dump(mode="python"),
-        }
+        },
+        None,
+        "the edited scene",
     )
     if venue_changed:
         version = (next_venue_version or _patched_version)(venue)
@@ -204,13 +210,16 @@ def apply_live_edit(
                 "venue": edited.venue.model_copy(update={"version": version, "sha256": "0" * 64})
             }
         )
-        venue = TwinVenue.model_validate(
+        venue = _validated(
+            TwinVenue,
             {
                 **venue.model_dump(mode="python"),
                 "version": version,
                 "obstacles": tuple(obstacles[key] for key in sorted(obstacles)),
                 "routes": tuple(routes[key] for key in sorted(routes)),
-            }
+            },
+            None,
+            "the edited venue",
         )
     return EditApplied(edited, venue, venue_changed)
 
@@ -231,6 +240,26 @@ def _on(patch: LiveEditPatch) -> bool:
     if not isinstance(patch.value, bool):
         raise _bad(patch, "is a switch: true or false")
     return patch.value
+
+
+def _validated[Model: BaseModel](
+    model: type[Model], data: Any, patch: LiveEditPatch | None, what: str = "the edit"
+) -> Model:
+    """Read ``data`` as ``model``; what the model refuses is a 400 that names the edit.
+
+    The data is written by an edit whose patch comes from a client, so a field the model
+    cannot hold is the client's mistake to be told about — not a failure of the gateway.
+    """
+    try:
+        return model.model_validate(data)
+    except ValidationError as error:
+        first = error.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        named = f"the edit of {patch.target_kind} {patch.target_id!r}" if patch else what
+        raise SchemaValidationError(
+            f"{named} cannot be made: {where or 'the document'} {first['msg']}",
+            details={"reason": "invalid_edit", "field": where, "message": first["msg"]},
+        ) from error
 
 
 def _no_such(thing: str, name: str) -> SchemaValidationError:
@@ -269,7 +298,7 @@ def _edit_node(scenario: ScenarioSpec, patch: LiveEditPatch) -> ScenarioSpec:
         if profile["mobility"]["type"] != "mob.waypoints.v1":
             raise _bad(patch, "only a node that follows a route has a speed of its own")
         profile["mobility"]["params"]["speed_mps"] = patch.value
-    return ScenarioSpec.model_validate(data)
+    return _validated(ScenarioSpec, data, patch)
 
 
 def separate_profile(data: dict[str, Any], node_id: str) -> str:
@@ -282,7 +311,10 @@ def separate_profile(data: dict[str, Any], node_id: str) -> str:
     shared_id = nodes[node_id]["profile_id"]
     own_id = f"{shared_id}#{node_id}"
     if own_id not in profiles:
-        profiles[own_id] = {**profiles[shared_id], "profile_id": own_id}
+        # A copy of everything the profile holds. Its Radio Interfaces are changed in place by an
+        # edit; a copy that still shared them with the profile it came from would change them for
+        # every node left on that profile — a locked station of the venue's Live Site among them.
+        profiles[own_id] = deepcopy({**profiles[shared_id], "profile_id": own_id})
     nodes[node_id]["profile_id"] = own_id
     return own_id
 
@@ -320,9 +352,20 @@ def _edit_interface(scenario: ScenarioSpec, patch: LiveEditPatch) -> ScenarioSpe
         if interface["protocol_stack"]["type"] != "mac.prb_ofdma.v1":
             raise _bad(patch, "only an interface scheduled by mac.prb_ofdma.v1 has a PRB scheduler")
         interface["protocol_stack"]["params"]["scheduler"] = str(patch.value)
+    elif patch.field == "pointing_az_deg":
+        # Where an antenna looks is a parameter of the antenna's own model, not of the
+        # Radio Interface; only an antenna with a direction can be pointed.
+        antenna = interface["antenna"]
+        if antenna["type"] != "ant.directional.v1":
+            raise _bad(
+                patch,
+                f"point an antenna: this interface has {antenna['type']}, which has no"
+                " direction to point",
+            )
+        antenna.setdefault("params", {})["pointing_az_deg"] = float(patch.value)
     else:
         interface[patch.field] = patch.value
-    return ScenarioSpec.model_validate(data)
+    return _validated(ScenarioSpec, data, patch)
 
 
 def _edit_flow(scenario: ScenarioSpec, patch: LiveEditPatch) -> ScenarioSpec:
@@ -341,7 +384,7 @@ def _edit_flow(scenario: ScenarioSpec, patch: LiveEditPatch) -> ScenarioSpec:
         flow[patch.field] = patch.value
     else:
         flow[patch.field] = patch.value
-    return ScenarioSpec.model_validate(data)
+    return _validated(ScenarioSpec, data, patch)
 
 
 def _edit_jammer(
@@ -378,7 +421,7 @@ def _edit_obstacle(
         document = patch.value if isinstance(patch.value, Mapping) else None
         if document is None:
             raise _bad(patch, "adding an obstacle gives the obstacle in 'value'")
-        obstacle = VenueObstacle.model_validate(dict(document))
+        obstacle = _validated(VenueObstacle, dict(document), patch)
         if obstacle.obstacle_id in obstacles:
             raise SchemaValidationError(
                 f"the venue already holds an obstacle named {obstacle.obstacle_id!r}",
@@ -411,7 +454,7 @@ def _edit_obstacle(
         data["size_m"] = [float(_finite(value, patch)) for value in patch.value]
     else:
         data["name"] = str(patch.value)
-    return {**obstacles, patch.target_id: VenueObstacle.model_validate(data)}, True
+    return {**obstacles, patch.target_id: _validated(VenueObstacle, data, patch)}, True
 
 
 def _edit_route(
@@ -422,7 +465,7 @@ def _edit_route(
         document = patch.value if isinstance(patch.value, Mapping) else None
         if document is None:
             raise _bad(patch, "adding a route gives the route in 'value'")
-        route = VenueRoute.model_validate(dict(document))
+        route = _validated(VenueRoute, dict(document), patch)
         return {**routes, route.route_id: route}, True
     if patch.target_id not in routes:
         raise _no_such("route", patch.target_id)
@@ -443,7 +486,7 @@ def _edit_route(
         data["closed_loop"] = patch.value
     else:
         raise _bad(patch, "a route's waypoints_m, closed_loop or default_speed_mps can be set")
-    return {**routes, patch.target_id: VenueRoute.model_validate(data)}, True
+    return {**routes, patch.target_id: _validated(VenueRoute, data, patch)}, True
 
 
 def _follow_route(scenario: ScenarioSpec, node_id: str, route: VenueRoute) -> ScenarioSpec:
@@ -456,7 +499,7 @@ def _follow_route(scenario: ScenarioSpec, node_id: str, route: VenueRoute) -> Sc
         "version": "1.0.0",
         "params": route_waypoints(route, origin),
     }
-    return ScenarioSpec.model_validate(data)
+    return _validated(ScenarioSpec, data, None, "the node that follows the route")
 
 
 def _position(patch: LiveEditPatch) -> list[float]:
@@ -761,13 +804,123 @@ def live_site_state(venue: TwinVenue, scene: TwinSceneBundle) -> dict[str, Any]:
     }
 
 
-def refuse_locked_scene(venue: TwinVenue, scene: TwinSceneBundle) -> tuple[str, ...]:
+def live_site_full_state(venue: TwinVenue, scene: TwinSceneBundle) -> dict[str, Any]:
+    """Everything about a ``Live Site`` as a scene and its venue have it.
+
+    For each locked node: the node itself and the whole of its profile — where it stands, how it
+    moves, and every Radio Interface with its antenna, its power, its band, its bandwidth and its
+    protocol stack. For each locked obstacle: the whole body. This is what is compared, point by
+    point, with the first scene stored for the venue; :func:`live_site_state` is the smaller
+    document a venue's factory digest is taken over.
+    """
+    scenario = scene.scenario
+    nodes: dict[str, Any] = {}
+    for node_id in venue.site_boundary.locked_node_ids:
+        node = scenario.nodes.get(node_id)
+        if node is None:
+            nodes[node_id] = None
+            continue
+        nodes[node_id] = {
+            "node": node.model_dump(mode="json"),
+            "profile": (
+                scenario.node_profiles[node.profile_id].model_dump(mode="json")
+                if node.profile_id in scenario.node_profiles
+                else None
+            ),
+        }
+    locked = set(venue.site_boundary.locked_obstacle_ids)
+    return {
+        "nodes": nodes,
+        "obstacles": {
+            obstacle.obstacle_id: obstacle.model_dump(mode="json")
+            for obstacle in venue.obstacles
+            if obstacle.obstacle_id in locked
+        },
+    }
+
+
+def _changed_paths(baseline: Any, current: Any, where: str = "") -> list[str]:
+    """The paths at which ``current`` differs from ``baseline``, as far as the first difference."""
+    if isinstance(baseline, dict) and isinstance(current, dict):
+        found: list[str] = []
+        for key in sorted({*baseline, *current}):
+            if key not in baseline or key not in current:
+                found.append(f"{where}.{key}" if where else key)
+            else:
+                found.extend(
+                    _changed_paths(baseline[key], current[key], f"{where}.{key}" if where else key)
+                )
+        return found
+    if isinstance(baseline, list) and isinstance(current, list) and len(baseline) == len(current):
+        found = []
+        for index, (was, is_now) in enumerate(zip(baseline, current, strict=True)):
+            found.extend(_changed_paths(was, is_now, f"{where}[{index}]"))
+        return found
+    return [] if baseline == current else [where or "value"]
+
+
+def locked_state_changes(
+    venue: TwinVenue,
+    scene: TwinSceneBundle,
+    *,
+    baseline_scene: TwinSceneBundle | None,
+    baseline_venue: TwinVenue | None,
+) -> tuple[str, ...]:
+    """Where the locked things of a ``Live Site`` differ from their baseline.
+
+    The baseline is the first scene stored for a venue, for its locked nodes, and the venue's
+    first version with a site, for its locked obstacles. What has no baseline — a venue whose
+    site has never been in a stored scene — has nothing to be measured against and is not
+    reported here; the scene that first binds it becomes the baseline.
+    """
+    found: list[str] = []
+    boundary = venue.site_boundary
+    if baseline_scene is not None and boundary.locked_node_ids:
+        was = live_site_full_state(venue, baseline_scene)["nodes"]
+        is_now = live_site_full_state(venue, scene)["nodes"]
+        for node_id in boundary.locked_node_ids:
+            if was.get(node_id) is None or is_now.get(node_id) is None:
+                continue
+            changed = _changed_paths(was[node_id], is_now[node_id])
+            if changed:
+                found.append(
+                    f"node {node_id!r} is not as the site's baseline has it: {', '.join(changed)}"
+                )
+    if baseline_venue is not None and boundary.locked_obstacle_ids:
+        was = {obstacle.obstacle_id: obstacle for obstacle in baseline_venue.obstacles}
+        is_now = {obstacle.obstacle_id: obstacle for obstacle in venue.obstacles}
+        for obstacle_id in boundary.locked_obstacle_ids:
+            if obstacle_id not in was or obstacle_id not in is_now:
+                continue
+            changed = _changed_paths(
+                was[obstacle_id].model_dump(mode="json"),
+                is_now[obstacle_id].model_dump(mode="json"),
+            )
+            if changed:
+                found.append(
+                    f"obstacle {obstacle_id!r} is not as the venue's baseline has it:"
+                    f" {', '.join(changed)}"
+                )
+    return tuple(found)
+
+
+def refuse_locked_scene(
+    venue: TwinVenue,
+    scene: TwinSceneBundle,
+    *,
+    baseline_scene: TwinSceneBundle | None = None,
+    baseline_venue: TwinVenue | None = None,
+) -> tuple[str, ...]:
     """What a scene as a whole does to the ``Live Site`` of ``venue``, if anything.
 
-    Two things are looked for, beyond the locked obstacles — which a venue holds and a scene
-    cannot change. A fault that takes a locked station out of service at any time is one. And when
-    the venue names the factory default of its site by digest, the site's state as the scene has
-    it must hash to that digest: a locked station moved, re-powered or re-tuned is the other.
+    A fault or a timed action that takes a locked station out of service, or aims anything at it, is
+    one. When the venue names the factory default of its site by digest, the site's state as the
+    scene has it must hash to that digest; the state is written up as the venue's first version
+    with a site (``baseline_venue``) names it, since that is the document the digest was taken
+    over, whatever later version the scene is bound to. And whatever the venue says, the locked
+    nodes' and obstacles' every field must be as they are in the baseline — the first scene
+    stored for the venue and the venue's first version with a site — whenever there is one: a
+    venue that names no digest is held to that baseline as strictly as one that does.
     """
     boundary = venue.site_boundary
     if not boundary.has_live_site:
@@ -786,10 +939,17 @@ def refuse_locked_scene(venue: TwinVenue, scene: TwinSceneBundle) -> tuple[str, 
         if action.target_id in boundary.locked_node_ids:
             found.append(f"a {action.kind} action of the timeline is aimed at {action.target_id!r}")
     factory = boundary.factory_default_snapshot_sha256
-    if factory is not None and _digest_of(live_site_state(venue, scene)) != factory:
+    named_as = baseline_venue if baseline_venue is not None else venue
+    if factory is not None and _digest_of(live_site_state(named_as, scene)) != factory:
         found.append(
             "the Live Site is not as its factory default has it: "
             + ", ".join(boundary.locked_node_ids)
+        )
+    if boundary.locked_node_ids or boundary.locked_obstacle_ids:
+        found.extend(
+            locked_state_changes(
+                venue, scene, baseline_scene=baseline_scene, baseline_venue=baseline_venue
+            )
         )
     return tuple(found)
 

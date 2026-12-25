@@ -940,8 +940,38 @@ class SqliteArtifactStore(ArtifactStore):
         The referenced build plan, experiment, and parent run must already be stored;
         dangling references raise :class:`ResourceNotFoundError` through the schema's
         foreign keys.
+
+        A run that has succeeded is kept as it was recorded. A later attempt at the same run
+        that stopped early — cancelled, timed out, failed — does not replace it
+        (:class:`ArtifactIntegrityError`, 409), and neither does one that succeeded with other
+        content: a run's id names one result, and overwriting it would hide that the second
+        attempt computed something else. Saving the very same record again changes nothing.
         """
         with self._write() as conn:
+            kept = conn.execute(
+                "SELECT status, manifest_json FROM runs WHERE run_id=?", (manifest.run_id,)
+            ).fetchone()
+            if kept is not None and kept["status"] == RunnerState.SUCCEEDED.value:
+                if manifest.runner_state is not RunnerState.SUCCEEDED:
+                    raise ArtifactIntegrityError(
+                        f"run {manifest.run_id!r} has succeeded and is kept as it was recorded;"
+                        f" a manifest that ended in {manifest.runner_state.value} does not replace"
+                        " it",
+                        details={
+                            "run_id": manifest.run_id,
+                            "kept": RunnerState.SUCCEEDED.value,
+                            "offered": manifest.runner_state.value,
+                            "reason": "succeeded_run_protected",
+                        },
+                    )
+                offered = _json_text(manifest)
+                if offered != kept["manifest_json"]:
+                    raise ArtifactIntegrityError(
+                        f"run {manifest.run_id!r} has succeeded and is kept as it was recorded; a"
+                        " second attempt computed something else for the same run id",
+                        details={"run_id": manifest.run_id, "reason": "succeeded_run_immutable"},
+                    )
+                return
             try:
                 conn.execute(
                     """INSERT INTO runs (run_id, build_plan_digest, experiment_id, parent_run_id,
@@ -1164,6 +1194,22 @@ class SqliteArtifactStore(ArtifactStore):
                 self._conn, user_id, status=status, limit=limit, before=before
             )
         ]
+
+    @_guarded
+    def claim_pending_job(self, job_id: str) -> bool:
+        """Take a job out of the queue to run it: ``True`` if it was pending and is now running.
+
+        The status is changed and read in one statement, so the claim and whatever else was
+        done to the job — a later edit of its session cancelling it while it waited — happen in
+        a known order. A job that is no longer pending is not claimed: a cancelled one stays
+        cancelled, and a running one is not started twice.
+        """
+        with self._write() as conn:
+            changed = conn.execute(
+                f"UPDATE jobs SET status=?, updated_at={NOW_SQL} WHERE job_id=? AND status=?",
+                (JobStatus.RUNNING.value, job_id, JobStatus.PENDING.value),
+            )
+            return changed.rowcount == 1
 
     @_guarded
     def count_jobs(self, *, status: JobStatus | None = None, user_id: str | None = None) -> int:

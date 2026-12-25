@@ -25,6 +25,7 @@ link budget, not a run of the ``Simulation Engine``.
 from __future__ import annotations
 
 import logging
+import math
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -97,8 +98,19 @@ def grid_points(grid: CoverageGridSpec) -> tuple[npt.NDArray[np.float64], list[f
     single point of it is made.
     """
     min_x, max_x, min_y, max_y = grid.bounds_m
-    columns = int((max_x - min_x) / grid.step_m + 1e-9) + 1
-    rows = int((max_y - min_y) / grid.step_m + 1e-9) + 1
+    # The counts are worked out in floating point and checked before anything is made of them: a
+    # step too small for the extent, or an extent too large to divide, has no count an integer
+    # could hold, and is the client's mistake to be told about (400), not a failure here.
+    across = (max_x - min_x) / grid.step_m + 1e-9
+    along = (max_y - min_y) / grid.step_m + 1e-9
+    if not (math.isfinite(across) and math.isfinite(along)) or across < 0.0 or along < 0.0:
+        raise SchemaValidationError(
+            "the grid's extent cannot be divided into steps of step_m: the grid would hold more"
+            " points than any number",
+            details={"reason": "grid_unbounded", "step_m": grid.step_m},
+        )
+    columns = int(across) + 1
+    rows = int(along) + 1
     if columns * rows > MAX_GRID_POINTS:
         raise SchemaValidationError(
             f"the grid holds {columns * rows} points and a coverage field holds at most"
