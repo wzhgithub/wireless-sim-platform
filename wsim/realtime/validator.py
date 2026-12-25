@@ -202,6 +202,14 @@ class RealtimeEventValidator:
                 index=index, reason=REASON_ENVELOPE, message=f"the event is not JSON: {event.error}"
             )
         elif isinstance(event, Mapping):
+            # Read leniently, a boolean where the sequence number should be would become 0 or 1.
+            if isinstance(event.get("seq"), bool):
+                return RejectedRealtimeEvent(
+                    index=index,
+                    reason=REASON_ENVELOPE,
+                    message="seq must be a whole number that is zero or more; it is a boolean",
+                    **_named_in(event),
+                )
             try:
                 model = RealtimeEvent.model_validate(event)
             except ValidationError as exc:
@@ -304,31 +312,45 @@ def _refused_envelope(
     message = f"{where}: {first['msg']}"
     if len(errors) > 1:
         message += f" (and {len(errors) - 1} more)"
-    # The event's own identifiers are repeated where it named them, so the panel can show which
-    # event of the batch was refused.
-    identifiers = {
+    return RejectedRealtimeEvent(
+        index=index, reason=REASON_ENVELOPE, message=message, **_named_in(event)
+    )
+
+
+def _named_in(event: Mapping[str, object]) -> dict[str, str]:
+    """The identifiers an event named, to repeat with the record that says it was refused, so
+    that the panel can show which event of the batch was refused."""
+    return {
         name: value
         for name in ("event_id", "object_id")
         if isinstance(value := event.get(name), str) and value.strip()
     }
-    return RejectedRealtimeEvent(
-        index=index, reason=REASON_ENVELOPE, message=message, **identifiers
-    )
 
 
 def _is_number(value: object) -> bool:
-    """Whether ``value`` is a JSON number that is neither NaN nor infinite; a boolean is not one."""
+    """Whether ``value`` is a JSON number that a float64 can hold, finite; a boolean is not one.
+
+    Python holds an integer of any size, and JSON can carry one. An integer too large for a
+    float64 is not a number an event can carry, and is refused like NaN or an infinity, rather
+    than failing when it is turned into one.
+    """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return not isinstance(value, float) or math.isfinite(value)
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def _is_whole(value: object) -> bool:
-    """Whether ``value`` is a number that is zero or more and has no fraction."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    """Whether ``value`` is a number that is zero or more and has no fraction.
+
+    A count is a number as :func:`_is_number` reads one: an integer too large for a float64 is
+    not one, here or anywhere else.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not _is_number(value):
         return False
-    finite = not isinstance(value, float) or math.isfinite(value)
-    return finite and value >= 0 and value == int(value)
+    return value >= 0 and value == int(value)
 
 
 def _is_name(value: object) -> bool:

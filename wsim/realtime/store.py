@@ -22,7 +22,7 @@ import contextlib
 import json
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from functools import wraps
 from pathlib import Path
 from typing import Any, Concatenate, Protocol
@@ -35,6 +35,7 @@ from wsim.contracts import (
     RealtimePollerConfig,
     RealtimeStreamConfig,
     ResourceNotFoundError,
+    SchemaValidationError,
     WsimError,
     canonical_json_bytes,
 )
@@ -94,6 +95,27 @@ def visible_to(owner: str | None, viewer: RealtimeViewer) -> bool:
     one with no owner belongs to the ``Administrator``s.
     """
     return viewer.is_admin or owner == viewer.user_id
+
+
+def check_poller_headers(headers: Mapping[str, str]) -> None:
+    """Refuse a header that cannot be sent: one whose name or value holds a control character.
+
+    A carriage return or a line feed inside a header would let one header carry another. NUL,
+    the other control characters and DEL have no place in a header either: the library that
+    puts a request on the wire refuses such a header, and names it in its refusal.
+
+    The refusal (:class:`SchemaValidationError`) names the header, and never what it held. A
+    name that is itself refused is written escaped, so that it cannot break a line of a log.
+    """
+    for name, value in headers.items():
+        for part, text in (("name", name), ("value", value)):
+            if any(ord(character) < 0x20 or ord(character) == 0x7F for character in text):
+                named = name if part == "value" else ascii(name)
+                raise SchemaValidationError(
+                    f"the {part} of the header {ascii(name)} of a poller holds a control"
+                    " character, which cannot be sent in an HTTP header",
+                    details={"reason": "illegal_header", "header": named, "part": part},
+                )
 
 
 def _header_names(poller_id: str, headers_json: str) -> tuple[str, ...]:
@@ -274,6 +296,9 @@ class RealtimeStore:
         requests to an address: a ``User`` who tries is refused (403) and nothing is stored. The
         stream the poller fetches for must be configured. Whoever stored a poller is recorded with
         it, and writing the poller again does not change that.
+
+        A header whose name or value holds a control character cannot be sent, and is refused
+        (:class:`SchemaValidationError`) before anything is stored.
         """
         if viewer is not None and not viewer.is_admin:
             raise ForbiddenError(
@@ -281,6 +306,7 @@ class RealtimeStore:
                 " address",
                 details={"poller_id": config.poller_id, "reason": "administrators_only"},
             )
+        check_poller_headers(config.headers)
         headers = canonical_json_bytes(config.headers).decode("utf-8")
         with self._write() as conn:
             if self._stream_row(conn, config.stream_id) is None:

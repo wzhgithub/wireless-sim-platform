@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -994,3 +995,109 @@ def test_batches_pushed_at_the_same_time_are_all_accounted_for(
     assert (snapshot.received, snapshot.live, snapshot.rejected) == (400, 400, 0)
     assert len(snapshot.entities) == 400
     assert len(service.recent_events("fleet", limit=5_000)) == 400
+
+
+# ---------------------------------------------------------------------------
+# numbers too large to be numbers, and a boolean where a number should be
+# ---------------------------------------------------------------------------
+
+#: An integer that Python holds exactly and that a float64 cannot hold at all.
+HUGE = 10**400
+
+TOO_LARGE: list[tuple[str, dict[str, Any], str]] = [
+    ("kinematics", {"position_m": [HUGE, 0, 0]}, "position_m"),
+    ("kinematics", {"position_m": [0, 0, -HUGE]}, "position_m"),
+    ("kinematics", {**POSITION, "velocity_mps": [1.0, HUGE, 0.0]}, "velocity_mps"),
+    ("kinematics", {**POSITION, "attitude_deg": [HUGE, 0, 0]}, "attitude_deg"),
+    ("kinematics", {**POSITION, "speed_mps": HUGE}, "speed_mps"),
+    ("kinematics", {**POSITION, "waypoint_index": HUGE}, "waypoint_index"),
+    ("rf_measurement", {"rsrp_dbm": HUGE}, "rsrp_dbm"),
+    ("rf_measurement", {"sinr_db": HUGE}, "sinr_db"),
+    ("rf_measurement", {"rx_power_dbm": HUGE}, "rx_power_dbm"),
+    ("rf_measurement", {"rsrp_dbm": -80.0, "rsrq_db": HUGE}, "rsrq_db"),
+    ("rf_measurement", {"rsrp_dbm": -80.0, "interference_dbm": HUGE}, "interference_dbm"),
+    ("rf_measurement", {"rsrp_dbm": -80.0, "noise_dbm": HUGE}, "noise_dbm"),
+    ("rf_measurement", {"rsrp_dbm": -80.0, "center_freq_hz": HUGE}, "center_freq_hz"),
+    (
+        "rf_measurement",
+        {"rsrp_dbm": HUGE, "neighbors": [{"cell_id": "c", "rsrp_dbm": -91}]},
+        "rsrp_dbm",
+    ),
+    (
+        "rf_measurement",
+        {"rsrp_dbm": -80, "neighbors": [{"cell_id": "c", "rsrp_dbm": HUGE}]},
+        "rsrp_dbm",
+    ),
+    ("fault_or_jammer", {"action": "jammer_on", "tx_power_dbm": HUGE}, "tx_power_dbm"),
+    ("fault_or_jammer", {"action": "jammer_on", "center_freq_hz": HUGE}, "center_freq_hz"),
+    ("fault_or_jammer", {"action": "jammer_on", "bandwidth_hz": HUGE}, "bandwidth_hz"),
+    ("node_status", {"metrics": {"cpu_pct": HUGE}}, "cpu_pct"),
+    ("node_status", {"metrics": {"up": True}, "queue_depth": HUGE}, "queue_depth"),
+    ("node_status", {"metrics": {"up": True}, "prb_used": HUGE}, "prb_used"),
+    ("node_status", {"metrics": {"up": True}, "prb_total": HUGE}, "prb_total"),
+    ("node_status", {"metrics": {"up": True}, "throughput_mbps": HUGE}, "throughput_mbps"),
+    ("node_status", {"metrics": {"up": True}, "battery_pct": HUGE}, "battery_pct"),
+]
+
+
+@pytest.mark.parametrize(
+    ("event_type", "payload", "where"),
+    TOO_LARGE,
+    ids=[f"{index:02d}_{where}" for index, (_, _, where) in enumerate(TOO_LARGE)],
+)
+def test_an_integer_too_large_to_be_a_number_in_a_numeric_field_refuses_its_event_alone(
+    service: RealtimeIngestService, event_type: str, payload: dict[str, Any], where: str
+) -> None:
+    """Python holds an integer of any size. One too large to be a float64 must not crash the
+    batch: its event alone is refused, and the events around it are taken in."""
+    result = push(service, [event(1), event(2, event_type=event_type, payload=payload), event(3)])
+
+    assert (result.received, result.live, result.rejected) == (3, 2, 1)
+    [refusal] = result.rejections
+    assert (refusal.index, refusal.reason) == (1, "invalid_payload")
+    assert where in refusal.message
+    assert [record.event.seq for record in service.recent_events(STREAM_ID)] == [1, 3]
+    assert service.snapshot(STREAM_ID).entities[0].last_seq == 3
+
+
+def test_an_integer_too_large_to_be_a_number_refuses_its_event_alone_in_a_json_batch(
+    service: RealtimeIngestService,
+) -> None:
+    events = [event(1), event(2, payload={"position_m": [HUGE, 0, 0]}), event(3)]
+
+    result = service.ingest_ndjson(STREAM_ID, json.dumps({"events": events}).encode())
+
+    assert (result.received, result.live, result.rejected) == (3, 2, 1)
+    assert result.rejections[0].reason == "invalid_payload"
+
+
+def test_numbers_at_the_edge_of_what_a_float_holds_are_still_taken_in(
+    service: RealtimeIngestService,
+) -> None:
+    largest = 1.7976931348623157e308
+
+    result = push(
+        service,
+        [event(1, payload={"position_m": [2**53, -(2**53), largest], "speed_mps": 0})],
+    )
+
+    assert (result.received, result.live, result.rejected) == (1, 1, 0)
+    [state] = service.snapshot(STREAM_ID).entities
+    assert state.position_m == (float(2**53), float(-(2**53)), largest)
+
+
+@pytest.mark.parametrize("shape", ["ndjson", "json_batch"])
+def test_a_boolean_where_the_sequence_number_should_be_is_refused(
+    service: RealtimeIngestService, shape: str
+) -> None:
+    """Read leniently, ``"seq": true`` would become the sequence number 1."""
+    events = [event(1), {**event(2), "seq": True}, event(3)]
+    body = ndjson(events) if shape == "ndjson" else json.dumps({"events": events}).encode("utf-8")
+
+    result = service.ingest_ndjson(STREAM_ID, body)
+
+    assert (result.received, result.live, result.rejected) == (3, 2, 1)
+    [refusal] = result.rejections
+    assert (refusal.index, refusal.reason) == (1, "invalid_envelope")
+    assert "seq" in refusal.message and "boolean" in refusal.message
+    assert [record.event.seq for record in service.recent_events(STREAM_ID)] == [1, 3]

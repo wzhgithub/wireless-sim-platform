@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
+import sqlite3
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -1058,3 +1060,230 @@ async def test_the_runner_may_be_used_as_an_async_context(service: RealtimeInges
         assert not runner.closed
 
     assert runner.closed
+
+
+# ---------------------------------------------------------------------------
+# what a poller's headers may be, and what is said about them
+# ---------------------------------------------------------------------------
+
+
+def stored_without_a_check(authority: SqliteArtifactStore, headers: dict[str, str]) -> None:
+    """Write a poller's headers straight into its row, as a row written before the store checked
+    headers, or by another hand, would read."""
+    with sqlite3.connect(authority.db_path) as conn:
+        conn.execute(
+            "UPDATE realtime_pollers SET headers_json=? WHERE poller_id='lab-poller'",
+            (json.dumps(headers),),
+        )
+
+
+async def test_a_stored_header_value_with_a_line_break_is_refused_before_the_fetch_and_never_said(
+    authority: SqliteArtifactStore,
+    service: RealtimeIngestService,
+    lab: RealtimePollerConfig,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("DEBUG")
+    stored_without_a_check(authority, {"Authorization": "s3cr3t\r\nInjected: 1", "X-Token": "t"})
+    sent: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(204)
+
+    runner, client = runner_for(service, handle)
+    try:
+        outcome = await runner.poll_once("lab-poller")
+    finally:
+        await client.aclose()
+
+    assert sent == []
+    assert (outcome.status, outcome.reason, outcome.error_code) == (
+        "failed",
+        "illegal_header",
+        "SCHEMA_VALIDATION_ERROR",
+    )
+    said = outcome.model_dump_json() + caplog.text + repr(runner.last_outcome("lab-poller"))
+    assert "s3cr3t" not in said
+    assert "Injected" not in said
+    assert "Authorization" in outcome.error  # the refusal still says which header is wrong
+
+
+@pytest.mark.parametrize("value", ["s3cr3t\nInjected: 1", "Bearer tok\n", "t\x00", "t\x7f"])
+async def test_every_stored_header_value_with_a_control_character_is_refused_before_any_fetch(
+    authority: SqliteArtifactStore,
+    service: RealtimeIngestService,
+    lab: RealtimePollerConfig,
+    value: str,
+) -> None:
+    stored_without_a_check(authority, {"X-Site-Token": value})
+    sent: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(204)
+
+    runner, client = runner_for(service, handle)
+    try:
+        outcome = await runner.poll_once("lab-poller")
+    finally:
+        await client.aclose()
+
+    assert sent == []
+    assert (outcome.status, outcome.reason) == ("failed", "illegal_header")
+    assert "X-Site-Token" in outcome.error
+
+
+def test_a_value_is_taken_out_of_every_spelling_a_library_could_write_it_in() -> None:
+    from wsim.realtime import redact_values
+
+    value = "s3cr3t\r\nInjected: 1"
+    written = [
+        value,  # as it is
+        repr(value),  # as Python writes text
+        ascii(value),  # as Python writes text without its letters
+        repr(value.encode("latin-1", "replace")),  # as a wire library writes bytes
+    ]
+
+    for text in written:
+        said = redact_values(f"Illegal header value {text}", (value,))
+
+        assert "s3cr3t" not in said
+        assert "Injected" not in said
+
+
+async def test_a_header_value_repeated_by_a_failing_fetch_in_any_spelling_is_never_said(
+    realtime_store: RealtimeStore,
+    service: RealtimeIngestService,
+    lab: RealtimePollerConfig,
+    root: UserRecord,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("DEBUG")
+    # A value whose spellings differ from itself: Python writes its backslash and its quote
+    # differently, and a library strips the whitespace from the ends of a header.
+    angled = 'Bearer "tok"\\7'
+    realtime_store.save_poller(
+        poller(headers={"Authorization": angled, "X-Site-Token": "  tok-7  "}), viewer=root
+    )
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        # A transport that fails with everything it was about to send, in every spelling.
+        value = request.headers["authorization"]
+        token = request.headers["x-site-token"]
+        raise httpx.ConnectError(
+            f"refused {value} {value!r} {ascii(value)} {value.encode()!r} {token!r}"
+            f" {token.encode()!r}"
+        )
+
+    runner, client = runner_for(service, handle)
+    try:
+        outcome = await runner.poll_once("lab-poller")
+    finally:
+        await client.aclose()
+
+    assert (outcome.status, outcome.reason) == ("failed", "fetch_failed")
+    said = outcome.model_dump_json() + caplog.text + repr(runner.last_outcome("lab-poller"))
+    assert "tok" not in said
+    assert "[redacted]" in outcome.error  # the rest of the reason can still be read
+    assert outcome.error.startswith("refused [redacted]")
+
+
+async def test_a_header_value_with_letters_outside_ascii_fails_the_fetch_and_is_never_said(
+    realtime_store: RealtimeStore,
+    service: RealtimeIngestService,
+    lab: RealtimePollerConfig,
+    root: UserRecord,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The HTTP client cannot send a header with a letter outside ASCII. Its refusal names one
+    character and its place; the value itself must not be said anywhere."""
+    caplog.set_level("DEBUG")
+    realtime_store.save_poller(poller(headers={"Authorization": "Bearer töké-ключ"}), viewer=root)
+    sent: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(204)
+
+    runner, client = runner_for(service, handle)
+    try:
+        outcome = await runner.poll_once("lab-poller")
+    finally:
+        await client.aclose()
+
+    assert sent == []
+    assert outcome.status == "failed"
+    said = outcome.model_dump_json() + caplog.text + repr(runner.last_outcome("lab-poller"))
+    assert "Bearer" not in said
+    assert "töké" not in said
+    assert "ключ" not in said
+
+
+async def test_a_refusal_of_the_request_headers_by_the_wire_layer_does_not_repeat_the_headers(
+    service: RealtimeIngestService,
+    lab: RealtimePollerConfig,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The wire layer refuses an illegal header with its value in the message. That message is
+    not repeated, whatever a header holds."""
+    caplog.set_level("DEBUG")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise httpx.LocalProtocolError(
+            f"Illegal header value {request.headers['authorization'].encode()!r}"
+        )
+
+    runner, client = runner_for(service, handle)
+    try:
+        outcome = await runner.poll_once("lab-poller")
+    finally:
+        await client.aclose()
+
+    assert (outcome.status, outcome.reason, outcome.error_code) == (
+        "failed",
+        "illegal_header",
+        "SCHEMA_VALIDATION_ERROR",
+    )
+    said = outcome.model_dump_json() + caplog.text
+    assert SECRET not in said
+    assert TOKEN not in said
+
+
+async def test_a_host_header_given_to_a_poller_never_reaches_its_request(
+    realtime_store: RealtimeStore,
+    service: RealtimeIngestService,
+    lab: RealtimePollerConfig,
+    root: UserRecord,
+) -> None:
+    """Which host a fetch names follows from the address that was checked. A header given to the
+    poller must not add a second name, in any spelling of the header."""
+    realtime_store.save_poller(
+        poller(
+            headers={
+                "host": "evil.internal",
+                "HOST": "evil2.internal",
+                "Host": "evil3.internal",
+                "Authorization": SECRET,
+            }
+        ),
+        viewer=root,
+    )
+    sent: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, content=ndjson([event(1)]))
+
+    runner, client = runner_for(service, handle)
+    try:
+        outcome = await runner.poll_once("lab-poller")
+    finally:
+        await client.aclose()
+
+    assert outcome.status == "polled"
+    [request] = sent
+    assert request.headers.get_list("host") == ["collector.example"]
+    assert request.url.host == PUBLIC
+    # The other headers the poller was given are sent as they were given.
+    assert request.headers["authorization"] == SECRET

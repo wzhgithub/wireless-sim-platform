@@ -7,6 +7,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -581,3 +582,64 @@ def test_a_file_that_is_no_table_of_records_is_refused(
 def test_a_missing_file_is_refused(tmp_path: Path) -> None:
     with pytest.raises(SchemaValidationError):
         convert(str(tmp_path / "nowhere.csv"), tmp_path / "out")
+
+
+# ---------------------------------------------------------------------------
+# integers too large to be numbers, and a file that holds no curve
+# ---------------------------------------------------------------------------
+
+TOO_LARGE: list[tuple[str, list[dict[str, Any]], str]] = [
+    ("json", [{"window_index": 9007199254740993, "queue_depth_mb": 1.0}], "window_index"),
+    ("json", [{"window_index": 0, "queue_depth_mb": 9007199254740993}], "queue_depth_mb"),
+    ("json", [{"window_index": 0, "queue_depth_mb": 10**400}], "queue_depth_mb"),
+    ("json", [{"window_index": 10**400, "queue_depth_mb": 1.0}], "window_index"),
+    ("json", [{"window_index": 2**63, "queue_depth_mb": 1.0}], "window_index"),
+    ("json", [{"window_index": 0, "queue_depth_mb": 2**63}], "queue_depth_mb"),
+    (
+        "json",
+        [{"window_index": 0, "series_id": "ue-042", "metric_name": "rsrp_dbm", "value": 2**63}],
+        "value",
+    ),
+    ("csv", [{"window_index": 0, "queue_depth_mb": 9007199254740993}], "queue_depth_mb"),
+]
+
+
+@pytest.mark.parametrize(
+    ("written_as", "rows", "column"),
+    TOO_LARGE,
+    ids=[
+        f"{index:02d}_{written_as}_{column}"
+        for index, (written_as, _, column) in enumerate(TOO_LARGE)
+    ],
+)
+def test_an_integer_too_large_to_be_a_number_is_refused_naming_its_column(
+    raw: RawFiles, tmp_path: Path, written_as: str, rows: list[dict[str, Any]], column: str
+) -> None:
+    """An integer beyond what a curve's numbers are kept as must not escape as a library error."""
+    with pytest.raises(SchemaValidationError) as excinfo:
+        convert(getattr(raw, written_as)("too-large", rows), tmp_path / "out")
+
+    assert excinfo.value.details["column"] == column
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_file_shaped_like_an_archive_curve_that_holds_no_curve_is_refused(
+    tmp_path: Path,
+) -> None:
+    from wsim.adapters.archive_curve import ARCHIVE_CURVE_SCHEMA
+    from wsim.store.parquet import write_canonical_parquet
+
+    path = tmp_path / "empty.parquet"
+    write_canonical_parquet(
+        pa.table({name: [] for name in ARCHIVE_CURVE_SCHEMA.names}, schema=ARCHIVE_CURVE_SCHEMA),
+        path,
+        metadata={
+            "wsim.format": ARCHIVE_CURVE_FORMAT,
+            "wsim.schema_version": ARCHIVE_CURVE_SCHEMA_VERSION,
+        },
+    )
+
+    with pytest.raises(SchemaValidationError) as excinfo:
+        read_archive_curve_parquet(path)
+
+    assert excinfo.value.details["reason"] == "empty_archive"

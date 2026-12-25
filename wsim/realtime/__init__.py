@@ -18,6 +18,7 @@ from wsim.realtime.poller import (
     PollerOutcome,
     PollerTarget,
     RealtimePollerRunner,
+    redact_values,
     validate_poller_url,
 )
 from wsim.realtime.service import (
@@ -48,5 +49,6 @@ __all__ = [
     "RealtimeSubscriptionClosed",
     "StoredRealtimePoller",
     "StoredRealtimeStream",
+    "redact_values",
     "validate_poller_url",
 ]

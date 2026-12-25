@@ -520,3 +520,63 @@ def test_streams_read_from_many_threads_at_once_are_always_read_whole(
         read_back = list(pool.map(read, range(80)))
 
     assert all(one[:2] == (stream(name="Laboratory"), alice.user_id) for one in read_back)
+
+
+# ---------------------------------------------------------------------------
+# headers a poller must not be given
+# ---------------------------------------------------------------------------
+
+#: Values with a character that has no place in an HTTP header: a line break would let one
+#: header carry another, and the others are control characters.
+ILLEGAL_HEADER_VALUES = [
+    "s3cr3t\r\nInjected: 1",
+    "Bearer tok\n",
+    "Bearer tok\r",
+    "s3cr3t\x00",
+    "s3cr3t\x01",
+    "s3cr3t\x1f",
+    "s3cr3t\x7f",
+]
+ILLEGAL_HEADER_NAMES = ["X-Token\r\nInjected: y", "X-Token\n", "X-Token\x00", "X-Token\x7f"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ILLEGAL_HEADER_VALUES,
+    ids=[f"control_{index}" for index in range(len(ILLEGAL_HEADER_VALUES))],
+)
+def test_a_header_value_with_a_control_character_is_refused_when_a_poller_is_stored(
+    realtime_store: RealtimeStore, root: UserRecord, lab: None, value: str
+) -> None:
+    realtime_store.save_poller(poller(), viewer=root)
+
+    with pytest.raises(SchemaValidationError) as excinfo:
+        realtime_store.save_poller(
+            poller(headers={"Authorization": value, "X-Site-Token": TOKEN}), viewer=root
+        )
+
+    assert (excinfo.value.http_status, excinfo.value.details["reason"]) == (400, "illegal_header")
+    assert excinfo.value.details["header"] == "Authorization"
+    # The refusal names the header, and never what it held.
+    said = excinfo.value.message + repr(excinfo.value.details) + repr(excinfo.value.to_dict())
+    assert all(piece not in said for piece in ("s3cr3t", "Injected", "tok"))
+    # Writing the poller again with such a header changes nothing: it is as it was.
+    assert realtime_store.poller_config("lab-poller").headers == HEADERS
+
+
+@pytest.mark.parametrize("name", ILLEGAL_HEADER_NAMES)
+def test_a_header_name_with_a_control_character_is_refused_when_a_poller_is_stored(
+    realtime_store: RealtimeStore, root: UserRecord, lab: None, name: str
+) -> None:
+    realtime_store.save_poller(poller(), viewer=root)
+
+    with pytest.raises(SchemaValidationError) as excinfo:
+        realtime_store.save_poller(poller(headers={name: "v"}), viewer=root)
+
+    assert excinfo.value.details["reason"] == "illegal_header"
+    assert realtime_store.poller_config("lab-poller").headers == HEADERS
+    # A name is not a secret, but it is written escaped, so that it cannot break a log line.
+    said = excinfo.value.message
+    assert all(ord(character) >= 32 for character in said)
+    assert "X-Token" in said
+    assert realtime_store.poller_config("lab-poller").headers == HEADERS

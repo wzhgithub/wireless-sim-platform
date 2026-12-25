@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import re
 import socket
 import threading
 import time
@@ -25,6 +26,7 @@ from wsim.contracts import (
     SemanticValidationError,
 )
 from wsim.realtime.service import RealtimeIngestService
+from wsim.realtime.store import check_poller_headers
 
 #: The most bytes one fetch may answer with.
 MAX_POLL_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -360,21 +362,39 @@ class RealtimePollerRunner:
         # What the headers hold is not said, wherever the fetch ends up saying why it failed.
         unsaid = tuple(value for value in config.headers.values() if value)
         try:
+            # Checked again here, since a poller stored before the store checked headers, or by
+            # another hand, may hold a header that cannot be sent.
+            check_poller_headers(config.headers)
+        except SchemaValidationError as exc:
+            # The refusal names the header, and nothing of what it held.
+            return self._remember(
+                self._failed(
+                    poller_id,
+                    stream_id,
+                    "illegal_header",
+                    message=exc.message,
+                    error_code=exc.error_code,
+                )
+            )
+        try:
             outcome = await self._fetch(config)
         except _FetchFailed as failed:
             outcome = self._failed(
                 poller_id,
                 stream_id,
                 failed.reason,
-                unsaid,
                 message=failed.message,
                 error_code=failed.error_code,
                 http_status=failed.http_status,
             )
         except Exception as exc:
-            # One poller's trouble must not stop the gateway's other pollers.
+            # One poller's trouble must not stop the gateway's other pollers. What the trouble
+            # says of itself comes from outside, and may repeat a header, so it is scrubbed.
             outcome = self._failed(
-                poller_id, stream_id, "poll_failed", unsaid, message=f"{type(exc).__name__}: {exc}"
+                poller_id,
+                stream_id,
+                "poll_failed",
+                message=redact_values(f"{type(exc).__name__}: {exc}", unsaid),
             )
         return self._remember(outcome)
 
@@ -383,13 +403,17 @@ class RealtimePollerRunner:
         poller_id: str,
         stream_id: str,
         reason: str,
-        unsaid: tuple[str, ...],
         *,
         message: str = "",
         error_code: str = "",
         http_status: int | None = None,
     ) -> PollerOutcome:
-        """The outcome of a fetch that failed, written without any value the headers hold."""
+        """The outcome of a fetch that failed.
+
+        ``message`` is what the fetch says of its failure, and must hold nothing of what the
+        poller's headers hold when it arrives here. A message the platform writes itself does;
+        one taken from an exception is scrubbed with :func:`redact_values` first.
+        """
         outcome = PollerOutcome(
             poller_id=poller_id,
             stream_id=stream_id,
@@ -397,7 +421,7 @@ class RealtimePollerRunner:
             http_status=http_status,
             reason=reason,
             error_code=error_code,
-            error=_unsaid_values(message, unsaid),
+            error=message,
         )
         logger.warning(
             "poller %s of stream %s failed to fetch (%s): %s",
@@ -432,22 +456,36 @@ class RealtimePollerRunner:
                 message=exc.message,
             ) from None
         url, headers, extensions = _aimed_at(target, config.headers)
-        request = self.client.build_request(
-            "GET",
-            url,
-            headers=headers,
-            timeout=httpx.Timeout(config.timeout_ms / 1_000.0),
-            extensions=extensions,
-        )
         try:
+            request = self.client.build_request(
+                "GET",
+                url,
+                headers=headers,
+                timeout=httpx.Timeout(config.timeout_ms / 1_000.0),
+                extensions=extensions,
+            )
             response = await self.client.send(request, stream=True, follow_redirects=False)
+        except httpx.LocalProtocolError:
+            # The library that puts a request on the wire refuses a header it cannot send, and
+            # its refusal repeats the header as bytes. That message is not repeated here.
+            raise _FetchFailed(
+                "illegal_header",
+                error_code="SCHEMA_VALIDATION_ERROR",
+                message="the HTTP library refused the headers of this poller, which cannot be"
+                " sent as they are stored",
+            ) from None
         except httpx.TimeoutException:
             raise _FetchFailed(
                 "timeout",
                 message=f"the collector did not answer within {config.timeout_ms} ms",
             ) from None
         except httpx.HTTPError as exc:
-            raise _FetchFailed("fetch_failed", message=str(exc) or type(exc).__name__) from None
+            # What a transport says of a failure comes from outside. It may repeat a header, in
+            # any of the shapes a library writes one in, so every shape of one is taken out.
+            unsaid = tuple(value for value in config.headers.values() if value)
+            raise _FetchFailed(
+                "fetch_failed", message=redact_values(str(exc), unsaid) or type(exc).__name__
+            ) from None
         try:
             if not 200 <= response.status_code < 300:
                 raise _FetchFailed(
@@ -552,7 +590,11 @@ def _aimed_at(
     url = urlunsplit((target.scheme, netloc, parts.path or "/", parts.query, ""))
     # Over TLS the poller's host is named, so that its certificate is read against that host.
     extensions = {"sni_hostname": target.host} if target.scheme == "https" else {}
-    return url, {**headers, "Host": host}, extensions
+    # Which host the request names follows from the address that was checked. A Host header
+    # given to the poller, in whatever spelling of the name, would add a second name to the
+    # request, so none of them is sent.
+    given = {name: value for name, value in headers.items() if name.lower() != "host"}
+    return url, {**given, "Host": host}, extensions
 
 
 async def _read_up_to(response: httpx.Response) -> bytes:
@@ -571,8 +613,28 @@ async def _read_up_to(response: httpx.Response) -> bytes:
     return b"".join(chunks)
 
 
-def _unsaid_values(text: str, values: tuple[str, ...]) -> str:
-    """``text`` with every one of ``values`` taken out of it, in case one was repeated in it."""
+def redact_values(text: str, values: Iterable[str]) -> str:
+    """``text`` with every one of ``values`` taken out of it, however it was written there.
+
+    A value can be repeated in a message in more shapes than the one it was given in: as Python
+    writes text (:func:`repr`), as it writes text without its letters (:func:`ascii`), or as a
+    library that handles bytes writes them (the ``repr`` of the UTF-8 bytes, where a line break
+    is two characters and a letter outside ASCII is escaped byte by byte). Each of these shapes
+    is taken out, and so is each line of a value that holds a line break, and the value without
+    the whitespace a library strips from the ends of a header.
+    """
     for value in values:
-        text = text.replace(value, "[redacted]")
+        pieces = {value, value.strip()}
+        pieces.update(line.strip() for line in re.split(r"[\r\n]+", value) if line.strip())
+        # The longest first, so that a shorter shape is not matched inside a longer one.
+        for piece in sorted(pieces, key=len, reverse=True):
+            encoded = piece.encode("utf-8", "replace")
+            shapes = {
+                piece,
+                repr(piece)[1:-1],
+                ascii(piece)[1:-1],
+                repr(encoded)[2:-1],
+            }
+            for shape in sorted(shapes, key=len, reverse=True):
+                text = text.replace(shape, "[redacted]")
     return text

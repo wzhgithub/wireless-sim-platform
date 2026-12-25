@@ -201,8 +201,8 @@ class ArchiveCurveAdapter:
 def read_archive_curve_parquet(path: Path) -> ArchiveCurveTable:
     """Read a canonical archive-curve file back into its curves.
 
-    A file that is missing, cannot be read as Parquet, or is not an archive curve as the
-    adapter writes one, is refused with :class:`SchemaValidationError`.
+    A file that is missing, cannot be read as Parquet, is not an archive curve as the adapter
+    writes one, or holds no curve point, is refused with :class:`SchemaValidationError`.
     """
     where = str(path)
     if not path.is_file():
@@ -228,6 +228,12 @@ def read_archive_curve_parquet(path: Path) -> ArchiveCurveTable:
             "not_an_archive_curve",
             message=f"file {where!r} is not an archive curve of format {ARCHIVE_CURVE_FORMAT}"
             f" {ARCHIVE_CURVE_SCHEMA_VERSION}",
+        )
+    if table.num_rows == 0:
+        raise _refused(
+            where,
+            "empty_archive",
+            message=f"file {where!r} is shaped like an archive curve but holds no curve point",
         )
     return ArchiveCurveTable(curves=_curves_of(table), table=table, metadata=metadata)
 
@@ -263,7 +269,7 @@ def _read_table(raw_uri: str) -> pa.Table:
             document = _load_json(path)
             if not isinstance(document, list) or not all(isinstance(row, dict) for row in document):
                 raise ValueError("expected an array of records (objects)")
-            table = _records_table(document)
+            table = _records_table(document, raw_uri)
         else:
             table = pq.read_table(path)
     except (OSError, ValueError, pa.ArrowException) as exc:
@@ -293,14 +299,27 @@ def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _records_table(records: list[dict[str, Any]]) -> pa.Table:
+def _records_table(records: list[dict[str, Any]], uri: str) -> pa.Table:
     """One Arrow table of JSON records, with a column for every key of every record.
 
     The records are read key by key. Read row by row, a key that only later records carry
     would be left out of the table, and so out of the archive, without a word.
     """
     keys = list(dict.fromkeys(key for record in records for key in record))
-    return pa.table({key: pa.array([record.get(key) for record in records]) for key in keys})
+    columns: dict[str, pa.Array] = {}
+    for key in keys:
+        try:
+            columns[key] = pa.array([record.get(key) for record in records])
+        except (pa.ArrowException, OverflowError, TypeError, ValueError) as exc:
+            # A value no column of a table can hold, such as an integer past what Arrow holds.
+            raise _refused(
+                uri,
+                "unreadable_column",
+                message=f"raw column {key!r} in archive {uri!r} cannot be read as a table column:"
+                f" {exc}",
+                column=key,
+            ) from exc
+    return pa.table(columns)
 
 
 # ---------------------------------------------------------------------------
@@ -426,7 +445,18 @@ def _numbers(table: pa.Table, name: str, uri: str) -> list[float | None]:
         return [None] * len(array)
     if not (pa.types.is_integer(array.type) or pa.types.is_floating(array.type)):
         raise _wrong_type(uri, name, "numbers", array.type)
-    numbers: list[float | None] = array.cast(pa.float64()).to_pylist()
+    try:
+        numbers: list[float | None] = array.cast(pa.float64()).to_pylist()
+    except (pa.ArrowInvalid, OverflowError) as exc:
+        # An integer too large to be kept as a float64, such as one past 2**53, which a float
+        # cannot hold exactly.
+        raise _refused(
+            uri,
+            "number_out_of_range",
+            message=f"raw column {name!r} in archive {uri!r} holds a number too large to be kept"
+            f" as a curve's number: {exc}",
+            column=name,
+        ) from exc
     return numbers
 
 
