@@ -31,7 +31,6 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import (
     AfterValidator,
     BaseModel,
-    BeforeValidator,
     ConfigDict,
     Field,
     NonNegativeFloat,
@@ -896,9 +895,9 @@ def _not_blank(text: str) -> str:
 
 
 #: A canonical term as a profile names it, which is under one key for the term.
-TermName = Annotated[str, BeforeValidator(term_key), AfterValidator(_not_blank)]
+TermName = Annotated[str, AfterValidator(term_key), AfterValidator(_not_blank)]
 #: One label a vocabulary gives a term.
-Alias = Annotated[str, BeforeValidator(_label), AfterValidator(_not_blank)]
+Alias = Annotated[str, AfterValidator(_label), AfterValidator(_not_blank)]
 
 
 class TerminologyProfile(TwinFrozenModel):

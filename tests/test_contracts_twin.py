@@ -1996,6 +1996,14 @@ def refusals(model: type[BaseModel], payload: dict[str, Any]) -> list[tuple[str 
     return [tuple(item["loc"]) for item in refused.value.errors()]
 
 
+def refusals_in_json_text(model: type[BaseModel], payload: dict[str, Any]) -> list[tuple[Any, ...]]:
+    """Where a model refused ``payload`` when it was read as JSON text: one location for each
+    thing it refused."""
+    with pytest.raises(ValidationError) as refused:
+        model.model_validate_json(json.dumps(payload))
+    return [tuple(item["loc"]) for item in refused.value.errors()]
+
+
 def refusal_of(model: type[BaseModel], payload: dict[str, Any]) -> str:
     """What a model said when it refused ``payload`` at the model's own level."""
     with pytest.raises(ValidationError) as refused:
@@ -2690,6 +2698,38 @@ def test_a_terminology_profile_is_refused_a_term_with_no_name_or_a_blank_alias()
     assert len(blank) == 1 and blank[0][0] == "aliases" and blank[0][-1] == 0
     invisible = refusals(TerminologyProfile, {**profile, "aliases": {"\u200b": ("x",)}})
     assert len(invisible) == 1 and invisible[0][0] == "aliases"
+
+
+def test_a_label_that_is_not_text_is_refused_as_a_request_error_and_not_a_crash() -> None:
+    """A profile arrives as a request, and a label in it may be sent as a number, as nothing, as
+    a switch or as a list. The model refuses it as a request that does not match the contract,
+    which the gateway answers with a 400. An exception from outside the contract would be a 500,
+    which tells the user that the platform failed where the request was at fault."""
+    profile = {"profile_id": "p", "version": "1", "name": "n"}
+
+    for not_text in (123, None, True, ["nested"]):
+        payload = {**profile, "aliases": {"Run": [not_text]}}
+
+        from_dict = refusals(TerminologyProfile, payload)
+        from_text = refusals_in_json_text(TerminologyProfile, payload)
+
+        assert [(where[0], where[-1]) for where in from_dict] == [("aliases", 0)], not_text
+        assert [(where[0], where[-1]) for where in from_text] == [("aliases", 0)], not_text
+
+
+def test_a_term_that_is_not_text_is_refused_as_a_request_error_and_not_a_crash() -> None:
+    """A term is named by text. A request that names one by a number is refused as a request
+    that does not match the contract, and the term is not kept under a name made of digits."""
+    profile = {"profile_id": "p", "version": "1", "name": "n"}
+
+    refused = refusals(TerminologyProfile, {**profile, "aliases": {123: ["x"]}})
+
+    assert len(refused) == 1 and refused[0][0] == "aliases" and refused[0][-1] == "[key]"
+    # In JSON text every key is text: the same profile is read, with the term kept as written.
+    read = TerminologyProfile.model_validate_json(
+        '{"profile_id": "p", "version": "1", "name": "n", "aliases": {"123": ["x"]}}'
+    )
+    assert read.aliases == {"123": ("x",)}
 
 
 # -- A live edit ------------------------------------------------------------
