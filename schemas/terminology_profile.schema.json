@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "description": "A named vocabulary: for each canonical term, what a subject's own words call it.\n\n``User`` means the person signed in to the platform, in every vocabulary. So ``用户`` and\n``User`` are labels of that term alone, and the ``Terminal Node`` is never called a user: a\nsubject's word for a walking terminal is written so that it cannot be read as one, as\n``步行终端（原称：步行用户）`` is.",
+  "properties": {
+    "aliases": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "title": "Aliases",
+      "type": "object"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "name": {
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "profile_id": {
+      "minLength": 1,
+      "title": "Profile Id",
+      "type": "string"
+    },
+    "version": {
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "profile_id",
+    "version",
+    "name"
+  ],
+  "title": "TerminologyProfile",
+  "type": "object"
+}

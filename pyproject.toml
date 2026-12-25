@@ -21,10 +21,17 @@ dependencies = [
   "pyyaml>=6.0.2",
   "typer>=0.15.0",
   "uvicorn>=0.32.0",
+  "websockets>=14.0",
 ]
 
 [project.scripts]
 wsim = "wsim.cli.main:app"
+
+# An optional extra, never a dependency of the core: the core stays pure Python with nothing to
+# compile. `uv sync --extra sionna` installs it where a GPU host runs Sionna RT (ADR-0013); the
+# materializer that uses it falls back to the built-in 3D ray caster wherever it is absent.
+[project.optional-dependencies]
+sionna = ["sionna>=2.0.0"]
 
 [dependency-groups]
 dev = [

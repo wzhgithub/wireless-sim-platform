@@ -33,7 +33,8 @@
         "materialized_model",
         "scenario_generator",
         "control_policy",
-        "analyzer"
+        "analyzer",
+        "algorithm_benchmark"
       ],
       "title": "PluginKind",
       "type": "string"

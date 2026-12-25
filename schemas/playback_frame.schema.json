@@ -1,0 +1,357 @@
+{
+  "$defs": {
+    "HandoverEventRecord": {
+      "additionalProperties": false,
+      "description": "One ``Cell Handover``: a terminal's ``Serving Base Station`` changing at one virtual time.",
+      "properties": {
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "previous_station_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Station Id"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "sim_time_s": {
+          "minimum": 0,
+          "title": "Sim Time S",
+          "type": "number"
+        },
+        "target_station_id": {
+          "minLength": 1,
+          "title": "Target Station Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sim_time_s",
+        "node_id",
+        "target_station_id"
+      ],
+      "title": "HandoverEventRecord",
+      "type": "object"
+    },
+    "SimulationMetricsSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "control_decisions_count": {
+          "default": 0,
+          "title": "Control Decisions Count",
+          "type": "integer"
+        },
+        "control_fallback_count": {
+          "default": 0,
+          "title": "Control Fallback Count",
+          "type": "integer"
+        },
+        "e2e_delivery_ratio": {
+          "default": 0.0,
+          "title": "E2E Delivery Ratio",
+          "type": "number"
+        },
+        "failure_reason_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Failure Reason Counts",
+          "type": "object"
+        },
+        "interference_edges_evaluated": {
+          "default": 0,
+          "title": "Interference Edges Evaluated",
+          "type": "integer"
+        },
+        "mean_e2e_delay_ms": {
+          "default": 0.0,
+          "title": "Mean E2E Delay Ms",
+          "type": "number"
+        },
+        "mean_sinr_db": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean Sinr Db"
+        },
+        "total_e2e_packets_delivered": {
+          "default": 0,
+          "title": "Total E2E Packets Delivered",
+          "type": "integer"
+        },
+        "total_e2e_packets_sent": {
+          "default": 0,
+          "title": "Total E2E Packets Sent",
+          "type": "integer"
+        },
+        "total_hop_successes": {
+          "default": 0,
+          "title": "Total Hop Successes",
+          "type": "integer"
+        },
+        "total_hop_transmissions": {
+          "default": 0,
+          "title": "Total Hop Transmissions",
+          "type": "integer"
+        }
+      },
+      "title": "SimulationMetricsSummary",
+      "type": "object"
+    },
+    "StationWindowSample": {
+      "additionalProperties": false,
+      "description": "One base station over one window of a run: whether it is on, who it serves and how busy\nit is.",
+      "properties": {
+        "attached_terminals": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Attached Terminals",
+          "type": "integer"
+        },
+        "downlink_throughput_mbps": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Downlink Throughput Mbps",
+          "type": "number"
+        },
+        "load": {
+          "default": 0.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Load",
+          "type": "number"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "online": {
+          "default": true,
+          "title": "Online",
+          "type": "boolean"
+        },
+        "prb_utilization": {
+          "default": 0.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Prb Utilization",
+          "type": "number"
+        },
+        "uplink_throughput_mbps": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Uplink Throughput Mbps",
+          "type": "number"
+        }
+      },
+      "required": [
+        "node_id"
+      ],
+      "title": "StationWindowSample",
+      "type": "object"
+    },
+    "TerminalWindowSample": {
+      "additionalProperties": false,
+      "description": "One terminal node over one window of a run, as the playback draws it.",
+      "properties": {
+        "effective_throughput_mbps": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Effective Throughput Mbps",
+          "type": "number"
+        },
+        "handover_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Handover Count",
+          "type": "integer"
+        },
+        "lost_packets": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Lost Packets",
+          "type": "integer"
+        },
+        "mean_latency_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean Latency Ms"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "occluded": {
+          "default": false,
+          "title": "Occluded",
+          "type": "boolean"
+        },
+        "occluding_obstacle_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Occluding Obstacle Ids",
+          "type": "array"
+        },
+        "position_m": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position M",
+          "type": "array"
+        },
+        "prb_used": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Prb Used",
+          "type": "integer"
+        },
+        "queue_depth": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Queue Depth",
+          "type": "integer"
+        },
+        "retransmissions": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Retransmissions",
+          "type": "integer"
+        },
+        "rsrp_dbm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rsrp Dbm"
+        },
+        "serving_node_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Serving Node Id"
+        },
+        "sinr_db": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sinr Db"
+        }
+      },
+      "required": [
+        "node_id",
+        "position_m"
+      ],
+      "title": "TerminalWindowSample",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One statistics window of a run: the network's totals over it, every base station, every\nterminal, and the handovers in it.",
+  "properties": {
+    "handovers": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/HandoverEventRecord"
+      },
+      "title": "Handovers",
+      "type": "array"
+    },
+    "network": {
+      "$ref": "#/$defs/SimulationMetricsSummary"
+    },
+    "start_s": {
+      "minimum": 0,
+      "title": "Start S",
+      "type": "number"
+    },
+    "stations": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/StationWindowSample"
+      },
+      "title": "Stations",
+      "type": "array"
+    },
+    "stop_s": {
+      "title": "Stop S",
+      "type": "number"
+    },
+    "terminals": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/TerminalWindowSample"
+      },
+      "title": "Terminals",
+      "type": "array"
+    },
+    "window_index": {
+      "minimum": 0,
+      "title": "Window Index",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "window_index",
+    "start_s",
+    "stop_s"
+  ],
+  "title": "PlaybackFrame",
+  "type": "object"
+}

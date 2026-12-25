@@ -106,7 +106,8 @@
         "materialized_model",
         "scenario_generator",
         "control_policy",
-        "analyzer"
+        "analyzer",
+        "algorithm_benchmark"
       ],
       "title": "PluginKind",
       "type": "string"
@@ -268,6 +269,11 @@
       "default": null,
       "title": "Cuda Version"
     },
+    "engine_backend": {
+      "default": "python_ref",
+      "title": "Engine Backend",
+      "type": "string"
+    },
     "engine_capability_api": {
       "minLength": 1,
       "title": "Engine Capability Api",
@@ -378,6 +384,24 @@
       "default": "completed",
       "title": "Termination Reason",
       "type": "string"
+    },
+    "venue_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Venue Ref"
+    },
+    "window_ms": {
+      "default": 100,
+      "exclusiveMinimum": 0,
+      "title": "Window Ms",
+      "type": "integer"
     }
   },
   "required": [

@@ -1,0 +1,112 @@
+{
+  "$defs": {
+    "RealtimeEvent": {
+      "additionalProperties": false,
+      "description": "One event from a live site or a replay: where an object is, what it measured, how its links\nstand, a fault or a jammer, or the state of a node.\n\n``object_id`` is the collector's own name for the thing, which the stream's ``Binding Map``\ntranslates to a canonical node. ``interface_id`` names the Radio Interface when the node has\nmore than one; it is left out for an event of the node as a whole.",
+      "properties": {
+        "event_id": {
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "$ref": "#/$defs/RealtimeEventType"
+        },
+        "interface_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interface Id"
+        },
+        "object_id": {
+          "minLength": 1,
+          "title": "Object Id",
+          "type": "string"
+        },
+        "payload": {
+          "additionalProperties": true,
+          "title": "Payload",
+          "type": "object"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "timestamp_utc": {
+          "minLength": 1,
+          "title": "Timestamp Utc",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "seq",
+        "timestamp_utc",
+        "object_id",
+        "event_type"
+      ],
+      "title": "RealtimeEvent",
+      "type": "object"
+    },
+    "RealtimeEventType": {
+      "description": "The five kinds of ``RealtimeEvent`` of the Real-Time Event IDL v1.",
+      "enum": [
+        "kinematics",
+        "rf_measurement",
+        "link_topology",
+        "fault_or_jammer",
+        "node_status"
+      ],
+      "title": "RealtimeEventType",
+      "type": "string"
+    },
+    "RealtimeSourceKind": {
+      "description": "Where the events of a realtime stream come from.",
+      "enum": [
+        "live_field",
+        "replay"
+      ],
+      "title": "RealtimeSourceKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The envelope every push and every poll answers with: a stream's events under one version of\nthe IDL. A batch holds at most 5,000 events.",
+  "properties": {
+    "events": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RealtimeEvent"
+      },
+      "maxItems": 5000,
+      "title": "Events",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_kind": {
+      "$ref": "#/$defs/RealtimeSourceKind",
+      "default": "live_field"
+    },
+    "stream_id": {
+      "minLength": 1,
+      "title": "Stream Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "stream_id"
+  ],
+  "title": "RealtimeEventBatch",
+  "type": "object"
+}

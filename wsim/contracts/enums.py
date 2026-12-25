@@ -59,6 +59,8 @@ class DataAssetKind(StrEnum):
     LINK_LOSS_OR_SNR = "link_loss_or_snr"
     INTERFERENCE_PSD = "interference_psd"
     PER_BLER_TABLE = "per_bler_table"
+    #: A curve archived from an earlier simulation or field trial, kept to compare a run against.
+    ARCHIVE_CURVE = "archive_curve"
 
 
 class MaterializedIrKind(StrEnum):
@@ -116,6 +118,8 @@ class PluginKind(StrEnum):
     SCENARIO_GENERATOR = "scenario_generator"
     CONTROL_POLICY = "control_policy"
     ANALYZER = "analyzer"
+    #: An algorithm run alongside others on the same data, for the comparison page.
+    ALGORITHM_BENCHMARK = "algorithm_benchmark"
 
 
 class ExecutionIsolation(StrEnum):
@@ -184,3 +188,47 @@ class FailureReasonCode(StrEnum):
     # Data asset / control fallback
     DATA_GAP_UNAVAILABLE = "DATA_GAP_UNAVAILABLE"
     CONTROL_TIMEOUT_FALLBACK = "CONTROL_TIMEOUT_FALLBACK"
+
+
+class EngineBackendKind(StrEnum):
+    """Which of the platform's two engine implementations runs a job (ADR-0013)."""
+
+    #: The engine written in Python (``wsim.engine_ref``): the default, nothing to compile.
+    PYTHON_REF = "python_ref"
+    #: The containerized ``ns-3 + 5G-LENA`` engine, reached through the same seam.
+    NS3_5G_LENA = "ns3_5g_lena"
+
+
+class VenueKind(StrEnum):
+    """What sort of place a ``TwinVenue`` describes."""
+
+    CAMPUS_3D = "campus_3d"
+    INDOOR_LAB = "indoor_lab"
+    FACTORY = "factory"
+    HIGH_SPEED_CORRIDOR = "high_speed_corridor"
+
+
+class RealtimeEventType(StrEnum):
+    """The five kinds of ``RealtimeEvent`` of the Real-Time Event IDL v1."""
+
+    KINEMATICS = "kinematics"
+    RF_MEASUREMENT = "rf_measurement"
+    LINK_TOPOLOGY = "link_topology"
+    FAULT_OR_JAMMER = "fault_or_jammer"
+    NODE_STATUS = "node_status"
+
+
+class RealtimeSourceKind(StrEnum):
+    """Where the events of a realtime stream come from."""
+
+    LIVE_FIELD = "live_field"
+    REPLAY = "replay"
+
+
+class RealtimeEventStatus(StrEnum):
+    """What the platform made of a ``RealtimeEvent`` once it tried to bind it to the scenario."""
+
+    LIVE = "live"
+    STALE = "stale"
+    FUTURE = "future"
+    REJECTED = "rejected"

@@ -27,6 +27,7 @@ from wsim.contracts.models import (
     SimulationRunOutput,
     SimViewSnapshot,
 )
+from wsim.contracts.twin import AlgorithmBenchmarkInput, AlgorithmBenchmarkResult
 
 
 class DeterministicRng(Protocol):
@@ -146,6 +147,46 @@ class SimulationEngineAdapter(Protocol):
     def collect_results(self) -> SimulationRunOutput: ...
 
     def close(self) -> None: ...
+
+
+class CheckpointableEngineAdapter(SimulationEngineAdapter, Protocol):
+    """The engine seam as an engine keeps checkpoints: one that can save its state at the virtual
+    time it has reached and take that state back.
+
+    A live edit of a scene is recomputed from the checkpoint nearest before it rather than from
+    the start, when the engine holds one. An engine that keeps none does not implement this, and
+    is still an engine.
+    """
+
+    def save_checkpoint(self, out_path: Path) -> tuple[float, str]:
+        """Write the engine's state to ``out_path``; return the virtual time it was taken at and
+        the SHA-256 of what was written."""
+        ...
+
+    def load_checkpoint(self, checkpoint_path: Path, expected_sha256: str) -> float:
+        """Restore the state a checkpoint holds, once its content matches ``expected_sha256``;
+        return the virtual time it was taken at."""
+        ...
+
+
+class AlgorithmBenchmarkPlugin(Protocol):
+    """An algorithm run on the platform's data beside other algorithms, for the comparison page.
+
+    A plugin of this kind is registered under a ``PluginManifest`` of kind ``ALGORITHM_BENCHMARK``,
+    whose ``config_schema`` describes ``params``: the comparison page draws its parameter
+    controls from that schema. The same input, the same parameters and the same seed give the
+    same result, on every host.
+    """
+
+    def run_benchmark(
+        self,
+        inputs: AlgorithmBenchmarkInput,
+        params: dict[str, Any],
+        rng: DeterministicRng,
+    ) -> AlgorithmBenchmarkResult:
+        """Run the algorithm on ``inputs`` with ``params``, drawing every random number it needs
+        from ``rng``."""
+        ...
 
 
 class ArtifactStore(Protocol):

@@ -518,6 +518,17 @@ class RunManifest(FrozenModel):
     confidence_level: ConfidenceLevel = ConfidenceLevel.MODEL_ASSUMPTION
     metrics_summary: SimulationMetricsSummary = Field(default_factory=SimulationMetricsSummary)
     artifact_checksums: dict[str, str] = Field(default_factory=dict)
+    # The Digital Twin (ADR-0013). Every field below has a default, so that a manifest recorded
+    # before it existed reads as it always did.
+    engine_backend: str = "python_ref"
+    """Which engine implementation ran the run: an ``EngineBackendKind`` value."""
+    venue_ref: str | None = None
+    """The ``Twin Venue`` the run was made in, as ``venue_id@version``.
+
+    ``None`` for a run of a scenario alone.
+    """
+    window_ms: int = Field(default=100, gt=0)
+    """Length of the statistics windows the playback aggregates a run into, in milliseconds."""
 
 
 class JobRecord(FrozenModel):
@@ -532,3 +543,11 @@ class JobRecord(FrozenModel):
     # The user who submitted the job. None only for jobs created before the platform
     # had users; they belong to the first administrator once one exists.
     submitted_by_user_id: str | None = Field(default=None, min_length=1)
+    # The Digital Twin (ADR-0013). Every field below has a default, so that a job recorded
+    # before it existed reads as it always did.
+    engine_backend: str = "python_ref"
+    """Which engine implementation the job asked for: an ``EngineBackendKind`` value."""
+    session_id: str | None = Field(default=None, min_length=1)
+    """The twin session the job belongs to; ``None`` for a job submitted outside a session."""
+    edit_seq: int | None = Field(default=None, ge=1)
+    """The number of the session edit this job recomputes, counted from one; ``None`` for none."""
