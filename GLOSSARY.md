@@ -1,14 +1,18 @@
 # Wireless Simulation Platform
 
-A Python-first wireless communication simulation platform with one Simulation Engine written in Python, enabling heterogeneous multi-node network simulation driven by Python plugins and versioned real-world collected data assets.
+A Python-first wireless communication simulation platform whose `Simulation Engine` is written in Python by default, enabling heterogeneous multi-node network simulation and `Digital Twin`s driven by Python plugins and versioned real-world collected data assets.
 
 ## Language
 
 ### Simulation Core
 
 **Simulation Engine (仿真底座)**:
-The platform's one discrete-event engine, implemented in Python (`wsim.engine_ref`): dual-graph topology, per-packet adjudication, baseline MAC skeletons, and the Control Knob commit contract, declared by its `Engine Capability Manifest`.
+The platform's discrete-event engine, reached through one seam and declared by its `Engine Capability Manifest`: dual-graph topology, per-packet adjudication, baseline MAC skeletons, and the Control Knob commit contract. Its default implementation is written in Python (`wsim.engine_ref`).
 _Avoid_: Simulator script, backend core, ns-3 engine
+
+**Engine Backend (引擎后端)**:
+One of the two implementations the `Simulation Engine` is run by: the Python engine, the default, which needs nothing compiled, or the containerized `ns-3 + 5G-LENA` engine. Both are reached through the same seam and publish an `Engine Capability Manifest` of the same form.
+_Avoid_: Engine type, engine flavour, simulator, backend (alone)
 
 **Engine Primitive (引擎原语)**:
 A built-in, schema-validated simulation model (such as a MAC protocol, propagation model, antenna, traffic source, or fault rule) registered inside the `Simulation Engine` and selected declaratively by configuration.
@@ -114,6 +118,60 @@ _Avoid_: Runtime state, execution graph
 The immutable provenance record of a single simulation run capturing engine and hardware digests, locked Python plugins, data and `Materialized IR` digests, RNG streams, configuration hash, replay mode, termination reason, and artifact checksums.
 _Avoid_: Log summary, metadata blob
 
+### Digital Twin
+
+**Digital Twin (数字孪生)**:
+The working counterpart of a wireless site, in five parts: the `Live Site` or planned venue (the physical entity), its `Twin Venue` and the `Run`s made of it (the virtual entity), the data both yield (twin data), the analyses and recommendations drawn from them (twin services), and the channels that carry measurements in and results out (the connections).
+_Avoid_: Mirror model, replica, virtual scene, digital shadow
+
+**Live Site (现场)**:
+The real equipment at a real venue, base stations and terminals among it, that a `Digital Twin` reflects and never commands: it is read, and what belongs to it may not be changed.
+_Avoid_: Field device (for the whole site), production network, real node, physical world
+
+**Twin Venue (孪生场所)**:
+A versioned document that describes a place to simulate, on its own: its bounds, the obstacles and scenery standing in it, the routes through it, and the boundary of its `Live Site`. It is apart from the `ScenarioSpec`, which says what communicates in that place.
+_Avoid_: Scene, map, 3D model, world, scenario file
+
+**Base Station (基站)**:
+A `Heterogeneous Node` of role `GATEWAY` or `RELAY` that carries a cell, through which `Terminal Node`s access the network.
+_Avoid_: gNB, eNB, Node B, access point, cell (for the node)
+
+**Terminal Node (终端节点)**:
+A `Heterogeneous Node` of role `TERMINAL`: the simulated device that traffic starts from or ends at, whether a handset, a vehicle, a camera, a robot or a drone. A terminal is never a `User`, whatever a subject's own vocabulary calls it.
+_Avoid_: User, subscriber, UE, end device, mobile station
+
+**Serving Base Station (服务基站)**:
+The one `Base Station` through which a `Terminal Node`'s access traffic passes at a given virtual time, until a `Cell Handover` moves the terminal to another.
+_Avoid_: Parent node, anchor, attached station, serving cell (for the node)
+
+**Cell Handover (小区切换)**:
+The transfer of a `Terminal Node` from one `Serving Base Station` to another at a virtual time, decided by a `Control Policy Plugin` from the terminal's measurements of its neighbouring stations.
+_Avoid_: Handoff, roaming, reassociation, cell reselection
+
+**Physical Resource Block (物理资源块)**:
+The unit of bandwidth into which a `Base Station` divides its band when it allocates resources for one slot: a block of subcarriers for the length of that slot.
+_Avoid_: Resource block (alone), RB, resource unit, subcarrier group, load (for a count of them)
+
+**Effective Throughput (有效吞吐量)**:
+The rate at which a node or a network delivers data that arrives intact at its final destination, counted over a period: throughput with what was lost or sent again left out.
+_Avoid_: Goodput, throughput (alone), raw throughput, data rate, bandwidth
+
+**Coverage Field (覆盖场)**:
+The value a propagation quantity takes at every point of a grid over a `Twin Venue`, such as the reference-signal power a terminal would receive there. A field is computed by a `Materialized Plugin` (the built-in ray caster, or Sionna RT where it is installed), or imported, and may be calibrated against a measurement.
+_Avoid_: Heatmap (its drawing), signal map, propagation map, RSSI map, radio environment
+
+**Realtime Event (实时事件)**:
+One report from a collector, in one of five kinds: where a thing is, what it measured, how its links stand, a fault or a jammer, or the state of a node. It carries the collector's own name for the thing and the time the report is of.
+_Avoid_: Sample, reading, tick, telemetry point, message
+
+**Realtime Ingest (实时数据接入)**:
+The service that takes `Realtime Event`s in from a `Live Site` or a replay, binds each one to a node of the scenario, and marks it live, stale, future or rejected.
+_Avoid_: Live feed, telemetry stream, live sync, WebSocket pipe, data feed
+
+**Twin Snapshot (孪生快照)**:
+The saved state of a twin session at one virtual time: its scene, the moment of the playback, and the view and parameters as they stood, kept to be restored or downloaded later. It is a view of a session, and not a checkpoint of the `Simulation Engine`.
+_Avoid_: Save file, screenshot, view state, checkpoint
+
 ### Control Plane
 
 **Remote Job Gateway (远程作业网关)**:
@@ -133,7 +191,7 @@ A unit of work accepted by the `Remote Job Gateway` and performed on the compute
 _Avoid_: Request, submission, task
 
 **User (用户)**:
-An identified person who submits `Jobs` through the `Remote Job Gateway` and sees only the `Experiments`, `Runs` and `Jobs` they submitted themselves.
+An identified person who submits `Jobs` through the `Remote Job Gateway` and sees only the `Experiments`, `Runs` and `Jobs` they submitted themselves. A simulated terminal is never a `User`, whatever a subject's own vocabulary calls it: it is a `Terminal Node`.
 _Avoid_: Account, login, operator
 
 **Administrator (管理员)**:

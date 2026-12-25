@@ -101,9 +101,31 @@ class ForbiddenError(WsimError):
     http_status = 403
 
 
+class SiteBoundaryLockedError(ForbiddenError):
+    """A request to change something that belongs to a Live Site, which is only ever read (403).
+
+    The gateway answers with it, and writes an ``Audit Record``, when a request would change a
+    node or an obstacle that the scene's ``SiteBoundaryConfig`` locks.
+    """
+
+    error_code = "SITE_BOUNDARY_LOCKED"
+    http_status = 403
+
+
 class EngineExecutionError(WsimError):
     error_code = "ENGINE_EXECUTION_ERROR"
     http_status = 500
+
+
+class EngineUnavailableError(EngineExecutionError):
+    """The engine a job asked for cannot be run on this host (503).
+
+    Raised when a job names an engine backend that is not installed or cannot be started. The job
+    fails as this error: it is never run by another engine in its place.
+    """
+
+    error_code = "ENGINE_UNAVAILABLE"
+    http_status = 503
 
 
 class ControlTimeoutError(WsimError):
