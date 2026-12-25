@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from wsim.contracts import FailureReasonCode
-from wsim.engine_ref import interference, knob_runtime, traffic
+from wsim.engine_ref import interference, knob_runtime, prb, traffic
 from wsim.engine_ref.adjudication import ChainVerdict
 from wsim.engine_ref.primitives import CsmaParams
 from wsim.engine_ref.world import (
@@ -97,12 +97,12 @@ def pre_tx_failure(
     world: SimulationWorld, interface: InterfaceRuntime, packet: QueuedPacket
 ) -> FailureReasonCode | None:
     """The MAC/topology condition that forbids transmitting ``packet`` now, if any."""
-    if interface.node.failed:
+    if not interface.node.in_service:
         return FailureReasonCode.NODE_FAILED
     link = packet.link
     if link is not None and link.outage:
         return FailureReasonCode.LINK_OUTAGE
-    if link is not None and world.nodes[link.dst_node_id].failed:
+    if link is not None and not world.nodes[link.dst_node_id].in_service:
         return FailureReasonCode.NODE_FAILED
     return None
 
@@ -182,6 +182,7 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
         crc_stream_key=f"crc/{lineage.transmission_id}/a{lineage.attempt_id}",
     )
     _observe(world, destination, verdict)
+    prb.note_verdict(world, interface, destination, verdict)
     world.edges_evaluated += verdict.interferer_count
     delivered_e2e = verdict.delivered and traffic.deliver(world, packet, destination.node)
     traffic.record(

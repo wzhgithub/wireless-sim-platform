@@ -1,0 +1,684 @@
+"""3D geometry occlusion: ``plugins_examples.geometry_propagation`` and the Sionna RT adapter.
+
+Rays are cast by hand through boxes, extruded polygons and cylinders and checked against where
+they pass. The materializer's ``CHANNEL_TRACE_TENSOR`` is checked against a budget by hand, run on
+the reference engine, and the Sionna RT adapter is shown to delegate where Sionna RT is to be had
+and to fall back, byte for byte, on the built-in ray caster where it is not.
+
+Seams: the plugin's manifest compiles through ``compile_scenario`` (S1) and its IR is run on
+``ReferenceDiscreteEventAdapter`` (S2).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import sys
+import types
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from test_engine_and_golden_phy.support import ScenarioBuilder, value_of
+
+from plugins_examples.geometry_propagation import (
+    METHOD_METADATA_KEY,
+    OCCLUSIONS_METADATA_KEY,
+    GeometryPropagationMaterializer,
+    RayOcclusionResult,
+    geometry_propagation_manifest,
+    trace_ray_occlusion,
+)
+from plugins_examples.sionna_rt_adapter import (
+    FALLBACK_REASON_KEY,
+    SionnaRtMaterializer,
+    is_sionna_rt_available,
+    sionna_rt_manifest,
+)
+from wsim.compiler import compile_scenario
+from wsim.contracts import (
+    ChannelAuthorityMode,
+    CollectedDataAsset,
+    DataAssetKind,
+    MaterializedIrKind,
+    PluginKind,
+    SchemaValidationError,
+    VenueObstacle,
+)
+from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
+from wsim.materializer import MaterializationRunner, read_ir_parquet
+from wsim.store import SqliteArtifactStore
+
+from .support import SHORT_PACKET_BYTES, access_profile, seeded_rng
+
+FREQUENCY_HZ = 2.4e9
+WAVELENGTH_M = 299_792_458.0 / FREQUENCY_HZ
+BUILTIN = "builtin_ray_caster"
+HALL = VenueObstacle(
+    obstacle_id="hall", position_m=(50.0, 0.0, 5.0), size_m=(10.0, 20.0, 10.0), attenuation_db=15.0
+)
+TOWER = VenueObstacle(
+    obstacle_id="tower", position_m=(50.0, 0.0, 20.0), size_m=(2.0, 2.0, 40.0), attenuation_db=60.0
+)
+AT_GROUND = (0.0, 0.0, 1.5)
+FAR_END = (100.0, 0.0, 1.5)
+
+
+def cast(p0: Any, p1: Any, obstacles: Any) -> RayOcclusionResult:
+    return trace_ray_occlusion(p0, p1, obstacles, frequency_hz=FREQUENCY_HZ)
+
+
+def free_space_loss_db(distance_m: float) -> float:
+    return 20.0 * math.log10(4.0 * math.pi * distance_m * FREQUENCY_HZ / 299_792_458.0)
+
+
+def knife_edge_loss_db(height_m: float, near_m: float, far_m: float) -> float:
+    """Loss over a knife edge standing ``height_m`` above the line between two points."""
+    nu = height_m * math.sqrt(2.0 / WAVELENGTH_M * (1.0 / near_m + 1.0 / far_m))
+    if nu <= -0.78:
+        return 0.0
+    return 6.9 + 20.0 * math.log10(math.sqrt((nu - 0.1) ** 2 + 1.0) + nu - 0.1)
+
+
+# -- the pure helper -------------------------------------------------------------------------------
+
+
+def test_a_ray_that_meets_nothing_is_not_occluded_and_loses_nothing() -> None:
+    result = cast((0.0, 0.0, 30.0), (100.0, 0.0, 30.0), [HALL])
+
+    assert result.occluded is False
+    assert result.occluding_obstacle_ids == ()
+    assert result.total_attenuation_db == 0.0
+
+
+def test_a_ray_through_two_bodies_names_both_and_loses_the_cheaper_way_past_them() -> None:
+    result = cast(AT_GROUND, FAR_END, [HALL, TOWER])
+
+    # Through both costs 15 dB + 60 dB. Over the tower's top edge, 38.5 m above the line halfway,
+    # costs the knife-edge loss; the wave takes whichever is cheaper.
+    around = knife_edge_loss_db(height_m=38.5, near_m=50.0, far_m=50.0)
+    assert result.occluded is True
+    assert result.occluding_obstacle_ids == ("hall", "tower")
+    assert result.penetration_db == pytest.approx(75.0)
+    assert result.diffraction_db == pytest.approx(around)
+    assert result.total_attenuation_db == pytest.approx(min(75.0, around))
+
+
+def test_a_box_is_met_only_inside_its_extent_on_every_axis() -> None:
+    through = cast(AT_GROUND, FAR_END, [HALL])
+    beside = cast((0.0, 15.0, 1.5), (100.0, 15.0, 1.5), [HALL])
+    above = cast((0.0, 0.0, 11.0), (100.0, 0.0, 11.0), [HALL])
+    below = cast((0.0, 0.0, -5.0), (100.0, 0.0, -5.0), [HALL])
+    short = cast((60.0, 0.0, 1.5), FAR_END, [HALL])
+    grazing = cast((0.0, 10.5, 1.5), (100.0, 9.5, 1.5), [HALL])  # a corner's worth inside
+
+    assert through.occluded and through.occluding_obstacle_ids == ("hall",)
+    assert not beside.occluded and not above.occluded and not below.occluded
+    assert not short.occluded  # the ray starts beyond the hall
+    assert grazing.occluded
+
+
+def test_an_oriented_box_is_met_where_it_stands_after_its_rotation() -> None:
+    slab = VenueObstacle(obstacle_id="slab", position_m=(50.0, 0.0, 5.0), size_m=(2.0, 30.0, 2.0))
+    turned = slab.model_copy(update={"rotation_deg": (0.0, 0.0, 45.0)})
+    along_y_at_52 = ((52.0, -50.0, 5.0), (52.0, 50.0, 5.0))
+    along_x = ((0.0, 0.0, 5.0), (100.0, 0.0, 5.0))
+
+    # Upright, the slab is 2 m wide along x, so a ray at x = 52 misses it; turned by 45 degrees
+    # about the vertical, its long side reaches x = 52 and the ray meets it.
+    assert not cast(*along_y_at_52, [slab]).occluded
+    assert cast(*along_y_at_52, [turned]).occluded
+    # A ray along x through the centre meets both.
+    assert cast(*along_x, [slab]).occluded and cast(*along_x, [turned]).occluded
+
+
+def test_an_extruded_polygon_is_met_inside_its_footprint_and_between_its_base_and_top() -> None:
+    wedge = VenueObstacle(
+        obstacle_id="wedge",
+        shape="polygon",
+        position_m=(0.0, 0.0, 2.0),
+        size_m=(1.0, 1.0, 2.0),
+        footprint_m=((20.0, -10.0), (80.0, -10.0), (80.0, 30.0)),
+        attenuation_db=12.0,
+    )
+
+    inside = cast((50.0, 0.0, 3.0), (60.0, 0.0, 3.0), [wedge])
+    outside = cast((22.0, 0.0, 3.0), (30.0, 0.0, 3.0), [wedge])  # above its sloping edge
+    under = cast((50.0, 0.0, 1.0), (60.0, 0.0, 1.0), [wedge])
+    over = cast((50.0, 0.0, 4.5), (60.0, 0.0, 4.5), [wedge])
+
+    assert inside.occluded and inside.occluding_obstacle_ids == ("wedge",)
+    assert not outside.occluded and not under.occluded and not over.occluded
+
+
+def test_a_concave_polygon_is_met_in_its_arms_and_not_in_its_notch() -> None:
+    notch = VenueObstacle(
+        obstacle_id="u-shape",
+        shape="polygon",
+        position_m=(0.0, 0.0, 0.0),
+        size_m=(1.0, 1.0, 4.0),
+        # A bar with a slot cut into it from below, open at the bottom of the U.
+        footprint_m=(
+            (10.0, 0.0),
+            (40.0, 0.0),
+            (40.0, 12.0),
+            (60.0, 12.0),
+            (60.0, 0.0),
+            (90.0, 0.0),
+            (90.0, 20.0),
+            (10.0, 20.0),
+        ),
+        attenuation_db=10.0,
+    )
+
+    in_an_arm = cast((15.0, 4.0, 2.0), (25.0, 4.0, 2.0), [notch])
+    in_the_slot = cast((45.0, 4.0, 2.0), (55.0, 4.0, 2.0), [notch])
+    across_both_arms = cast((0.0, 4.0, 2.0), (100.0, 4.0, 2.0), [notch])
+
+    assert in_an_arm.occluded
+    assert not in_the_slot.occluded
+    assert across_both_arms.occluded  # two separate crossings of one body count as one body
+    assert across_both_arms.occluding_obstacle_ids == ("u-shape",)
+    assert across_both_arms.total_attenuation_db == pytest.approx(10.0)
+
+
+def test_a_cylinder_is_met_inside_its_radius_and_between_its_ends() -> None:
+    column = VenueObstacle(
+        obstacle_id="column",
+        shape="cylinder",
+        position_m=(50.0, 0.0, 6.0),
+        size_m=(2.0, 2.0, 12.0),
+        attenuation_db=12.0,
+    )
+
+    through_the_axis = cast((0.0, 0.0, 6.0), (100.0, 0.0, 6.0), [column])
+    near_the_edge = cast((0.0, 0.9, 6.0), (100.0, 0.9, 6.0), [column])
+    beside = cast((0.0, 1.2, 6.0), (100.0, 1.2, 6.0), [column])
+    above = cast((0.0, 0.0, 13.0), (100.0, 0.0, 13.0), [column])
+
+    assert through_the_axis.occluded and near_the_edge.occluded
+    assert not beside.occluded and not above.occluded
+    assert through_the_axis.occluding_obstacle_ids == ("column",)
+    assert through_the_axis.total_attenuation_db == pytest.approx(12.0)
+
+
+def test_a_very_opaque_tower_is_gone_around_when_its_top_edge_is_far_enough_from_both_ends() -> (
+    None
+):
+    far_apart = cast(AT_GROUND, (200.0, 0.0, 1.5), [TOWER])
+    close_by = cast((45.0, 0.0, 1.5), (55.0, 0.0, 1.5), [TOWER])
+
+    around = knife_edge_loss_db(height_m=38.5, near_m=50.0, far_m=150.0)
+    beside_it = knife_edge_loss_db(height_m=38.5, near_m=5.0, far_m=5.0)
+    assert far_apart.penetration_db == pytest.approx(60.0)
+    assert far_apart.diffraction_db == pytest.approx(around)
+    assert around < 60.0
+    assert far_apart.total_attenuation_db == pytest.approx(around)
+    # Right beside the tower its edge is far steeper in the wave's terms, and costs more.
+    assert close_by.diffraction_db == pytest.approx(beside_it)
+    assert close_by.total_attenuation_db == pytest.approx(min(60.0, beside_it))
+    assert close_by.total_attenuation_db > far_apart.total_attenuation_db
+
+
+def test_a_body_that_attenuates_nothing_costs_nothing_however_it_is_crossed() -> None:
+    glass = HALL.model_copy(update={"attenuation_db": 0.0})
+
+    result = cast(AT_GROUND, FAR_END, [glass])
+
+    assert result.occluded and result.occluding_obstacle_ids == ("hall",)
+    assert result.total_attenuation_db == 0.0
+
+
+def test_the_bodies_a_ray_meets_are_named_once_each_in_a_fixed_order() -> None:
+    annex = VenueObstacle(
+        obstacle_id="annex",
+        position_m=(20.0, 0.0, 5.0),
+        size_m=(4.0, 4.0, 10.0),
+        attenuation_db=8.0,
+    )
+
+    result = cast(AT_GROUND, FAR_END, [HALL, TOWER, annex, HALL])
+
+    assert result.occluding_obstacle_ids == ("annex", "hall", "tower")
+    assert result.penetration_db == pytest.approx(83.0)
+
+
+def test_a_ray_is_a_pure_function_of_its_endpoints_and_of_what_stands_in_its_way() -> None:
+    before = HALL.model_dump()
+
+    first = cast(AT_GROUND, FAR_END, [HALL, TOWER])
+    again = cast(AT_GROUND, FAR_END, [HALL, TOWER])
+
+    assert again == first and isinstance(first, RayOcclusionResult)
+    assert HALL.model_dump() == before
+
+
+def test_a_ray_of_no_length_meets_nothing_even_inside_a_body() -> None:
+    inside = (50.0, 0.0, 1.5)
+
+    result = trace_ray_occlusion(inside, inside, [HALL])
+
+    assert result.occluded is False and result.total_attenuation_db == 0.0
+
+
+def test_an_endpoint_inside_a_body_counts_as_crossing_it() -> None:
+    result = cast((50.0, 0.0, 1.5), FAR_END, [HALL])
+
+    assert result.occluded and result.total_attenuation_db == pytest.approx(15.0)
+
+
+def test_a_ray_takes_the_venues_own_obstacles_or_the_same_ones_as_dicts() -> None:
+    as_models = cast(AT_GROUND, FAR_END, [HALL, TOWER])
+    as_dicts = cast(
+        AT_GROUND, FAR_END, [HALL.model_dump(mode="json"), TOWER.model_dump(mode="json")]
+    )
+
+    assert as_dicts == as_models
+
+
+# -- the materializer ------------------------------------------------------------------------------
+
+
+def params(*, obstacles: tuple[VenueObstacle, ...] = (HALL, TOWER), **more: Any) -> dict[str, Any]:
+    """Two links from ``a``: one to ``b`` through the obstacles, one to ``c`` clear of them."""
+    return {
+        "frequency_hz": FREQUENCY_HZ,
+        "sample_times_s": [0.0, 1.0],
+        "links": [
+            {
+                "src_node_id": "a",
+                "src_interface_id": "rf0",
+                "dst_node_id": "b",
+                "dst_interface_id": "rf0",
+                "src_position_m": list(AT_GROUND),
+                "dst_position_m": list(FAR_END),
+            },
+            {
+                "src_node_id": "a",
+                "src_interface_id": "rf0",
+                "dst_node_id": "c",
+                "dst_interface_id": "rf0",
+                "src_position_m": list(AT_GROUND),
+                "dst_position_m": [0.0, 60.0, 1.5],
+            },
+        ],
+        "obstacles": [obstacle.model_dump(mode="json") for obstacle in obstacles],
+        **more,
+    }
+
+
+def materialize(
+    plugin: Any, parameters: dict[str, Any], out_dir: Path
+) -> tuple[Path, pa.Table, dict[str, str]]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    kind, path, version = plugin.materialize(parameters, {}, seeded_rng(), out_dir)
+    assert kind is MaterializedIrKind.CHANNEL_TRACE_TENSOR and version == "1.0"
+    table = read_ir_parquet(path, expected_kind=kind, expected_schema_version=version)
+    metadata = {
+        key.decode(): value.decode() for key, value in (pq.read_schema(path).metadata or {}).items()
+    }
+    return path, table, metadata
+
+
+def losses_of(table: pa.Table, destination: str) -> list[float]:
+    return sorted(
+        row["path_loss_db"] for row in table.to_pylist() if row["dst_node_id"] == destination
+    )
+
+
+def test_the_materializer_writes_the_base_loss_plus_what_the_bodies_cost(tmp_path: Path) -> None:
+    _, table, metadata = materialize(GeometryPropagationMaterializer(), params(), tmp_path / "out")
+
+    blocked = cast(AT_GROUND, FAR_END, [HALL, TOWER])
+    assert table.num_rows == 4  # two links at two sample times
+    assert {row["sample_source"] for row in table.to_pylist()} == {"model"}
+    assert metadata[METHOD_METADATA_KEY] == BUILTIN
+    assert losses_of(table, "c") == pytest.approx([free_space_loss_db(60.0)] * 2, abs=1e-9)
+    assert losses_of(table, "b") == pytest.approx(
+        [free_space_loss_db(100.0) + blocked.total_attenuation_db] * 2, abs=1e-9
+    )
+    # What each blocked sample met is recorded with the trace; the clear link is not among them.
+    occlusions = json.loads(metadata[OCCLUSIONS_METADATA_KEY])
+    assert set(occlusions) == {"a/rf0>b/rf0@0.0", "a/rf0>b/rf0@1.0"}
+    assert occlusions["a/rf0>b/rf0@1.0"] == {
+        "occluding_obstacle_ids": ["hall", "tower"],
+        "penetration_db": pytest.approx(75.0),
+        "diffraction_db": pytest.approx(blocked.diffraction_db),
+        "total_attenuation_db": pytest.approx(blocked.total_attenuation_db),
+    }
+
+
+def test_the_materializer_takes_the_loss_model_it_is_given(tmp_path: Path) -> None:
+    _, table, _ = materialize(
+        GeometryPropagationMaterializer(),
+        params(obstacles=(), path_loss_model="log_distance", exponent=2.5),
+        tmp_path / "out",
+    )
+
+    assert losses_of(table, "c") == pytest.approx(
+        [free_space_loss_db(1.0) + 25.0 * math.log10(60.0)] * 2, abs=1e-9
+    )
+
+
+def test_the_materializer_is_deterministic(tmp_path: Path) -> None:
+    first, _, _ = materialize(GeometryPropagationMaterializer(), params(), tmp_path / "one")
+    second, _, _ = materialize(GeometryPropagationMaterializer(), params(), tmp_path / "two")
+
+    assert (
+        hashlib.sha256(first.read_bytes()).hexdigest()
+        == hashlib.sha256(second.read_bytes()).hexdigest()
+    )
+
+
+def test_without_bodies_the_trace_is_the_base_loss_alone(tmp_path: Path) -> None:
+    _, table, metadata = materialize(
+        GeometryPropagationMaterializer(), params(obstacles=()), tmp_path / "out"
+    )
+
+    assert sorted(set(losses_of(table, "b") + losses_of(table, "c"))) == pytest.approx(
+        sorted({free_space_loss_db(100.0), free_space_loss_db(60.0)}), abs=1e-9
+    )
+    assert OCCLUSIONS_METADATA_KEY not in metadata
+
+
+def test_the_materializers_manifest_declares_a_materialized_model_of_channel_traces() -> None:
+    manifest = geometry_propagation_manifest()
+
+    assert manifest.plugin_id == "plugins_examples.geometry_propagation"
+    assert manifest.version == "1.0.0"
+    assert manifest.kind is PluginKind.MATERIALIZED_MODEL
+    assert manifest.produces_ir_kind is MaterializedIrKind.CHANNEL_TRACE_TENSOR
+    assert (
+        manifest.entrypoint
+        == "plugins_examples.geometry_propagation:GeometryPropagationMaterializer"
+    )
+
+
+def test_a_body_that_is_not_a_venue_obstacle_is_refused_when_the_scenario_is_compiled(
+    store: SqliteArtifactStore,
+) -> None:
+    manifest = geometry_propagation_manifest()
+    plugins = {(manifest.plugin_id, manifest.version): manifest}
+    builder = traced_link_builder(
+        {**params(), "obstacles": [{"obstacle_id": "wall", "shape": "polygon"}]}
+    )
+
+    # A polygon without its footprint is no body a venue can hold.
+    with pytest.raises(SchemaValidationError):
+        compile_scenario(
+            builder.build(),
+            reference_capability_manifest(),
+            plugins=plugins,
+            assets={("site", "1.0.0"): _site_asset()},
+            materialized_plugins={
+                (manifest.plugin_id, manifest.version): GeometryPropagationMaterializer()
+            },
+            materializer=MaterializationRunner(store),
+        )
+
+
+def traced_link_builder(binding_params: dict[str, Any]) -> ScenarioBuilder:
+    """A link ``a -> b`` measured by a channel trace, with the geometry plugin bound to it."""
+    from wsim.contracts import BindingMap, DataBindingEntry, PluginBinding
+
+    manifest = geometry_propagation_manifest()
+    builder = ScenarioBuilder("geometry", duration_s=0.2)
+    builder.with_propagation("prop.passthrough.v1", interference_coupling_exponent=3.0)
+    builder.with_profiles(
+        access_profile(
+            "pair",
+            stack_params={"frame_duration_s": 0.01, "slots_per_frame": 10},
+            channel_mode=ChannelAuthorityMode.MEASURED_LOSS_TRACE,
+        )
+    )
+    builder.with_node("a", "pair", position=AT_GROUND)
+    builder.with_node("b", "pair", position=FAR_END)
+    builder.with_link("a", "rf0", "b", "rf0")
+    builder.with_flow("f", "a", "b", rate_pps=100.0, packet_size_bytes=SHORT_PACKET_BYTES, mcs=0)
+    builder.data_bindings.append(
+        DataBindingEntry(
+            asset_id="site",
+            asset_version="1.0.0",
+            binding_map=BindingMap(raw_to_node_id={"a": "a", "b": "b"}),
+        )
+    )
+    builder.plugin_bindings["site"] = PluginBinding(
+        instance_id="site",
+        plugin_id=manifest.plugin_id,
+        plugin_version=manifest.version,
+        params=binding_params,
+    )
+    return builder
+
+
+def test_the_trace_the_materializer_writes_runs_on_the_reference_engine(
+    store: SqliteArtifactStore, work_dir: Path
+) -> None:
+    def run(obstacles: tuple[VenueObstacle, ...]) -> list[float]:
+        manifest = geometry_propagation_manifest()
+        link_only = {
+            "frequency_hz": FREQUENCY_HZ,
+            "sample_times_s": [0.0, 1.0],
+            "links": [params(obstacles=obstacles)["links"][0]],
+            "obstacles": [obstacle.model_dump(mode="json") for obstacle in obstacles],
+        }
+        spec = traced_link_builder(link_only).build()
+        plugins = {(manifest.plugin_id, manifest.version): manifest}
+        assets = {("site", "1.0.0"): _site_asset()}
+        plan = compile_scenario(
+            spec,
+            reference_capability_manifest(),
+            plugins=plugins,
+            assets=assets,
+            materialized_plugins={
+                (manifest.plugin_id, manifest.version): GeometryPropagationMaterializer()
+            },
+            materializer=MaterializationRunner(store),
+        )
+        assert [item.kind for item in plan.materialized_irs] == [
+            MaterializedIrKind.CHANNEL_TRACE_TENSOR
+        ]
+        adapter = ReferenceDiscreteEventAdapter()
+        ir_paths = {
+            item.ir_id: store.verify_file_sha256(item.uri, item.artifact_sha256)
+            for item in plan.materialized_irs
+        }
+        adapter.prepare(plan, ir_paths, 42)
+        adapter.step_until(0.2)
+        received = [
+            record
+            for record in adapter.collect_results().packet_records
+            if record.src_node_id == "a"
+        ]
+        assert received
+        return [value_of(record, "rx_power_dbm") for record in received]
+
+    clear = run(())
+    blocked = run((HALL,))
+
+    expected_clear = 30.0 - free_space_loss_db(100.0)
+    assert clear == pytest.approx([expected_clear] * len(clear), abs=1e-6)
+    # The hall costs the wave exactly what the ray caster says it does, no more and no less.
+    hall = cast(AT_GROUND, FAR_END, [HALL]).total_attenuation_db
+    assert hall > 10.0
+    assert blocked == pytest.approx([expected_clear - hall] * len(blocked), abs=1e-6)
+
+
+def _site_asset() -> CollectedDataAsset:
+    return CollectedDataAsset(
+        asset_id="site",
+        version="1.0.0",
+        kind=DataAssetKind.LINK_LOSS_OR_SNR,
+        uri="memory://site",
+        sha256="0" * 64,
+    )
+
+
+# -- the Sionna RT adapter -------------------------------------------------------------------------
+
+
+class FakeSionnaRt(types.ModuleType):
+    """A stand-in for ``sionna.rt`` with the surface the adapter uses.
+
+    It answers every link with the free-space loss at 100 m plus one decibel for every obstacle in
+    the scene, so that a trace written through it can be told from the built-in caster's.
+    """
+
+    def __init__(self, error: Exception | None = None) -> None:
+        super().__init__("sionna.rt")
+        self.error = error
+        self.scenes: list[dict[str, Any]] = []
+        outer = self
+
+        class Placed:
+            def __init__(self, name: str, position: Any, **_ignored: Any) -> None:
+                self.name, self.position = name, list(position)
+
+        class Mesh:
+            def __init__(self, vertices: Any, faces: Any, **_ignored: Any) -> None:
+                self.vertices, self.faces = vertices, faces
+
+        class Scene:
+            def __init__(self) -> None:
+                self.added: list[Any] = []
+                self.frequency: Any = None
+                self.tx_array: Any = None
+                self.rx_array: Any = None
+                self.synthetic_array: Any = None
+                self.record: dict[str, Any] = {"transmitters": [], "receivers": [], "meshes": 0}
+
+            def add(self, item: Any) -> None:
+                self.added.append(item)
+                if isinstance(item, Placed):
+                    kind = "transmitters" if item.name.startswith("tx-") else "receivers"
+                    self.record[kind].append((item.name, item.position))
+                elif isinstance(item, Mesh):
+                    self.record["meshes"] += 1
+
+        class PathSolver:
+            def __call__(self, scene: Scene, **_options: Any) -> Any:
+                outer.scenes.append({"frequency": scene.frequency, **scene.record})
+                if outer.error is not None:
+                    raise outer.error
+                loss_db = free_space_loss_db(100.0) + scene.record["meshes"]
+                amplitude = 10.0 ** (-loss_db / 20.0)
+                gains = [
+                    [[[[[amplitude]]]]] * len(scene.record["transmitters"])
+                    for _ in range(len(scene.record["receivers"]))
+                ]
+                return types.SimpleNamespace(cir=lambda **_ignored: (gains, None))
+
+        self.Transmitter = Placed
+        self.Receiver = Placed
+        self.Mesh = Mesh
+        self.PlanarArray = lambda **_ignored: "isotropic"
+        self.PathSolver = PathSolver
+        self.scene = types.SimpleNamespace(empty_scene=Scene)
+
+
+def install(monkeypatch: pytest.MonkeyPatch, fake: FakeSionnaRt) -> None:
+    package = types.ModuleType("sionna")
+    package.__path__ = []
+    monkeypatch.setitem(sys.modules, "sionna", package)
+    monkeypatch.setitem(sys.modules, "sionna.rt", fake)
+
+
+def test_sionna_rt_is_reported_available_exactly_when_it_is_importable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "sionna", None)
+    absent = is_sionna_rt_available()
+
+    install(monkeypatch, FakeSionnaRt())
+
+    assert absent is False
+    assert is_sionna_rt_available() is True
+
+
+def test_without_sionna_rt_the_adapter_falls_back_to_the_built_in_ray_caster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setitem(sys.modules, "sionna", None)
+    monkeypatch.setitem(sys.modules, "sionna.rt", None)
+    builtin, builtin_table, _ = materialize(
+        GeometryPropagationMaterializer(), params(), tmp_path / "builtin"
+    )
+    adapted, adapted_table, metadata = materialize(
+        SionnaRtMaterializer(), params(), tmp_path / "adapted"
+    )
+
+    assert metadata[METHOD_METADATA_KEY] == BUILTIN
+    assert metadata[FALLBACK_REASON_KEY] == "sionna_rt_not_installed"
+    assert adapted_table.to_pylist() == builtin_table.to_pylist()
+
+
+def test_sionna_rt_is_left_alone_when_the_caller_switches_it_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = FakeSionnaRt()
+    install(monkeypatch, fake)
+    builtin, builtin_table, _ = materialize(
+        GeometryPropagationMaterializer(), params(), tmp_path / "builtin"
+    )
+    adapted, adapted_table, metadata = materialize(
+        SionnaRtMaterializer(), params(use_sionna_rt=False), tmp_path / "adapted"
+    )
+    adapted_again, _, _ = materialize(
+        SionnaRtMaterializer(), params(use_sionna_rt=False), tmp_path / "again"
+    )
+
+    assert fake.scenes == []
+    assert metadata[METHOD_METADATA_KEY] == BUILTIN
+    assert metadata[FALLBACK_REASON_KEY] == "sionna_rt_disabled"
+    assert adapted_table.to_pylist() == builtin_table.to_pylist()
+    assert adapted.read_bytes() == adapted_again.read_bytes()  # the same fallback every time
+
+
+def test_where_sionna_rt_is_to_be_had_the_adapter_delegates_the_tracing_to_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = FakeSionnaRt()
+    install(monkeypatch, fake)
+    path, table, metadata = materialize(SionnaRtMaterializer(), params(), tmp_path / "adapted")
+
+    assert metadata[METHOD_METADATA_KEY] == "sionna_rt"
+    assert FALLBACK_REASON_KEY not in metadata
+    # Two obstacles in the scene cost one decibel each, by the stand-in's rule, on every link.
+    assert sorted(set(losses_of(table, "b") + losses_of(table, "c"))) == pytest.approx(
+        [free_space_loss_db(100.0) + 2.0], abs=1e-9
+    )
+    (scene,) = fake.scenes
+    assert scene["frequency"] == FREQUENCY_HZ
+    assert scene["transmitters"] == [("tx-0", list(AT_GROUND))]  # one position serves both links
+    assert scene["receivers"] == [("rx-0", list(FAR_END)), ("rx-1", [0.0, 60.0, 1.5])]
+    assert scene["meshes"] == 2
+
+
+def test_when_sionna_rt_cannot_run_the_adapter_falls_back_and_says_why(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    install(monkeypatch, FakeSionnaRt(error=RuntimeError("no GPU")))
+    builtin, builtin_table, _ = materialize(
+        GeometryPropagationMaterializer(), params(), tmp_path / "builtin"
+    )
+    adapted, adapted_table, metadata = materialize(
+        SionnaRtMaterializer(), params(), tmp_path / "adapted"
+    )
+
+    assert metadata[METHOD_METADATA_KEY] == BUILTIN
+    assert metadata[FALLBACK_REASON_KEY].startswith("sionna_rt_error")
+    assert "no GPU" in metadata[FALLBACK_REASON_KEY]
+    assert adapted_table.to_pylist() == builtin_table.to_pylist()
+
+
+def test_the_adapters_manifest_declares_the_same_artifact_as_the_built_in_caster() -> None:
+    manifest, builtin = sionna_rt_manifest(), geometry_propagation_manifest()
+
+    assert manifest.plugin_id == "plugins_examples.sionna_rt_channel"
+    assert manifest.version == "1.0.0"
+    assert manifest.kind is PluginKind.MATERIALIZED_MODEL
+    assert manifest.produces_ir_kind is builtin.produces_ir_kind
+    assert manifest.entrypoint == "plugins_examples.sionna_rt_adapter:SionnaRtMaterializer"

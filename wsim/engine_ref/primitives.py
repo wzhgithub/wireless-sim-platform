@@ -8,6 +8,7 @@ lives on the Radio Interface of the simulation world and is changed exclusively 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -17,6 +18,12 @@ import numpy.typing as npt
 
 from wsim.contracts import CapabilityMismatchError, ModelSpecRef, PrimitiveCategory
 from wsim.engine_ref import physics
+from wsim.engine_ref.capability import (
+    CONTROL_FRAME_DURATION_S,
+    DEFAULT_FADING_EXPONENT,
+    DEFAULT_WAYPOINT_SPEED_MPS,
+    PRB_SCHEDULERS,
+)
 from wsim.engine_ref.ir_readers import AntennaGainGrid
 
 NDArrayF = npt.NDArray[np.float64]
@@ -61,6 +68,35 @@ class CsmaParams:
     max_backoff_s: float = CSMA_MAX_BACKOFF_S
 
 
+#: Defaults of ``mac.prb_ofdma.v1``: a 1 ms slot of 50 Physical Resource Blocks.
+PRB_SLOT_S = 0.001
+PRB_TOTAL_PRBS = 50
+PF_SCHEDULER = "pf"
+
+
+@dataclass(frozen=True)
+class PrbOfdmaParams:
+    """``mac.prb_ofdma.v1``: one slot at a time, each divided into ``total_prbs`` blocks.
+
+    At the start of every slot the interface divides the slot's blocks among the links that have
+    packets waiting, in the order ``scheduler`` puts them: ``rr`` in turn, ``pf`` by proportional
+    fairness, ``priority`` with the nodes of ``priority_node_ids`` first. A frame, at whose
+    boundary ``mac.prb_scheduler`` takes effect, is the control frame cut down to whole slots.
+    """
+
+    slot_duration_s: float = PRB_SLOT_S
+    total_prbs: int = PRB_TOTAL_PRBS
+    scheduler: str = PF_SCHEDULER
+    priority_node_ids: tuple[str, ...] = ()
+    max_tx_attempts: int = MAX_TX_ATTEMPTS
+
+    @property
+    def frame_duration_s(self) -> float:
+        """The control frame in whole slots: ten 1 ms slots at the default slot length."""
+        slots = max(1, int(CONTROL_FRAME_DURATION_S / self.slot_duration_s + 1e-9))
+        return slots * self.slot_duration_s
+
+
 @dataclass(frozen=True)
 class TxOnlyParams:
     """``mac.tx_only.v1``: the interface transmits and never receives (a JAMMER's MAC)."""
@@ -96,6 +132,52 @@ class LogDistancePropagation:
 
 
 @dataclass(frozen=True)
+class DopplerFastFadingPropagation:
+    """``prop.doppler_fast_fading.v1``: log-distance loss under fast fading.
+
+    The large-scale loss is that of ``prop.log_distance.v1`` and is what interference coupling
+    is pruned on. On top of it the wanted signal of a link fades: its scattering paths turn at
+    the Doppler frequencies of the link's relative speed, so a faster link fades faster.
+    """
+
+    exponent: float = DEFAULT_FADING_EXPONENT
+    reference_distance_m: float = 1.0
+    reference_loss_db: float | None = None
+    k_factor_db: float = 6.0
+    coherence_scale: float = 1.0
+
+    def __post_init__(self) -> None:
+        if self.coherence_scale <= 0.0:
+            raise ValueError("coherence_scale must be positive")
+
+    def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
+        return physics.log_distance_path_loss_db(
+            distance_m,
+            frequency_hz,
+            exponent=self.exponent,
+            reference_distance_m=self.reference_distance_m,
+            reference_loss_db=self.reference_loss_db,
+        )
+
+    def doppler_shift_hz(
+        self, relative_speed_mps: npt.ArrayLike, frequency_hz: npt.ArrayLike
+    ) -> Any:
+        """Maximum Doppler shift of a link whose ends approach at ``relative_speed_mps``."""
+        return physics.doppler_shift_hz(relative_speed_mps, frequency_hz) / self.coherence_scale
+
+    def fading_db(
+        self, phasors: npt.ArrayLike, doppler_hz: npt.ArrayLike, sim_time_s: npt.ArrayLike
+    ) -> Any:
+        """Loss in dB of the fast fading of links with the phasor tables ``phasors``."""
+        return physics.rician_fading_db(
+            phasors,
+            np.asarray(doppler_hz, dtype=np.float64) / self.coherence_scale,
+            self.k_factor_db,
+            sim_time_s,
+        )
+
+
+@dataclass(frozen=True)
 class PassthroughPropagation:
     """``prop.passthrough.v1``: no synthetic loss on a wanted link.
 
@@ -111,7 +193,12 @@ class PassthroughPropagation:
         return np.zeros(shape, dtype=np.float64)
 
 
-PropagationModel = FreeSpacePropagation | LogDistancePropagation | PassthroughPropagation
+PropagationModel = (
+    FreeSpacePropagation
+    | LogDistancePropagation
+    | PassthroughPropagation
+    | DopplerFastFadingPropagation
+)
 
 
 # --- Antenna -------------------------------------------------------------------
@@ -176,12 +263,19 @@ class GridAntenna(AntennaModel):
 # --- Mobility ------------------------------------------------------------------
 
 
+def _zero_velocity() -> NDArrayF:
+    return np.zeros(3, dtype=np.float64)
+
+
 @dataclass(frozen=True)
 class StaticMobility:
     """``mob.static.v1``."""
 
     def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
         return origin_m
+
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        return _zero_velocity()
 
 
 @dataclass(frozen=True)
@@ -193,8 +287,73 @@ class LinearMobility:
     def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
         return origin_m + self.velocity_mps * sim_time_s
 
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        return self.velocity_mps
 
-MobilityModel = StaticMobility | LinearMobility
+
+@dataclass(frozen=True)
+class WaypointMobility:
+    """``mob.waypoints.v1``: a route through corners, travelled at a constant speed.
+
+    The corners are offsets in metres from the node's position, which is where the route starts.
+    The node stands at each corner for ``dwell_s`` before setting out along the next leg, where it
+    moves at ``speed_mps``. An open route ends at the last corner, where the node stays; a closed
+    loop returns from there to the first corner and goes round again. A route with no corners, or
+    with no speed, holds the node where it is. Position and velocity are exact functions of the
+    virtual time, never integrated.
+    """
+
+    waypoints_m: NDArrayF | None
+    speed_mps: float = DEFAULT_WAYPOINT_SPEED_MPS
+    closed_loop: bool = False
+    dwell_s: float = 0.0
+
+    def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        offset, _ = self._at(sim_time_s)
+        return origin_m + offset
+
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        _, velocity = self._at(sim_time_s)
+        return velocity
+
+    def _at(self, sim_time_s: float) -> tuple[NDArrayF, NDArrayF]:
+        """Offset from the node's position, and velocity, at ``sim_time_s``."""
+        still = _zero_velocity()
+        corners = self.waypoints_m
+        if corners is None or self.speed_mps <= 0.0:
+            return np.array(still if corners is None else corners[0], dtype=np.float64), still
+        count = corners.shape[0]
+        legs = count if self.closed_loop else count - 1
+        arrivals = np.roll(corners, -1, axis=0)  # where each leg ends: the next corner, wrapping
+        leg_length = np.linalg.norm(arrivals[:legs] - corners[:legs], axis=1)
+        leg_time = leg_length / self.speed_mps
+        clock = self.dwell_s * count + float(np.sum(leg_time))
+        if self.closed_loop and clock > 0.0:
+            # Inside the loop the route repeats with this period; a time on the seam is the start.
+            sim_time_s = sim_time_s - clock * math.floor(sim_time_s / clock + 1e-12)
+        elif self.closed_loop:
+            return np.array(corners[0], dtype=np.float64), still
+        elapsed = 0.0
+        for corner in range(count):
+            if sim_time_s < elapsed + self.dwell_s:
+                return np.array(corners[corner], dtype=np.float64), still
+            elapsed += self.dwell_s
+            if corner >= legs:
+                break
+            if leg_time[corner] <= 0.0:
+                continue
+            if sim_time_s < elapsed + leg_time[corner]:
+                fraction = (sim_time_s - elapsed) / leg_time[corner]
+                heading = arrivals[corner] - corners[corner]
+                return (
+                    corners[corner] + fraction * heading,
+                    self.speed_mps * heading / leg_length[corner],
+                )
+            elapsed += leg_time[corner]
+        return np.array(corners[legs % count], dtype=np.float64), still
+
+
+MobilityModel = StaticMobility | LinearMobility | WaypointMobility
 
 
 # --- Traffic -------------------------------------------------------------------
@@ -310,6 +469,14 @@ def build_propagation(ref: ModelSpecRef) -> PropagationModel:
                 ),
             )
         return PassthroughPropagation(coupling=coupling)
+    if ref.type == "prop.doppler_fast_fading.v1":
+        return DopplerFastFadingPropagation(
+            exponent=_number(params, "exponent", DEFAULT_FADING_EXPONENT),
+            reference_distance_m=_number(params, "reference_distance_m", 1.0),
+            reference_loss_db=_optional_number(params, "reference_loss_db"),
+            k_factor_db=_number(params, "k_factor_db", 6.0),
+            coherence_scale=_number(params, "coherence_scale", 1.0),
+        )
     raise _unknown(ref, PrimitiveCategory.CHANNEL)
 
 
@@ -347,10 +514,19 @@ def build_mobility(ref: ModelSpecRef) -> MobilityModel:
         return StaticMobility()
     if ref.type == "mob.linear.v1":
         return LinearMobility(np.asarray(ref.params["velocity_mps"], dtype=np.float64))
+    if ref.type == "mob.waypoints.v1":
+        params = ref.params
+        corners = params.get("waypoints_m")
+        return WaypointMobility(
+            waypoints_m=None if corners is None else np.asarray(corners, dtype=np.float64),
+            speed_mps=_number(params, "speed_mps", DEFAULT_WAYPOINT_SPEED_MPS),
+            closed_loop=bool(params.get("closed_loop", False)),
+            dwell_s=_number(params, "dwell_s", 0.0),
+        )
     raise _unknown(ref, PrimitiveCategory.MOBILITY)
 
 
-def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams:
+def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams:
     """Build the MAC primitive of a Radio Interface's ``protocol_stack``."""
     _require(ref, PrimitiveCategory.MAC)
     params = ref.params
@@ -375,6 +551,21 @@ def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams:
         )
     if ref.type == "mac.tx_only.v1":
         return TxOnlyParams()
+    if ref.type == "mac.prb_ofdma.v1":
+        scheduler = str(params.get("scheduler", PF_SCHEDULER))
+        if scheduler not in PRB_SCHEDULERS:
+            raise CapabilityMismatchError(
+                f"mac.prb_ofdma.v1 names an unknown scheduler '{scheduler}'; the engine schedules"
+                f" with {', '.join(PRB_SCHEDULERS)}",
+                details={"scheduler": scheduler, "known_schedulers": list(PRB_SCHEDULERS)},
+            )
+        return PrbOfdmaParams(
+            slot_duration_s=_number(params, "slot_duration_s", PRB_SLOT_S),
+            total_prbs=_integer(params, "total_prbs", PRB_TOTAL_PRBS),
+            scheduler=scheduler,
+            priority_node_ids=tuple(str(node) for node in params.get("priority_node_ids", ())),
+            max_tx_attempts=_integer(params, "max_tx_attempts", MAX_TX_ATTEMPTS),
+        )
     raise _unknown(ref, PrimitiveCategory.MAC)
 
 
