@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import socket
 import sqlite3
-from collections.abc import AsyncIterator, Callable
+import threading
+from collections.abc import AsyncIterator, Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import httpx
@@ -26,6 +29,7 @@ from wsim.realtime import (
     RealtimeIngestService,
     RealtimePollerRunner,
     RealtimeStore,
+    redact_values,
     validate_poller_url,
 )
 from wsim.realtime.poller import Resolver
@@ -1084,7 +1088,9 @@ async def test_a_stored_header_value_with_a_line_break_is_refused_before_the_fet
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level("DEBUG")
-    stored_without_a_check(authority, {"Authorization": "s3cr3t\r\nInjected: 1", "X-Token": "t"})
+    stored_without_a_check(
+        authority, {"Authorization": "s3cr3t\r\nInjected: 1", "X-Token": "tok-9"}
+    )
     sent: list[httpx.Request] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -1135,8 +1141,6 @@ async def test_every_stored_header_value_with_a_control_character_is_refused_bef
 
 
 def test_a_value_is_taken_out_of_every_spelling_a_library_could_write_it_in() -> None:
-    from wsim.realtime import redact_values
-
     value = "s3cr3t\r\nInjected: 1"
     written = [
         value,  # as it is
@@ -1287,3 +1291,170 @@ async def test_a_host_header_given_to_a_poller_never_reaches_its_request(
     assert request.url.host == PUBLIC
     # The other headers the poller was given are sent as they were given.
     assert request.headers["authorization"] == SECRET
+
+
+# ---------------------------------------------------------------------------
+# what a collector answers, and what is said about it
+# ---------------------------------------------------------------------------
+
+
+def stream_named_by_the_authorization_header(request: httpx.Request) -> httpx.Response:
+    """Answer as a collector that repeats the Authorization header it was sent, written where
+    the name of the stream should be."""
+    return httpx.Response(200, json={"stream_id": request.headers["authorization"], "events": []})
+
+
+def nothing_of_the_header_is_said_in(
+    runner: RealtimePollerRunner, outcome: PollerOutcome, caplog: pytest.LogCaptureFixture
+) -> None:
+    said = (
+        outcome.error
+        + outcome.model_dump_json()
+        + repr(runner.last_outcome("lab-poller"))
+        + caplog.text
+    )
+    assert SECRET not in said
+    assert "Bearer" not in said
+    assert "[redacted]" in outcome.error
+
+
+async def test_a_collector_answering_with_a_header_as_the_stream_name_does_not_repeat_it(
+    service: RealtimeIngestService, lab: RealtimePollerConfig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The refusal of a batch that names another stream repeats that name. When a collector
+    writes a header's value there, the refusal would repeat the value, and so would the outcome,
+    the last outcome and the log, unless every message is scrubbed where the outcome is made."""
+    caplog.set_level("DEBUG")
+    runner, client = runner_for(service, stream_named_by_the_authorization_header)
+    try:
+        outcome = await runner.poll_once("lab-poller")
+    finally:
+        await client.aclose()
+
+    assert (outcome.status, outcome.reason, outcome.error_code) == (
+        "failed",
+        "another_stream",
+        "SCHEMA_VALIDATION_ERROR",
+    )
+    nothing_of_the_header_is_said_in(runner, outcome, caplog)
+
+
+class EchoingCollector(BaseHTTPRequestHandler):
+    """A collector on this machine that answers with the Authorization header it was sent,
+    written where the name of the stream should be."""
+
+    def do_GET(self) -> None:
+        body = json.dumps(
+            {"stream_id": self.headers.get("Authorization", ""), "events": []}
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Write nothing: no request of this collector is written anywhere, headers least of all."""
+
+
+@contextlib.contextmanager
+def echoing_collector() -> Iterator[str]:
+    """The address of a collector on this machine, running for as long as the block lasts."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), EchoingCollector)
+    serving = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    serving.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/events"
+    finally:
+        server.shutdown()
+        server.server_close()
+        serving.join(PATIENCE)
+
+
+async def test_a_local_collector_answering_with_a_header_as_the_stream_name_does_not_repeat_it(
+    realtime_store: RealtimeStore,
+    service: RealtimeIngestService,
+    lab: RealtimePollerConfig,
+    root: UserRecord,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The same, through the HTTP client and the wire layer themselves, with a real collector."""
+    caplog.set_level("DEBUG")
+    with echoing_collector() as address:
+        realtime_store.save_poller(
+            poller(url=address, timeout_ms=10_000, headers={"Authorization": SECRET}), viewer=root
+        )
+        runner = RealtimePollerRunner(service, allow_loopback=True)
+        try:
+            outcome = await asyncio.wait_for(runner.poll_once("lab-poller"), PATIENCE)
+        finally:
+            await runner.aclose()
+
+    assert (outcome.status, outcome.reason) == ("failed", "another_stream")
+    nothing_of_the_header_is_said_in(runner, outcome, caplog)
+
+
+# ---------------------------------------------------------------------------
+# values that are nothing but whitespace, and how long striking values out takes
+# ---------------------------------------------------------------------------
+
+
+def test_twelve_whitespace_only_header_values_strike_nothing_out_of_a_message() -> None:
+    """A value that is nothing but whitespace once struck the empty string out of a message,
+    which put ``[redacted]`` between every two characters of it. Twelve such values made a
+    message of three characters longer by a factor of eleven to the twelfth, and the poller
+    that owned them never finished failing."""
+    assert redact_values("err", [" "] * 12) == "err"
+    for blank in ("", " ", "\u00a0", "\t", "\r\n", " \t\r\n"):
+        assert redact_values("err err", [blank] * 12) == "err err"
+
+
+def test_striking_values_out_of_a_message_takes_one_pass_and_never_grows_it_much() -> None:
+    # One pass over the message: what is put in the place of a value is not struck into again.
+    assert redact_values("red", ["r", "e", "d"]) == "[redacted]" * 3
+    # A value is found wherever it was written, and once found it is gone.
+    assert redact_values("refused " + "x" * 2_000, ["x", "refused"]) == (
+        "[redacted] " + "[redacted]" * 2_000
+    )
+    assert redact_values("pass " * 20_000, ["pass"]) == "[redacted] " * 20_000
+    # A value that is nothing but whitespace is no value to strike, so the spaces stay.
+    said = redact_values("a b c abc", ["a", "b", "c", "abc", " ", ""])
+    assert said == "[redacted] [redacted] [redacted] [redacted]"
+    # Nothing can make the message longer than ten times itself, the length of "[redacted]".
+    assert redact_values("abc" * 1_000, ["abc"]) == "[redacted]" * 1_000
+    assert len("[redacted]" * 1_000) <= len("abc" * 1_000) * len("[redacted]")
+
+
+def test_a_short_header_value_is_struck_out_even_inside_the_words_of_a_message() -> None:
+    """Nothing of what a header holds is said, even when the value is so short that striking it
+    out of a message strikes it out of ordinary words too."""
+    assert redact_values("HTTP/1.1 200 OK", ["1"]) == "HTTP/[redacted].[redacted] 200 OK"
+
+
+async def test_whitespace_only_header_values_on_a_failing_fetch_do_not_grow_what_is_said(
+    realtime_store: RealtimeStore,
+    service: RealtimeIngestService,
+    lab: RealtimePollerConfig,
+    root: UserRecord,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("DEBUG")
+    realtime_store.save_poller(
+        poller(headers={"Authorization": SECRET, "X-Blank-1": " ", "X-Blank-2": "   "}),
+        viewer=root,
+    )
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"refused {request.headers['authorization']!r}")
+
+    runner, client = runner_for(service, handle)
+    try:
+        outcome = await asyncio.wait_for(runner.poll_once("lab-poller"), PATIENCE)
+    finally:
+        await client.aclose()
+
+    assert (outcome.status, outcome.reason) == ("failed", "fetch_failed")
+    assert outcome.error == "refused '[redacted]'"
+    nothing_of_the_header_is_said_in(runner, outcome, caplog)

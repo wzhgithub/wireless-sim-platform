@@ -33,6 +33,9 @@ MAX_POLL_RESPONSE_BYTES = 8 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 
+#: What is written in the place of a header's value, wherever one would have been said.
+REDACTED = "[redacted]"
+
 Resolver = Callable[[str], Iterable[str]]
 """Resolves a host to the addresses it names; raises ``OSError`` when it names none."""
 
@@ -360,7 +363,8 @@ class RealtimePollerRunner:
         with self._lock:
             self._periods[poller_id] = config.poll_interval_ms / 1_000.0
         # What the headers hold is not said, wherever the fetch ends up saying why it failed.
-        unsaid = tuple(value for value in config.headers.values() if value)
+        # A value that is nothing but whitespace holds nothing, and there is nothing to unsay.
+        unsaid = tuple(value for value in config.headers.values() if value.strip())
         try:
             # Checked again here, since a poller stored before the store checked headers, or by
             # another hand, may hold a header that cannot be sent.
@@ -372,6 +376,7 @@ class RealtimePollerRunner:
                     poller_id,
                     stream_id,
                     "illegal_header",
+                    unsaid,
                     message=exc.message,
                     error_code=exc.error_code,
                 )
@@ -383,18 +388,15 @@ class RealtimePollerRunner:
                 poller_id,
                 stream_id,
                 failed.reason,
+                unsaid,
                 message=failed.message,
                 error_code=failed.error_code,
                 http_status=failed.http_status,
             )
         except Exception as exc:
-            # One poller's trouble must not stop the gateway's other pollers. What the trouble
-            # says of itself comes from outside, and may repeat a header, so it is scrubbed.
+            # One poller's trouble must not stop the gateway's other pollers.
             outcome = self._failed(
-                poller_id,
-                stream_id,
-                "poll_failed",
-                message=redact_values(f"{type(exc).__name__}: {exc}", unsaid),
+                poller_id, stream_id, "poll_failed", unsaid, message=f"{type(exc).__name__}: {exc}"
             )
         return self._remember(outcome)
 
@@ -403,6 +405,7 @@ class RealtimePollerRunner:
         poller_id: str,
         stream_id: str,
         reason: str,
+        unsaid: tuple[str, ...],
         *,
         message: str = "",
         error_code: str = "",
@@ -410,9 +413,11 @@ class RealtimePollerRunner:
     ) -> PollerOutcome:
         """The outcome of a fetch that failed.
 
-        ``message`` is what the fetch says of its failure, and must hold nothing of what the
-        poller's headers hold when it arrives here. A message the platform writes itself does;
-        one taken from an exception is scrubbed with :func:`redact_values` first.
+        This is the one place a failure is written down, and what the poller's headers hold
+        (``unsaid``) is taken out of every message here, whatever wrote the message. A message
+        of the platform's own can hold a header's value as well as a transport's can: a
+        collector may answer with the Authorization header it was sent, and the refusal of such
+        an answer repeats it. So nothing reaches the outcome, or the log, unscrubbed.
         """
         outcome = PollerOutcome(
             poller_id=poller_id,
@@ -421,7 +426,7 @@ class RealtimePollerRunner:
             http_status=http_status,
             reason=reason,
             error_code=error_code,
-            error=message,
+            error=redact_values(message, unsaid),
         )
         logger.warning(
             "poller %s of stream %s failed to fetch (%s): %s",
@@ -480,12 +485,8 @@ class RealtimePollerRunner:
                 message=f"the collector did not answer within {config.timeout_ms} ms",
             ) from None
         except httpx.HTTPError as exc:
-            # What a transport says of a failure comes from outside. It may repeat a header, in
-            # any of the shapes a library writes one in, so every shape of one is taken out.
-            unsaid = tuple(value for value in config.headers.values() if value)
-            raise _FetchFailed(
-                "fetch_failed", message=redact_values(str(exc), unsaid) or type(exc).__name__
-            ) from None
+            # Scrubbed where every failure is written down, with the poller's header values.
+            raise _FetchFailed("fetch_failed", message=str(exc) or type(exc).__name__) from None
         try:
             if not 200 <= response.status_code < 300:
                 raise _FetchFailed(
@@ -622,19 +623,30 @@ def redact_values(text: str, values: Iterable[str]) -> str:
     is two characters and a letter outside ASCII is escaped byte by byte). Each of these shapes
     is taken out, and so is each line of a value that holds a line break, and the value without
     the whitespace a library strips from the ends of a header.
+
+    A value that is empty or nothing but whitespace strikes nothing out. There is nothing in it
+    to keep from being said, and matching it would put ``[redacted]`` between every two
+    characters of the message.
+
+    The text is gone over once. Every shape is looked for at each place in turn, the longest
+    first, and what is put in the place of a value is not gone over again, so the message can
+    grow by no more than the length of ``[redacted]`` for each of its characters.
     """
+    shapes: set[str] = set()
     for value in values:
         pieces = {value, value.strip()}
-        pieces.update(line.strip() for line in re.split(r"[\r\n]+", value) if line.strip())
-        # The longest first, so that a shorter shape is not matched inside a longer one.
-        for piece in sorted(pieces, key=len, reverse=True):
+        pieces.update(line.strip() for line in re.split(r"[\r\n]+", value))
+        for piece in pieces:
+            if not piece.strip():
+                continue
             encoded = piece.encode("utf-8", "replace")
-            shapes = {
-                piece,
-                repr(piece)[1:-1],
-                ascii(piece)[1:-1],
-                repr(encoded)[2:-1],
-            }
-            for shape in sorted(shapes, key=len, reverse=True):
-                text = text.replace(shape, "[redacted]")
-    return text
+            shapes.update((piece, repr(piece)[1:-1], ascii(piece)[1:-1], repr(encoded)[2:-1]))
+    # The longest first: where two shapes begin at the same place, the longer one is taken. The
+    # order is the same whatever order the shapes were collected in.
+    spelled = sorted(
+        (shape for shape in shapes if shape.strip()), key=lambda shape: (-len(shape), shape)
+    )
+    if not spelled:
+        return text
+    struck = re.compile("|".join(re.escape(shape) for shape in spelled))
+    return struck.sub(REDACTED, text)
