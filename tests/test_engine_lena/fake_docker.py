@@ -34,6 +34,9 @@ ENV_LOG = "WSIM_FAKE_DOCKER_LOG"
 ENV_ENGINE = "WSIM_FAKE_DOCKER_ENGINE"
 ENV_IMAGE = "WSIM_FAKE_DOCKER_IMAGE"
 ENV_STATE = "WSIM_FAKE_DOCKER_STATE"
+ENV_REMOVAL = "WSIM_FAKE_DOCKER_REMOVAL"
+#: With ENV_REMOVAL set to "refuses" or "daemon_down", a removal fails the way the
+#: real client reports it.
 
 #: Options of ``docker run`` that take their value as the following argument.
 _OPTIONS_WITH_VALUE = frozenset(
@@ -169,6 +172,21 @@ def _remove(arguments: list[str]) -> int:
     forced = "-f" in arguments or "--force" in arguments
     names = [argument for argument in arguments if not argument.startswith("-")]
     state = Path(os.environ.get(ENV_STATE, "."))
+    refusal = os.environ.get(ENV_REMOVAL, "")
+    if refusal:
+        # What the real client reports when the daemon is gone, or cannot remove a container.
+        if refusal == "daemon_down":
+            sys.stderr.write(
+                "Cannot connect to the Docker daemon at unix:///var/run/docker.sock."
+                " Is the docker daemon running?\n"
+            )
+        else:
+            sys.stderr.write(
+                f"Error response from daemon: removal of container {names[0]} failed:"
+                ' driver "overlay" failed to remove root filesystem\n'
+            )
+        _log({"command": "rm", "names": names, "forced": forced, "removed": [], "refused": refusal})
+        return 1
     removed: list[int | None] = []
     status = 0
     for name in names:

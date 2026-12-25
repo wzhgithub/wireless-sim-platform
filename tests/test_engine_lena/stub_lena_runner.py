@@ -11,9 +11,14 @@ A fault file is a JSON list of rules. Each rule names the command it applies to 
 * before the command runs: ``malformed_json``, ``non_utf8``, ``json_array`` (answer with
   something that is not a protocol frame), ``refuse`` (answer an error envelope), ``crash`` (end
   the process), ``hang`` (never answer), ``silent`` (read the next request without answering
-  this one);
+  this one), ``raw_frame`` (write a frame exactly as the rule's ``text`` gives it, with
+  ``{req_id}`` replaced by the request's number);
 * after the command ran, changing its answer (``after: true``): ``wrong_req_id``, ``no_ok``,
-  ``override`` (merge ``fields`` into the answer), ``tamper_output`` (append to a published file).
+  ``override`` (merge ``fields`` into the answer), ``tamper_output`` (append to a published file),
+  ``symlink_output`` (replace a file in ``out/`` by a symbolic link to ``target``), and
+  ``raw_frame``, which then stands in place of the answer;
+* while the ``checkpoint`` command runs: ``raw_checkpoint`` (write ``text`` as the checkpoint and
+  declare ``sim_time_s`` and the digest of what was written).
 
 The stub emulates the two bind mounts of Docker mode: a request that names ``/work/in/...`` or
 ``/work/out/...`` is read from and written to the same place inside the work directory it was
@@ -294,6 +299,15 @@ class Engine:
     def checkpoint(self, request: dict[str, Any]) -> dict[str, Any]:
         self._require_prepared()
         target = self.host_path(str(request["out_path"]))
+        crafted = next(
+            (rule for rule in _faults("checkpoint") if rule.get("action") == "raw_checkpoint"),
+            None,
+        )
+        if crafted is not None:
+            # Content no JSON writer would produce, declared with the digest that matches it.
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(crafted["text"], encoding="utf-8")
+            return {"sim_time_s": crafted["sim_time_s"], "sha256": sha256_of(target)}
         document = {
             "format": CHECKPOINT_FORMAT,
             "build_plan_digest": self.plan_digest,
@@ -350,6 +364,10 @@ def _run_early_fault(rule: dict[str, Any], req_id: Any) -> int:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         while True:
             time.sleep(60)
+    elif action == "raw_frame":
+        # Written exactly as the rule gives it, for what no JSON writer would put on the wire,
+        # such as a number too large for a double.
+        _write_bytes(rule["text"].replace("{req_id}", str(req_id)).encode("utf-8") + b"\n")
     elif action == "silent":
         return _STAY_SILENT
     elif action == "refuse":
@@ -375,6 +393,11 @@ def _perturbed(rule: dict[str, Any], answer: dict[str, Any], engine: Engine) -> 
         return {key: value for key, value in answer.items() if key != "ok"}
     if action == "override":
         return {**answer, **rule.get("fields", {})}
+    if action == "symlink_output":
+        planted = engine.work_dir / "out" / str(rule.get("file", "checkpoint_out.json"))
+        planted.unlink(missing_ok=True)
+        planted.symlink_to(rule["target"])
+        return answer
     if action == "tamper_output":
         name = str(rule.get("file", "packet_trace.parquet"))
         with (engine.work_dir / "out" / name).open("ab") as handle:
@@ -449,7 +472,18 @@ def serve(argv: list[str]) -> int:
         for rule in rules:
             if rule.get("after"):
                 frame = _perturbed(rule, frame, engine)
-        _write(frame)
+        replacing = [
+            rule for rule in rules if rule.get("after") and rule.get("action") == "raw_frame"
+        ]
+        if replacing:
+            _write_bytes(
+                replacing[-1]["text"]
+                .replace("{req_id}", str(request.get("req_id")))
+                .encode("utf-8")
+                + b"\n"
+            )
+        else:
+            _write(frame)
         if command == "shutdown":
             _log({"event": "exit", "code": 0})
             return 0

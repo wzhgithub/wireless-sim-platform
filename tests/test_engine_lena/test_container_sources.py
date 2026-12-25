@@ -174,10 +174,15 @@ def test_the_runner_has_the_files_the_build_and_the_bridge_are_made_of() -> None
         "nr_bridge.hpp",
         "parquet_writer.hpp",
         "protocol.hpp",
+        "run_parameters.hpp",
         "runner.hpp",
         "sha256.hpp",
+        "sinr.hpp",
         "wsim_lena_runner.cpp",
     ]
+    build_file = (REPOSITORY / "engine_lena" / "CMakeLists.txt").read_text(encoding="utf-8")
+    for name in ("protocol.hpp", "run_parameters.hpp", "sinr.hpp", "nr_bridge.hpp", "runner.hpp"):
+        assert f"${{wsim_lena_src}}/{name}" in build_file  # every header is part of the build
     assert (REPOSITORY / "engine_lena" / "CMakeLists.txt").is_file()
     assert not (REPOSITORY / "engine_lena" / "src" / "CMakeLists.txt").exists()
 
@@ -439,3 +444,78 @@ def test_the_traces_the_runner_writes_are_read_by_the_platform_as_what_was_writt
             slot_index=1, node_id="b", link_direction="downlink", start_prb=8, prb_count=12
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# The runner's arithmetic and reading, compiled
+# ---------------------------------------------------------------------------
+
+
+def runner_units(runner_program: Path) -> dict[str, str]:
+    """What the compiled probe reports about the engine's JSON, greeting, parameters and SINR."""
+    run = subprocess.run(
+        [str(runner_program), "units"], capture_output=True, text=True, timeout=60, check=True
+    )
+    return dict(line.split("=", 1) for line in run.stdout.splitlines() if "=" in line)
+
+
+def test_an_integer_is_kept_exactly_over_the_whole_range_of_64_bits(runner_program: Path) -> None:
+    units = runner_units(runner_program)
+
+    # A seed of 64 bits has to survive the greeting, and no double holds 2^53 + 1.
+    assert units["number_plus_one"] == "9007199254740993"  # 2^53 + 1
+    assert units["number_signed_max"] == "9223372036854775807"  # 2^63 - 1
+    assert units["number_unsigned_max"] == "18446744073709551615"  # 2^64 - 1
+    assert units["number_negative"] == "-9007199254740993"
+    assert units["number_least"] == "-9223372036854775808"  # -2^63
+    assert units["number_least_as_integer"] == "-9223372036854775808"
+    assert units["number_plus_one_is_integer"] == "yes"
+    # A number with a fraction or an exponent is a double, read as the double it is.
+    assert units["number_time"] == "1.5"
+    assert units["number_time_is_integer"] == "no"
+    assert units["number_exponent"] == "100000"  # 1e5 is not read digit by digit
+    assert units["number_tiny"] == "0.001"
+    assert units["number_small"] == "42"
+    assert units["number_small_as_double"] == "42.000000"
+    # More digits than 64 bits hold is a double too, and is not rounded off as an integer.
+    assert units["number_beyond"] == "1.2345678901234568e+29"
+    assert units["number_beyond_is_integer"] == "no"
+
+
+def test_the_greeting_compares_the_seed_as_the_exact_integer_it_is(runner_program: Path) -> None:
+    units = runner_units(runner_program)
+    largest = 18446744073709551615  # 2^64 - 1, the largest seed the platform sends
+
+    assert units["greeting_seed_exact"] == "accepted"
+    assert units["greeting_seed_signed_limit"] == "accepted"  # 2^63 has no signed 64-bit form
+    for refused in ("other", "fraction", "negative", "missing"):
+        assert units[f"greeting_seed_{refused}"] == "refused:ENGINE_EXECUTION_ERROR"
+    assert units["greeting_other_protocol"] == "refused:ENGINE_EXECUTION_ERROR"
+    # The seed comes back as the same integer, which Python reads without loss.
+    assert json.loads(units["greeting_answer"]) == {"seed": largest}
+    assert units["greeting_answer"] == json.dumps({"seed": largest}, separators=(",", ":"))
+
+
+def test_the_handover_parameters_a_scenario_declares_are_read(runner_program: Path) -> None:
+    units = runner_units(runner_program)
+
+    assert units["a3_declared"] == "3.5,0.512,1.25,UMi,PF"  # what the scenario asks for
+    assert units["a3_absent"] == "3,0.256,0,UMa,RR"  # the engine's defaults
+    assert units["a3_partly"] == "0,0.256"  # one declared, the others left as they were
+    for refused in ("hysteresis_too_large", "hysteresis_too_small", "negative_time"):
+        assert units[f"a3_{refused}"] == "refused:ENGINE_PREPARE_FAILED"
+    assert units["a3_not_a_number"] == "refused:SCHEMA_VALIDATION_ERROR"
+    assert units["a3_not_a_finite_number"] == "refused:NOT_JSON"  # 1e999, refused as it is read
+
+
+def test_the_sinr_of_a_transport_block_is_converted_from_a_ratio_to_decibels(
+    runner_program: Path,
+) -> None:
+    units = runner_units(runner_program)
+
+    # 5G-LENA reports a linear ratio: 100 is 20 dB, and must not be reported as 100 dB.
+    assert float(units["sinr_100"]) == pytest.approx(20.0)
+    assert float(units["sinr_1"]) == pytest.approx(0.0)
+    assert float(units["sinr_0.1"]) == pytest.approx(-10.0)
+    for no_measurement in ("0", "-1", "nan", "infinite", "largest"):
+        assert units[f"sinr_{no_measurement}"] == "no_value"

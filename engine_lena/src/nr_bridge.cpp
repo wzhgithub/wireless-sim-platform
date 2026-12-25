@@ -197,19 +197,6 @@ const std::map<std::string, std::string>& Bridge::knobs() {
   return knobs;
 }
 
-void Bridge::check_handover_values(const Parameters& parameters) {
-  if (parameters.hysteresis_db < -15.0 || parameters.hysteresis_db > 15.0) {
-    throw EngineError(error_code::kPrepareFailed,
-                      "the hysteresis of event A3 is between -15 dB and 15 dB",
-                      Json::object().set("hysteresis_db", parameters.hysteresis_db));
-  }
-  if (parameters.time_to_trigger_s < 0.0 || parameters.handover_min_time_of_stay_s < 0.0) {
-    throw EngineError(error_code::kPrepareFailed,
-                      "the time to trigger and the minimum time of stay of a handover are not"
-                      " negative");
-  }
-}
-
 Bridge::Profile Bridge::read_profile(const std::string& id, const Json& profile) const {
   Profile read;
   read.id = id;
@@ -322,17 +309,9 @@ Bridge::Counts Bridge::assemble(const Json& plan, const Parameters& parameters,
                         " not implement the propagation model the scenario names",
                         propagation.string("type"));
   }
-  const Json* asked = propagation.find("params");
-  if (asked != nullptr) {
-    const Json* channel_scenario = asked->find("scenario");
-    if (channel_scenario != nullptr) {
-      parameters_.scenario = channel_scenario->as_string();
-    }
-    const Json* scheduler = asked->find("scheduler");
-    if (scheduler != nullptr) {
-      parameters_.scheduler = scheduler->as_string();
-    }
-  }
+  // What the scenario asks of the channel, the scheduler and the handover algorithm. A value
+  // the algorithm cannot be given is refused here, before anything is built.
+  parameters_ = read_run_parameters(propagation, parameters);
   if (parameters_.scenario != "UMa" && parameters_.scenario != "UMi" &&
       parameters_.scenario != "RMa") {
     throw EngineError(error_code::kPrepareFailed,
@@ -698,11 +677,17 @@ void Bridge::on_handover_end(std::string path,
 void Bridge::on_downlink_sinr(std::string path,
                               std::uint16_t /*cell_id*/,
                               std::uint16_t /*rnti*/,
-                              double sinr_db,
+                              double linear_sinr,
                               std::uint16_t /*bwp*/) {
-  const std::string node = node_of_path(path);
-  if (!node.empty()) {
-    downlink_sinr_db_[node] = sinr_db;  // the latest transport block decides
+  // The module reports the SINR as a ratio of powers; the engine keeps it in decibels. A ratio
+  // that is no measurement (not positive, not a number, or one no resource block contributed
+  // to) leaves the last measurement standing.
+  double decibels = 0.0;
+  if (linear_sinr_to_db(linear_sinr, decibels)) {
+    const std::string node = node_of_path(path);
+    if (!node.empty()) {
+      downlink_sinr_db_[node] = decibels;  // the latest transport block decides
+    }
   }
 }
 

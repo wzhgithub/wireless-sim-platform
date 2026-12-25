@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 from pathlib import Path
 from typing import NamedTuple
 
@@ -334,6 +335,34 @@ def test_a_symbolic_link_in_the_output_directory_that_leads_out_of_it_is_refused
     outside = tmp_path / "outside.parquet"
     outside.write_bytes(b"not the engine's to report")
     (workspace.out_dir / "trace.parquet").symlink_to(outside)
+
+    with pytest.raises(EngineExecutionError) as unsafe:
+        workspace.host_output_path(f"{CONTAINER_OUT_DIR}/trace.parquet", member="x")
+
+    assert unsafe.value.details["reason"] == "unsafe_output_path"
+
+
+def test_a_link_in_the_output_directory_is_refused_even_where_it_leads_back_into_it(
+    tmp_path: Path,
+) -> None:
+    workspace = LenaRunWorkspace.create(root=tmp_path / "engine_runs", engine_work_dir="/work")
+    (workspace.out_dir / "written.parquet").write_bytes(b"the engine's own file")
+    (workspace.out_dir / "reported.parquet").symlink_to(workspace.out_dir / "written.parquet")
+
+    with pytest.raises(EngineExecutionError) as unsafe:
+        workspace.host_output_path(f"{CONTAINER_OUT_DIR}/reported.parquet", member="x")
+
+    # What the engine reports must be a file it wrote there, not a name for some other file.
+    assert unsafe.value.details["reason"] == "unsafe_output_path"
+
+
+def test_an_output_directory_that_is_itself_a_link_is_refused(tmp_path: Path) -> None:
+    workspace = LenaRunWorkspace.create(root=tmp_path / "engine_runs", engine_work_dir="/work")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "trace.parquet").write_bytes(b"not the engine's to report")
+    shutil.rmtree(workspace.out_dir)
+    workspace.out_dir.symlink_to(elsewhere, target_is_directory=True)
 
     with pytest.raises(EngineExecutionError) as unsafe:
         workspace.host_output_path(f"{CONTAINER_OUT_DIR}/trace.parquet", member="x")

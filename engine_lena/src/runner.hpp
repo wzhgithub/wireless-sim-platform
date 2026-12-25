@@ -89,23 +89,8 @@ class Runner {
 
  private:
   Json hello(const Json& request) {
-    const Json* seed = request.find("seed");
-    if (seed == nullptr || !seed->is_number() || seed->as_integer() < 0 ||
-        static_cast<std::uint64_t>(seed->as_integer()) != seed_) {
-      // The platform sends the seed it started the engine with, so a greeting that does not
-      // match is this engine's fault and not the request's.
-      throw EngineError(error_code::kExecution,
-                        "this engine was started with another seed than it was greeted with",
-                        Json::object().set("expected_seed", seed_).set("found_seed", seed ? *seed : Json()));
-    }
-    const Json* version = request.find("protocol_version");
-    if (version == nullptr || !version->is_string() || version->as_string() != kProtocolVersion) {
-      throw EngineError(error_code::kExecution,
-                        "this engine speaks another version of the control protocol than the"
-                        " greeting names",
-                        Json::object().set("expected_protocol_version", kProtocolVersion)
-                            .set("found_protocol_version", version ? *version : Json()));
-    }
+    // The seed is compared as the exact integer it is, over the whole range of 64 bits.
+    check_greeting(request, seed_);
     Json answer = Json::object();
     answer.set("protocol_version", kProtocolVersion);
     answer.set("engine_id", kEngineId);

@@ -23,6 +23,7 @@
 //     destination, and how long those took.
 //   * The packet trace holds one row for every flow packet, with whether it was delivered.
 //   * The event trace holds every handover and every Control Knob commit.
+//   * The SINR of a terminal, in decibels. The module reports it as a ratio of powers.
 //
 // What it leaves out rather than report what it cannot observe
 //   * The radio quantities of one packet (receive power, interference, noise, SINR, error
@@ -44,6 +45,8 @@
 
 #include "canonical_traces.hpp"
 #include "protocol.hpp"
+#include "run_parameters.hpp"
+#include "sinr.hpp"
 
 #include "ns3/antenna-module.h"
 #include "ns3/applications-module.h"
@@ -139,14 +142,8 @@ class FlowSink : public Application {
 /// One network of a BuildPlan on the simulator, and what the run did on it.
 class Bridge {
  public:
-  /// What a run asks of the models the engine has of its own.
-  struct Parameters {
-    std::string scenario = "UMa";  // the TR 38.901 scenario: UMa, UMi or RMa
-    std::string scheduler = "RR";  // the OFDMA scheduler: RR, PF or MR
-    double hysteresis_db = 3.0;
-    double time_to_trigger_s = 0.256;
-    double handover_min_time_of_stay_s = 0.0;
-  };
+  /// What a run asks of the models the engine has of its own (run_parameters.hpp).
+  using Parameters = RunParameters;
 
   /// How many nodes, stations and terminals the run has.
   struct Counts {
@@ -267,7 +264,6 @@ class Bridge {
 
   /// The id of the node a trace source's path addresses, or "" when it addresses none.
   std::string node_of_path(const std::string& path) const;
-  static void check_handover_values(const Parameters& parameters);
 
   Parameters parameters_;
   double duration_s_ = 0.0;

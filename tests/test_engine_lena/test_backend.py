@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from wsim.contracts import EngineBackendKind, SchemaValidationError
+from wsim.contracts import EngineBackendKind, EngineExecutionError, SchemaValidationError
 from wsim.contracts.twin import EngineBackendStatus
 from wsim.engine_lena import LenaBackendConfig, probe_lena_backend
 from wsim.engine_lena.backend import (
@@ -23,8 +23,10 @@ from wsim.engine_lena.backend import (
     SUPPORTED_PLATFORMS,
     build_binary_command,
     build_docker_run_command,
+    remove_container,
 )
 
+from . import fake_docker as fake_docker_client
 from .conftest import DIGEST, IMAGE_REF, DockerRig
 
 SHA256_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -353,3 +355,44 @@ def test_a_container_backend_whose_image_is_present_is_available_before_it_is_ev
     assert status.image_digest == f"sha256:{DIGEST}"
     assert status.engine_capability_api is None
     assert fake_docker.invocations("run") == []
+
+
+# ---------------------------------------------------------------------------
+# Removing a container
+# ---------------------------------------------------------------------------
+
+
+def test_a_container_is_removed_by_name_and_with_force(fake_docker: DockerRig) -> None:
+    remove_container(docker_config(docker_path=fake_docker.executable), "wsim-lena-run-7")
+
+    assert fake_docker.removed_containers() == ["wsim-lena-run-7"]
+    assert fake_docker.invocations("rm")[0]["forced"] is True
+
+
+def test_a_container_that_is_already_gone_counts_as_removed(fake_docker: DockerRig) -> None:
+    """A container that ended by itself was removed on its way out; nothing is left to do."""
+
+    remove_container(docker_config(docker_path=fake_docker.executable), "wsim-lena-nowhere")
+
+
+@pytest.mark.parametrize("refusal", ["refuses", "daemon_down"])
+def test_a_container_the_docker_client_cannot_remove_is_reported_as_maybe_still_running(
+    fake_docker: DockerRig, refusal: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(fake_docker_client.ENV_REMOVAL, refusal)
+
+    with pytest.raises(EngineExecutionError) as failed:
+        remove_container(docker_config(docker_path=fake_docker.executable), "wsim-lena-run-7")
+
+    assert failed.value.details["reason"] == "container_cleanup_failed"
+    assert failed.value.details["container"] == "wsim-lena-run-7"
+    assert failed.value.http_status == 500
+
+
+def test_a_docker_client_that_cannot_be_run_cannot_vouch_for_a_container(tmp_path: Path) -> None:
+    config = docker_config(docker_path=tmp_path / "nowhere" / "docker")
+
+    with pytest.raises(EngineExecutionError) as failed:
+        remove_container(config, "wsim-lena-run-7")
+
+    assert failed.value.details["reason"] == "container_cleanup_failed"

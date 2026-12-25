@@ -32,6 +32,7 @@ platform's errors. It starts no process; :mod:`wsim.engine_lena.process` does.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -112,6 +113,18 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(f"{name} is not a JSON value")
 
 
+def finite_float(token: str) -> float:
+    """Read a JSON number that has a fraction or an exponent, if it fits a double.
+
+    ``1e999`` is valid JSON and reads as an infinity without ``parse_constant`` being asked, so
+    a number too large for a double is refused here, where it is turned into one.
+    """
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"{token} is a number too large for a double")
+    return value
+
+
 def encode_frame(message: Mapping[str, Any]) -> bytes:
     """Serialize ``message`` as one protocol frame: UTF-8 JSON on a single line.
 
@@ -155,6 +168,9 @@ def build_request(
 def decode_frame(line: bytes) -> dict[str, Any]:
     """Read one line the engine wrote as a protocol frame.
 
+    Every number in the frame must be finite: one too large for a double (``1e999``) is refused
+    like a literal ``NaN`` or ``Infinity``.
+
     @raises EngineExecutionError: when the line is not UTF-8, not JSON, or not a JSON object.
     """
     try:
@@ -166,7 +182,7 @@ def decode_frame(line: bytes) -> dict[str, Any]:
             violation="not_utf8",
         ) from error
     try:
-        frame = json.loads(text, parse_constant=_reject_constant)
+        frame = json.loads(text, parse_constant=_reject_constant, parse_float=finite_float)
     except ValueError as error:
         raise engine_failure(
             "the engine wrote something that is not JSON on its protocol stream",

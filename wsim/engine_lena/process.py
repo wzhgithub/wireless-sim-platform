@@ -377,7 +377,13 @@ class LenaProcess:
         """Stop the engine if it is still running; return ``error`` with how the engine ended."""
         error = self._unstartable(error)
         if self._process is not None and not self._stopped:
-            self._stop(graceful=False)
+            try:
+                self._stop(graceful=False)
+            except EngineExecutionError as cleanup_error:
+                # What stopped the run is the error to report. That the engine could not be
+                # cleaned up afterwards is attached to it, so that neither hides the other.
+                error.add_note(f"the engine could not be cleaned up: {cleanup_error}")
+                error.details["cleanup_failed"] = "container_cleanup_failed"
         error.details.setdefault("stderr", self.stderr)
         code = self.exit_code
         if code is not None:

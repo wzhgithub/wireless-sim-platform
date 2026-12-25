@@ -25,10 +25,13 @@ Design
 * **Nothing is trusted.** Every ``Materialized IR`` is verified against the plan before the
   engine can read it; the engine that starts for a run must publish the manifest this adapter
   published; its greeting must echo the run's seed; every view, trace and summary it reports is
-  checked against the frozen models; and a checkpoint is checked against its digest both when it
-  is accepted and when the run starts from it.
+  checked against the frozen models, and may hold no number that is not finite and no content the
+  platform cannot hold; and a checkpoint is checked against its digest both when it is accepted
+  and when the run starts from it, and is taken from a file of the run's output directory and
+  from nowhere else.
 * **An engine that fails takes its run with it.** When the engine is missing, crashes, breaks the
-  protocol or exceeds a deadline, the process is stopped, the run directory is removed, and the
+  protocol, exceeds a deadline or reports something the platform cannot read — whatever the
+  exception that says so — the process is stopped, the run directory is removed, and the
   adapter will not start another run. The error is the platform's: ``EngineUnavailableError``
   (503) when the engine cannot be run on the host, ``EngineExecutionError`` (500) when it fails,
   and the platform error that matches the engine's own ``error_code`` when it refuses a command.
@@ -41,6 +44,7 @@ The adapter is not thread-safe: one thread drives a run. ``close`` may be called
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import math
 import os
@@ -49,7 +53,7 @@ import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from packaging.version import InvalidVersion, Version
 from pydantic import ValidationError
@@ -100,6 +104,8 @@ PROGRESS_INTERVAL_S = 1.0
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _RUN_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,95}$")
+
+T = TypeVar("T")
 
 #: Distinguishes the engines started by one process from those of another.
 _ENGINE_SEQUENCE = itertools.count(1)
@@ -328,7 +334,8 @@ class LenaContainerEngineAdapter:
             )
         if self._settled_time_s is not None and target_time_s <= self._settled_time_s:
             return
-        try:
+
+        def advance() -> None:
             answer = process.request(
                 "step_until",
                 {
@@ -337,8 +344,8 @@ class LenaContainerEngineAdapter:
                 },
             )
             self._settled_time_s = _checked_member(answer, "settled_time_s", "step_until")
-        except WsimError as error:
-            raise self._fail(error) from error
+
+        self._during_run("step_until", advance)
 
     def snapshot_views(self, target_ids: Sequence[str]) -> dict[str, SimViewSnapshot]:
         """Read-only views of the targets, addressed by canonical target id.
@@ -357,40 +364,7 @@ class LenaContainerEngineAdapter:
                 details={"field": "target_ids", "found": [repr(target) for target in target_ids]},
             )
         wanted = list(dict.fromkeys(target_ids))
-        try:
-            answer = process.request("snapshot", {"target_ids": wanted})
-            views = required_member(answer, "views", kinds=dict)
-            snapshots: dict[str, SimViewSnapshot] = {}
-            for target_id in wanted:
-                if not isinstance(views, dict) or target_id not in views:
-                    raise engine_failure(
-                        f"the engine reported no view of '{target_id}'",
-                        reason="invalid_engine_output",
-                        target_id=target_id,
-                    )
-                try:
-                    view = SimViewSnapshot.model_validate(views[target_id])
-                except ValidationError as error:
-                    raise engine_failure(
-                        f"the engine reported a view of '{target_id}' that does not fit the"
-                        " frozen SimViewSnapshot",
-                        reason="invalid_engine_output",
-                        target_id=target_id,
-                        errors=[
-                            {"path": list(issue["loc"]), "message": issue["msg"]}
-                            for issue in error.errors()
-                        ],
-                    ) from error
-                if view.target_id != target_id:
-                    raise engine_failure(
-                        f"the engine reported the view of '{view.target_id}' for '{target_id}'",
-                        reason="invalid_engine_output",
-                        target_id=target_id,
-                    )
-                snapshots[target_id] = view
-        except WsimError as error:
-            raise self._fail(error) from error
-        return snapshots
+        return self._during_run("snapshot_views", lambda: self._read_views(process, wanted))
 
     def apply_knob_commit(self, commit: ScheduledKnobCommit) -> None:
         """Hand a scheduled ``Control Knob`` commit to the engine.
@@ -408,7 +382,8 @@ class LenaContainerEngineAdapter:
                 f"apply_knob_commit needs a ScheduledKnobCommit, found {type(commit).__name__}",
                 details={"field": "commit", "found": type(commit).__name__},
             )
-        try:
+
+        def apply() -> None:
             answer = process.request("apply_knob", {"commit": commit.model_dump(mode="json")})
             boundary = answer.get("applied_boundary")
             if boundary not in {item.value for item in ApplyBoundary}:
@@ -418,8 +393,8 @@ class LenaContainerEngineAdapter:
                     reason="protocol_violation",
                     violation="applied_boundary",
                 )
-        except WsimError as error:
-            raise self._fail(error) from error
+
+        self._during_run("apply_knob_commit", apply)
         self._commits += 1
 
     def collect_results(self) -> SimulationRunOutput:
@@ -430,23 +405,27 @@ class LenaContainerEngineAdapter:
         to the engine, which the control plane and not the engine is responsible for.
 
         @raises EngineExecutionError: when the engine fails, or reports a file outside its
-            output directory, a file it did not write, or a result that is not this run's.
+            output directory, a file it did not write, or a result that is not this run's or that
+            the platform cannot hold.
         @raises ArtifactIntegrityError: when a reported file does not hash to its declared digest.
             In each case the adapter is then closed.
         """
         process = self._require_prepared("collect_results")
-        assert self._build_plan is not None and self._workspace is not None
-        try:
+        build_plan, workspace = self._build_plan, self._workspace
+        assert build_plan is not None and workspace is not None
+
+        def collect() -> None:
             answer = process.request("collect")
             self._results = load_run_results(
                 answer,
-                self._workspace,
-                build_plan_digest=self._build_plan.build_plan_digest,
+                workspace,
+                build_plan_digest=build_plan.build_plan_digest,
                 seed=self._seed,
                 control_decisions=self._commits,
             )
-        except WsimError as error:
-            raise self._fail(error) from error
+
+        self._during_run("collect_results", collect)
+        assert self._results is not None  # set by collect()
         return self._results.output
 
     def close(self) -> None:
@@ -467,22 +446,28 @@ class LenaContainerEngineAdapter:
     def save_checkpoint(self, out_path: Path) -> tuple[float, str]:
         """Write the engine's state to ``out_path``; return the virtual time and the file's SHA-256.
 
-        The engine writes its checkpoint into the run directory; the adapter checks it against
-        the digest the engine declared and against the checkpoint format, then puts it at
+        The engine writes its checkpoint into the run directory. Whatever is there already, where
+        the checkpoint goes, is removed before it does: a link left there would have the engine
+        write through it, to a file that is not the run's. The adapter then checks that what the
+        engine wrote is a file of the output directory and no link, that it hashes to the digest
+        the engine declared, and that it is a checkpoint of this engine, before it puts it at
         ``out_path``.
 
-        @raises EngineExecutionError: when the engine fails or reports a checkpoint it did not
-            write; the adapter is then closed.
+        @raises EngineExecutionError: when the engine fails, or reports a checkpoint it did not
+            write, that is not a file of the output directory, or that cannot be read; the adapter
+            is then closed.
         @raises ArtifactIntegrityError: when the checkpoint does not hash to the declared digest.
         """
         process = self._require_prepared("save_checkpoint")
         workspace = self._workspace
         assert workspace is not None
-        try:
-            answer = process.request(
-                "checkpoint",
-                {"out_path": workspace.engine_path(workspace.out_dir / CHECKPOINT_FILE)},
-            )
+        written = workspace.out_dir / CHECKPOINT_FILE
+        target = Path(out_path)
+
+        def take() -> tuple[float, str]:
+            with contextlib.suppress(FileNotFoundError):
+                written.unlink()  # the link or the file an earlier run left
+            answer = process.request("checkpoint", {"out_path": workspace.engine_path(written)})
             sim_time_s = _checked_member(answer, "sim_time_s", "checkpoint")
             declared = answer.get("sha256")
             if not isinstance(declared, str) or _SHA256.fullmatch(declared) is None:
@@ -492,17 +477,25 @@ class LenaContainerEngineAdapter:
                     member="sha256",
                     command="checkpoint",
                 )
-            written = workspace.out_dir / CHECKPOINT_FILE
-            if read_checkpoint(written, declared) != sim_time_s:
+            located = workspace.host_output_path(str(written), member="out_path")
+            try:
+                found = read_checkpoint(located, declared)
+            except SchemaValidationError as error:
+                raise engine_failure(
+                    f"the checkpoint the engine wrote cannot be read: {error.message}",
+                    reason="invalid_engine_output",
+                    command="checkpoint",
+                ) from error
+            if found != sim_time_s:
                 raise engine_failure(
                     "the checkpoint the engine wrote is not for the instant it reported",
                     reason="invalid_engine_output",
                     command="checkpoint",
                 )
-            _copy_atomically(written, Path(out_path))
-        except WsimError as error:
-            raise self._fail(error) from error
-        return sim_time_s, declared
+            _copy_atomically(located, target)
+            return sim_time_s, declared
+
+        return self._during_run("save_checkpoint", take)
 
     def load_checkpoint(self, checkpoint_path: Path, expected_sha256: object) -> float:
         """Take a checkpoint once its content matches ``expected_sha256``; return its virtual time.
@@ -585,6 +578,64 @@ class LenaContainerEngineAdapter:
                 )
             )
         return process
+
+    def _during_run(self, method: str, action: Callable[[], T]) -> T:
+        """Do one step of the run; whatever goes wrong in it ends the run.
+
+        A platform error is raised as it is. Any other exception is the engine's fault — it
+        reported something that no reader was written to refuse — and is raised as an
+        ``EngineExecutionError``. In both cases the engine has been stopped and the run directory
+        removed first, so nothing of the run outlives the error.
+        """
+        try:
+            return action()
+        except WsimError as error:
+            raise self._fail(error) from error
+        except Exception as error:
+            raise self._fail(
+                engine_failure(
+                    f"the engine reported something the platform could not read: {error}",
+                    reason="invalid_engine_output",
+                    method=method,
+                    exception=type(error).__name__,
+                )
+            ) from error
+
+    def _read_views(
+        self, process: LenaProcess, wanted: Sequence[str]
+    ) -> dict[str, SimViewSnapshot]:
+        """Ask the engine for views of ``wanted`` and check each one it reports."""
+        answer = process.request("snapshot", {"target_ids": list(wanted)})
+        views = required_member(answer, "views", kinds=dict)
+        snapshots: dict[str, SimViewSnapshot] = {}
+        for target_id in wanted:
+            if not isinstance(views, dict) or target_id not in views:
+                raise engine_failure(
+                    f"the engine reported no view of '{target_id}'",
+                    reason="invalid_engine_output",
+                    target_id=target_id,
+                )
+            try:
+                view = SimViewSnapshot.model_validate(views[target_id])
+            except ValidationError as error:
+                raise engine_failure(
+                    f"the engine reported a view of '{target_id}' that does not fit the frozen"
+                    " SimViewSnapshot",
+                    reason="invalid_engine_output",
+                    target_id=target_id,
+                    errors=[
+                        {"path": list(issue["loc"]), "message": issue["msg"]}
+                        for issue in error.errors()
+                    ],
+                ) from error
+            if view.target_id != target_id:
+                raise engine_failure(
+                    f"the engine reported the view of '{view.target_id}' for '{target_id}'",
+                    reason="invalid_engine_output",
+                    target_id=target_id,
+                )
+            snapshots[target_id] = view
+        return snapshots
 
     def _fail(self, error: WsimError) -> WsimError:
         """End the run — engine, container and run directory — and return ``error``."""

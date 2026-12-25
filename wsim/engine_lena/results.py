@@ -25,6 +25,12 @@ platform's own writers produce. A report that fails any of these never becomes a
 direction and a span of blocks — in the canonical trace form; ``slot_duration_s`` in the summary
 says how long a slot is. A checkpoint is ``{"format": "wsim-lena-checkpoint/1", "sim_time_s":
 12.0, ...}`` around whatever state the engine needs to resume.
+
+Nothing here is trusted beyond that. A number that is not finite is refused wherever one is read,
+which includes ``1e999``: it is valid JSON and reads as an infinity without any constant being
+named. A trace in the canonical form is refused when its content cannot be held: a failure reason
+that is not one of the platform's, an event payload that is not a JSON object, a packet or an
+event holding a number that is NaN or infinite.
 """
 
 from __future__ import annotations
@@ -89,10 +95,6 @@ _TRACE_METADATA: Mapping[str, str] = {
 }
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _DIMENSIONLESS = {"unit": b"dimensionless"}
-
-
-def _not_json(name: str) -> Any:
-    raise ValueError(f"{name} is not a JSON value")
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,15 +261,57 @@ def _invalid_output(message: str, **details: Any) -> EngineExecutionError:
     )
 
 
-def _read_summary(path: Path, *, build_plan_digest: str, seed: int) -> _Summary:
+class _BadContent(ValueError):
+    """A file in the canonical form whose content the platform cannot hold."""
+
+    def __init__(
+        self, message: str, *, column: str | None = None, violation: str | None = None
+    ) -> None:
+        super().__init__(message)
+        self.column = column
+        self.violation = violation
+
+
+def _not_json(name: str) -> Any:
+    raise ValueError(f"{name} is not a JSON value")
+
+
+def _finite_number(token: str) -> float:
+    """A JSON number that fits a double. One that does not, such as ``1e999``, is refused."""
+    value = float(token)
+    if not math.isfinite(value):
+        raise _BadContent(
+            f"{token} is a number too large for a double", violation="not_a_finite_number"
+        )
+    return value
+
+
+def _not_finite(name: str) -> Any:
+    raise _BadContent(f"{name} is not a JSON value", violation="not_a_finite_number")
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    """Read a JSON document the engine wrote; refuse one that is not one, or holds no double.
+
+    Every number in it must fit a double: a literal ``NaN`` or ``Infinity`` and a number too
+    large for a double (``1e999``) are all refused here.
+    """
+    name = path.name
     try:
-        document = json.loads(path.read_text(encoding="utf-8"), parse_constant=_not_json)
+        parsed = json.loads(
+            path.read_text(encoding="utf-8"), parse_constant=_not_json, parse_float=_finite_number
+        )
     except (OSError, UnicodeDecodeError, ValueError) as error:
         raise _invalid_output(
-            f"{SUMMARY_FILE} is not a readable JSON document", cause=str(error)
+            f"{name} is not a readable JSON document", path=name, cause=str(error)
         ) from error
-    if not isinstance(document, dict):
-        raise _invalid_output(f"{SUMMARY_FILE} is not a JSON object")
+    if not isinstance(parsed, dict):
+        raise _invalid_output(f"{name} is not a JSON object", path=name)
+    return parsed
+
+
+def _read_summary(path: Path, *, build_plan_digest: str, seed: int) -> _Summary:
+    document = _read_json(path)
     if document.get("format") != SUMMARY_FORMAT:
         raise _invalid_output(
             f"{SUMMARY_FILE} declares format {document.get('format')!r}, not {SUMMARY_FORMAT!r}",
@@ -305,6 +349,45 @@ def _read_summary(path: Path, *, build_plan_digest: str, seed: int) -> _Summary:
     return _Summary(metrics=metrics, termination_reason=termination, warnings=tuple(warnings))
 
 
+def _require_finite_numbers(path: Path, table: pa.Table, name: str) -> None:
+    """Refuse a trace in which a number is NaN or infinite: Parquet holds both, a double holds
+    both, and a metric or a time that is neither cannot be reported."""
+    for column in table.column_names:
+        field = table.schema.field(column)
+        if not pa.types.is_floating(field.type):
+            continue
+        for value in table.column(column).to_pylist():
+            if value is not None and not math.isfinite(value):
+                raise _BadContent(
+                    f"a value of the column '{column}' is not a finite number", column=column
+                )
+
+
+def _checked_events(path: Path, name: str) -> tuple[TraceEvent, ...]:
+    """Read the event trace and check what its reader takes as it finds it.
+
+    ``read_event_trace_parquet`` parses each ``payload_json`` and holds whatever it finds. A
+    payload that is not a JSON object, or that holds a number which is not finite, is refused
+    here.
+    """
+    # The payloads are checked before the reader sees them: it raises its own plain error on a
+    # payload that is not JSON, which would say less than the check does.
+    table, _ = read_canonical_parquet(path)
+    _require_finite_numbers(path, table, name)
+    for index, text in enumerate(table.column("payload_json").to_pylist()):
+        try:
+            payload = json.loads(text, parse_constant=_not_finite, parse_float=_finite_number)
+        except json.JSONDecodeError as error:
+            raise _BadContent(
+                f"the payload of event {index} is not JSON ({error})", violation="not_json"
+            ) from error
+        if not isinstance(payload, dict):
+            raise _BadContent(
+                f"the payload of event {index} is not a JSON object", violation="not_an_object"
+            )
+    return read_event_trace_parquet(path)
+
+
 def load_run_results(
     answer: Mapping[str, Any],
     workspace: LenaRunWorkspace,
@@ -319,28 +402,42 @@ def load_run_results(
     ``control_decisions`` is the number of ``Control Knob`` commits handed to the engine; the
     result reports it, because the control plane and not the engine keeps that count.
 
+    Nothing the engine wrote is trusted beyond its digest and its canonical form: a trace whose
+    content the platform cannot hold (a failure reason that is not one of the platform's, an
+    event payload that is not a JSON object of finite numbers, a number that is NaN or infinite)
+    is refused as the engine's fault too.
+
     @raises EngineExecutionError: when a reported file is not inside the output directory
         (``unsafe_output_path``), was not written, is declared without a usable digest, does not
-        belong to this run, or is not a trace of the canonical form.
+        belong to this run, or cannot be read as what it holds (``invalid_engine_output``).
     @raises ArtifactIntegrityError: when a file does not hash to the digest declared for it.
     """
     published = _published_files(answer, workspace)
     summary = _read_summary(
         published[SUMMARY_FILE][0], build_plan_digest=build_plan_digest, seed=seed
     )
+    packet_path = published[PACKET_TRACE_FILE][0]
+    event_path = published[EVENT_TRACE_FILE][0]
     try:
-        records = read_packet_trace_parquet(published[PACKET_TRACE_FILE][0])
-        events = read_event_trace_parquet(published[EVENT_TRACE_FILE][0])
-        allocations = (
-            read_prb_trace_parquet(published[PRB_TRACE_FILE][0])
-            if PRB_TRACE_FILE in published
-            else ()
+        # The numbers are checked before the readers see them, so that a trace holding one
+        # that is not finite is named by its column and not only refused.
+        _require_finite_numbers(
+            packet_path, read_canonical_parquet(packet_path)[0], PACKET_TRACE_FILE
         )
-    except SchemaValidationError as error:
-        # A file the engine wrote in the wrong form is the engine's fault, not the caller's.
+        records = read_packet_trace_parquet(packet_path)
+        events = _checked_events(event_path, EVENT_TRACE_FILE)
+        allocations: tuple[PrbAllocationEntry, ...] = ()
+        if PRB_TRACE_FILE in published:
+            prb_path = published[PRB_TRACE_FILE][0]
+            _require_finite_numbers(prb_path, read_canonical_parquet(prb_path)[0], PRB_TRACE_FILE)
+            allocations = read_prb_trace_parquet(prb_path)
+    except (SchemaValidationError, ValueError, TypeError) as error:
+        # A file the engine wrote in the wrong form, or holding what the platform cannot keep,
+        # is the engine's fault and not the caller's.
         raise _invalid_output(
-            f"a trace the engine wrote is not in the canonical form: {error.message}",
-            cause=error.details,
+            f"a trace the engine wrote cannot be read as what it holds: {error}",
+            column=getattr(error, "column", None),
+            violation=getattr(error, "violation", None),
         ) from error
     output = SimulationRunOutput(
         metrics_summary=summary.metrics.model_copy(
@@ -369,7 +466,8 @@ def read_checkpoint(checkpoint_path: Path, expected_sha256: str) -> float:
 
     @raises ResourceNotFoundError: when there is no file at ``checkpoint_path``.
     @raises ArtifactIntegrityError: when the file does not hash to ``expected_sha256``.
-    @raises SchemaValidationError: when the file is not a checkpoint of this engine.
+    @raises SchemaValidationError: when the file is not a checkpoint of this engine. A number
+        that is NaN, infinite or too large for a double makes it one.
     """
     location = Path(checkpoint_path)
     if not location.is_file():
@@ -388,7 +486,11 @@ def read_checkpoint(checkpoint_path: Path, expected_sha256: str) -> float:
             },
         )
     try:
-        document = json.loads(location.read_text(encoding="utf-8"), parse_constant=_not_json)
+        document = json.loads(
+            location.read_text(encoding="utf-8"),
+            parse_constant=_not_json,
+            parse_float=_finite_number,
+        )
     except (OSError, UnicodeDecodeError, ValueError) as error:
         raise SchemaValidationError(
             f"the checkpoint at '{location}' is not a readable JSON document",

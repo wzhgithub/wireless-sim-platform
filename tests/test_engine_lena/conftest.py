@@ -185,6 +185,7 @@ def fake_docker(tmp_path: Path, stub: StubRig, monkeypatch: pytest.MonkeyPatch) 
     for name, value in rig.environment.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv(fake_docker_client.ENV_IMAGE, raising=False)
+    monkeypatch.delenv(fake_docker_client.ENV_REMOVAL, raising=False)
     return rig
 
 

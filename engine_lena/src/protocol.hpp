@@ -19,11 +19,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -40,21 +42,30 @@ class JsonError : public std::runtime_error {
 };
 
 /// A JSON value. Objects keep their keys sorted, so the same value is always the same bytes.
+///
+/// A number is kept as it was written: one without a fraction or an exponent is an integer,
+/// held exactly in 64 bits and written back with the same digits, and any other is a double.
+/// A seed of 64 bits would not survive being made a double first: 2^53 + 1 has no double.
 class Json {
  public:
-  enum class Type { Null, Boolean, Number, String, Array, Object };
+  enum class Type { Null, Boolean, Integer, Number, String, Array, Object };
   using Array = std::vector<Json>;
   using Object = std::map<std::string, Json>;
 
   Json() = default;
   Json(std::nullptr_t) {}  // NOLINT(google-explicit-constructor)
   Json(bool value) : type_(Type::Boolean), boolean_(value) {}
-  Json(int value) : type_(Type::Number), number_(static_cast<double>(value)) {}
-  Json(long value) : type_(Type::Number), number_(static_cast<double>(value)) {}
-  Json(long long value) : type_(Type::Number), number_(static_cast<double>(value)) {}
-  Json(unsigned value) : type_(Type::Number), number_(static_cast<double>(value)) {}
-  Json(unsigned long value) : type_(Type::Number), number_(static_cast<double>(value)) {}
-  Json(unsigned long long value) : type_(Type::Number), number_(static_cast<double>(value)) {}
+  /// An integer of any width, kept exactly in the 64 bits it needs.
+  template <typename Integer, typename = std::enable_if_t<std::is_integral_v<Integer>>>
+  Json(Integer value) : type_(Type::Integer) {
+    if constexpr (std::is_signed_v<Integer>) {
+      negative_ = value < 0;
+      integer_ = value < 0 ? 0U - static_cast<std::uint64_t>(value)
+                           : static_cast<std::uint64_t>(value);
+    } else {
+      integer_ = static_cast<std::uint64_t>(value);
+    }
+  }
   Json(double value) : type_(Type::Number), number_(value) {}
   Json(const char* value) : type_(Type::String), text_(value) {}
   Json(std::string value) : type_(Type::String), text_(std::move(value)) {}
@@ -69,7 +80,9 @@ class Json {
   bool is(Type expected) const { return type_ == expected; }
   bool is_null() const { return type_ == Type::Null; }
   bool is_boolean() const { return type_ == Type::Boolean; }
-  bool is_number() const { return type_ == Type::Number; }
+  bool is_integer() const { return type_ == Type::Integer; }
+  bool is_negative_integer() const { return type_ == Type::Integer && negative_; }
+  bool is_number() const { return type_ == Type::Number || type_ == Type::Integer; }
   bool is_string() const { return type_ == Type::String; }
   bool is_array() const { return type_ == Type::Array; }
   bool is_object() const { return type_ == Type::Object; }
@@ -79,18 +92,40 @@ class Json {
     return boolean_;
   }
 
+  /// The number as a double. An integer that needs more than a double's 53 bits loses precision.
   double as_number() const {
+    if (type_ == Type::Integer) {
+      const double magnitude = static_cast<double>(integer_);
+      return negative_ ? -magnitude : magnitude;
+    }
     expect(Type::Number, "a number");
     return number_;
   }
 
-  /// The number as an integer, when it is whole.
+  /// The number as an integer, when it is whole and fits the 64 signed bits.
   std::int64_t as_integer() const {
+    if (type_ == Type::Integer) {
+      if (negative_) {
+        return static_cast<std::int64_t>(0U - integer_);  // two's complement of the magnitude
+      }
+      if (integer_ > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        throw JsonError("expected an integer that fits 64 signed bits, found " + dump());
+      }
+      return static_cast<std::int64_t>(integer_);
+    }
     const double value = as_number();
     if (std::floor(value) != value || value < -9.2e18 || value > 9.2e18) {
       throw JsonError("expected a whole number, found " + format_number(value));
     }
     return static_cast<std::int64_t>(value);
+  }
+
+  /// The number as an integer of the 64 unsigned bits, which is what a seed is.
+  std::uint64_t as_unsigned() const {
+    if (type_ != Type::Integer || negative_) {
+      throw JsonError("expected an integer that is not negative, found " + dump());
+    }
+    return integer_;
   }
 
   const std::string& as_string() const {
@@ -193,6 +228,8 @@ class Json {
         return "null";
       case Type::Boolean:
         return "a boolean";
+      case Type::Integer:
+        return "an integer";
       case Type::Number:
         return "a number";
       case Type::String:
@@ -268,6 +305,9 @@ class Json {
       case Type::Boolean:
         out += boolean_ ? "true" : "false";
         break;
+      case Type::Integer:
+        out += negative_ ? "-" + std::to_string(integer_) : std::to_string(integer_);
+        break;
       case Type::Number:
         out += format_number(number_);
         break;
@@ -305,6 +345,9 @@ class Json {
 
   Type type_ = Type::Null;
   bool boolean_ = false;
+  // An integer: its magnitude, and whether it was written with a minus sign.
+  std::uint64_t integer_ = 0;
+  bool negative_ = false;
   double number_ = 0.0;
   std::string text_;
   // A payload is shared by copies of a value and made private to this one before it is changed.
@@ -381,7 +424,7 @@ class JsonParser {
       case '{':
         return read_object(depth);
       default:
-        return Json(read_number());
+        return read_number();
     }
   }
 
@@ -559,7 +602,7 @@ class JsonParser {
     }
   }
 
-  double read_number() {
+  Json read_number() {
     const std::size_t start = position_;
     if (peek() == '-') {
       ++position_;
@@ -601,13 +644,33 @@ class JsonParser {
         fail("an exponent needs a digit");
       }
     }
+    // A token that is nothing but digits is an integer. It is read digit by digit into 64
+    // bits, so that nothing is rounded on the way; anything with a fraction or an exponent is
+    // a double.
+    if (position_ == first_digit + digits) {
+      std::uint64_t magnitude = 0;
+      bool exact = true;
+      for (std::size_t index = first_digit; index < position_; ++index) {
+        const auto digit = static_cast<std::uint64_t>(text_[index] - '0');
+        if (magnitude > (std::numeric_limits<std::uint64_t>::max() - digit) / 10) {
+          exact = false;  // more digits than 64 bits hold: it is kept as a double
+          break;
+        }
+        magnitude = magnitude * 10 + digit;
+      }
+      const bool negative = text_[start] == '-';
+      if (exact && (!negative || magnitude <= (std::uint64_t{1} << 63))) {
+        return negative ? Json(static_cast<std::int64_t>(0U - magnitude)) : Json(magnitude);
+      }
+    }
+
     const std::string token(text_.substr(start, position_ - start));
     char* end = nullptr;
     const double value = std::strtod(token.c_str(), &end);
     if (end != token.c_str() + token.size() || std::isnan(value) || std::isinf(value)) {
       fail("'" + token + "' is not a finite number");
     }
-    return value;
+    return Json(value);
   }
 
   std::string_view text_;
@@ -650,6 +713,34 @@ class EngineError : public std::runtime_error {
 constexpr char kProtocolVersion[] = "2.0";
 constexpr char kEngineId[] = "ns3-5g-lena";
 constexpr char kCapabilityApi[] = "1.1.0";
+
+/// Check the greeting the platform sent against the seed the engine was started with.
+///
+/// The platform sends the seed it started the engine with, so a greeting that does not carry it,
+/// or that names another version of the protocol, is this engine's fault and not the request's:
+/// it is refused as ENGINE_EXECUTION_ERROR. The seed is compared as the exact integer it is, over
+/// the whole range of 64 bits.
+inline void check_greeting(const Json& request, std::uint64_t seed) {
+  const Json* version = request.find("protocol_version");
+  if (version == nullptr || !version->is_string() || version->as_string() != kProtocolVersion) {
+    throw EngineError(
+        error_code::kExecution,
+        "this engine speaks another version of the control protocol than the greeting names",
+        Json::object()
+            .set("expected_protocol_version", kProtocolVersion)
+            .set("found_protocol_version", version == nullptr ? Json() : *version));
+  }
+  const Json* given = request.find("seed");
+  if (given == nullptr || !given->is_integer() || given->is_negative_integer() ||
+      given->as_unsigned() != seed) {
+    throw EngineError(
+        error_code::kExecution,
+        "this engine was started with another seed than it was greeted with",
+        Json::object()
+            .set("expected_seed", seed)
+            .set("found_seed", given == nullptr ? Json() : *given));
+  }
+}
 constexpr char kProgressEvent[] = "progress";
 
 /// The answer to request ``reqId``: the members of ``payload`` beside ``req_id`` and ``ok``.

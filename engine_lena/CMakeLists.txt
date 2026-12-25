@@ -11,8 +11,9 @@
 #
 # (The definitions follow a "--", because that is where the script of ns-3 takes them.)
 #
-# src/protocol.hpp, sha256.hpp, parquet_writer.hpp, canonical_traces.hpp and manifest.hpp include
-# nothing of ns-3 and are written in C++17. nr_bridge.hpp, runner.hpp and the two source files
+# src/protocol.hpp, sha256.hpp, parquet_writer.hpp, canonical_traces.hpp, manifest.hpp,
+# run_parameters.hpp and sinr.hpp include nothing of ns-3 and are written in C++17. nr_bridge.hpp,
+# runner.hpp and the two source files
 # include ns-3, and are compiled in the C++ standard that release of ns-3 requires.
 
 set(wsim_lena_src ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -46,6 +47,8 @@ build_exec(
   ${wsim_lena_src}/parquet_writer.hpp
   ${wsim_lena_src}/canonical_traces.hpp
   ${wsim_lena_src}/manifest.hpp
+  ${wsim_lena_src}/run_parameters.hpp
+  ${wsim_lena_src}/sinr.hpp
   ${wsim_lena_src}/nr_bridge.hpp
   ${wsim_lena_src}/runner.hpp
   LIBRARIES_TO_LINK

@@ -311,7 +311,8 @@ class LenaRunWorkspace:
         A reported path is either ``<engine out directory>/<name>`` — ``/work/out/<name>`` in
         Docker mode — or, when the engine reads host paths, an absolute host path inside
         ``out/``. Anything else is refused before it is opened: an absolute path elsewhere, a
-        relative path, a path that climbs out with ``..``, and a symbolic link that leads out.
+        relative path, a path that climbs out with ``..``, a symbolic link (one that leads out, and
+        one that leads back in as well), and an output directory that was replaced by a link.
 
         @raises EngineExecutionError: with reason ``unsafe_output_path`` when the path is not a
             file of the output directory. It is the engine's report that is at fault.
@@ -325,6 +326,8 @@ class LenaRunWorkspace:
         if not isinstance(reported, str) or not reported or "\x00" in reported:
             raise unsafe
         out_dir = self.out_dir.resolve()
+        if self.out_dir.is_symlink():
+            raise unsafe  # the engine put a link to somewhere else where the directory was
         try:
             if self._engine_work_dir is not None:
                 prefix = f"{self.engine_out_dir}/"
@@ -339,6 +342,10 @@ class LenaRunWorkspace:
         except (OSError, ValueError) as error:
             raise unsafe from error
         if resolved == out_dir or not resolved.is_relative_to(out_dir):
+            raise unsafe
+        if candidate.is_symlink():
+            # A link is refused even where it leads back into the directory: what the engine
+            # reports has to be a file it wrote there, not another name for some other file.
             raise unsafe
         return resolved
 

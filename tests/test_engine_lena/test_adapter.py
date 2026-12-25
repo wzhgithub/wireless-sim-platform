@@ -9,8 +9,11 @@ fails ends the run with the platform's own error instead of another engine's res
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
+import signal
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -1031,3 +1034,87 @@ def test_the_runner_s_lifecycle_is_walked_on_the_container_engine(
         RunnerState.SUCCEEDED,
     )
     assert manifest.runner_state is RunnerState.SUCCEEDED
+
+
+def test_in_docker_mode_a_run_that_exceeds_its_deadline_ends_with_its_container_removed(
+    stub: StubRig, fake_docker: DockerRig, work_dir: Path
+) -> None:
+    stub.set_faults({"on": "step_until", "action": "hang", "ignore_sigterm": True})
+    config = docker_config(fake_docker, command_timeouts={"step_until": HANG_BUDGET_S})
+
+    with pytest.raises(EngineExecutionError) as timed_out, adapter(config) as engine:
+        engine.prepare(plan := single_link_plan(), ir_paths(plan, work_dir), SEED)
+        assert engine.workspace is not None
+        run_directory = engine.workspace.root
+        run_id = engine.run_id
+
+        engine.step_until(1.0)
+
+    assert timed_out.value.http_status == 500
+    assert timed_out.value.details["reason"] == "timeout"
+    assert timed_out.value.details["command"] == "step_until"
+    assert run_id is not None
+    # The run's container is removed by name; the container of the manifest session ended when
+    # it was asked to, and nothing had to remove it.
+    assert fake_docker.removed_containers() == [container_name(run_id)]
+    assert not run_directory.exists()
+    assert engine.workspace is None
+    assert wait_until_gone(stub.pids())
+
+
+def test_in_docker_mode_a_container_that_cannot_be_removed_is_said_so(
+    stub: StubRig, fake_docker: DockerRig, work_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the Docker daemon is gone, the run fails and the error says the container may live."""
+    from . import fake_docker as fake_docker_client
+
+    monkeypatch.setenv(fake_docker_client.ENV_REMOVAL, "daemon_down")
+    stub.set_faults({"on": "step_until", "action": "hang", "ignore_sigterm": True})
+    config = docker_config(fake_docker, command_timeouts={"step_until": HANG_BUDGET_S})
+    engines = set(stub.pids())
+
+    with pytest.raises(EngineExecutionError) as timed_out, adapter(config) as engine:
+        engine.prepare(single_link_plan(), ir_paths(single_link_plan(), work_dir), SEED)
+        engines |= stub.pids()
+        engine.step_until(1.0)
+
+    assert timed_out.value.details["reason"] == "timeout"
+    notes = getattr(timed_out.value, "__notes__", [])
+    assert any("could not be cleaned up" in note for note in notes)
+    for pid in engines:  # the container the fake daemon could not remove is removed here
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_a_seed_of_the_whole_unsigned_range_of_64_bits_reaches_the_engine_and_comes_back(
+    stub: StubRig, work_dir: Path
+) -> None:
+    largest = 2**64 - 1
+    plan = single_link_plan()
+    publish_outputs(stub.outputs, plan, largest)
+
+    with adapter(stub.config()) as engine:
+        engine.prepare(plan, ir_paths(plan, work_dir), largest)
+        # The greeting of the run's own engine: the session that reads the manifest greets with
+        # the seed 0, as it runs no plan.
+        run_session = stub.last_session_with("prepare")
+        greeting = next(
+            request for request in stub.requests_of(run_session) if request["cmd"] == "hello"
+        )
+        output = engine.collect_results()
+
+    assert greeting["seed"] == largest  # written to the engine without loss
+    assert len(output.packet_records) == 6  # and the result belongs to the run with that seed
+
+
+@pytest.mark.parametrize("seed", [2**64, -1, 1.5, True])
+def test_a_seed_that_is_not_a_64_bit_unsigned_integer_is_refused_before_any_engine_is_started(
+    stub: StubRig, work_dir: Path, seed: object
+) -> None:
+    engines_before = len(stub.pids())
+
+    with pytest.raises(SchemaValidationError) as refused, adapter(stub.config()) as engine:
+        engine.prepare(single_link_plan(), {}, seed)  # type: ignore[arg-type]
+
+    assert refused.value.details["field"] == "seed"
+    assert len(stub.pids()) == engines_before
