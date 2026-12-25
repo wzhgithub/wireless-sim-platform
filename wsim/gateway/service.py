@@ -28,9 +28,23 @@ of one key admit exactly one execution. Without a key each submission is its own
 
 Compute
 -------
-Jobs execute on a bounded pool of workers. A job's runs share the host's GPU inference slots
-through :mod:`wsim.gateway.compute`; an experiment additionally keeps the slot bound its own
-``gpu_worker_slots`` names.
+Jobs execute on a bounded number of workers, in the order they were admitted; a job's runs share
+the host's GPU inference slots through :mod:`wsim.gateway.compute`, and an experiment additionally
+keeps the slot bound its own ``gpu_worker_slots`` names. An Administrator sets how many jobs run
+at once and may pause the scheduler (:mod:`wsim.gateway.dispatch`); every such change is audited.
+
+The Digital Twin
+----------------
+The gateway is also the one door to what the twin keeps: its venues, scenes, sessions and
+snapshots (:class:`~wsim.store.twin_store.TwinStore`), and the streams and pollers of its
+``Realtime Ingest`` (:class:`~wsim.realtime.RealtimeStore`). It opens both over its own store, and
+puts what the platform ships — the built-in venues, scenes and vocabularies — into the store when
+it starts. What a job does for a twin session is in :mod:`wsim.gateway.twin`.
+
+The job pipeline
+----------------
+Each job's passage through the gateway leaves a call record per stage of the pipeline
+(:mod:`wsim.scheduler.pipeline`), from its admission here to the archiving of its run.
 """
 
 from __future__ import annotations
@@ -38,9 +52,9 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import nullcontext
+from collections.abc import Callable, Mapping
+from concurrent.futures import Future
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -55,12 +69,15 @@ from wsim.contracts import (
     ArtifactIntegrityError,
     BindingMap,
     DataAlignmentPolicy,
+    EngineBackendKind,
+    EngineBackendStatus,
     EngineCapabilityManifest,
     HealthResponse,
     IdempotencyConflictError,
     JobKind,
     JobRecord,
     JobResponse,
+    JobStageEvent,
     JobStatus,
     JobSubmitRequest,
     PluginKind,
@@ -75,6 +92,8 @@ from wsim.contracts import (
     RunResponse,
     ScenarioPreset,
     ScenarioSpec,
+    SchedulerControlPatch,
+    SchedulerControlStatus,
     SchemaValidationError,
     SemanticValidationError,
     ValidateRequest,
@@ -83,17 +102,26 @@ from wsim.contracts import (
     sha256_canonical,
 )
 from wsim.contracts.enums import CpuArch
+from wsim.contracts.errors import ForbiddenError
 from wsim.contracts.gateway_api import (
     HostStatusResponse,
     ScenarioGenerateRequest,
     ScenarioGenerateResponse,
 )
 from wsim.contracts.protocols import DataAdapterPlugin, ScenarioGeneratorPlugin
+from wsim.contracts.twin import JobStageName
+from wsim.engine_lena import LenaBackendConfig
 from wsim.engine_ref.capability import detect_cpu_arch
 from wsim.gateway import identity
 from wsim.gateway.compute import HostGpuSlots
+from wsim.gateway.dispatch import JobDispatcher, dispatcher_snapshot
 from wsim.gateway.identity import SignedInSession
+from wsim.gateway.job_options import JobRunOptions
+from wsim.gateway.pollers import PollerLoop
+from wsim.gateway.twin import TwinGateway
+from wsim.gateway.twin_analysis import TwinAnalyses
 from wsim.gpu_pool import detect_compute_device
+from wsim.realtime import RealtimeIngestService, RealtimeStore
 from wsim.scheduler import (
     EXPERIMENT_SUCCEEDED,
     ExperimentScheduler,
@@ -101,15 +129,21 @@ from wsim.scheduler import (
     analyzers_of,
     envelope_of,
 )
+from wsim.scheduler.pipeline import JobStageRecorder, new_trace_id
 from wsim.store import SeededRng, SqliteArtifactStore
 from wsim.store.identity import AccessTokenRecord, AssetRecord, AuditRecord, UserRecord
+from wsim.store.twin_store import TwinStore, seed_builtin_twin_catalog
 
-__all__ = ["GatewayService"]
+__all__ = ["MAX_JOB_WORKERS", "GatewayService", "SchedulerAdminStatus", "job_response"]
 
 _logger = logging.getLogger(__name__)
 
 #: The seed the scenario generator uses when the parameters give none: its own default.
 DEFAULT_SCENARIO_SEED = int(GENERATOR_DEFAULTS["base_seed"])
+
+
+#: The most jobs one gateway runs at once, and the largest limit an Administrator may set.
+MAX_JOB_WORKERS = 32
 
 
 @dataclass(frozen=True)
@@ -119,6 +153,13 @@ class _Prepared:
     target_ref_id: str = ""
     result: dict[str, Any] = field(default_factory=dict)
     build_plan_digest: str | None = None
+
+
+class SchedulerAdminStatus(SchedulerControlStatus):
+    """The job scheduler as its administrator's page reads it: the control status of the frozen
+    contract, and how many workers hold a job right now."""
+
+    active_workers: int
 
 
 @dataclass(frozen=True)
@@ -144,13 +185,22 @@ class GatewayService:
         gpu_worker_slots: int = 1,
         gpu_model: str | None = None,
         max_job_workers: int = 2,
+        lena_config: LenaBackendConfig | None = None,
+        lena_engine_factory: Callable[[], Any] | None = None,
     ) -> None:
         """
         ``executor`` is how the host runs a scenario and ``scheduler`` how it runs an experiment;
         both default to this host's reference engine and official plugins. ``host_arch``,
         ``gpu_model`` and ``gpu_worker_slots`` describe the accelerator host to remote clients
         (detected when omitted) and bound its inference slots. ``max_job_workers`` is how many jobs
-        execute at once.
+        execute at once, from 1 to :data:`MAX_JOB_WORKERS`.
+
+        ``lena_config`` tells the default executor how to reach the containerized ``ns-3 +
+        5G-LENA`` engine, without which that ``Engine Backend`` is not offered here;
+        ``lena_engine_factory`` reaches it another way. Neither applies to an ``executor`` given.
+
+        The gateway opens the twin tables and the realtime tables of its store, and puts what the
+        platform ships into the former.
         """
         if scheduler is not None and executor is not None and scheduler.executor is not executor:
             raise ValueError("the scheduler must be the one that runs on the gateway's executor")
@@ -158,12 +208,19 @@ class GatewayService:
             raise ValueError(
                 "the gateway runs experiments on thread workers: they share the host's GPU slots"
             )
-        if gpu_worker_slots < 1 or max_job_workers < 1:
-            raise ValueError("gpu_worker_slots and max_job_workers must be positive integers")
+        if gpu_worker_slots < 1 or not 1 <= max_job_workers <= MAX_JOB_WORKERS:
+            raise ValueError(
+                "gpu_worker_slots must be positive and max_job_workers must be from 1 to"
+                f" {MAX_JOB_WORKERS}"
+            )
         self._executor = (
             executor
             if executor is not None
-            else (scheduler.executor if scheduler is not None else RunExecutor())
+            else (
+                scheduler.executor
+                if scheduler is not None
+                else RunExecutor(lena_config=lena_config, lena_engine_factory=lena_engine_factory)
+            )
         )
         self._scheduler = (
             scheduler if scheduler is not None else ExperimentScheduler(executor=self._executor)
@@ -176,12 +233,22 @@ class GatewayService:
         self._gpu = HostGpuSlots(
             gpu_worker_slots, policies=self._executor.plugins.pool_policies, device=device
         )
-        self._max_job_workers = max_job_workers
+        self._dispatcher = JobDispatcher(max_job_workers)
         self._claim_lock = threading.Lock()
         self._jobs_lock = threading.Lock()
-        self._jobs: ThreadPoolExecutor | None = None
         self._futures: dict[str, Future[None]] = {}
         self._closed = False
+        # The twin's own tables and the realtime tables, each over its own connection to the
+        # same authoritative database.
+        self._twin_store = TwinStore(store)
+        self._realtime_store = RealtimeStore(store)
+        self._realtime = RealtimeIngestService(self._realtime_store)
+        self.pollers = PollerLoop(self._realtime)
+        if self._realtime_store.poller_ids(enabled_only=False):
+            self.pollers.start()  # the store already holds pollers: they run from the first moment
+        seed_builtin_catalog(self._twin_store)
+        self.twin = TwinGateway(self)
+        self.twin_analyses = TwinAnalyses(self, self.twin)
 
     def __repr__(self) -> str:
         return (
@@ -195,6 +262,21 @@ class GatewayService:
     def store(self) -> SqliteArtifactStore:
         """The single authoritative store of this compute host."""
         return self._store
+
+    @property
+    def twin_store(self) -> TwinStore:
+        """The twin tables of the authoritative store: venues, scenes, sessions and snapshots."""
+        return self._twin_store
+
+    @property
+    def realtime_store(self) -> RealtimeStore:
+        """The realtime streams and pollers of the authoritative store."""
+        return self._realtime_store
+
+    @property
+    def realtime(self) -> RealtimeIngestService:
+        """The one door through which ``Realtime Event``s enter this host."""
+        return self._realtime
 
     def health(self) -> HealthResponse:
         return HealthResponse(
@@ -217,7 +299,7 @@ class GatewayService:
             gpu_model=self._gpu_model,
             jobs_pending=self._store.count_jobs(status=JobStatus.PENDING),
             jobs_running=self._store.count_jobs(status=JobStatus.RUNNING),
-            max_job_workers=self._max_job_workers,
+            max_job_workers=self._dispatcher.max_job_workers,
             gpu_worker_slots=self._gpu_worker_slots,
             gpu_slots_in_use=_gpu_slots_in_use(self._gpu),
         )
@@ -307,6 +389,7 @@ class GatewayService:
         *,
         submitted_by_user_id: str | None = None,
         actor: UserRecord | None = None,
+        job_options: JobRunOptions | None = None,
     ) -> JobResponse:
         """Validate ``request``, admit it as a job, and start executing it in the background.
 
@@ -316,12 +399,22 @@ class GatewayService:
         user the job belongs to; ``None`` is a job of the pre-console era. An ``actor`` is the
         identified user submitting the job: their id is recorded as the submitter, and an asset
         the actor may not use is refused before compilation (see :meth:`_check_data_bindings`).
+
+        The job runs on the ``Engine Backend`` its request asks for. One that cannot be run on
+        this host is refused here, with :class:`~wsim.contracts.EngineUnavailableError` (503), and
+        nothing is recorded as a job: no other engine runs it in its place.
+
+        ``job_options`` is what a job of a twin session adds to a single run (see
+        :class:`JobRunOptions`); a job submitted outside any session is given none.
+
+        Every job leaves a call record for each stage of its pipeline, from its admission here on.
         """
         if idempotency_key is not None and not idempotency_key.strip():
             raise SchemaValidationError(
                 "the Idempotency-Key header must name a key; it cannot be blank",
                 details={"reason": "blank_idempotency_key"},
             )
+        options = job_options if job_options is not None else JobRunOptions()
         if actor is not None:
             self._check_data_bindings(request, actor)
             submitted_by_user_id = actor.user_id
@@ -332,34 +425,77 @@ class GatewayService:
             existing = self._store.get_job_by_idempotency_key(key)
             if existing is not None:
                 return _replay(existing, job_id, key)
-            prepared = self._prepare(request)
+            recorder = JobStageRecorder(
+                self._store,
+                job_id=job_id,
+                trace_id=new_trace_id(),
+                api_path=options.api_path or "/api/v1/jobs",
+                analysis=options.analysis,
+            )
+            # The job's record comes first: a call record names a stored job.
             job = JobRecord(
                 job_id=job_id,
                 idempotency_key=key,
                 job_kind=request.job_kind,
-                target_ref_id=prepared.target_ref_id,
                 submitted_host=request.submitted_host,
                 status=JobStatus.PENDING,
-                result=prepared.result,
                 submitted_by_user_id=submitted_by_user_id,
+                engine_backend=request.engine_backend,
+                session_id=options.session_id,
+                edit_seq=options.edit_seq,
             )
             self._store.save_job(job)
-            identity.record_audit(
-                self._store,
-                submitted_by_user_id,
-                "submit_job",
-                identity.OUTCOME_SUCCESS,
-                {
-                    "job_id": job_id,
-                    "job_kind": request.job_kind.value,
-                    "parent_run_id": request.parent_run_id,
-                },
-            )
             try:
-                self._admit(job_id, self._execute, job_id, request, prepared, submitted_by_user_id)
+                with recorder.stage(
+                    "gateway_ingest", request_summary=_submission_summary(request, options)
+                ) as admitted:
+                    prepared = self._prepare(request, recorder)
+                    # Everything the job's record is to hold is written here, before the job is
+                    # handed to a worker: once a worker holds it, the record is the worker's to
+                    # update, and a write from this thread could put a stale copy over its state.
+                    # The record names the trace the job's call records are found by.
+                    self._store.save_job(
+                        job.model_copy(
+                            update={
+                                "target_ref_id": prepared.target_ref_id,
+                                "result": {**prepared.result, "trace_id": recorder.trace_id},
+                            }
+                        )
+                    )
+                    identity.record_audit(
+                        self._store,
+                        submitted_by_user_id,
+                        "submit_job",
+                        identity.OUTCOME_SUCCESS,
+                        {
+                            "job_id": job_id,
+                            "job_kind": request.job_kind.value,
+                            "parent_run_id": request.parent_run_id,
+                            "engine_backend": request.engine_backend.value,
+                            "trace_id": recorder.trace_id,
+                            "session_id": options.session_id,
+                        },
+                    )
+                    self._admit(
+                        job_id,
+                        self._execute,
+                        job_id,
+                        request,
+                        prepared,
+                        submitted_by_user_id,
+                        recorder,
+                        options,
+                    )
+                    admitted.answer(
+                        job_id=job_id,
+                        status=JobStatus.PENDING.value,
+                        engine_backend=request.engine_backend.value,
+                        trace_id=recorder.trace_id,
+                    )
             except WsimError as error:
+                recorder.fail_open(error)
                 self._store.save_job(
-                    job.model_copy(
+                    self._store.get_job(job_id).model_copy(
                         update={
                             "status": JobStatus.CANCELLED,
                             "error_code": error.error_code,
@@ -368,7 +504,7 @@ class GatewayService:
                     )
                 )
                 raise
-        return _response(job)
+        return _response(self._store.get_job(job_id))
 
     def get_job(self, job_id: str) -> JobResponse:
         """The current state of a job (404 when unknown)."""
@@ -602,18 +738,168 @@ class GatewayService:
         record = self._store.get_asset_record(asset_id, version)
         return self._store.verify_file_sha256(record.uri, record.sha256)
 
+    # -- the engine backends and the job scheduler --------------------------------
+
+    def engine_backends(self) -> list[EngineBackendStatus]:
+        """Every ``Engine Backend`` the platform knows, and whether this host can run it."""
+        return self._executor.backends()
+
+    def scheduler_status(self) -> SchedulerAdminStatus:
+        """The job scheduler as it stands, for the administrator's page of the pipeline."""
+        return _scheduler_status(self._store, self._dispatcher, self._gpu)
+
+    def control_scheduler(
+        self, actor: UserRecord, patch: SchedulerControlPatch
+    ) -> SchedulerAdminStatus:
+        """Change how many jobs run at once, or whether the scheduler is paused.
+
+        Only an Administrator may: anyone else is refused (403), and the refusal is audited. A
+        limit outside 1 to :data:`MAX_JOB_WORKERS` is refused (400) and changes nothing. Every
+        change is audited with what it changed from and to; a patch that changes nothing is not.
+        """
+        if not actor.is_admin:
+            identity.record_audit(
+                self._store,
+                actor.user_id,
+                ACTION_SCHEDULER_CONTROL,
+                identity.OUTCOME_FAILURE,
+                {"reason": "administrator_required"},
+            )
+            raise ForbiddenError(_ADMIN_ONLY, details={"reason": "administrator_required"})
+        if patch.max_job_workers is not None and not (
+            1 <= patch.max_job_workers <= MAX_JOB_WORKERS
+        ):
+            raise SchemaValidationError(
+                f"max_job_workers is from 1 to {MAX_JOB_WORKERS}, not {patch.max_job_workers}",
+                details={
+                    "max_job_workers": patch.max_job_workers,
+                    "maximum": MAX_JOB_WORKERS,
+                    "reason": "limit_out_of_range",
+                },
+            )
+        before = self._dispatcher.state()
+        try:
+            self._dispatcher.set_limits(max_job_workers=patch.max_job_workers, paused=patch.paused)
+        except ValueError as error:
+            raise SchemaValidationError(
+                str(error), details={"reason": "limit_out_of_range"}
+            ) from error
+        changes: dict[str, dict[str, Any]] = {}
+        after = self._dispatcher.state()
+        if after.max_job_workers != before.max_job_workers:
+            changes["max_job_workers"] = {
+                "from": before.max_job_workers,
+                "to": after.max_job_workers,
+            }
+        if after.paused != before.paused:
+            changes["paused"] = {"from": before.paused, "to": after.paused}
+        if changes:
+            identity.record_audit(
+                self._store,
+                actor.user_id,
+                ACTION_SCHEDULER_CONTROL,
+                identity.OUTCOME_SUCCESS,
+                {"changes": changes, "scheduler": dispatcher_snapshot(self._dispatcher)},
+            )
+        return _scheduler_status(self._store, self._dispatcher, self._gpu)
+
+    def pipeline_events(
+        self,
+        actor: UserRecord,
+        *,
+        job_id: str | None = None,
+        run_id: str | None = None,
+        trace_id: str | None = None,
+    ) -> list[JobStageEvent]:
+        """The call records of the job pipeline, oldest first.
+
+        Each of ``job_id``, ``run_id`` and ``trace_id`` narrows the records to those that name it.
+        An Administrator reads every record of the host; anyone else reads those of their own jobs
+        alone, and a job, a run or a trace that is not theirs is not found to them (404).
+        """
+        # 404 when unknown; another user's job or run is not found, exactly as an unknown one is
+        # not, so that the answer never says whose it is.
+        if job_id is not None and not actor.is_admin:
+            submitted_by = self._store.get_job(job_id).submitted_by_user_id
+            if not identity.job_visible_to(actor, submitted_by):
+                raise ResourceNotFoundError(
+                    f"job job_id={job_id!r} is not registered", details={"job_id": job_id}
+                )
+        if (
+            run_id is not None
+            and not actor.is_admin
+            and not identity.run_visible_to(self._store, actor, run_id)
+        ):
+            raise ResourceNotFoundError(
+                f"run run_id={run_id!r} is not registered", details={"run_id": run_id}
+            )
+        records = self._store.list_job_stage_events(
+            job_id=job_id,
+            run_id=run_id,
+            trace_id=trace_id,
+            submitted_by_user_id=None if actor.is_admin else actor.user_id,
+        )
+        if trace_id is not None and not records and not actor.is_admin:
+            # A trace names records only through them: another user's trace reads as no trace.
+            anyone = self._store.list_job_stage_events(trace_id=trace_id)
+            if anyone:
+                raise ResourceNotFoundError(
+                    f"trace trace_id={trace_id!r} is not registered", details={"trace_id": trace_id}
+                )
+        return records
+
+    def diagnostic_step(self, actor: UserRecord) -> JobResponse:
+        """Submit the smallest job there is, for an Administrator to see the pipeline whole.
+
+        The job is a real one — one short run of two nodes — submitted as any job is, so it
+        passes through all six stages of the pipeline and leaves a record of each. The refusal of
+        anyone but an Administrator is audited, and so is the submission.
+        """
+        if not actor.is_admin:
+            identity.record_audit(
+                self._store,
+                actor.user_id,
+                ACTION_DIAGNOSTIC_STEP,
+                identity.OUTCOME_FAILURE,
+                {"reason": "administrator_required"},
+            )
+            raise ForbiddenError(_ADMIN_ONLY, details={"reason": "administrator_required"})
+        submitted = self.submit_job(
+            JobSubmitRequest(
+                job_kind=JobKind.SINGLE_RUN,
+                submitted_host="gateway-diagnostic",
+                scenario=_diagnostic_scenario(),
+            ),
+            f"diagnostic:{actor.user_id}:{uuid.uuid4().hex}",
+            actor=actor,
+            job_options=JobRunOptions(api_path="/api/v1/admin/scheduler/diagnostic-step"),
+        )
+        identity.record_audit(
+            self._store,
+            actor.user_id,
+            ACTION_DIAGNOSTIC_STEP,
+            identity.OUTCOME_SUCCESS,
+            {"job_id": submitted.job_id},
+        )
+        return submitted
+
     def close(self) -> None:
-        """Stop admitting jobs. Queued jobs are cancelled; running ones finish first."""
+        """Stop admitting jobs. Queued jobs are cancelled; running ones finish first.
+
+        The twin and realtime tables are closed after the jobs, and so is the door through which
+        realtime events enter.
+        """
         with self._jobs_lock:
             self._closed = True
-            jobs = self._jobs
             futures = dict(self._futures)
-        if jobs is None:
-            return
         for job_id, future in futures.items():
-            if future.cancel():  # only a job that never started can still be cancelled
+            if future.cancel():  # only a job that never reached a worker can still be cancelled
                 self._set_status(job_id, JobStatus.CANCELLED)
-        jobs.shutdown(wait=True)
+        self._dispatcher.shutdown()
+        self.pollers.stop()
+        self._realtime.close()
+        self._realtime_store.close()
+        self._twin_store.close()
 
     # -- internals: admission ------------------------------------------------------
 
@@ -635,12 +921,27 @@ class GatewayService:
         for binding in scenario.data_bindings:
             _visible_asset(self._store, actor, binding.asset_id, binding.asset_version)
 
-    def _prepare(self, request: JobSubmitRequest) -> _Prepared:
-        """Check that the host can run ``request``; raises the typed error when it cannot."""
+    def _prepare(
+        self, request: JobSubmitRequest, recorder: JobStageRecorder | None = None
+    ) -> _Prepared:
+        """Check that the host can run ``request``; raises the typed error when it cannot.
+
+        The scenario is compiled for the ``Engine Backend`` the request asks for: an engine that
+        cannot be run on this host is refused with :class:`~wsim.contracts.EngineUnavailableError`
+        before anything is recorded of the run. With a ``recorder``, the compilation is the
+        ``compile_validate`` stage of the job's pipeline.
+        """
         kind = request.job_kind
+        backend = request.engine_backend
         if kind is JobKind.SINGLE_RUN:
             assert request.scenario is not None
-            plan = self._executor.compile(request.scenario, self._store, no_cache=request.no_cache)
+            plan = self._executor.compile(
+                request.scenario,
+                self._store,
+                no_cache=request.no_cache,
+                engine_backend=backend,
+                stages=recorder,
+            )
             return _Prepared(
                 result={"build_plan_digest": plan.build_plan_digest},
                 build_plan_digest=plan.build_plan_digest,
@@ -649,36 +950,54 @@ class GatewayService:
             assert request.experiment is not None
             spec = request.experiment
             variants = self._scheduler.expand(spec)
-            self._executor.compile(spec.scenario, self._store, no_cache=request.no_cache)
+            self._executor.compile(
+                spec.scenario,
+                self._store,
+                no_cache=request.no_cache,
+                engine_backend=backend,
+                stages=recorder,
+            )
             if spec.baseline_run_id is not None:
                 self._store.get_run_manifest(spec.baseline_run_id)
-            return _Prepared(target_ref_id=spec.experiment_id, result={"run_count": len(variants)})
-        assert kind is JobKind.REPRODUCE and request.parent_run_id is not None
-        parent = self._store.get_run_manifest(request.parent_run_id)
-        if parent.runner_state is not RunnerState.SUCCEEDED:
-            raise SemanticValidationError(
-                f"run '{request.parent_run_id}' ended in {parent.runner_state.value} and has no"
-                " complete results to reproduce; only a succeeded run can be reproduced",
-                details={"reason": "parent_not_succeeded", "run_id": request.parent_run_id},
+            return _Prepared(
+                target_ref_id=spec.experiment_id,
+                result={"run_count": len(variants), "engine_backend": backend.value},
             )
+        assert kind is JobKind.REPRODUCE and request.parent_run_id is not None
+        # A reproduction runs the parent's plan again: what is validated here is that the parent
+        # is a run that can be reproduced and that its engine can be run on this host.
+        with _stage(recorder, "compile_validate", {"parent_run_id": request.parent_run_id}):
+            parent = self._store.get_run_manifest(request.parent_run_id)
+            if parent.runner_state is not RunnerState.SUCCEEDED:
+                raise SemanticValidationError(
+                    f"run '{request.parent_run_id}' ended in {parent.runner_state.value} and has"
+                    " no complete results to reproduce; only a succeeded run can be reproduced",
+                    details={"reason": "parent_not_succeeded", "run_id": request.parent_run_id},
+                )
+            if parent.engine_backend is not EngineBackendKind.PYTHON_REF:
+                self._executor.capability_for(parent.engine_backend)
         return _Prepared(
             target_ref_id=request.parent_run_id,
             result={"replay_mode": request.replay_mode.value},
         )
 
     def _admit(self, job_id: str, task: Callable[..., None], *args: Any) -> None:
-        """Hand a recorded job to the background workers."""
+        """Hand a recorded job to the background workers.
+
+        A job waits there while the scheduler is paused or every worker is busy, and starts in the
+        order it was admitted. If the gateway closes while it waits, it never runs and is recorded
+        as cancelled.
+        """
         with self._jobs_lock:
             if self._closed:
                 raise WsimError(
                     "the gateway is shutting down and admits no new job",
                     details={"reason": "gateway_closed", "job_id": job_id},
                 )
-            if self._jobs is None:
-                self._jobs = ThreadPoolExecutor(
-                    max_workers=self._max_job_workers, thread_name_prefix="wsim-job"
-                )
-            self._futures[job_id] = self._jobs.submit(task, *args)
+            self._futures[job_id] = self._dispatcher.submit(
+                lambda: task(*args),
+                on_refused=lambda: self._set_status(job_id, JobStatus.CANCELLED),
+            )
 
     # -- internals: execution ------------------------------------------------------
 
@@ -688,41 +1007,99 @@ class GatewayService:
         request: JobSubmitRequest,
         prepared: _Prepared,
         submitted_by_user_id: str | None,
+        recorder: JobStageRecorder | None = None,
+        options: JobRunOptions | None = None,
     ) -> None:
         """Run one admitted job to its end and record how it ended; never raises."""
+        settings = options if options is not None else JobRunOptions()
         try:
             self._set_status(job_id, JobStatus.RUNNING)
-            outcome = self._run_job(request, prepared, submitted_by_user_id)
+            outcome = self._run_job(
+                job_id, request, prepared, settings, recorder, submitted_by_user_id
+            )
         except WsimError as error:
+            if recorder is not None:
+                recorder.fail_open(error)
             outcome = self._failed(error, prepared)
         except Exception as error:  # a job must end in a recorded state, whatever happened
             _logger.exception("job %s raised an unexpected error", job_id)
+            if recorder is not None:
+                recorder.fail_open(error)
             outcome = self._failed(error, prepared)
-        self._finish(job_id, outcome)
+        if self._finish(job_id, outcome) and outcome.status is JobStatus.SUCCEEDED:
+            self._after_success(job_id, outcome, settings)
 
     def _run_job(
-        self, request: JobSubmitRequest, prepared: _Prepared, submitted_by_user_id: str | None
+        self,
+        job_id: str,
+        request: JobSubmitRequest,
+        prepared: _Prepared,
+        options: JobRunOptions,
+        recorder: JobStageRecorder | None,
+        submitted_by_user_id: str | None,
     ) -> _Outcome:
         kind = request.job_kind
+        backend = request.engine_backend
         if kind is JobKind.SINGLE_RUN:
             assert prepared.build_plan_digest is not None
             plan = self._store.get_build_plan(prepared.build_plan_digest)
             with self._gpu.job_pool(1) as pool:
-                manifest = self._executor.execute(plan, self._store, gpu_pool=pool)
-            return _Outcome(JobStatus.SUCCEEDED, _run_result(manifest), manifest.run_id)
+                run = self._executor.execute_run(
+                    plan,
+                    self._store,
+                    gpu_pool=pool,
+                    engine_backend=backend,
+                    checkpoint=options.checkpoint,
+                    checkpoints_every_s=options.checkpoints_every_s,
+                    parent_run_id=options.parent_run_id,
+                    extra_hook=options.extra_hook,
+                    stages=recorder,
+                    should_cancel=self._cancelled(job_id) if options.cancellable else None,
+                    venue_ref=options.venue_ref,
+                    window_ms=options.window_ms,
+                )
+            manifest = run.manifest
+            result = _run_result(manifest)
+            if options.result_of is not None:
+                result.update(options.result_of(run))
+            return _Outcome(JobStatus.SUCCEEDED, result, manifest.run_id)
         if kind is JobKind.EXPERIMENT:
             assert request.experiment is not None
             spec = request.experiment
             try:
+                if recorder is not None:
+                    recorder.begin(
+                        "engine_run", request_summary={"runs": prepared.result.get("run_count")}
+                    )
                 with self._gpu.job_pool(spec.gpu_worker_slots) as pool:
                     report = self._scheduler.run(
-                        spec, self._store, no_cache=request.no_cache, gpu_pool=pool
+                        spec,
+                        self._store,
+                        no_cache=request.no_cache,
+                        gpu_pool=pool,
+                        engine_backend=backend,
                     )
             finally:
                 # The scheduler has saved the experiment's row by now — whatever became of
                 # its runs — so this job's user can be recorded as the experiment's owner.
                 if submitted_by_user_id is not None:
                     self._store.set_experiment_owner(spec.experiment_id, submitted_by_user_id)
+            if recorder is not None:
+                # An experiment's runs are compiled, executed and analysed by its scheduler, one
+                # campaign at a time; what is recorded here is that campaign, then the reading
+                # back of every archived trace of every run against its recorded checksum.
+                recorder.end("engine_run", response_summary={"runs": len(report.variants)})
+                recorder.begin("analyze_verify", request_summary={"runs": len(report.variants)})
+                _verify_archived(self._store, report.run_ids)
+                recorder.end(
+                    "analyze_verify", response_summary={"runs_verified": len(report.run_ids)}
+                )
+                recorder.begin("archive", request_summary={"experiment_id": spec.experiment_id})
+                # An experiment has a run per variant; its records name the first, so that the
+                # chain is found by a run as well as by the job.
+                if report.run_ids:
+                    recorder.attach_run(report.run_ids[0])
+                recorder.end("archive", response_summary={"run_ids": list(report.run_ids)})
             summary = report.summary()
             if report.status == EXPERIMENT_SUCCEEDED:
                 return _Outcome(JobStatus.SUCCEEDED, summary, spec.experiment_id)
@@ -765,19 +1142,51 @@ class GatewayService:
     def _set_status(self, job_id: str, status: JobStatus) -> None:
         self._store.save_job(self._store.get_job(job_id).model_copy(update={"status": status}))
 
-    def _finish(self, job_id: str, outcome: _Outcome) -> None:
+    def _cancelled(self, job_id: str) -> Callable[[], bool]:
+        """Whether ``job_id`` was cancelled while it ran or waited, as its store record says."""
+
+        def cancelled() -> bool:
+            try:
+                return self._store.get_job(job_id).status is JobStatus.CANCELLED
+            except ResourceNotFoundError:  # a job is never deleted; if it were, it is not to run
+                return True
+
+        return cancelled
+
+    def _finish(self, job_id: str, outcome: _Outcome) -> bool:
+        """Record how ``job_id`` ended; return whether the job is the one that ended.
+
+        A job cancelled while it ran — an edit of its session superseded it — keeps its
+        cancellation: what its run managed to do before it stopped is not its result.
+        """
         with self._jobs_lock:
             self._futures.pop(job_id, None)
+        current = self._store.get_job(job_id)
+        if current.status is JobStatus.CANCELLED:
+            return False
+        trace_id = current.result.get("trace_id")
         self._store.save_job(
-            self._store.get_job(job_id).model_copy(
+            current.model_copy(
                 update={
                     "status": outcome.status,
                     "error_code": outcome.error_code,
-                    "result": outcome.result,
+                    # What the run leaves replaces what admission wrote, except the trace the
+                    # job's call records are found by.
+                    "result": {**({"trace_id": trace_id} if trace_id else {}), **outcome.result},
                     "target_ref_id": outcome.target_ref_id,
                 }
             )
         )
+        return True
+
+    def _after_success(self, job_id: str, outcome: _Outcome, options: JobRunOptions) -> None:
+        if options.after_success is None or not isinstance(outcome.target_ref_id, str):
+            return
+        try:
+            self._store.get_run_manifest(outcome.target_ref_id)
+            options.after_success(self._store.get_run_manifest(outcome.target_ref_id))
+        except Exception:  # the job has ended in its recorded state; this is bookkeeping beside it
+            _logger.exception("the bookkeeping after job %s succeeded failed", job_id)
 
 
 # ---------------------------------------------------------------------------
@@ -813,6 +1222,11 @@ def _replay(existing: JobRecord, offered_job_id: str, idempotency_key: str) -> J
             "reason": "payload_mismatch",
         },
     )
+
+
+def job_response(job: JobRecord) -> JobResponse:
+    """A job as the API answers it: the ``JobResponse`` of the frozen gateway contract."""
+    return _response(job)
 
 
 def _response(job: JobRecord) -> JobResponse:
@@ -925,3 +1339,161 @@ def _check_request(request: JobSubmitRequest) -> None:
             reject("a reproduce job needs parent_run_id")
         if scenario is not None or experiment is not None:
             reject("a reproduce job takes a parent run only: no scenario and no experiment")
+
+
+# ---------------------------------------------------------------------------
+# The job scheduler, the pipeline and what a job's record says
+# ---------------------------------------------------------------------------
+
+
+def seed_builtin_catalog(twin_store: TwinStore) -> bool:
+    """Put what the platform ships into ``twin_store``: its venues, scenes and vocabularies.
+
+    Returns whether anything was offered. The built-in venues are an examples package, and a host
+    may run the gateway without it installed; the gateway then starts with no built-in venue, and
+    a user's own venues are stored as usual.
+    """
+    try:
+        seed_builtin_twin_catalog(twin_store)
+    except ImportError as error:
+        _logger.warning(
+            "the built-in venues are not installed, so none was put into the store: %s", error
+        )
+        return False
+    return True
+
+
+def _stage(
+    recorder: JobStageRecorder | None, stage: JobStageName, request_summary: Mapping[str, Any]
+) -> AbstractContextManager[Any]:
+    """The ``stage`` of a job's pipeline around a block, or nothing at all when no recorder is
+    given."""
+    if recorder is None:
+        return nullcontext(None)
+    return recorder.stage(stage, request_summary=request_summary)
+
+
+def _scheduler_status(
+    store: SqliteArtifactStore, dispatcher: JobDispatcher, slots: HostGpuSlots
+) -> SchedulerAdminStatus:
+    state = dispatcher.state()
+    return SchedulerAdminStatus(
+        max_job_workers=state.max_job_workers,
+        paused=state.paused,
+        jobs_pending=store.count_jobs(status=JobStatus.PENDING),
+        jobs_running=store.count_jobs(status=JobStatus.RUNNING),
+        gpu_worker_slots=slots.total_slots,
+        gpu_slots_in_use=_gpu_slots_in_use(slots),
+        active_workers=state.active_workers,
+    )
+
+
+def _submission_summary(request: JobSubmitRequest, options: JobRunOptions) -> dict[str, Any]:
+    """What the ``gateway_ingest`` record says a job was given: names, counts and digests."""
+    scenario = request.scenario
+    if scenario is None and request.experiment is not None:
+        scenario = request.experiment.scenario
+    return {
+        "job_kind": request.job_kind.value,
+        "scenario_id": scenario.scenario_id if scenario is not None else None,
+        "scenario_sha256": (
+            sha256_canonical(scenario.model_dump(mode="json")) if scenario is not None else None
+        ),
+        "engine_backend": request.engine_backend.value,
+        "parent_run_id": request.parent_run_id,
+        "venue_ref": request.venue_ref,
+        "window_ms": request.window_ms,
+        "session_id": options.session_id,
+        "edit_seq": options.edit_seq,
+    }
+
+
+def _verify_archived(store: SqliteArtifactStore, run_ids: tuple[str, ...]) -> None:
+    """Open every archived trace of every run and check it against the checksum its manifest
+    records: a damaged file is an integrity error, never a result."""
+    for run_id in run_ids:
+        manifest = store.get_run_manifest(run_id)
+        if manifest.runner_state is not RunnerState.SUCCEEDED:
+            continue
+        for category, sha256 in manifest.artifact_checksums.items():
+            store.verify_file_sha256(_trace_uri_of(category, sha256), sha256)
+
+
+def _trace_uri_of(category: str, sha256: str) -> str:
+    from wsim.runtime.trace import trace_uri
+
+    return trace_uri(category, sha256)
+
+
+def _diagnostic_scenario() -> ScenarioSpec:
+    """The smallest scenario that makes a run: two nodes, one link, a few packets."""
+    from wsim.contracts import (
+        EnvironmentSpec,
+        HeterogeneousNodeSpec,
+        LogicalLinkSpec,
+        ModelSpecRef,
+        NodeProfile,
+        NodeRole,
+        RadioInterfaceSpec,
+        TrafficFlowSpec,
+    )
+
+    slot = {"frame_duration_s": 0.01, "slots_per_frame": 10, "tx_slots": [0]}
+    interface = RadioInterfaceSpec(
+        interface_id="rf0",
+        band_center_hz=2.4e9,
+        bandwidth_hz=20e6,
+        tx_power_dbm=20.0,
+        antenna=ModelSpecRef(type="ant.isotropic.v1", version="1.0.0"),
+        protocol_stack=ModelSpecRef(type="mac.tdma.v1", version="1.0.0", params=slot),
+    )
+    node = NodeProfile(
+        profile_id="node",
+        role=NodeRole.TERMINAL,
+        mobility=ModelSpecRef(type="mob.static.v1", version="1.0.0"),
+        interfaces=(interface,),
+    )
+    return ScenarioSpec(
+        scenario_id="pipeline-diagnostic",
+        duration_s=0.05,
+        environment=EnvironmentSpec(
+            propagation=ModelSpecRef(type="prop.free_space.v1", version="1.0.0")
+        ),
+        node_profiles={"node": node},
+        nodes={
+            "a": HeterogeneousNodeSpec(node_id="a", profile_id="node", position_m=(0.0, 0.0, 1.5)),
+            "b": HeterogeneousNodeSpec(node_id="b", profile_id="node", position_m=(40.0, 0.0, 1.5)),
+        },
+        logical_links={
+            "a>b": LogicalLinkSpec(
+                link_id="a>b",
+                src_node_id="a",
+                src_interface_id="rf0",
+                dst_node_id="b",
+                dst_interface_id="rf0",
+            )
+        },
+        traffic_flows={
+            "f": TrafficFlowSpec(
+                flow_id="f",
+                src_node_id="a",
+                dst_node_id="b",
+                model=ModelSpecRef(
+                    type="traffic.cbr.v1", version="1.0.0", params={"rate_pps": 200.0}
+                ),
+                start_s=0.0,
+                stop_s=0.05,
+                packet_size_bytes=64,
+                mcs=0,
+            )
+        },
+        base_seed=7,
+    )
+
+
+#: Action of an audit record that says who changed the job scheduler's limits, or tried to.
+ACTION_SCHEDULER_CONTROL = "scheduler_control"
+#: Action of an audit record that says who submitted a diagnostic job, or tried to.
+ACTION_DIAGNOSTIC_STEP = "diagnostic_step"
+
+_ADMIN_ONLY = "this route is an administrator's alone"

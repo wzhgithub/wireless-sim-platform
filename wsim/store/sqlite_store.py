@@ -51,10 +51,12 @@ from wsim.contracts import (
     BuildPlan,
     CollectedDataAsset,
     DataAssetKind,
+    EngineBackendKind,
     ExperimentSpec,
     IdempotencyConflictError,
     JobKind,
     JobRecord,
+    JobStageEvent,
     JobStatus,
     MaterializedIrArtifact,
     MaterializedIrKind,
@@ -83,6 +85,18 @@ DB_FILENAME = "authority.sqlite3"
 _BUSY_TIMEOUT_S = 30.0
 #: Bound on one SQL statement's variables, for ``IN`` clauses over caller-supplied ids.
 _SQL_VARIABLE_CHUNK = 500
+
+#: ``error_code`` of a job cancelled because a later edit of its twin session superseded it.
+SUPERSEDED_EDIT = "EDIT_SUPERSEDED"
+
+#: Columns the Digital Twin (ADR-0013) gave a job, with the default each takes when it is added
+#: to the table of a database from an earlier schema release. They are the defaults of the
+#: fields of ``JobRecord``, so such a job reads as it did: a job outside any twin session.
+_TWIN_JOB_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("engine_backend", "TEXT NOT NULL DEFAULT 'python_ref'"),
+    ("session_id", "TEXT"),
+    ("edit_seq", "INTEGER"),
+)
 
 
 class ExperimentRow(NamedTuple):
@@ -176,6 +190,7 @@ class SqliteArtifactStore(ArtifactStore):
             conn.execute("PRAGMA foreign_keys = ON")
             conn.executescript(DB_SCHEMA_PATH.read_text(encoding="utf-8"))
             identity.upgrade_schema(conn)
+            upgrade_twin_job_columns(conn)
             if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
                 raise WsimError("SQLite refused to enable foreign key enforcement")
         except BaseException:
@@ -199,6 +214,197 @@ class SqliteArtifactStore(ArtifactStore):
             with contextlib.suppress(sqlite3.Error):
                 self._conn.rollback()
             raise
+
+    # -- the Digital Twin: what a job keeps of its session and of the pipeline --
+
+    @_guarded
+    def record_job_stage_event(
+        self, event: JobStageEvent, *, append: bool = False
+    ) -> JobStageEvent:
+        """Store one call record of the job pipeline; return it as the store keeps it.
+
+        With ``append`` the record is a new one: ``event`` is inserted, the ``event_id`` it was
+        built with is not kept, and the record returned carries the id the store gave it. A stage
+        that has started is recorded so. Without ``append``, ``event`` replaces the record whose
+        ``event_id`` it carries — the same job's, or the record is not found (404) — which is how
+        a stage that has ended turns the record of its start into the record of the whole call.
+
+        The job must be stored, and a run the record names must be stored too (:class:
+        `ResourceNotFoundError` otherwise): a call record never outlives what it is about.
+        """
+        with self._write() as conn:
+            if (
+                conn.execute("SELECT 1 FROM jobs WHERE job_id=?", (event.job_id,)).fetchone()
+                is None
+            ):
+                raise _not_found("job", job_id=event.job_id)
+            if (
+                event.run_id is not None
+                and conn.execute("SELECT 1 FROM runs WHERE run_id=?", (event.run_id,)).fetchone()
+                is None
+            ):
+                raise _not_found("run", run_id=event.run_id)
+            values = (
+                event.job_id,
+                event.run_id,
+                event.trace_id,
+                event.stage,
+                event.status,
+                event.api_path,
+                event.started_at,
+                event.finished_at,
+                event.elapsed_ms,
+                _json_text(event.request_summary),
+                _json_text(event.response_summary),
+            )
+            if append:
+                cursor = conn.execute(
+                    """INSERT INTO job_stage_events (job_id, run_id, trace_id, stage, status,
+                           api_path, started_at, finished_at, elapsed_ms, request_json,
+                           response_json)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    values,
+                )
+                event_id = cursor.lastrowid
+            else:
+                changed = conn.execute(
+                    """UPDATE job_stage_events
+                           SET job_id=?, run_id=?, trace_id=?, stage=?, status=?,
+                           api_path=?, started_at=?, finished_at=?, elapsed_ms=?, request_json=?,
+                           response_json=?
+                       WHERE event_id=? AND job_id=?""",
+                    (*values, event.event_id, event.job_id),
+                )
+                if changed.rowcount != 1:
+                    raise _not_found("job stage event", event_id=event.event_id)
+                event_id = event.event_id
+            row = conn.execute(
+                "SELECT * FROM job_stage_events WHERE event_id=?", (event_id,)
+            ).fetchone()
+        assert row is not None
+        return _job_stage_event_from_row(row)
+
+    @_guarded
+    def list_job_stage_events(
+        self,
+        *,
+        job_id: str | None = None,
+        run_id: str | None = None,
+        trace_id: str | None = None,
+        submitted_by_user_id: str | None = None,
+        limit: int = 1000,
+    ) -> list[JobStageEvent]:
+        """Call records of the job pipeline, oldest first, as the store keeps them.
+
+        Each of ``job_id``, ``run_id`` and ``trace_id`` narrows the records to those that name
+        it; none names every record. With ``submitted_by_user_id`` only the records of that
+        user's jobs come back, so that a reader is never shown another user's call chain;
+        without it come everyone's, which is an administrator's view.
+        """
+        clauses: list[str] = []
+        parameters: dict[str, Any] = {"limit": limit}
+        if job_id is not None:
+            clauses.append("e.job_id=:job_id")
+            parameters["job_id"] = job_id
+        if run_id is not None:
+            clauses.append("e.run_id=:run_id")
+            parameters["run_id"] = run_id
+        if trace_id is not None:
+            clauses.append("e.trace_id=:trace_id")
+            parameters["trace_id"] = trace_id
+        if submitted_by_user_id is not None:
+            clauses.append("j.submitted_by_user_id=:user_id")
+            parameters["user_id"] = submitted_by_user_id
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._conn.execute(
+            f"""SELECT e.* FROM job_stage_events e
+                LEFT JOIN jobs j ON j.job_id = e.job_id
+                {where} ORDER BY e.event_id LIMIT :limit""",
+            parameters,
+        ).fetchall()
+        return [_job_stage_event_from_row(row) for row in rows]
+
+    @_guarded
+    def cancel_superseded_session_jobs(
+        self, session_id: str, before_edit_seq: int
+    ) -> list[JobRecord]:
+        """Cancel the recomputations of a twin session that edit ``before_edit_seq`` superseded.
+
+        These are the session's jobs whose ``edit_seq`` is lower, and that have not ended: the
+        ones still pending and the ones running. They are all set to ``cancelled`` in one
+        transaction, so that two edits arriving together each find the other's job either ended
+        or still open, and each job is cancelled at most once. A job that already ended is left
+        as it is, and so is every job of another session or of none. Returns the jobs as they
+        stand after the cancellation.
+        """
+        still_open = (JobStatus.PENDING.value, JobStatus.RUNNING.value)
+        with self._write() as conn:
+            rows = conn.execute(
+                """SELECT job_id, result_json FROM jobs
+                   WHERE session_id=? AND edit_seq IS NOT NULL AND edit_seq < ?
+                     AND status IN (?, ?)
+                   ORDER BY edit_seq, job_id""",
+                (session_id, before_edit_seq, *still_open),
+            ).fetchall()
+            cancelled: list[JobRecord] = []
+            for row in rows:
+                result = json.loads(row["result_json"])
+                result.update({"reason": "superseded", "superseded_by_edit_seq": before_edit_seq})
+                conn.execute(
+                    f"""UPDATE jobs SET status=?, error_code=?, result_json=?,
+                           updated_at={NOW_SQL}
+                       WHERE job_id=? AND status IN (?, ?)""",
+                    (
+                        JobStatus.CANCELLED.value,
+                        SUPERSEDED_EDIT,
+                        _json_text(result),
+                        row["job_id"],
+                        *still_open,
+                    ),
+                )
+                cancelled.append(
+                    _job_from_row(
+                        conn.execute(
+                            "SELECT * FROM jobs WHERE job_id=?", (row["job_id"],)
+                        ).fetchone()
+                    )
+                )
+        return cancelled
+
+    @_guarded
+    def session_jobs(
+        self, session_id: str, *, submitted_by_user_id: str | None = None
+    ) -> list[JobRecord]:
+        """The jobs of a twin session, oldest first.
+
+        With ``submitted_by_user_id`` only the jobs that user submitted come back, which is what a
+        reader of that user's session is shown; without it come the session's every job.
+        """
+        clauses = ["session_id=:session_id"]
+        parameters: dict[str, Any] = {"session_id": session_id}
+        if submitted_by_user_id is not None:
+            clauses.append("submitted_by_user_id=:user_id")
+            parameters["user_id"] = submitted_by_user_id
+        rows = self._conn.execute(
+            f"SELECT * FROM jobs WHERE {' AND '.join(clauses)} ORDER BY created_at, job_id",
+            parameters,
+        ).fetchall()
+        return [_job_from_row(row) for row in rows]
+
+    @_guarded
+    def session_job_of_run(self, session_id: str, run_id: str) -> JobRecord | None:
+        """The job of a twin session whose archived run is ``run_id``, or ``None`` when none is.
+
+        A job names the run it produced as its target once it has succeeded; the newest such job
+        of the session is the one, as a later job may have made the same run again.
+        """
+        row = self._conn.execute(
+            """SELECT * FROM jobs
+               WHERE session_id=? AND target_ref_id=? AND status='succeeded'
+               ORDER BY edit_seq DESC, updated_at DESC LIMIT 1""",
+            (session_id, run_id),
+        ).fetchone()
+        return None if row is None else _job_from_row(row)
 
     # -- content-addressed bytes -------------------------------------------
 
@@ -898,7 +1104,8 @@ class SqliteArtifactStore(ArtifactStore):
                     conn.execute(
                         f"""UPDATE jobs SET idempotency_key=?, job_kind=?, target_ref_id=?,
                                 submitted_host=?, status=?, error_code=?, result_json=?,
-                                submitted_by_user_id=?, updated_at={NOW_SQL}
+                                submitted_by_user_id=?, engine_backend=?, session_id=?, edit_seq=?,
+                                updated_at={NOW_SQL}
                             WHERE job_id=?""",
                         _job_values(job),
                     )
@@ -914,8 +1121,8 @@ class SqliteArtifactStore(ArtifactStore):
                 conn.execute(
                     """INSERT INTO jobs (idempotency_key, job_kind, target_ref_id,
                            submitted_host, status, error_code, result_json,
-                           submitted_by_user_id, job_id)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           submitted_by_user_id, engine_backend, session_id, edit_seq, job_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     _job_values(job),
                 )
             except sqlite3.IntegrityError as exc:
@@ -1354,6 +1561,9 @@ def _job_values(job: JobRecord) -> tuple[Any, ...]:
         job.error_code,
         canonical_json_bytes(job.result).decode("utf-8"),
         job.submitted_by_user_id,
+        job.engine_backend.value,
+        job.session_id,
+        job.edit_seq,
         job.job_id,
     )
 
@@ -1369,6 +1579,39 @@ def _job_from_row(row: sqlite3.Row) -> JobRecord:
         error_code=row["error_code"],
         result=json.loads(row["result_json"]),
         submitted_by_user_id=row["submitted_by_user_id"],
+        engine_backend=EngineBackendKind(row["engine_backend"]),
+        session_id=row["session_id"],
+        edit_seq=row["edit_seq"],
+    )
+
+
+def upgrade_twin_job_columns(conn: sqlite3.Connection) -> None:
+    """Give the ``jobs`` table the three columns the Digital Twin (ADR-0013) added to a job.
+
+    The schema file only creates missing tables, so a column added to an existing table needs
+    this step, as ``wsim.store.identity.upgrade_schema`` does for the columns before them. It runs
+    after that step on every store open and is a no-op once the columns exist.
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+    for name, definition in _TWIN_JOB_COLUMNS:
+        if name not in columns:
+            conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+
+
+def _job_stage_event_from_row(row: sqlite3.Row) -> JobStageEvent:
+    return JobStageEvent(
+        event_id=row["event_id"],
+        job_id=row["job_id"],
+        run_id=row["run_id"],
+        trace_id=row["trace_id"],
+        stage=row["stage"],
+        status=row["status"],
+        api_path=row["api_path"],
+        started_at=row["started_at"],
+        finished_at=row["finished_at"],
+        elapsed_ms=row["elapsed_ms"],
+        request_summary=json.loads(row["request_json"]),
+        response_summary=json.loads(row["response_json"]),
     )
 
 

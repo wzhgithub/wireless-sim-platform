@@ -19,12 +19,15 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+from wsim.adapters.archive_curve import ArchiveCurveAdapter
 from wsim.adapters.raw import local_path
 from wsim.contracts import (
     ArtifactIntegrityError,
     BindingMap,
     CollectedDataAsset,
     DataAlignmentPolicy,
+    DataAssetKind,
+    SchemaValidationError,
     WsimError,
     sha256_bytes,
 )
@@ -32,6 +35,36 @@ from wsim.contracts.protocols import ArtifactStore, DataAdapterPlugin
 
 #: Object-store category that holds every canonical ``Collected Data Asset`` file.
 ASSET_CATEGORY = "assets"
+
+#: The adapter that ingests a raw export of each ``DataAssetKind`` the Digital Twin added. The
+#: four kinds the platform began with are named by ``wsim.cli.main.BUILTIN_ADAPTERS``; an archive
+#: curve, which the comparison of algorithms and of runs is read from, is named here, by its kind.
+ADAPTERS_BY_KIND: dict[DataAssetKind, type[DataAdapterPlugin]] = {
+    DataAssetKind.ARCHIVE_CURVE: ArchiveCurveAdapter,
+}
+
+
+def adapter_for(kind: DataAssetKind | str) -> DataAdapterPlugin:
+    """A new adapter that ingests a raw export of ``kind``.
+
+    ``kind`` is a ``DataAssetKind`` or the name of one, as an upload's ``adapter`` field names
+    it. A kind the platform has no adapter for is a :class:`SchemaValidationError`.
+    """
+    try:
+        asset_kind = kind if isinstance(kind, DataAssetKind) else DataAssetKind(kind)
+    except ValueError as exc:
+        raise SchemaValidationError(
+            f"{kind!r} is not a kind of Collected Data Asset; the platform knows"
+            f" {', '.join(member.value for member in DataAssetKind)}",
+            details={"kind": str(kind), "reason": "unknown_asset_kind"},
+        ) from exc
+    adapter = ADAPTERS_BY_KIND.get(asset_kind)
+    if adapter is None:
+        raise SchemaValidationError(
+            f"no adapter ingests a raw export of kind {asset_kind.value!r}",
+            details={"kind": asset_kind.value, "reason": "no_adapter_for_kind"},
+        )
+    return adapter()
 
 
 def ingest_asset(
