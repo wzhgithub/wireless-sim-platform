@@ -1,0 +1,61 @@
+/*
+ * The twin workbench's own styles: the lay of its page, which the console's shared parts do not
+ * carry. The panels, the cards, the badges, the fields and the notices come from those parts, as
+ * on every twin page; what is left here is where the view, the panels and the cards stand beside
+ * one another. Every colour is one of the design system's variables, so the page reads as well on
+ * the dark scheme as on the light one.
+ */
+
+/* The workbench keeps the view and its cards on one side and the panels that change the scene
+ * within reach on the other. On a window too narrow for both, the panels follow the view. */
+.workbench-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (min-width: 1280px) {
+  .workbench-grid {
+    grid-template-columns: minmax(0, 3fr) minmax(22rem, 2fr);
+  }
+
+  /* The panels stay in reach while the view and the cards are scrolled. */
+  .workbench-grid > .workbench-side {
+    position: sticky;
+    top: 5rem;
+    max-height: calc(100vh - 6rem);
+    overflow-y: auto;
+  }
+}
+
+.workbench-grid > * {
+  min-width: 0;
+}
+
+/* The view of the place keeps a useful height on any window. */
+.workbench-stage-viewport {
+  min-height: 26rem;
+}
+
+/* What is drawn over the plan by the workbench itself never takes the pointer unless it is a
+ * handle: a person pans and picks nodes on the plan as on every twin page. */
+.workbench-layer {
+  pointer-events: none;
+}
+
+.workbench-handle {
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.workbench-handle:disabled {
+  cursor: not-allowed;
+}
+
+/* The catcher of a tool that is armed takes every press on the plan's ground while it is armed. */
+.workbench-catcher {
+  pointer-events: auto;
+  cursor: crosshair;
+}
