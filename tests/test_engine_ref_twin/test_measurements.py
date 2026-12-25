@@ -21,7 +21,7 @@ from test_engine_and_golden_phy.support import (
     value_of,
 )
 
-from wsim.contracts import ChannelAuthorityMode, ControlScope, NodeRole
+from wsim.contracts import ArtifactIntegrityError, ChannelAuthorityMode, ControlScope, NodeRole
 from wsim.engine_ref import ReferenceDiscreteEventAdapter
 from wsim.store import SqliteArtifactStore
 
@@ -323,3 +323,56 @@ def test_a_terminal_whose_channel_is_a_measured_trace_hears_a_station_at_the_pow
     assert view["neighbor_rsrp_dbm"] == {"bs": pytest.approx(-62.0, abs=1e-9)}
     # One station heard and a thermal floor 34 dB below it: nearly the whole received band.
     assert view["neighbor_rsrq_db"]["bs"] == pytest.approx(0.0, abs=0.01)
+
+
+def test_a_run_that_measures_on_a_period_is_resumed_with_its_next_measurements(
+    tmp_path: Path,
+) -> None:
+    """The measurements due after a checkpoint are queued events like any other: a run resumed
+    on an engine set to the same period traces them as the uninterrupted run does."""
+    spec = two_cell_scenario(policy=False, traffic=False, speed_mps=40.0, duration_s=2.5)
+    plan = compile_plan(spec)
+    period = 0.5
+
+    def engine() -> ReferenceDiscreteEventAdapter:
+        adapter = ReferenceDiscreteEventAdapter(measurement_interval_s=period)
+        adapter.prepare(plan, {}, 42)
+        return adapter
+
+    whole = engine()
+    whole.step_until(2.5)
+    saved = engine()
+    saved.step_until(0.75)
+    path = tmp_path / "periodic.json"
+    moment, sha256 = saved.save_checkpoint(path)
+
+    resumed = ReferenceDiscreteEventAdapter(measurement_interval_s=period)
+    assert resumed.load_checkpoint(path, sha256) == pytest.approx(moment)
+    resumed.prepare(plan, {}, 42)
+    assert resumed.current_time_s == pytest.approx(0.75)
+    resumed.step_until(2.5)
+
+    def measurements(adapter: ReferenceDiscreteEventAdapter) -> list[tuple[float, dict[str, Any]]]:
+        return [
+            (event.sim_time_s, event.payload["neighbor_rsrp_dbm"])
+            for event in events_of(adapter.collect_trace_events(), "neighbor_measurement")
+            if event.target_id == "node:ue"
+        ]
+
+    assert [at for at, _ in measurements(resumed)] == [1.0, 1.5, 2.0, 2.5]
+    assert measurements(resumed) == measurements(whole)[-4:]
+
+
+def test_a_checkpoint_of_a_run_that_measured_on_another_period_is_refused(tmp_path: Path) -> None:
+    spec = two_cell_scenario(policy=False, traffic=False, duration_s=1.0)
+    plan = compile_plan(spec)
+    saved = ReferenceDiscreteEventAdapter(measurement_interval_s=0.25)
+    saved.prepare(plan, {}, 42)
+    saved.step_until(0.5)
+    path = tmp_path / "periodic.json"
+    _, sha256 = saved.save_checkpoint(path)
+    resumed = ReferenceDiscreteEventAdapter(measurement_interval_s=0.5)
+    resumed.load_checkpoint(path, sha256)  # staging accepts it: the period is the engine's
+
+    with pytest.raises(ArtifactIntegrityError, match="same period"):
+        resumed.prepare(plan, {}, 42)

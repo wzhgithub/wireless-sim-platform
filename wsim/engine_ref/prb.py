@@ -22,13 +22,16 @@ Three orders decide who is offered the budget first:
   themselves, then every other link in turn.
 
 The interface that mounts the MAC schedules its own transmit queue: a station mounting it
-schedules its downlink, a terminal its uplink.
+schedules its downlink, a terminal its uplink. That queue is kept per link (:class:`LinkQueues`):
+planning a slot walks the links that have packets waiting, never the packets themselves, so a
+backlog of any size costs a slot the same.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -95,9 +98,85 @@ class PrbState:
     planned_slots: int = 0
 
 
+class LinkQueues:
+    """The packets waiting at a PRB interface, kept in one line per link.
+
+    A packet joins the end of its link's line when it is queued, and leaves from the front of
+    that line when its link is granted. Both take constant time however many packets wait. The
+    scheduler asks for the links that have packets waiting and for the first packet of each, so
+    planning a slot costs time in the number of those links and in none of the backlog.
+    """
+
+    __slots__ = ("_lines", "_count")
+
+    def __init__(self) -> None:
+        self._lines: dict[str, deque[QueuedPacket]] = {}
+        self._count = 0
+
+    def append(self, packet: QueuedPacket) -> None:
+        link = packet.link
+        if link is None:  # unreachable: a packet is queued only once it has a link to go by
+            raise ValueError("a packet reaches a transmit queue only with its Logical Link chosen")
+        self._lines.setdefault(link_key(link), deque()).append(packet)
+        self._count += 1
+
+    def take(self, link: str) -> QueuedPacket | None:
+        """Take the first packet waiting for ``link``, or ``None`` when none is."""
+        line = self._lines.get(link)
+        if not line:
+            return None
+        packet = line.popleft()
+        self._count -= 1
+        if not line:
+            del self._lines[link]
+        return packet
+
+    def packet(self, link: str, position: int) -> QueuedPacket:
+        """The ``position``-th packet waiting for ``link``, counting the first as zero."""
+        return self._lines[link][position]
+
+    @property
+    def waiting(self) -> dict[str, int]:
+        """How many packets wait for each link, by link, in link order."""
+        return {link: len(line) for link, line in sorted(self._lines.items())}
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __iter__(self) -> Iterator[QueuedPacket]:
+        for link in sorted(self._lines):
+            yield from self._lines[link]
+
+    def __bool__(self) -> bool:
+        return self._count > 0
+
+    def clear(self) -> None:
+        self._lines.clear()
+        self._count = 0
+
+    def extend(self, packets: Iterable[QueuedPacket]) -> None:
+        for packet in packets:
+            self.append(packet)
+
+    def pop(self, index: int = 0) -> QueuedPacket:
+        """Take the ``index``-th waiting packet in queue order; the scheduler itself uses
+        :meth:`take`."""
+        packet = next(
+            (item for position, item in enumerate(self) if position == index),
+            None,
+        )
+        if packet is None or packet.link is None:
+            raise IndexError("pop index out of range")
+        found = self.take(link_key(packet.link))
+        assert found is packet
+        return packet
+
+
 def attach(interface: InterfaceRuntime) -> None:
-    """Give an interface mounting ``mac.prb_ofdma.v1`` its scheduler state, at build time."""
+    """Give an interface mounting ``mac.prb_ofdma.v1`` its scheduler state and its per-link
+    queue, at build time."""
     interface.prb = PrbState()
+    interface.queue = LinkQueues()
 
 
 def link_key(link: LogicalLink) -> str:
@@ -153,15 +232,15 @@ def on_prb_grant(world: SimulationWorld, interface: InterfaceRuntime) -> None:
 
     state = interface.prb
     assert state is not None
+    queued = _lines(interface)
     # While this opportunity runs nothing arms another: a requeue must not cut into the slot.
     interface.opportunity_pending = True
     try:
         while state.grants and not interface.busy:
             grant = state.grants.pop(0)
-            packet = _queued_packet(interface, grant.link)
+            packet = queued.take(grant.link)
             if packet is None:
                 continue  # nothing is left for this link: the grant is given up
-            interface.queue.remove(packet)
             reason = mac.pre_tx_failure(world, interface, packet)
             if reason is None:
                 mac.start_data_tx(world, interface, packet)
@@ -189,10 +268,8 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     state = interface.prb
     assert isinstance(params, PrbOfdmaParams) and state is not None
     slot_index = int(round(world.now / params.slot_duration_s))
-    links: dict[str, list[int]] = {}
-    for index, packet in enumerate(interface.queue):
-        if packet.link is not None:
-            links.setdefault(link_key(packet.link), []).append(index)
+    queued_lines = _lines(interface)
+    waiting = queued_lines.waiting  # the links with packets waiting, and how many each
 
     # The slot planned last is over: fold what it granted into the throughput averages.
     for history in state.history.values():
@@ -207,12 +284,13 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     progress = True
     while progress:
         progress = False
-        for destination in _scheduling_order(world, interface, links):
-            queue = links.get(destination, ())
+        for destination in _scheduling_order(world, interface, waiting):
             count = granted.get(destination, 0)
-            if count >= len(queue):
+            if count >= waiting[destination]:
                 continue
-            packet = interface.queue[queue[count]]
+            # The packets of a link are granted in the order they queued, so the next one is the
+            # ``count``-th of its line; the first is asked for directly.
+            packet = queued_lines.packet(destination, count)
             assert packet.link is not None
             demand = demand_prbs(world, interface, packet)
             if used + demand > total:
@@ -241,7 +319,7 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     # In the round-robin line a link that was granted goes to the back, in the order it was served.
     served = list(dict.fromkeys(grant.link for grant in grants))
     state.rotation = [
-        item for item in _round_robin_order(state.rotation, links) if item not in served
+        item for item in _round_robin_order(state.rotation, waiting) if item not in served
     ]
     state.rotation += served
     state.grants = grants
@@ -309,56 +387,46 @@ def utilization(interfaces: list[InterfaceRuntime]) -> tuple[int, int, float]:
     return used, total, used / total if total else 0.0
 
 
-def _queued_packet(interface: InterfaceRuntime, link: str) -> QueuedPacket | None:
-    return next(
-        (
-            packet
-            for packet in interface.queue
-            if packet.link is not None and link_key(packet.link) == link
-        ),
-        None,
-    )
+def _lines(interface: InterfaceRuntime) -> LinkQueues:
+    """The per-link queue of a PRB interface."""
+    queued = interface.queue
+    assert isinstance(queued, LinkQueues)
+    return queued
 
 
-def _round_robin_order(rotation: list[str], links: dict[str, list[int]]) -> list[str]:
+def _round_robin_order(rotation: list[str], waiting: dict[str, int]) -> list[str]:
     """The round-robin line as it stands for this slot: the links it already knows that still wait
     first, then the links that newly wait, in target-id order."""
-    known = [item for item in rotation if item in links]
-    return known + sorted(set(links) - set(known))
+    known = [item for item in rotation if item in waiting]
+    return known + sorted(waiting.keys() - set(known))
 
 
 def _scheduling_order(
-    world: SimulationWorld, interface: InterfaceRuntime, links: dict[str, list[int]]
+    world: SimulationWorld, interface: InterfaceRuntime, waiting: dict[str, int]
 ) -> list[str]:
     """The links with packets waiting, the first to be offered the slot's blocks first."""
     params = interface.mac
     state = interface.prb
     assert isinstance(params, PrbOfdmaParams) and state is not None
-    order = _round_robin_order(state.rotation, links)
+    order = _round_robin_order(state.rotation, waiting)
     if params.scheduler == "priority":
         preferred = set(params.priority_node_ids)
         first: list[str] = []
         rest: list[str] = []
         for destination in order:
-            node_id, _ = granted_node(interface, _link_of(interface, links, destination))
+            link = _lines(interface).packet(destination, 0).link
+            assert link is not None
+            node_id, _ = granted_node(interface, link)
             (first if node_id in preferred else rest).append(destination)
         return first + rest
     if params.scheduler == "pf":
-        metric = _proportional_fair_metric(world, interface, links)
-        return sorted(links, key=lambda destination: (-metric(destination), destination))
+        metric = _proportional_fair_metric(world, interface)
+        return sorted(waiting, key=lambda destination: (-metric(destination), destination))
     return order
 
 
-def _link_of(
-    interface: InterfaceRuntime, links: dict[str, list[int]], destination: str
-) -> LogicalLink:
-    link = interface.queue[links[destination][0]].link
-    assert link is not None
-    return link
-
-
 def _proportional_fair_metric(
-    world: SimulationWorld, interface: InterfaceRuntime, links: dict[str, list[int]]
+    world: SimulationWorld, interface: InterfaceRuntime
 ) -> Callable[[str], float]:
     """``bits a link would be sent with now, per unit of its average throughput``.
 
@@ -373,7 +441,7 @@ def _proportional_fair_metric(
 
     def metric(destination: str) -> float:
         history = state.history.setdefault(destination, LinkHistory())
-        packet = interface.queue[links[destination][0]]
+        packet = _lines(interface).packet(destination, 0)
         sinr_db = UNKNOWN_SINR_DB if history.sinr_db is None else history.sinr_db
         efficiency = 0.0 if sinr_db == float("-inf") else math.log2(1.0 + 10.0 ** (sinr_db / 10.0))
         promised_bps = demand_prbs(world, interface, packet) * blocks_hz * efficiency

@@ -140,6 +140,10 @@ def start_data_tx(
 
 def on_tx_end(world: SimulationWorld, tx: Transmission) -> None:
     """A transmission reached the end of its airtime."""
+    if tx.finished:
+        # It was cut short before this, by its node leaving service, and everything it had to
+        # do was done then. In particular it must not end whatever the node is sending now.
+        return
     interface = tx.src
     interference.end_transmission(world, tx)
     interface.current_tx = None
@@ -148,6 +152,41 @@ def on_tx_end(world: SimulationWorld, tx: Transmission) -> None:
         # commit waiting for this TX boundary is applied only afterwards, so the packet that
         # ended here is never evaluated with a value it was not sent with.
         complete_data_tx(world, tx)
+    knob_runtime.on_interface_idle(world, interface)
+    traffic.schedule_next(world, interface)
+
+
+def cut_transmission(world: SimulationWorld, tx: Transmission, reason: FailureReasonCode) -> None:
+    """End a data transmission before its airtime is over, as lost with ``reason``.
+
+    A node that leaves service stops emitting at once, whatever it has on the air. The
+    transmission is taken off the air now: the interference it was causing in other receptions
+    stops here, and its own receiver stops receiving it. Its packet is recorded now, once, as an
+    attempt that failed with the node, and is queued again for ARQ like any lost attempt. So every
+    packet that goes on the air reaches exactly one terminal record, whatever the run does next:
+    even a run that ends before the airtime would have. The record is dated at the end of that
+    airtime, as every attempt is dated at the end of its own.
+
+    The transmission's own ``tx_end`` event may still be waiting in the queue; when it fires it
+    finds the transmission finished and changes nothing.
+    """
+    interface, packet, reception = tx.src, tx.packet, tx.reception
+    interference.end_transmission(world, tx)
+    tx.finished = True
+    if interface.current_tx is tx:
+        interface.current_tx = None
+    if packet is None or reception is None:
+        return
+    if reception.receives:
+        reception.receives = False
+        reception.dst.receptions -= 1
+    world.tracker.note_transmission()
+    source = (interface.node.node_id, interface.interface_id)
+    target = (reception.dst.node.node_id, reception.dst.interface_id)
+    # Dated at the end of the airtime the transmission would have had, as every attempt is dated
+    # at the end of its airtime; written now, so that it exists whatever the run does next.
+    traffic.record(world, packet, source, target, reason, None, at_s=tx.end_s)
+    traffic.requeue_for_retry(world, interface, packet)
     knob_runtime.on_interface_idle(world, interface)
     traffic.schedule_next(world, interface)
 

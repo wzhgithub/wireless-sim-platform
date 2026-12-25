@@ -214,8 +214,13 @@ def trace_ray_occlusion(
 
     ``obstacles`` are the venue's own ``VenueObstacle`` objects, or the same as mappings. The
     diffraction loss is that of a wave at ``frequency_hz``.
+
+    Raises :class:`~wsim.contracts.errors.SchemaValidationError` for an endpoint that is not
+    three finite coordinates, or a frequency that is not a finite positive number: a ray through
+    a point that is NaN lies nowhere, and would meet bodies a hundred metres away.
     """
-    start, end = _point(p0), _point(p1)
+    start, end = _point(p0, "p0"), _point(p1, "p1")
+    _frequency(frequency_hz)
     # A body named twice is one body, and is crossed once.
     bodies = list({body.obstacle_id: body for body in map(_body, obstacles)}.values())
     if not np.any(end - start):
@@ -258,8 +263,40 @@ def knife_edge_loss_db(height_m: float, near_m: float, far_m: float, wavelength_
     return 6.9 + 20.0 * math.log10(math.sqrt((nu - 0.1) ** 2 + 1.0) + nu - 0.1)
 
 
-def _point(value: npt.ArrayLike) -> npt.NDArray[np.float64]:
-    return np.asarray(value, dtype=np.float64)
+def _point(value: npt.ArrayLike, name: str) -> npt.NDArray[np.float64]:
+    """A point in the venue: three finite numbers, ``x``, ``y`` and ``z``."""
+    try:
+        coordinates = np.asarray(value, dtype=np.float64)
+    except (TypeError, ValueError) as error:
+        raise _refused(name, value, "must be three finite coordinates") from error
+    if coordinates.shape != (3,) or not bool(np.all(np.isfinite(coordinates))):
+        raise _refused(name, value, "must be three finite coordinates")
+    return coordinates
+
+
+def _frequency(frequency_hz: float) -> float:
+    """A carrier frequency that is a finite positive number of hertz."""
+    if isinstance(frequency_hz, bool) or not isinstance(frequency_hz, (int, float)):
+        raise _refused("frequency_hz", frequency_hz, "must be a finite positive number")
+    if not math.isfinite(frequency_hz) or frequency_hz <= 0.0:
+        raise _refused("frequency_hz", frequency_hz, "must be a finite positive number")
+    return float(frequency_hz)
+
+
+def _finite(value: Any, name: str, *, at_least: float | None = None) -> float:
+    """A parameter that must be a finite number, and no smaller than ``at_least`` when given."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _refused(name, value, "must be a finite number")
+    if not math.isfinite(value) or (at_least is not None and value < at_least):
+        raise _refused(name, value, "must be a finite number")
+    return float(value)
+
+
+def _refused(name: str, value: Any, what: str) -> SchemaValidationError:
+    return SchemaValidationError(
+        f"parameter '{name}' {what}, found {value!r}",
+        details={"reason": "invalid_parameter", "parameter": name},
+    )
 
 
 def _body(obstacle: VenueObstacle | Mapping[str, Any] | _Body) -> _Body:
@@ -301,8 +338,8 @@ class _Body:
 
     @classmethod
     def of(cls, obstacle: VenueObstacle) -> _Body:
-        centre = _point(obstacle.position_m)
-        half = _point(obstacle.size_m) / 2.0
+        centre = np.asarray(obstacle.position_m, dtype=np.float64)
+        half = np.asarray(obstacle.size_m, dtype=np.float64) / 2.0
         turn = _rotation_matrix(obstacle.rotation_deg)
         footprint = (
             None
@@ -493,15 +530,25 @@ class GeometryPropagationMaterializer:
     ) -> tuple[MaterializedIrKind, Path, str]:
         """Materialize ``params`` and stamp ``metadata`` into the file beside the method's name."""
         options = {**DEFAULTS, **params}
-        frequency_hz = float(params["frequency_hz"])
+        frequency_hz = _frequency(params["frequency_hz"])
         bodies = [_body(obstacle) for obstacle in options["obstacles"]]
         diffraction = bool(options["diffraction"])
-        times = [float(value) for value in params["sample_times_s"]]
+        times = [
+            _finite(value, "sample_times_s", at_least=0.0) for value in params["sample_times_s"]
+        ]
+        reference_m = _finite(options["reference_distance_m"], "reference_distance_m", at_least=0.0)
+        if reference_m <= 0.0:
+            raise _refused("reference_distance_m", reference_m, "must be greater than 0")
+        if options["path_loss_model"] == "log_distance":
+            exponent = _finite(options["exponent"], "exponent")
+            if not 1.0 <= exponent <= 6.0:
+                raise _refused("exponent", exponent, "must lie between 1 and 6")
         schema = ir_arrow_schema(MaterializedIrKind.CHANNEL_TRACE_TENSOR)
         columns: dict[str, list[Any]] = {name: [] for name in schema.names}
         occluded: dict[str, dict[str, Any]] = {}
         for link in params["links"]:
-            source, destination = _point(link["src_position_m"]), _point(link["dst_position_m"])
+            source = _point(link["src_position_m"], "src_position_m")
+            destination = _point(link["dst_position_m"], "dst_position_m")
             distance_m = max(
                 float(np.linalg.norm(destination - source)), float(options["reference_distance_m"])
             )

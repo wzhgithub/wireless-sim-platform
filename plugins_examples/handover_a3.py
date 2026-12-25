@@ -33,6 +33,7 @@ clock and draws no random number.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -109,13 +110,25 @@ EVERY_DESTINATION = "*"
 _EPS_S = 1e-9
 
 
-def _number(params: Mapping[str, Any], name: str, default: float) -> float:
+def _number(
+    params: Mapping[str, Any], name: str, default: float, *, at_least: float | None = None
+) -> float:
+    """A parameter that must be a finite number, and no smaller than ``at_least`` when given.
+
+    JSON Schema counts ``NaN`` and infinity as numbers and no range contains ``NaN``, so the
+    policy checks for itself: a threshold that is not a number would decide nothing.
+    """
     value = params.get(name, default)
+    refused = SchemaValidationError(
+        f"parameter '{name}' must be a finite number"
+        + (f" no smaller than {at_least:g}" if at_least is not None else "")
+        + f", found {value!r}",
+        details={"reason": "invalid_parameter", "parameter": name},
+    )
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise SchemaValidationError(
-            f"parameter '{name}' must be a number, found {value!r}",
-            details={"reason": "invalid_parameter", "parameter": name},
-        )
+        raise refused
+    if not math.isfinite(value) or (at_least is not None and value < at_least):
+        raise refused
     return float(value)
 
 
@@ -134,8 +147,8 @@ class HandoverA3Policy:
     ) -> tuple[dict[str, ControlAction], dict[str, Any], dict[str, Any]]:
         del blackboard_in, target_rngs  # the policy reads the engine's views, nothing else
         hysteresis_db = _number(params, "hysteresis_db", 3.0)
-        time_to_trigger_s = _number(params, "time_to_trigger_s", 1.0)
-        min_time_of_stay_s = _number(params, "min_time_of_stay_s", 1.0)
+        time_to_trigger_s = _number(params, "time_to_trigger_s", 1.0, at_least=0.0)
+        min_time_of_stay_s = _number(params, "min_time_of_stay_s", 1.0, at_least=0.0)
         min_target_rsrp_dbm = _number(params, "min_target_rsrp_dbm", -120.0)
         destination = _destination(params, target_views)
 
@@ -291,9 +304,10 @@ def _decide(
 
 
 def _level_dbm(heard: Mapping[str, Any], station: str) -> float | None:
-    """The level a station is heard at, in dBm; ``None`` when the view gives no number for it."""
+    """The level a station is heard at, in dBm; ``None`` when the view gives no finite number
+    for it, so that a level that is NaN or infinite is that of a station not heard."""
     value = heard.get(station)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return float(value)
 

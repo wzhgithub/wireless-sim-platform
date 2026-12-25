@@ -1,53 +1,62 @@
 """The run state of a :class:`~wsim.engine_ref.world.SimulationWorld` as a checkpoint holds it.
 
-:func:`export_state` writes everything a run carries that is not derived from its ``BuildPlan``
-and its ``Materialized IR`` files; :func:`import_state` reads it back into a world freshly built
-from the same plan. A world restored that way continues exactly where the saved one stopped: the
-same packets are adjudicated with the same verdicts, the same random numbers are drawn and the
-same events are traced, because it holds the same queues, the same transmissions on the air, the
-same event heap and the same generator states.
+:func:`export_state` writes what a run needs to go on; :func:`import_state` reads it back into a
+world freshly built from the same plan. A world restored that way continues exactly where the
+saved one stopped: the same packets are adjudicated with the same verdicts, the same random numbers
+are drawn and the same events are traced, because it holds the same queues, the same transmissions
+on the air, the same event heap and the same generator states.
 
 What is derived — the nodes and Radio Interfaces, the primitives, the channel authority, the
 antenna grids and the fading phasor tables — is rebuilt from the plan and the files and is not
-written to the checkpoint. What the run produced — every packet record, every engine event, every
-``Physical Resource Block`` allocation and every ``Cell Handover`` — is written whole, so that the
-results a resumed run reports are the results of the whole run.
+written to the checkpoint.
+
+What the run produced is not written either, except as counts and sums. A run resumed from a
+checkpoint holds the packet records, the engine events, the ``Physical Resource Block`` allocations
+and the ``Cell Handover`` records it makes from the checkpoint on; what came before is kept in its
+:attr:`~wsim.engine_ref.world.SimulationWorld.resume_tally`, so that its metrics still describe
+the whole run. A checkpoint therefore stays small however long the run already was: its size
+follows the number of nodes, of Radio Interfaces and of transmissions in flight, and nothing else.
 
 Runtime objects refer to each other (a transmission to its reception, a queued event to the
 interface it will fire on). They are written by number or by id and joined again on reading:
-``{"$ref:tx": n}`` is the ``n``-th transmission on the air, ``{"$ref:rx": n}`` the ``n``-th
-reception, ``{"$ref:iface": id}``, ``{"$ref:flow": id}`` and ``{"$ref:jammer": id}`` name a Radio
-Interface, a traffic flow and a jammer by id, and ``{"$ref:event": id}`` names an event of the
+``{"$ref:tx": n}`` is the ``n``-th transmission written, ``{"$ref:rx": n}`` the ``n``-th reception,
+``{"$ref:iface": id}``, ``{"$ref:flow": id}`` and ``{"$ref:jammer": id}`` name a Radio Interface, a
+traffic flow and a jammer by id, and ``{"$ref:event": id}`` names an event of the
 ``DISCRETE_EVENT_STREAM``.
+
+A state is read in two steps. It is first read and checked whole, and a world is changed only once
+all of it has been read: a reference to something the checkpoint does not hold, an id the plan
+does not know, or a time that contradicts the checkpoint's header refuses the file with
+:class:`~wsim.contracts.errors.SchemaValidationError` and leaves the world as it was.
 """
 
 from __future__ import annotations
 
-import copy
 import heapq
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from wsim.contracts import (
     FailureReasonCode,
-    PacketEventRecord,
     PacketLineage,
     ScheduledKnobCommit,
+    SchemaValidationError,
     WsimError,
 )
-from wsim.contracts.twin import HandoverEventRecord, PrbAllocationEntry
 from wsim.engine_ref.dual_graph import CouplingEdge
 from wsim.engine_ref.knobs import KnobCommitState, PendingKnobCommit
 from wsim.engine_ref.measurements import MeasurementRun, NeighborTable
 from wsim.engine_ref.physics import InterfererInterval
-from wsim.engine_ref.prb import GRANT_EVENT as PRB_GRANT_EVENT
-from wsim.engine_ref.prb import SLOT_EVENT as PRB_SLOT_EVENT
 from wsim.engine_ref.prb import (
-    LinkHistory,
-    PrbGrant,
-    PrbState,
+    GRANT_EVENT as PRB_GRANT_EVENT,
 )
+from wsim.engine_ref.prb import (
+    SLOT_EVENT as PRB_SLOT_EVENT,
+)
+from wsim.engine_ref.prb import LinkHistory, PrbGrant, PrbState
 from wsim.engine_ref.primitives import CsmaParams, PrbOfdmaParams, TdmaParams, TxOnlyParams
-from wsim.runtime.trace import TraceEvent
 from wsim.store.rng import SeededRng
 
 if TYPE_CHECKING:
@@ -55,12 +64,31 @@ if TYPE_CHECKING:
         InterfaceRuntime,
         QueuedPacket,
         Reception,
+        RunTally,
         SimulationWorld,
         Transmission,
     )
 
-#: What a checkpoint's ``state`` says it is, so that a state written by something else is refused.
-STATE_FORMAT = "wsim.engine_ref.world/1"
+#: What a checkpoint's ``state`` says it is, so that a state written in another layout is refused.
+STATE_FORMAT = "wsim.engine_ref.world/2"
+
+#: Fields of a state in which an infinite number is what the engine computes: an interval with no
+#: end, a signal that is absent. Everywhere else, and everywhere for ``NaN``, such a number
+#: refuses the checkpoint.
+INFINITE_ALLOWED = frozenset(
+    {
+        "end_s",
+        "rx_power_dbm",
+        "effective_sinr_db",
+        "sinr_db",
+        "noise_dbm",
+        "interference_dbm",
+        "last_sinr_db",
+        "last_rx_power_dbm",
+        "last_noise_dbm",
+        "last_interference_dbm",
+    }
+)
 
 # Reference marks, and the event kinds whose payload is a reference of each kind.
 _TX = "$ref:tx"
@@ -72,6 +100,14 @@ _EVENT = "$ref:event"
 _INTERFACE_EVENTS = frozenset({"csma_attempt", PRB_SLOT_EVENT, PRB_GRANT_EVENT})
 _SLOT_TABLE_EVENTS = frozenset({"tx_opportunity"})  # (interface, slot-table epoch)
 _PENDING_EVENTS = frozenset({"knob_due", "knob_frame"})
+_PLAIN_EVENTS = frozenset({"graph_refresh", "neighbor_measurement"})  # no payload
+
+#: Tables of the lineage tracker, by the names it keeps them under. The tracker publishes counts
+#: from them and no way to read or set them; a checkpoint compacts them to what is still needed.
+_SEQUENCE = "_sequence"
+_GENERATED_AT = "_generated_at"
+_DELIVERED_AT = "_delivered_at"
+_HOPS_DELIVERED = "_hops_delivered"
 
 
 # ---------------------------------------------------------------------------
@@ -80,69 +116,8 @@ _PENDING_EVENTS = frozenset({"knob_due", "knob_frame"})
 
 
 def export_state(world: SimulationWorld) -> dict[str, Any]:
-    """Everything a run carries that is not derived from its plan, as plain data."""
-    # Transmissions and receptions are numbered as they are first met. Those on the air and in
-    # flight come first; a transmission cut short by an outage is still owed its ``tx_end`` event
-    # and is written after them.
-    transmissions: list[Transmission] = []
-    receptions: list[Reception] = []
-    tx_number: dict[int, int] = {}
-    rx_number: dict[int, int] = {}
-
-    def tx_ref(tx: Transmission | None) -> dict[str, int] | None:
-        if tx is None:
-            return None
-        if id(tx) not in tx_number:
-            tx_number[id(tx)] = len(transmissions)
-            transmissions.append(tx)
-        return {_TX: tx_number[id(tx)]}
-
-    def rx_ref(reception: Reception | None) -> dict[str, int] | None:
-        if reception is None:
-            return None
-        if id(reception) not in rx_number:
-            rx_number[id(reception)] = len(receptions)
-            receptions.append(reception)
-        return {_RX: rx_number[id(reception)]}
-
-    on_air = len(world.active)
-    for tx in world.active:
-        tx_ref(tx)
-    in_flight = len(world.receptions)
-    for reception in world.receptions:
-        rx_ref(reception)
-    # A reception keeps the interferers that stopped during it, and a transmission cut short
-    # keeps its reception: every object either kind refers to is numbered before anything is
-    # written, until one pass adds nothing.
-    size = -1
-    while size != len(transmissions) + len(receptions):
-        size = len(transmissions) + len(receptions)
-        for tx in list(transmissions):
-            rx_ref(tx.reception)
-        for reception in list(receptions):
-            for interferer in reception.interferers:
-                tx_ref(interferer)
-    written_receptions = [_write_reception(reception, tx_ref) for reception in receptions]
-    written_transmissions = [_write_transmission(tx, tx_ref, rx_ref) for tx in transmissions]
-
-    def event_payload(kind: str, payload: Any) -> Any:
-        if kind == "tx_end":
-            return tx_ref(payload)
-        if kind in _INTERFACE_EVENTS or kind in _SLOT_TABLE_EVENTS:
-            if isinstance(payload, tuple):
-                return [{_IFACE: payload[0].target_id}, payload[1]]
-            return {_IFACE: payload.target_id}
-        if kind == "traffic_arrival":
-            return {_FLOW: payload.spec.flow_id}
-        if kind == "jammer_edge":
-            jammer, on = payload
-            return [{_JAMMER: jammer.jammer_id}, on]
-        if kind == "ir_event":
-            return {_EVENT: payload.event_id}
-        if kind in _PENDING_EVENTS:
-            return _write_pending(payload)
-        return payload  # a fault edge carries plain data; a refresh or a measurement carries none
-
+    """What a run needs to go on, as plain data, with what it produced so far counted."""
+    transmissions, receptions, tx_ref, rx_ref = _numbered(world)
     return {
         "format": STATE_FORMAT,
         "now": world.now,
@@ -150,27 +125,16 @@ def export_state(world: SimulationWorld) -> dict[str, Any]:
         "edges_evaluated": world.edges_evaluated,
         "needs_refresh": world._needs_refresh,
         "state_epoch": world.state_epoch,
-        "packet_records": [record.model_dump(mode="json") for record in world.records],
-        "engine_events": [
-            {
-                "sim_time_s": event.sim_time_s,
-                "event_kind": event.event_kind,
-                "target_id": event.target_id,
-                "payload": event.payload,
-            }
-            for event in world.events
-        ],
-        # The lineage tracker's own counters: a flow's next sequence number, which flow packets
-        # reached their destination and when. ``vars`` is used because the tracker publishes
-        # counts from them and no way to read or set them.
-        "tracker": dict(vars(world.tracker)),
+        "measurement_interval_s": world.measurement_interval_s,
+        "tally": _tally(world),
+        "tracker": _tracker_state(world),
         "nodes": [
             [
                 node.node_id,
                 {
                     "failed": node.failed,
                     "enabled": node.enabled,
-                    "next_hop_overrides": node.next_hop_overrides,
+                    "next_hop_overrides": dict(node.next_hop_overrides),
                     "handover_count": node.handover_count,
                 },
             ]
@@ -194,16 +158,19 @@ def export_state(world: SimulationWorld) -> dict[str, Any]:
             for jammer in world.jammers
         ],
         "flows": [
-            [flow.spec.flow_id, {"emitted": flow.emitted, "rng": rng_state(flow.rng)}]
+            [
+                flow.spec.flow_id,
+                {"emitted": flow.emitted, "rng": rng_state(flow.rng)},
+            ]
             for flow in world.flows.values()
         ],
-        "transmissions": written_transmissions,
-        "on_air": on_air,
-        "receptions": written_receptions,
-        "in_flight": in_flight,
+        "transmissions": [_write_transmission(tx, tx_ref, rx_ref) for tx in transmissions],
+        "on_air": len(world.active),
+        "receptions": [_write_reception(reception, tx_ref) for reception in receptions],
+        "in_flight": len(world.receptions),
         "knob_waiters": [_write_pending(pending) for pending in world.knob_waiters],
         "queue": [
-            [time_s, priority, sequence, kind, event_payload(kind, payload)]
+            [time_s, priority, sequence, kind, _write_event_payload(kind, payload, tx_ref)]
             for time_s, priority, sequence, kind, payload in sorted(world._queue)
         ],
         "coupling": {
@@ -220,19 +187,170 @@ def export_state(world: SimulationWorld) -> dict[str, Any]:
             ],
             "evaluations": world.coupling.evaluations,
         },
-        "handovers": [record.model_dump(mode="json") for record in world.handovers],
-        "prb_allocations": [entry.model_dump(mode="json") for entry in world.prb_allocations],
-        "measurements": {
-            "taken_at_s": world.measurements.taken_at_s,
-            "epoch": world.measurements.epoch,
-            "tables": [
-                [node_id, vars(table)] for node_id, table in world.measurements.tables.items()
-            ],
-        },
+        # Neighbour measurements are kept only when they are taken on a period: a view then
+        # reports the last ones taken, which are not those of the current instant. On demand they
+        # are those of the instant a view is asked at, and are taken again when first asked.
+        "measurements": _measurement_state(world),
     }
 
 
-def _write_interface(interface: InterfaceRuntime, tx_ref: Any) -> dict[str, Any]:
+def _numbered(
+    world: SimulationWorld,
+) -> tuple[
+    list[Transmission],
+    list[Reception],
+    Callable[[Transmission | None], dict[str, int] | None],
+    Callable[[Reception | None], dict[str, int] | None],
+]:
+    """Number the transmissions and receptions a checkpoint refers to, and give the two writers
+    of references.
+
+    They are numbered as they are first met. Those on the air and in flight come first; a
+    transmission that was cut short and is still owed its ``tx_end`` event is written after them.
+    Every place a reference can come from is walked — the interfaces, the jammers, the
+    receptions, the transmissions, and the queued events — until one pass adds nothing, so that no
+    reference is written before the object it names has a number.
+    """
+    transmissions: list[Transmission] = []
+    receptions: list[Reception] = []
+    tx_number: dict[int, int] = {}
+    rx_number: dict[int, int] = {}
+
+    def tx_ref(tx: Transmission | None) -> dict[str, int] | None:
+        if tx is None:
+            return None
+        if id(tx) not in tx_number:
+            tx_number[id(tx)] = len(transmissions)
+            transmissions.append(tx)
+        return {_TX: tx_number[id(tx)]}
+
+    def rx_ref(reception: Reception | None) -> dict[str, int] | None:
+        if reception is None:
+            return None
+        if id(reception) not in rx_number:
+            rx_number[id(reception)] = len(receptions)
+            receptions.append(reception)
+        return {_RX: rx_number[id(reception)]}
+
+    for tx in world.active:
+        tx_ref(tx)
+    for reception in world.receptions:
+        rx_ref(reception)
+    size = -1
+    while size != len(transmissions) + len(receptions):
+        size = len(transmissions) + len(receptions)
+        for tx in list(transmissions):
+            rx_ref(tx.reception)
+        for reception in list(receptions):
+            for interferer in reception.interferers:
+                tx_ref(interferer)
+        for interface in world.interfaces:
+            tx_ref(interface.current_tx)
+        for jammer in world.jammers:
+            tx_ref(jammer.transmission)
+        for _time_s, _priority, _sequence, kind, payload in world._queue:
+            if kind == "tx_end":
+                tx_ref(payload)
+    return transmissions, receptions, tx_ref, rx_ref
+
+
+def _tally(world: SimulationWorld) -> dict[str, Any]:
+    """What the run produced so far over its whole length: what came before a checkpoint it was
+    resumed from, added to what it produced since."""
+    tally = world.resume_tally
+    failures = Counter(tally.failure_reasons)
+    failures.update(
+        record.failure_reason.value for record in world.records if record.failure_reason is not None
+    )
+    sinrs = [
+        float(record.effective_sinr_db)
+        for record in world.records
+        if record.effective_sinr_db is not None
+    ]
+    return {
+        "packet_records": tally.packet_records + len(world.records),
+        "engine_events": tally.engine_events + len(world.events),
+        "failure_reasons": dict(sorted(failures.items())),
+        "sinr_sum_db": tally.sinr_sum_db + sum(sinrs),
+        "sinr_count": tally.sinr_count + len(sinrs),
+        "handovers": tally.handovers + len(world.handovers),
+        "prb_allocations": tally.prb_allocations + len(world.prb_allocations),
+    }
+
+
+def _tracker_state(world: SimulationWorld) -> dict[str, Any]:
+    """The lineage tracker, compacted to what a resumed run still needs.
+
+    The tracker keeps a table over every flow packet a run ever generated. Only two things in it
+    can still matter later: the next sequence number of each flow, and the entries for the packets
+    still in flight, which may yet be delivered and must not be counted twice. Everything else is
+    written as counts: how many packets were generated, delivered and delivered at a hop, and the
+    sum of their delays.
+    """
+    tables = vars(world.tracker)
+    try:
+        sequence = tables[_SEQUENCE]
+        generated_at = tables[_GENERATED_AT]
+        delivered_at = tables[_DELIVERED_AT]
+        hops_delivered = tables[_HOPS_DELIVERED]
+    except KeyError as error:
+        raise WsimError(
+            f"the lineage tracker keeps no table {error}, so its state cannot be checkpointed",
+            details={"reason": "tracker_state_unavailable"},
+        ) from error
+    in_flight = _packets_in_flight(world)
+    tally = world.resume_tally
+    return {
+        "sequence": {str(flow_id): int(count) for flow_id, count in sorted(sequence.items())},
+        "hop_transmissions": int(tables["hop_transmissions"]),
+        "generated": tally.packets_generated + len(generated_at),
+        "delivered": tally.packets_delivered + len(delivered_at),
+        "hop_successes": tally.hop_successes + len(hops_delivered),
+        "latency_sum_s": tally.latency_sum_s
+        + sum(at - generated_at[packet] for packet, at in delivered_at.items()),
+        "generated_at": {
+            packet: float(generated_at[packet])
+            for packet in sorted(in_flight)
+            if packet in generated_at
+        },
+        "delivered_at": {
+            packet: float(delivered_at[packet])
+            for packet in sorted(in_flight)
+            if packet in delivered_at
+        },
+        "hops_delivered": sorted(
+            [packet, hop] for packet, hop in hops_delivered if packet in in_flight
+        ),
+    }
+
+
+def _measurement_state(world: SimulationWorld) -> dict[str, Any]:
+    """The neighbour measurements as a resumed run needs them."""
+    run = world.measurements
+    if world.measurement_interval_s is None:
+        return {"taken_at_s": -1.0, "epoch": run.epoch, "tables": []}
+    return {
+        "taken_at_s": run.taken_at_s,
+        "epoch": run.epoch,
+        "tables": [[node_id, vars(table)] for node_id, table in run.tables.items()],
+    }
+
+
+def _packets_in_flight(world: SimulationWorld) -> dict[str, QueuedPacket]:
+    """The flow packets that are queued somewhere or on the air, by flow packet id."""
+    packets: dict[str, QueuedPacket] = {}
+    for interface in world.interfaces:
+        for packet in interface.queue:
+            packets[packet.lineage.flow_packet_id] = packet
+    for tx in world.active:
+        if tx.packet is not None:
+            packets[tx.packet.lineage.flow_packet_id] = tx.packet
+    return packets
+
+
+def _write_interface(
+    interface: InterfaceRuntime, tx_ref: Callable[[Transmission | None], dict[str, int] | None]
+) -> dict[str, Any]:
     state: dict[str, Any] = {
         "center_freq_hz": interface.center_freq_hz,
         "tx_power_dbm": interface.tx_power_dbm,
@@ -259,9 +377,13 @@ def _write_interface(interface: InterfaceRuntime, tx_ref: Any) -> dict[str, Any]
     scheduler = interface.prb
     if scheduler is not None:
         state["prb"] = {
-            **vars(scheduler),
+            "rotation": list(scheduler.rotation),
             "history": [[key, vars(item)] for key, item in scheduler.history.items()],
             "grants": [vars(grant) for grant in scheduler.grants],
+            "slot_index": scheduler.slot_index,
+            "used_prbs": scheduler.used_prbs,
+            "allocated_prb_slots": scheduler.allocated_prb_slots,
+            "planned_slots": scheduler.planned_slots,
         }
     return state
 
@@ -287,7 +409,11 @@ def _write_packet(packet: QueuedPacket) -> dict[str, Any]:
     }
 
 
-def _write_transmission(tx: Transmission, tx_ref: Any, rx_ref: Any) -> dict[str, Any]:
+def _write_transmission(
+    tx: Transmission,
+    tx_ref: Callable[[Transmission | None], dict[str, int] | None],
+    rx_ref: Callable[[Reception | None], dict[str, int] | None],
+) -> dict[str, Any]:
     return {
         "kind": tx.kind,
         "src": {_IFACE: tx.src.target_id},
@@ -298,14 +424,17 @@ def _write_transmission(tx: Transmission, tx_ref: Any, rx_ref: Any) -> dict[str,
         "mcs": tx.mcs,
         "is_jammer": tx.is_jammer,
         "reception": rx_ref(tx.reception),
+        "finished": tx.finished,
     }
 
 
-def _write_reception(reception: Reception, tx_ref: Any) -> dict[str, Any]:
+def _write_reception(
+    reception: Reception, tx_ref: Callable[[Transmission | None], dict[str, int] | None]
+) -> dict[str, Any]:
     return {
         "transmission": tx_ref(reception.transmission),
         "dst": {_IFACE: reception.dst.target_id},
-        "mac_failure": (None if reception.mac_failure is None else reception.mac_failure.value),
+        "mac_failure": None if reception.mac_failure is None else reception.mac_failure.value,
         "receives": reception.receives,
         "interferers": [
             [tx_ref(tx), vars(interval)] for tx, interval in reception.interferers.items()
@@ -319,6 +448,31 @@ def _write_pending(pending: PendingKnobCommit) -> dict[str, Any]:
         "state": pending.state.value,
         "applied_at_s": pending.applied_at_s,
     }
+
+
+def _write_event_payload(
+    kind: str,
+    payload: Any,
+    tx_ref: Callable[[Transmission | None], dict[str, int] | None],
+) -> Any:
+    if kind == "tx_end":
+        return tx_ref(payload)
+    if kind in _INTERFACE_EVENTS or kind in _SLOT_TABLE_EVENTS:
+        if isinstance(payload, tuple):
+            return [{_IFACE: payload[0].target_id}, payload[1]]
+        return {_IFACE: payload.target_id}
+    if kind == "traffic_arrival":
+        return {_FLOW: payload.spec.flow_id}
+    if kind == "jammer_edge":
+        jammer, on = payload
+        return [{_JAMMER: jammer.jammer_id}, on]
+    if kind == "ir_event":
+        return {_EVENT: payload.event_id}
+    if kind in _PENDING_EVENTS:
+        return _write_pending(payload)
+    if kind in _PLAIN_EVENTS:
+        return None
+    return payload  # a fault edge carries plain data
 
 
 def rng_state(rng: SeededRng) -> dict[str, Any]:
@@ -335,256 +489,905 @@ def restore_rng(rng: SeededRng, state: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Import
+# Reading
 # ---------------------------------------------------------------------------
 
 
-def import_state(world: SimulationWorld, state: dict[str, Any]) -> None:
-    """Make a world freshly built from a plan hold the run state a checkpoint saved."""
+@dataclass
+class _NodeState:
+    failed: bool
+    enabled: bool
+    next_hop_overrides: dict[str, str | None]
+    handover_count: int
+
+
+@dataclass
+class _InterfaceState:
+    values: dict[str, Any]
+    queue: list[QueuedPacket]
+    current_tx: int | None
+    rng: dict[str, Any] | None
+    mac: Any
+    prb: PrbState | None
+
+
+@dataclass
+class _Restored:
+    """A state read whole and found sound, ready to be installed in a world."""
+
+    now: float
+    sequence: int
+    edges_evaluated: int
+    needs_refresh: bool
+    state_epoch: int
+    tally: RunTally
+    tracker: dict[str, Any]
+    nodes: dict[str, _NodeState]
+    links_in_outage: list[str]
+    logical_recomputations: int
+    interfaces: dict[str, _InterfaceState]
+    jammers: list[tuple[str, bool, Any, int | None]]
+    flows: dict[str, tuple[int, dict[str, Any]]]
+    transmissions: list[Transmission]
+    on_air: int
+    receptions: list[Reception]
+    in_flight: int
+    knob_waiters: list[PendingKnobCommit]
+    queue: list[tuple[float, int, int, str, Any]]
+    coupling: list[CouplingEdge]
+    evaluations: int
+    measurements: MeasurementRun
+
+
+def check_state_header(state: dict[str, Any], *, sim_time_s: float) -> None:
+    """Check what can be checked about a state before any plan is at hand: that it is written in
+    this engine's layout, and that it stands at the virtual time its checkpoint names.
+
+    A checkpoint staged on an engine before the engine is prepared is checked here when it is
+    staged, so that a file whose state contradicts its own header is refused at once; what
+    depends on the plan is checked when the run is resumed from it.
+    """
+    if not isinstance(state, dict):
+        raise _invalid("the state is not an object")
     if state.get("format") != STATE_FORMAT:
-        raise WsimError(
-            "the checkpoint holds a run state this engine cannot read",
-            details={"reason": "unknown_state_format", "format": state.get("format")},
+        raise _invalid(
+            f"the state is written in the layout {state.get('format')!r}, not {STATE_FORMAT!r}"
         )
-    world.now = float(state["now"])
-    world._sequence = int(state["sequence"])
-    world.edges_evaluated = int(state["edges_evaluated"])
-    world._needs_refresh = bool(state["needs_refresh"])
-    world.state_epoch = int(state["state_epoch"])
-    world.records = [PacketEventRecord.model_validate(record) for record in state["packet_records"]]
-    world.events = [
-        TraceEvent(
-            float(item["sim_time_s"]),
-            str(item["event_kind"]),
-            str(item["target_id"]),
-            dict(item["payload"]),
+    now = _number(_field(state, "now"), "now")
+    if abs(now - sim_time_s) > 1e-9:
+        raise _invalid(
+            f"the state is at virtual time {now!r}, while the checkpoint says {sim_time_s!r}"
         )
-        for item in state["engine_events"]
+
+
+def measurement_period(state: dict[str, Any]) -> float | None:
+    """The period a checkpoint's run measured its nodes' neighbours on: ``None`` for on demand.
+
+    The period is part of how the engine was set up, not of the run's state, so it is read before
+    a world is built: the engine has to be set up the same way to resume the run exactly.
+    """
+    period = _field(state, "measurement_interval_s")
+    if period is None:
+        return None
+    seconds = _number(period, "measurement_interval_s")
+    if seconds <= 0.0:
+        raise _invalid("measurement_interval_s is not a positive number")
+    return seconds
+
+
+def import_state(world: SimulationWorld, state: dict[str, Any], *, sim_time_s: float) -> None:
+    """Make a world freshly built from a plan hold the run state a checkpoint saved.
+
+    The state is read and checked whole first: if any of it is not sound, a
+    :class:`~wsim.contracts.errors.SchemaValidationError` is raised and the world is left as it
+    was. ``sim_time_s`` is the virtual time the checkpoint's header names, which the state has to
+    agree with.
+    """
+    check_state_header(state, sim_time_s=sim_time_s)
+    restored = _read_state(state, world, sim_time_s)
+    _install(world, restored)
+
+
+def _read_state(state: dict[str, Any], world: SimulationWorld, sim_time_s: float) -> _Restored:
+    """Read ``state`` into what a world will be given, checking all of it."""
+    if not isinstance(state, dict):
+        raise _invalid("the state is not an object")
+    if state.get("format") != STATE_FORMAT:
+        raise _invalid(
+            f"the state is written in the layout {state.get('format')!r}, not {STATE_FORMAT!r}"
+        )
+    now = _number(_field(state, "now"), "now")
+    if abs(now - sim_time_s) > 1e-9:
+        raise _invalid(
+            f"the state is at virtual time {now!r}, while the checkpoint says {sim_time_s!r}"
+        )
+    nodes = _read_nodes(_list(_field(state, "nodes"), "nodes"), world)
+    links = [
+        _text(item, f"links_in_outage[{index}]")
+        for index, item in enumerate(_list(_field(state, "links_in_outage"), "links_in_outage"))
     ]
-    vars(world.tracker).clear()
-    vars(world.tracker).update(copy.deepcopy(state["tracker"]))
-    for node_id, node_state in state["nodes"]:
-        node = world.nodes[str(node_id)]
-        node.failed = bool(node_state["failed"])
-        node.enabled = bool(node_state["enabled"])
-        node.next_hop_overrides = {
-            str(key): value for key, value in node_state["next_hop_overrides"].items()
-        }
-        node.handover_count = int(node_state["handover_count"])
-    for link_id in state["links_in_outage"]:
-        world.logical.links[str(link_id)].outage = True
-    world.logical.mark_dirty()
-    world.logical.recomputations = int(state["logical_recomputations"])
-
-    # Transmissions and receptions refer to each other and to the Radio Interfaces; the
-    # interfaces refer back to them. Everything is built first and joined afterwards.
-    transmissions = [_read_transmission(world, item) for item in state["transmissions"]]
-    receptions = [_read_reception(world, item, transmissions) for item in state["receptions"]]
-    for tx, written in zip(transmissions, state["transmissions"], strict=True):
-        reference = written["reception"]
-        tx.reception = None if reference is None else receptions[reference[_RX]]
-    world.active = transmissions[: int(state["on_air"])]
-    world.receptions = receptions[: int(state["in_flight"])]
-
-    interfaces = {item[0]: item[1] for item in state["interfaces"]}
-    assert list(interfaces) == [item.target_id for item in world.interfaces]
-    for interface in world.interfaces:
-        _read_interface(world, interface, interfaces[interface.target_id], transmissions)
-
-    jammers = {jammer.jammer_id: jammer for jammer in world.jammers}
-    for jammer_id, jammer_state in state["jammers"]:
-        jammer = jammers[str(jammer_id)]
-        jammer.window_open = bool(jammer_state["window_open"])
-        jammer.forced_enabled = jammer_state["forced_enabled"]
-        reference = jammer_state["transmission"]
-        jammer.transmission = None if reference is None else transmissions[reference[_TX]]
-    for flow_id, flow_state in state["flows"]:
-        flow = world.flows[str(flow_id)]
-        flow.emitted = int(flow_state["emitted"])
-        restore_rng(flow.rng, flow_state["rng"])
-    world.knob_waiters = [_read_pending(item) for item in state["knob_waiters"]]
-
-    def payload_of(kind: str, payload: Any) -> Any:
-        if kind == "tx_end":
-            return transmissions[payload[_TX]]
-        if kind in _INTERFACE_EVENTS or kind in _SLOT_TABLE_EVENTS:
-            if isinstance(payload, list):
-                return (world.by_target[payload[0][_IFACE]], int(payload[1]))
-            return world.by_target[payload[_IFACE]]
-        if kind == "traffic_arrival":
-            return world.flows[payload[_FLOW]]
-        if kind == "jammer_edge":
-            return (jammers[payload[0][_JAMMER]], bool(payload[1]))
-        if kind == "ir_event":
-            return next(event for event in world.irs.events if event.event_id == payload[_EVENT])
-        if kind in _PENDING_EVENTS:
-            return _read_pending(payload)
-        return payload
-
-    world._queue = [
-        (
-            float(time_s),
-            int(priority),
-            int(sequence),
-            str(kind),
-            payload_of(str(kind), payload),
-        )
-        for time_s, priority, sequence, kind, payload in state["queue"]
-    ]
-    heapq.heapify(world._queue)
-    world.coupling.replace_edges(
-        CouplingEdge(
-            src_id=str(src_id),
-            dst_id=str(dst_id),
-            coupling_db=float(coupling_db),
-            rx_gain_db=float(rx_gain_db),
-            low_hz=float(low_hz),
-            high_hz=float(high_hz),
-        )
-        for src_id, dst_id, coupling_db, rx_gain_db, low_hz, high_hz in state["coupling"]["edges"]
+    unknown = [link for link in links if link not in world.logical.links]
+    if unknown:
+        raise _invalid(f"links_in_outage names links the plan does not hold: {', '.join(unknown)}")
+    interfaces = _read_interfaces(_list(_field(state, "interfaces"), "interfaces"), world)
+    jammers = _read_jammers(_list(_field(state, "jammers"), "jammers"), world)
+    flows = _read_flows(_list(_field(state, "flows"), "flows"), world)
+    written_transmissions = _list(_field(state, "transmissions"), "transmissions")
+    transmissions, on_air = _read_transmissions(
+        written_transmissions, _whole(_field(state, "on_air"), "on_air"), world
     )
-    world.coupling.evaluations = int(state["coupling"]["evaluations"])
-    world.handovers = [HandoverEventRecord.model_validate(record) for record in state["handovers"]]
-    world.prb_allocations = [
-        PrbAllocationEntry.model_validate(entry) for entry in state["prb_allocations"]
+    receptions, in_flight = _read_receptions(
+        _list(_field(state, "receptions"), "receptions"),
+        _whole(_field(state, "in_flight"), "in_flight"),
+        transmissions,
+        written_transmissions,
+        world,
+    )
+    for interface_state in interfaces.values():
+        reference = interface_state.values["current_tx"]
+        interface_state.current_tx = (
+            None if reference is None else _index(reference, _TX, len(transmissions), "current_tx")
+        )
+    for _jammer_id, _window_open, _forced_enabled, tx_index in jammers:
+        if tx_index is not None and tx_index >= len(transmissions):
+            raise _invalid("a jammer names a transmission that is not written")
+    waiters = [
+        _read_pending(item, f"knob_waiters[{index}]")
+        for index, item in enumerate(_list(_field(state, "knob_waiters"), "knob_waiters"))
     ]
-    measurement = state["measurements"]
-    world.measurements = MeasurementRun(
-        tables={
-            str(node_id): NeighborTable(
-                rsrp_dbm=dict(table["rsrp_dbm"]),
-                rsrq_db=dict(table["rsrq_db"]),
-                doppler_hz=dict(table["doppler_hz"]),
+    queue = _read_queue(_list(_field(state, "queue"), "queue"), world, transmissions)
+    coupling = _read_coupling(_table(_field(state, "coupling"), "coupling"), interfaces)
+    return _Restored(
+        now=now,
+        sequence=_whole(_field(state, "sequence"), "sequence"),
+        edges_evaluated=_whole(_field(state, "edges_evaluated"), "edges_evaluated"),
+        needs_refresh=_flag(_field(state, "needs_refresh"), "needs_refresh"),
+        state_epoch=_whole(_field(state, "state_epoch"), "state_epoch"),
+        tally=_read_tally(_table(_field(state, "tally"), "tally")),
+        tracker=_read_tracker(_table(_field(state, "tracker"), "tracker")),
+        nodes=nodes,
+        links_in_outage=links,
+        logical_recomputations=_whole(
+            _field(state, "logical_recomputations"), "logical_recomputations"
+        ),
+        interfaces=interfaces,
+        jammers=jammers,
+        flows=flows,
+        transmissions=transmissions,
+        on_air=on_air,
+        receptions=receptions,
+        in_flight=in_flight,
+        knob_waiters=waiters,
+        queue=queue,
+        coupling=coupling,
+        evaluations=_whole(
+            _field(_table(_field(state, "coupling"), "coupling"), "evaluations"),
+            "coupling.evaluations",
+        ),
+        measurements=_read_measurements(
+            _table(_field(state, "measurements"), "measurements"), nodes
+        ),
+    )
+
+
+def _read_nodes(items: list[Any], world: SimulationWorld) -> dict[str, _NodeState]:
+    nodes: dict[str, _NodeState] = {}
+    for index, item in enumerate(items):
+        where = f"nodes[{index}]"
+        entry = _list(item, where)
+        if len(entry) != 2:
+            raise _invalid(f"{where} is not a pair of a node and its state")
+        node_id = _text(entry[0], f"{where}[0]")
+        if node_id in nodes:
+            raise _invalid(f"{where} names node {node_id!r} a second time")
+        if node_id not in world.nodes:
+            raise _invalid(f"{where} names node {node_id!r}, which the plan does not hold")
+        table = _table(entry[1], f"{where}[1]")
+        overrides: dict[str, str | None] = {}
+        for destination, next_hop in _table(
+            _field(table, "next_hop_overrides"), f"{where}.next_hop_overrides"
+        ).items():
+            overrides[_text(destination, f"{where}.next_hop_overrides")] = (
+                None if next_hop is None else _text(next_hop, f"{where}.next_hop_overrides")
             )
-            for node_id, table in measurement["tables"]
-        },
-        taken_at_s=float(measurement["taken_at_s"]),
-        epoch=int(measurement["epoch"]),
-    )
-
-
-def _read_transmission(world: SimulationWorld, state: dict[str, Any]) -> Transmission:
-    from wsim.engine_ref.world import Transmission
-
-    dst = state["dst"]
-    return Transmission(
-        kind=str(state["kind"]),
-        src=world.by_target[state["src"][_IFACE]],
-        start_s=float(state["start_s"]),
-        end_s=float(state["end_s"]),
-        dst=None if dst is None else world.by_target[dst[_IFACE]],
-        packet=None if state["packet"] is None else _read_packet(world, state["packet"]),
-        mcs=int(state["mcs"]),
-        is_jammer=bool(state["is_jammer"]),
-    )
-
-
-def _read_reception(
-    world: SimulationWorld, state: dict[str, Any], transmissions: list[Transmission]
-) -> Reception:
-    from wsim.engine_ref.world import Reception
-
-    failure = state["mac_failure"]
-    reception = Reception(
-        transmission=transmissions[state["transmission"][_TX]],
-        dst=world.by_target[state["dst"][_IFACE]],
-        mac_failure=None if failure is None else FailureReasonCode(str(failure)),
-        receives=bool(state["receives"]),
-    )
-    reception.interferers = {
-        transmissions[reference[_TX]]: InterfererInterval(**dict(fields))
-        for reference, fields in state["interferers"]
-    }
-    return reception
-
-
-def _read_interface(
-    world: SimulationWorld,
-    interface: InterfaceRuntime,
-    state: dict[str, Any],
-    transmissions: list[Transmission],
-) -> None:
-    interface.center_freq_hz = float(state["center_freq_hz"])
-    interface.tx_power_dbm = float(state["tx_power_dbm"])
-    interface.mcs_override = state["mcs_override"]
-    interface.pointing_az_deg = float(state["pointing_az_deg"])
-    interface.pointing_el_deg = float(state["pointing_el_deg"])
-    interface.tx_slots = tuple(int(slot) for slot in state["tx_slots"])
-    interface.queue = [_read_packet(world, item) for item in state["queue"]]
-    reference = state["current_tx"]
-    interface.current_tx = None if reference is None else transmissions[reference[_TX]]
-    interface.receptions = int(state["receptions"])
-    interface.opportunity_pending = bool(state["opportunity_pending"])
-    interface.slot_table_epoch = int(state["slot_table_epoch"])
-    interface.busy_wait_s = float(state["busy_wait_s"])
-    if interface.rng is not None and state["rng"] is not None:
-        restore_rng(interface.rng, state["rng"])
-    interface.last_sinr_db = state["last_sinr_db"]
-    interface.last_interference_dbm = state["last_interference_dbm"]
-    interface.last_noise_dbm = state["last_noise_dbm"]
-    interface.last_rx_power_dbm = state["last_rx_power_dbm"]
-    interface.last_sinr_time_s = float(state["last_sinr_time_s"])
-    interface.adjudicated = int(state["adjudicated"])
-    interface.failed_adjudications = int(state["failed_adjudications"])
-    interface.mac = _read_mac(state["mac"])
-    scheduler = state.get("prb")
-    if scheduler is None:
-        interface.prb = None
-        return
-    interface.prb = PrbState(
-        rotation=[str(item) for item in scheduler["rotation"]],
-        history={str(key): LinkHistory(**dict(item)) for key, item in scheduler["history"]},
-        grants=[PrbGrant(**dict(grant)) for grant in scheduler["grants"]],
-        slot_index=int(scheduler["slot_index"]),
-        used_prbs=int(scheduler["used_prbs"]),
-        allocated_prb_slots=int(scheduler["allocated_prb_slots"]),
-        planned_slots=int(scheduler["planned_slots"]),
-    )
-
-
-def _read_mac(state: dict[str, Any]) -> Any:
-    kind = str(state["kind"])
-    fields = {name: value for name, value in state.items() if name != "kind"}
-    if kind == "tdma":
-        slots = fields["tx_slots"]
-        fields["tx_slots"] = None if slots is None else tuple(int(slot) for slot in slots)
-        return TdmaParams(**fields)
-    if kind == "csma":
-        return CsmaParams(**fields)
-    if kind == "tx_only":
-        return TxOnlyParams(**fields)
-    if kind == "prb_ofdma":
-        return PrbOfdmaParams(
-            slot_duration_s=float(fields["slot_duration_s"]),
-            total_prbs=int(fields["total_prbs"]),
-            scheduler=str(fields["scheduler"]),
-            priority_node_ids=tuple(str(node) for node in fields["priority_node_ids"]),
-            max_tx_attempts=int(fields["max_tx_attempts"]),
+        nodes[node_id] = _NodeState(
+            failed=_flag(_field(table, "failed"), f"{where}.failed"),
+            enabled=_flag(_field(table, "enabled"), f"{where}.enabled"),
+            next_hop_overrides=overrides,
+            handover_count=_whole(_field(table, "handover_count"), f"{where}.handover_count"),
         )
-    raise WsimError(
-        f"the checkpoint names a MAC '{kind}' this engine does not mount",
-        details={"reason": "unknown_mac", "mac": kind},
+    _same_names(nodes, world.nodes, "nodes")
+    return nodes
+
+
+def _read_interfaces(items: list[Any], world: SimulationWorld) -> dict[str, _InterfaceState]:
+    interfaces: dict[str, _InterfaceState] = {}
+    for index, item in enumerate(items):
+        where = f"interfaces[{index}]"
+        entry = _list(item, where)
+        if len(entry) != 2:
+            raise _invalid(f"{where} is not a pair of a Radio Interface and its state")
+        target_id = _text(entry[0], f"{where}[0]")
+        interface = world.by_target.get(target_id)
+        if interface is None:
+            raise _invalid(
+                f"{where} names Radio Interface {target_id!r}, which the plan does not hold"
+            )
+        if target_id in interfaces:
+            raise _invalid(f"{where} names Radio Interface {target_id!r} a second time")
+        table = _table(entry[1], f"{where}[1]")
+        queue = [
+            _read_packet(written, f"{where}.queue[{position}]", world)
+            for position, written in enumerate(_list(_field(table, "queue"), f"{where}.queue"))
+        ]
+        rng = _field(table, "rng")
+        interfaces[target_id] = _InterfaceState(
+            values=table,
+            queue=queue,
+            current_tx=None,  # joined to its transmission once those are read
+            rng=None if rng is None else _table(rng, f"{where}.rng"),
+            mac=_read_mac(_table(_field(table, "mac"), f"{where}.mac"), f"{where}.mac"),
+            prb=_read_scheduler(_field(table, "prb", optional=True), f"{where}.prb"),
+        )
+    _same_names(interfaces, world.by_target, "interfaces")
+    return interfaces
+
+
+def _read_scheduler(state: Any, where: str) -> PrbState | None:
+    if state is None:
+        return None
+    table = _table(state, where)
+    history: dict[str, LinkHistory] = {}
+    for position, entry in enumerate(_list(_field(table, "history"), f"{where}.history")):
+        at = f"{where}.history[{position}]"
+        key, fields = _list(entry, at)
+        fields = _table(fields, at)
+        sinr = _field(fields, "sinr_db")
+        history[_text(key, at)] = LinkHistory(
+            average_bps=_number(_field(fields, "average_bps"), f"{at}.average_bps"),
+            sinr_db=None if sinr is None else _number(sinr, f"{at}.sinr_db"),
+            sinr_at_s=_number(_field(fields, "sinr_at_s"), f"{at}.sinr_at_s"),
+            granted_bits=_whole(_field(fields, "granted_bits"), f"{at}.granted_bits"),
+        )
+    grants: list[PrbGrant] = []
+    for position, item in enumerate(_list(_field(table, "grants"), f"{where}.grants")):
+        at = f"{where}.grants[{position}]"
+        fields = _table(item, at)
+        grants.append(
+            PrbGrant(
+                link=_text(_field(fields, "link"), f"{at}.link"),
+                node_id=_text(_field(fields, "node_id"), f"{at}.node_id"),
+                direction=_text(_field(fields, "direction"), f"{at}.direction"),
+                prb_count=_whole(_field(fields, "prb_count"), f"{at}.prb_count"),
+                start_prb=_whole(_field(fields, "start_prb"), f"{at}.start_prb"),
+            )
+        )
+    return PrbState(
+        rotation=[
+            _text(item, f"{where}.rotation")
+            for item in _list(_field(table, "rotation"), f"{where}.rotation")
+        ],
+        history=history,
+        grants=grants,
+        slot_index=_whole(_field(table, "slot_index"), f"{where}.slot_index"),
+        used_prbs=_whole(_field(table, "used_prbs"), f"{where}.used_prbs"),
+        allocated_prb_slots=_whole(
+            _field(table, "allocated_prb_slots"), f"{where}.allocated_prb_slots"
+        ),
+        planned_slots=_whole(_field(table, "planned_slots"), f"{where}.planned_slots"),
     )
 
 
-def _read_packet(world: SimulationWorld, state: dict[str, Any]) -> QueuedPacket:
+def _read_mac(state: dict[str, Any], where: str) -> Any:
+    kind = _text(_field(state, "kind"), f"{where}.kind")
+    fields = {name: value for name, value in state.items() if name != "kind"}
+    try:
+        if kind == "tdma":
+            slots = fields["tx_slots"]
+            fields["tx_slots"] = None if slots is None else tuple(int(s) for s in slots)
+            return TdmaParams(**fields)
+        if kind == "csma":
+            return CsmaParams(**fields)
+        if kind == "tx_only":
+            return TxOnlyParams(**fields)
+        if kind == "prb_ofdma":
+            return PrbOfdmaParams(
+                slot_duration_s=_number(fields["slot_duration_s"], f"{where}.slot_duration_s"),
+                total_prbs=_whole(fields["total_prbs"], f"{where}.total_prbs"),
+                scheduler=_text(fields["scheduler"], f"{where}.scheduler"),
+                priority_node_ids=tuple(
+                    _text(node, f"{where}.priority_node_ids")
+                    for node in _list(fields["priority_node_ids"], f"{where}.priority_node_ids")
+                ),
+                max_tx_attempts=_whole(fields["max_tx_attempts"], f"{where}.max_tx_attempts"),
+            )
+    except KeyError as error:
+        raise _invalid(f"{where} is missing {error.args[0]!r}") from error
+    except (TypeError, ValueError) as error:
+        raise _invalid(f"{where} does not describe a MAC this engine mounts: {error}") from error
+    raise _invalid(f"{where} names the MAC {kind!r}, which this engine does not mount")
+
+
+def _read_packet(state: Any, where: str, world: SimulationWorld) -> QueuedPacket:
     from wsim.engine_ref.world import QueuedPacket
 
-    link_id = state["link"]
+    table = _table(state, where)
+    link_id = _field(table, "link")
+    try:
+        lineage = PacketLineage.model_validate(table["lineage"])
+    except (KeyError, ValueError) as error:
+        raise _invalid(f"{where} carries no sound lineage") from error
+    link = None
+    if link_id is not None:
+        link_id = _text(link_id, f"{where}.link")
+        link = world.logical.links.get(link_id)
+        if link is None:
+            raise _invalid(f"{where} is bound for link {link_id!r}, which the plan does not hold")
     return QueuedPacket(
-        lineage=PacketLineage.model_validate(state["lineage"]),
-        dst_node_id=str(state["dst_node_id"]),
-        size_bytes=int(state["size_bytes"]),
-        mcs=int(state["mcs"]),
-        generated_at_s=float(state["generated_at_s"]),
-        link=None if link_id is None else world.logical.links[str(link_id)],
+        lineage=lineage,
+        dst_node_id=_text(_field(table, "dst_node_id"), f"{where}.dst_node_id"),
+        size_bytes=_whole(_field(table, "size_bytes"), f"{where}.size_bytes"),
+        mcs=_whole(_field(table, "mcs"), f"{where}.mcs"),
+        generated_at_s=_number(_field(table, "generated_at_s"), f"{where}.generated_at_s"),
+        link=link,
     )
 
 
-def _read_pending(state: dict[str, Any]) -> PendingKnobCommit:
-    applied = state["applied_at_s"]
+def _read_jammers(
+    items: list[Any], world: SimulationWorld
+) -> list[tuple[str, bool, Any, int | None]]:
+    known = {jammer.jammer_id: jammer for jammer in world.jammers}
+    read: dict[str, tuple[str, bool, Any, int | None]] = {}
+    for index, item in enumerate(items):
+        where = f"jammers[{index}]"
+        entry = _list(item, where)
+        if len(entry) != 2:
+            raise _invalid(f"{where} is not a pair of a jammer and its state")
+        jammer_id = _text(entry[0], f"{where}[0]")
+        if jammer_id not in known:
+            raise _invalid(f"{where} names jammer {jammer_id!r}, which the plan does not hold")
+        table = _table(entry[1], f"{where}[1]")
+        reference = _field(table, "transmission")
+        read[jammer_id] = (
+            jammer_id,
+            _flag(_field(table, "window_open"), f"{where}.window_open"),
+            _field(table, "forced_enabled"),
+            None
+            if reference is None
+            else _whole(_ref(reference, _TX, f"{where}.transmission"), where),
+        )
+    _same_names(read, known, "jammers")
+    return list(read.values())
+
+
+def _read_flows(items: list[Any], world: SimulationWorld) -> dict[str, tuple[int, dict[str, Any]]]:
+    flows: dict[str, tuple[int, dict[str, Any]]] = {}
+    for index, item in enumerate(items):
+        where = f"flows[{index}]"
+        entry = _list(item, where)
+        if len(entry) != 2:
+            raise _invalid(f"{where} is not a pair of a traffic flow and its state")
+        flow_id = _text(entry[0], f"{where}[0]")
+        if flow_id not in world.flows:
+            raise _invalid(f"{where} names traffic flow {flow_id!r}, which the plan does not hold")
+        table = _table(entry[1], f"{where}[1]")
+        flows[flow_id] = (
+            _whole(_field(table, "emitted"), f"{where}.emitted"),
+            _table(_field(table, "rng"), f"{where}.rng"),
+        )
+    _same_names(flows, world.flows, "flows")
+    return flows
+
+
+def _read_transmissions(
+    items: list[Any], on_air: int, world: SimulationWorld
+) -> tuple[list[Transmission], int]:
+    from wsim.engine_ref.world import Transmission
+
+    transmissions: list[Transmission] = []
+    for index, item in enumerate(items):
+        where = f"transmissions[{index}]"
+        table = _table(item, where)
+        destination = _field(table, "dst")
+        packet = _field(table, "packet")
+        transmissions.append(
+            Transmission(
+                kind=_text(_field(table, "kind"), f"{where}.kind"),
+                src=world.by_target[_ref(_field(table, "src"), _IFACE, f"{where}.src")],
+                start_s=_number(_field(table, "start_s"), f"{where}.start_s"),
+                end_s=_number(_field(table, "end_s"), f"{where}.end_s"),
+                dst=(
+                    None
+                    if destination is None
+                    else world.by_target[_ref(destination, _IFACE, f"{where}.dst")]
+                ),
+                packet=None if packet is None else _read_packet(packet, f"{where}.packet", world),
+                mcs=_whole(_field(table, "mcs"), f"{where}.mcs"),
+                is_jammer=_flag(_field(table, "is_jammer"), f"{where}.is_jammer"),
+                finished=_flag(_field(table, "finished"), f"{where}.finished"),
+            )
+        )
+    if on_air > len(transmissions):
+        raise _invalid(f"on_air is {on_air}, but {len(transmissions)} transmissions are written")
+    return transmissions, on_air
+
+
+def _read_receptions(
+    items: list[Any],
+    in_flight: int,
+    transmissions: list[Transmission],
+    written_transmissions: list[Any],
+    world: SimulationWorld,
+) -> tuple[list[Reception], int]:
+    from wsim.engine_ref.world import Reception
+
+    if in_flight > len(items):
+        raise _invalid(f"in_flight is {in_flight}, but {len(items)} receptions are written")
+    receptions: list[Reception] = []
+    for index, item in enumerate(items):
+        where = f"receptions[{index}]"
+        table = _table(item, where)
+        failure = _field(table, "mac_failure")
+        if failure is not None:
+            failure = _failure_reason(_text(failure, f"{where}.mac_failure"), where)
+        reception = Reception(
+            transmission=transmissions[
+                _index(
+                    _field(table, "transmission"),
+                    _TX,
+                    len(transmissions),
+                    f"{where}.transmission",
+                )
+            ],
+            dst=world.by_target[_ref(_field(table, "dst"), _IFACE, f"{where}.dst")],
+            mac_failure=failure,
+            receives=_flag(_field(table, "receives"), f"{where}.receives"),
+        )
+        interferers: dict[Transmission, InterfererInterval] = {}
+        for position, entry in enumerate(
+            _list(_field(table, "interferers"), f"{where}.interferers")
+        ):
+            at = f"{where}.interferers[{position}]"
+            reference, fields = _list(entry, at)
+            fields = _table(fields, at)
+            interferers[transmissions[_index(reference, _TX, len(transmissions), at)]] = (
+                InterfererInterval(
+                    start_s=_number(_field(fields, "start_s"), f"{at}.start_s"),
+                    end_s=_number(_field(fields, "end_s"), f"{at}.end_s"),
+                    psd_dbm_hz=_number(_field(fields, "psd_dbm_hz"), f"{at}.psd_dbm_hz"),
+                    rx_gain_db=_number(_field(fields, "rx_gain_db"), f"{at}.rx_gain_db"),
+                    low_hz=_number(_field(fields, "low_hz"), f"{at}.low_hz"),
+                    high_hz=_number(_field(fields, "high_hz"), f"{at}.high_hz"),
+                    is_jammer=_flag(_field(fields, "is_jammer"), f"{at}.is_jammer"),
+                )
+            )
+        reception.interferers = interferers
+        receptions.append(reception)
+    if len(written_transmissions) != len(transmissions):
+        raise _invalid("the transmissions are not all written")
+    for index, written in enumerate(written_transmissions):
+        reference = _field(_table(written, f"transmissions[{index}]"), "reception")
+        if reference is not None:
+            transmissions[index].reception = receptions[
+                _index(reference, _RX, len(receptions), f"transmissions[{index}].reception")
+            ]
+    return receptions, in_flight
+
+
+def _read_pending(state: Any, where: str) -> PendingKnobCommit:
+    table = _table(state, where)
+    try:
+        commit = ScheduledKnobCommit.model_validate(table["commit"])
+    except (KeyError, ValueError) as error:
+        raise _invalid(f"{where} carries no sound Control Knob commit") from error
+    state_name = _text(_field(table, "state"), f"{where}.state")
+    try:
+        state = KnobCommitState(state_name)
+    except ValueError as error:
+        raise _invalid(
+            f"{where} is in the state {state_name!r}, which is no commit state"
+        ) from error
+    applied = _field(table, "applied_at_s")
     return PendingKnobCommit(
-        commit=ScheduledKnobCommit.model_validate(state["commit"]),
-        state=KnobCommitState(str(state["state"])),
-        applied_at_s=None if applied is None else float(applied),
+        commit=commit,
+        state=state,
+        applied_at_s=None if applied is None else _number(applied, f"{where}.applied_at_s"),
     )
+
+
+def _read_queue(
+    items: list[Any],
+    world: SimulationWorld,
+    transmissions: list[Transmission],
+) -> list[tuple[float, int, int, str, Any]]:
+    from wsim.engine_ref.world import _handlers
+
+    kinds = set(_handlers())
+    jammers = {jammer.jammer_id: jammer for jammer in world.jammers}
+    events = {event.event_id: event for event in world.irs.events}
+    queue: list[tuple[float, int, int, str, Any]] = []
+    for index, item in enumerate(items):
+        where = f"queue[{index}]"
+        entry = _list(item, where)
+        if len(entry) != 5:
+            raise _invalid(f"{where} is not a queued event of time, priority, order, kind, payload")
+        kind = _text(entry[3], f"{where}[3]")
+        if kind not in kinds:
+            raise _invalid(f"{where} is of kind {kind!r}, which this engine does not handle")
+        payload = entry[4]
+        if kind == "tx_end":
+            payload = transmissions[_index(payload, _TX, len(transmissions), where)]
+        elif kind in _INTERFACE_EVENTS or kind in _SLOT_TABLE_EVENTS:
+            payload = _read_interface_event(kind, payload, where, world)
+        elif kind == "traffic_arrival":
+            flow_id = _ref(payload, _FLOW, where)
+            if flow_id not in world.flows:
+                raise _invalid(
+                    f"{where} names traffic flow {flow_id!r}, which the plan does not hold"
+                )
+            payload = world.flows[flow_id]
+        elif kind == "jammer_edge":
+            reference, on = _list(payload, where)
+            jammer_id = _ref(reference, _JAMMER, where)
+            if jammer_id not in jammers:
+                raise _invalid(f"{where} names jammer {jammer_id!r}, which the plan does not hold")
+            payload = (jammers[jammer_id], _flag(on, where))
+        elif kind == "ir_event":
+            event_id = _ref(payload, _EVENT, where)
+            if event_id not in events:
+                raise _invalid(
+                    f"{where} names stream event {event_id!r}, which the plan does not hold"
+                )
+            payload = events[event_id]
+        elif kind in _PENDING_EVENTS:
+            payload = _read_pending(payload, where)
+        elif kind in _PLAIN_EVENTS:
+            payload = None
+        else:
+            payload = _read_fault_edge(payload, where)
+        queue.append(
+            (
+                _number(entry[0], f"{where}[0]"),
+                _whole(entry[1], f"{where}[1]"),
+                _whole(entry[2], f"{where}[2]"),
+                kind,
+                payload,
+            )
+        )
+    return queue
+
+
+def _read_interface_event(kind: str, payload: Any, where: str, world: SimulationWorld) -> Any:
+    """The payload of an event that fires on a Radio Interface: the interface alone, or with its
+    slot-table epoch."""
+    if kind in _SLOT_TABLE_EVENTS:
+        reference, epoch = _list(payload, where)
+        return (
+            world.by_target[_ref(reference, _IFACE, where)],
+            _whole(epoch, where),
+        )
+    return world.by_target[_ref(payload, _IFACE, where)]
+
+
+def _read_fault_edge(payload: Any, where: str) -> Any:
+    rule, targets, active = _list(payload, where)
+    return (
+        _text(rule, where),
+        [_text(target, where) for target in _list(targets, where)],
+        _flag(active, where),
+    )
+
+
+def _read_coupling(
+    state: dict[str, Any], interfaces: dict[str, _InterfaceState]
+) -> list[CouplingEdge]:
+    edges: list[CouplingEdge] = []
+    for index, item in enumerate(_list(_field(state, "edges"), "coupling.edges")):
+        where = f"coupling.edges[{index}]"
+        entry = _list(item, where)
+        if len(entry) != 6:
+            raise _invalid(f"{where} is not an edge of source, receiver and four numbers")
+        source, receiver = _text(entry[0], where), _text(entry[1], where)
+        if source not in interfaces or receiver not in interfaces:
+            raise _invalid(f"{where} joins Radio Interfaces the plan does not hold")
+        edges.append(
+            CouplingEdge(
+                src_id=source,
+                dst_id=receiver,
+                coupling_db=_number(entry[2], where),
+                rx_gain_db=_number(entry[3], where),
+                low_hz=_number(entry[4], where),
+                high_hz=_number(entry[5], where),
+            )
+        )
+    return edges
+
+
+def _read_measurements(state: dict[str, Any], nodes: dict[str, _NodeState]) -> MeasurementRun:
+    tables: dict[str, NeighborTable] = {}
+    for index, item in enumerate(_list(_field(state, "tables"), "measurements.tables")):
+        where = f"measurements.tables[{index}]"
+        node_id, fields = _list(item, where)
+        node_id = _text(node_id, where)
+        if node_id not in nodes:
+            raise _invalid(f"{where} names node {node_id!r}, which the plan does not hold")
+        table = _table(fields, where)
+        tables[node_id] = NeighborTable(
+            rsrp_dbm={
+                station: _number(level, where)
+                for station, level in _table(_field(table, "rsrp_dbm"), where).items()
+            },
+            rsrq_db={
+                station: _number(level, where)
+                for station, level in _table(_field(table, "rsrq_db"), where).items()
+            },
+            doppler_hz={
+                station: _number(level, where)
+                for station, level in _table(_field(table, "doppler_hz"), where).items()
+            },
+        )
+    return MeasurementRun(
+        tables=tables,
+        taken_at_s=_number(_field(state, "taken_at_s"), "measurements.taken_at_s"),
+        epoch=_whole(_field(state, "epoch"), "measurements.epoch"),
+    )
+
+
+def _read_tally(state: dict[str, Any]) -> RunTally:
+    from wsim.engine_ref.world import RunTally
+
+    failures = {
+        _text(reason, "tally.failure_reasons"): _whole(count, "tally.failure_reasons")
+        for reason, count in _table(
+            _field(state, "failure_reasons"), "tally.failure_reasons"
+        ).items()
+    }
+    return RunTally(
+        packet_records=_whole(_field(state, "packet_records"), "tally.packet_records"),
+        engine_events=_whole(_field(state, "engine_events"), "tally.engine_events"),
+        failure_reasons=failures,
+        sinr_sum_db=_number(_field(state, "sinr_sum_db"), "tally.sinr_sum_db"),
+        sinr_count=_whole(_field(state, "sinr_count"), "tally.sinr_count"),
+        packets_generated=0,  # of the tracker: filled in when the tracker is read
+        packets_delivered=0,
+        hop_successes=0,
+        latency_sum_s=0.0,
+        handovers=_whole(_field(state, "handovers"), "tally.handovers"),
+        prb_allocations=_whole(_field(state, "prb_allocations"), "tally.prb_allocations"),
+    )
+
+
+def _read_tracker(state: dict[str, Any]) -> dict[str, Any]:
+    """The tracker's tables as the resumed world will hold them: the next sequence number of each
+    flow, and an entry for each flow packet still in flight and no other."""
+    generated = _times(_field(state, "generated_at"), "tracker.generated_at")
+    delivered = _times(_field(state, "delivered_at"), "tracker.delivered_at")
+    unknown = sorted(set(delivered) - set(generated))
+    if unknown:
+        raise _invalid(
+            f"tracker.delivered_at names flow packets with no generation time: {', '.join(unknown)}"
+        )
+    hops: set[tuple[str, int]] = set()
+    for index, entry in enumerate(_list(_field(state, "hops_delivered"), "tracker.hops_delivered")):
+        at = f"tracker.hops_delivered[{index}]"
+        packet, hop = _list(entry, at)
+        hops.add((_text(packet, at), _whole(hop, at)))
+    for packet, _hop in hops:
+        if packet not in generated:
+            raise _invalid(f"tracker.hops_delivered names flow packet {packet!r} with no entry")
+    return {
+        "sequence": {
+            _text(flow_id, "tracker.sequence"): _whole(count, "tracker.sequence")
+            for flow_id, count in _table(_field(state, "sequence"), "tracker.sequence").items()
+        },
+        "hop_transmissions": _whole(
+            _field(state, "hop_transmissions"), "tracker.hop_transmissions"
+        ),
+        "generated": _whole(_field(state, "generated"), "tracker.generated"),
+        "delivered": _whole(_field(state, "delivered"), "tracker.delivered"),
+        "hop_successes": _whole(_field(state, "hop_successes"), "tracker.hop_successes"),
+        "latency_sum_s": _number(_field(state, "latency_sum_s"), "tracker.latency_sum_s"),
+        "generated_at": generated,
+        "delivered_at": delivered,
+        "hops_delivered": hops,
+    }
+
+
+def _times(state: Any, where: str) -> dict[str, float]:
+    return {_text(packet, where): _number(at, where) for packet, at in _table(state, where).items()}
+
+
+# ---------------------------------------------------------------------------
+# Installing
+# ---------------------------------------------------------------------------
+
+
+def _install(world: SimulationWorld, restored: _Restored) -> None:
+    """Give a freshly built world the run state that was read whole and found sound."""
+    # Building the fresh world traced one event of its own, the graph it computed before the
+    # checkpoint's graph replaced it. A resumed run holds what it traces from the checkpoint on.
+    world.events.clear()
+    world.records.clear()
+    world.now = restored.now
+    world._sequence = restored.sequence
+    world.edges_evaluated = restored.edges_evaluated
+    world._needs_refresh = restored.needs_refresh
+    world.state_epoch = restored.state_epoch
+    for node_id, state in restored.nodes.items():
+        node = world.nodes[node_id]
+        node.failed = state.failed
+        node.enabled = state.enabled
+        node.next_hop_overrides = dict(state.next_hop_overrides)
+        node.handover_count = state.handover_count
+    for link_id in restored.links_in_outage:
+        world.logical.links[link_id].outage = True
+    world.logical.mark_dirty()
+    world.logical.recomputations = restored.logical_recomputations
+
+    world.active = restored.transmissions[: restored.on_air]
+    world.receptions = restored.receptions[: restored.in_flight]
+    for target_id, interface_state in restored.interfaces.items():
+        _give_interface(world.by_target[target_id], interface_state, restored.transmissions)
+    jammers = {jammer.jammer_id: jammer for jammer in world.jammers}
+    for jammer_id, window_open, forced_enabled, tx_index in restored.jammers:
+        jammer = jammers[jammer_id]
+        jammer.window_open = window_open
+        jammer.forced_enabled = forced_enabled
+        jammer.transmission = None if tx_index is None else restored.transmissions[tx_index]
+    for flow_id, (emitted, stream) in restored.flows.items():
+        flow = world.flows[flow_id]
+        flow.emitted = emitted
+        restore_rng(flow.rng, stream)
+    world.knob_waiters = restored.knob_waiters
+    world._queue = list(restored.queue)
+    heapq.heapify(world._queue)
+    world.coupling.replace_edges(restored.coupling)
+    world.coupling.evaluations = restored.evaluations
+    world.measurements = restored.measurements
+
+    tracker = vars(world.tracker)
+    from wsim.engine_ref.world import RunTally
+
+    kept = restored.tracker
+    tracker[_SEQUENCE] = dict(kept["sequence"])
+    tracker[_GENERATED_AT] = dict(kept["generated_at"])
+    tracker[_DELIVERED_AT] = dict(kept["delivered_at"])
+    tracker[_HOPS_DELIVERED] = set(kept["hops_delivered"])
+    tracker["hop_transmissions"] = kept["hop_transmissions"]
+    generated_at = tracker[_GENERATED_AT]
+    tally = restored.tally
+    world.resume_tally = RunTally(
+        packet_records=tally.packet_records,
+        engine_events=tally.engine_events,
+        failure_reasons=dict(tally.failure_reasons),
+        sinr_sum_db=tally.sinr_sum_db,
+        sinr_count=tally.sinr_count,
+        packets_generated=kept["generated"] - len(tracker[_GENERATED_AT]),
+        packets_delivered=kept["delivered"] - len(tracker[_DELIVERED_AT]),
+        hop_successes=kept["hop_successes"] - len(tracker[_HOPS_DELIVERED]),
+        latency_sum_s=kept["latency_sum_s"]
+        - sum(at - generated_at[packet] for packet, at in tracker[_DELIVERED_AT].items()),
+        handovers=tally.handovers,
+        prb_allocations=tally.prb_allocations,
+    )
+
+
+def _give_interface(
+    interface: InterfaceRuntime, state: _InterfaceState, transmissions: list[Transmission]
+) -> None:
+    values = state.values
+    interface.center_freq_hz = float(values["center_freq_hz"])
+    interface.tx_power_dbm = float(values["tx_power_dbm"])
+    interface.mcs_override = values["mcs_override"]
+    interface.pointing_az_deg = float(values["pointing_az_deg"])
+    interface.pointing_el_deg = float(values["pointing_el_deg"])
+    interface.tx_slots = tuple(int(slot) for slot in values["tx_slots"])
+    interface.queue.clear()
+    interface.queue.extend(state.queue)
+    interface.current_tx = None if state.current_tx is None else transmissions[state.current_tx]
+    interface.receptions = int(values["receptions"])
+    interface.opportunity_pending = bool(values["opportunity_pending"])
+    interface.slot_table_epoch = int(values["slot_table_epoch"])
+    interface.busy_wait_s = float(values["busy_wait_s"])
+    if interface.rng is not None and state.rng is not None:
+        restore_rng(interface.rng, state.rng)
+    interface.last_sinr_db = values["last_sinr_db"]
+    interface.last_interference_dbm = values["last_interference_dbm"]
+    interface.last_noise_dbm = values["last_noise_dbm"]
+    interface.last_rx_power_dbm = values["last_rx_power_dbm"]
+    interface.last_sinr_time_s = float(values["last_sinr_time_s"])
+    interface.adjudicated = int(values["adjudicated"])
+    interface.failed_adjudications = int(values["failed_adjudications"])
+    interface.mac = state.mac
+    interface.prb = state.prb
+
+
+# ---------------------------------------------------------------------------
+# Refusals and small readers
+# ---------------------------------------------------------------------------
+
+
+def _invalid(message: str) -> SchemaValidationError:
+    return SchemaValidationError(
+        f"the state of the checkpoint does not fit this engine: {message}",
+        details={"reason": "checkpoint_state_invalid"},
+    )
+
+
+def _field(table: dict[str, Any], name: str, *, optional: bool = False) -> Any:
+    if name not in table:
+        if optional:
+            return None
+        raise _invalid(f"a state section is missing {name!r}")
+    return table[name]
+
+
+def _table(value: Any, where: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise _invalid(f"{where} is not an object")
+    return value
+
+
+def _list(value: Any, where: str) -> list[Any]:
+    """A sequence, as a list: what was written as a list, or as a tuple and read back as one."""
+    if isinstance(value, tuple):
+        return list(value)
+    if not isinstance(value, list):
+        raise _invalid(f"{where} is not a list")
+    return value
+
+
+def _failure_reason(name: str, where: str) -> FailureReasonCode:
+    """The failure reason a state names by its code."""
+    try:
+        return FailureReasonCode(name)
+    except ValueError as error:
+        raise _invalid(f"{where} failed for {name!r}, which is no failure reason") from error
+
+
+def _text(value: Any, where: str) -> str:
+    if not isinstance(value, str):
+        raise _invalid(f"{where} is not text")
+    return value
+
+
+def _number(value: Any, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _invalid(f"{where} is not a number")
+    return float(value)
+
+
+def _whole(value: Any, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _invalid(f"{where} is not a whole number")
+    return int(value)
+
+
+def _flag(value: Any, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise _invalid(f"{where} is not true or false")
+    return value
+
+
+def _ref(value: Any, mark: str, where: str) -> Any:
+    if not isinstance(value, dict) or list(value) != [mark]:
+        raise _invalid(f"{where} is not a reference {mark!r}")
+    return value[mark]
+
+
+def _index(value: Any, mark: str, size: int, where: str) -> int:
+    """The number a reference names, which has to be one of the ``size`` written."""
+    index = _whole(_ref(value, mark, where), where)
+    if not 0 <= index < size:
+        raise _invalid(f"{where} names number {index} of only {size} written")
+    return index
+
+
+def _same_names(read: dict[str, Any], known: dict[str, Any], what: str) -> None:
+    """Every id of the plan is written once, and no other: nothing may be left out or added."""
+    missing = sorted(set(known) - set(read))
+    if missing:
+        raise _invalid(f"{what} is missing {', '.join(missing)}")
+    extra = sorted(set(read) - set(known))
+    if extra:
+        raise _invalid(f"{what} names what the plan does not hold: {', '.join(extra)}")

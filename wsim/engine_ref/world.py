@@ -18,9 +18,9 @@ from __future__ import annotations
 import heapq
 import math
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -103,6 +103,70 @@ class LoadedIrs:
     events: tuple[StreamEvent, ...] = ()
 
 
+class PacketStore(Protocol):
+    """What the engine needs of a Radio Interface's packets waiting for transmission.
+
+    Packets join at the end and are taken in the order they queued. Most interfaces keep a list;
+    one that schedules ``Physical Resource Blocks`` keeps :class:`~wsim.engine_ref.prb.LinkQueues`,
+    which also hands out the first packet of one link without walking the rest.
+    """
+
+    def append(self, packet: QueuedPacket) -> None: ...
+
+    def pop(self, index: int = 0) -> QueuedPacket: ...
+
+    def clear(self) -> None: ...
+
+    def extend(self, packets: Iterable[QueuedPacket]) -> None: ...
+
+    def __len__(self) -> int: ...
+
+    def __iter__(self) -> Iterator[QueuedPacket]: ...
+
+
+@dataclass
+class RunTally:
+    """What a run produced before the checkpoint it was resumed from, counted.
+
+    A run resumed from a checkpoint holds the packet records and engine events it made from the
+    checkpoint on; the checkpoint keeps what came before as counts and sums, so that the results
+    of the resumed run still describe the whole run without carrying its whole history.
+    """
+
+    packet_records: int = 0
+    engine_events: int = 0
+    failure_reasons: dict[str, int] = field(default_factory=dict)
+    sinr_sum_db: float = 0.0
+    sinr_count: int = 0
+    packets_generated: int = 0
+    packets_delivered: int = 0
+    hop_successes: int = 0
+    #: Sum over the delivered flow packets of the time from generation to delivery, in seconds.
+    latency_sum_s: float = 0.0
+    handovers: int = 0
+    prb_allocations: int = 0
+
+    @property
+    def is_empty(self) -> bool:
+        """True of the tally of a run that was never resumed: it counts nothing."""
+        return not (
+            self.packet_records
+            or self.engine_events
+            or self.failure_reasons
+            or self.sinr_count
+            or self.packets_generated
+            or self.packets_delivered
+            or self.hop_successes
+            or self.handovers
+            or self.prb_allocations
+        )
+
+
+def _packet_list() -> list[QueuedPacket]:
+    """An empty queue of waiting packets: a list, for every interface that is not a PRB one."""
+    return []
+
+
 @dataclass
 class QueuedPacket:
     """A flow packet waiting at a node, carrying its lineage on the current hop."""
@@ -131,6 +195,9 @@ class Transmission:
     mcs: int = 0
     is_jammer: bool = False
     reception: Reception | None = None
+    #: Set when the transmission was ended before its airtime was over. Its ``tx_end`` event
+    #: may still be waiting in the queue, and does nothing when it fires.
+    finished: bool = False
 
 
 @dataclass(eq=False)
@@ -229,7 +296,7 @@ class InterfaceRuntime:
     policy: DataAlignmentPolicy = field(default_factory=DataAlignmentPolicy)
     jammer: JammerRuntime | None = None
     # run state
-    queue: list[QueuedPacket] = field(default_factory=list)
+    queue: PacketStore = field(default_factory=_packet_list)
     current_tx: Transmission | None = None
     receptions: int = 0
     opportunity_pending: bool = False
@@ -305,6 +372,8 @@ class SimulationWorld:
         #: Bumped whenever a Control Knob or a node's service state changes, so that nothing
         #: derived from the state (a measurement) outlives the state it was derived from.
         self.state_epoch = 0
+        #: What the run produced before the checkpoint it was resumed from; nothing otherwise.
+        self.resume_tally = RunTally()
         #: Every ``Cell Handover`` of the run, in virtual-time order.
         self.handovers: list[HandoverEventRecord] = []
         #: Every PRB allocation of the run, in slot order.
@@ -582,24 +651,44 @@ class SimulationWorld:
     # -- results -------------------------------------------------------------
 
     def results(self) -> SimulationRunOutput:
-        """The run's output: metrics plus every packet record in canonical order."""
+        """The run's output: metrics plus every packet record in canonical order.
+
+        The records are those the run made itself. For a run resumed from a checkpoint they start
+        at the checkpoint, while the metrics count the whole run: the records are summed with what
+        the checkpoint kept of the part before it (:attr:`resume_tally`).
+        """
         records = tuple(sorted(self.records, key=packet_record_order))
-        sent = self.tracker.total_e2e_packets_sent
-        delivered = self.tracker.total_e2e_packets_delivered
-        failures = Counter(
+        tally = self.resume_tally
+        sent = self.tracker.total_e2e_packets_sent + tally.packets_generated
+        delivered = self.tracker.total_e2e_packets_delivered + tally.packets_delivered
+        failures = Counter(tally.failure_reasons)
+        failures.update(
             record.failure_reason.value for record in records if record.failure_reason is not None
         )
         sinrs = [
             record.effective_sinr_db for record in records if record.effective_sinr_db is not None
         ]
+        if tally.is_empty:
+            mean_latency_ms = self.tracker.mean_e2e_delay_ms()
+            mean_sinr_db = float(np.mean(sinrs)) if sinrs else None
+        else:
+            # The tracker reports the mean over the deliveries it saw; with what the checkpoint
+            # kept, the mean covers the whole run.
+            seen = self.tracker.total_e2e_packets_delivered
+            delay_s = tally.latency_sum_s + self.tracker.mean_e2e_delay_ms() / 1000.0 * seen
+            mean_latency_ms = 1000.0 * delay_s / delivered if delivered else 0.0
+            sinr_count = tally.sinr_count + len(sinrs)
+            mean_sinr_db = (
+                None if sinr_count == 0 else (tally.sinr_sum_db + float(np.sum(sinrs))) / sinr_count
+            )
         metrics = SimulationMetricsSummary(
             total_e2e_packets_sent=sent,
             total_e2e_packets_delivered=delivered,
             e2e_delivery_ratio=delivered / sent if sent else 0.0,
             total_hop_transmissions=self.tracker.hop_transmissions,
-            total_hop_successes=self.tracker.total_hop_successes,
-            mean_e2e_delay_ms=self.tracker.mean_e2e_delay_ms(),
-            mean_sinr_db=float(np.mean(sinrs)) if sinrs else None,
+            total_hop_successes=self.tracker.total_hop_successes + tally.hop_successes,
+            mean_e2e_delay_ms=mean_latency_ms,
+            mean_sinr_db=mean_sinr_db,
             failure_reason_counts=dict(sorted(failures.items())),
             interference_edges_evaluated=self.edges_evaluated,
         )

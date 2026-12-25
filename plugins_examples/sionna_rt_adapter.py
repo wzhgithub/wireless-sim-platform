@@ -16,6 +16,8 @@ gives the reason for the fallback under ``wsim.sionna_rt_fallback_reason``::
     sionna_rt_error: ...      Sionna RT is installed but could not trace — there is no GPU, or
                               its API is one this binding does not speak. Nothing it worked out
                               is kept.
+    sionna_rt_no_path: ...    Sionna RT found no path for a link of the scene. A trace holds
+                              finite losses only, and none is invented for a link without one.
 
 Both write a ``CHANNEL_TRACE_TENSOR`` of one form, so one scenario compiles and runs the same way
 on a laptop and on a GPU server, and a field or a coverage grid says which of the two produced it.
@@ -72,6 +74,12 @@ FALLBACK_REASON_KEY = "wsim.sionna_rt_fallback_reason"
 NOT_INSTALLED = "sionna_rt_not_installed"
 DISABLED = "sionna_rt_disabled"
 ERROR = "sionna_rt_error"
+NO_PATH = "sionna_rt_no_path"
+
+
+class SionnaNoPath(Exception):
+    """Sionna RT found no path for a link of the scene, so it gives no loss for that link."""
+
 
 DEFAULTS = {
     **DEFAULTS,
@@ -161,6 +169,8 @@ class SionnaRtMaterializer:
         try:
             rt = importlib.import_module("sionna.rt")
             losses = _trace_with_sionna(rt, params)
+        except SionnaNoPath as failure:
+            return self._fallback(params, out_dir, f"{NO_PATH}: {failure}")
         except _SIONNA_FAILURES as failure:
             return self._fallback(params, out_dir, f"{ERROR}: {type(failure).__name__}: {failure}")
         return _write_sionna_trace(params, losses, out_dir)
@@ -208,24 +218,59 @@ def _trace_with_sionna(rt: Any, params: dict[str, Any]) -> list[float]:
         diffraction=bool(options["sionna_diffraction"]),
         scattering=False,
     )
-    gains, _ = paths.cir(normalize_delays=True, return_type="gain")
-    power = np.abs(np.asarray(gains, dtype=np.complex128)) ** 2
-    # [receiver, receiver antenna, transmitter, transmitter antenna, path, time]: one antenna
-    # and one instant, and the powers of the paths of a link add.
-    while power.ndim > 3:
-        power = power.sum(axis=-3)
-    power = power[..., 0]
-    source_of = [
-        _position_index(source, sources) for source in (link["src_position_m"] for link in links)
-    ]
-    receiver_of = [
-        _position_index(receiver, receivers)
-        for receiver in (link["dst_position_m"] for link in links)
-    ]
-    return [
-        -10.0 * math.log10(float(power[receiver, source]))
-        for source, receiver in zip(source_of, receiver_of, strict=True)
-    ]
+    coefficients, _ = paths.cir(normalize_delays=True, out_type="numpy")
+    return _path_losses_db(np.asarray(coefficients), sources, receivers, links)
+
+
+def _path_losses_db(
+    coefficients: npt.NDArray[np.complex128],
+    sources: list[npt.NDArray[np.float64]],
+    receivers: list[npt.NDArray[np.float64]],
+    links: Sequence[Mapping[str, Any]],
+) -> list[float]:
+    """The path loss in dB of every link from the channel coefficients Sionna RT returned.
+
+    The coefficients have six axes, in this order: receiver, receiver antenna, transmitter,
+    transmitter antenna, path and time step. A link's channel is the sum of its paths' powers,
+    over the one antenna at each end and at the first instant; its loss is ten times the logarithm
+    of that power. Sionna RT scales a line-of-sight path ``d`` metres long to
+    ``(lambda / 4 pi d)^2``, so this is the whole path loss, spreading included.
+    """
+    if coefficients.ndim != 6:
+        raise ValueError(
+            f"Sionna RT returned channel coefficients with {coefficients.ndim} axes, not 6"
+            " (receiver, receiver antenna, transmitter, transmitter antenna, path, time step)"
+        )
+    power = (np.abs(coefficients) ** 2).sum(axis=4)
+    power = _one_element(power, 1, "receiver antennas")
+    power = _one_element(power, 2, "transmitter antennas")
+    power = _one_element(power, 2, "time steps")
+    if power.shape != (len(receivers), len(sources)):
+        raise ValueError(
+            f"Sionna RT returned channels for {power.shape[0]} receivers and {power.shape[1]}"
+            f" transmitters, not {len(receivers)} and {len(sources)}"
+        )
+    losses: list[float] = []
+    for link in links:
+        source = _position_index(link["src_position_m"], sources)
+        receiver = _position_index(link["dst_position_m"], receivers)
+        received = float(power[receiver, source])
+        if not received > 0.0:
+            # No path carries no power, and a trace holds finite losses only. Nothing is invented
+            # for such a link: the caller traces the whole scene with the built-in caster instead.
+            raise SionnaNoPath(
+                f"Sionna RT found no path from {link['src_node_id']} to {link['dst_node_id']}"
+            )
+        losses.append(-10.0 * math.log10(received))
+    return losses
+
+
+def _one_element(values: npt.NDArray[np.float64], axis: int, what: str) -> npt.NDArray[np.float64]:
+    """Drop axis ``axis`` of a link's power, which holds the one antenna or the one instant the
+    scene was asked for."""
+    if values.shape[axis] != 1:
+        raise ValueError(f"Sionna RT returned {values.shape[axis]} {what}, not one")
+    return values.reshape(tuple(size for index, size in enumerate(values.shape) if index != axis))
 
 
 def _distinct(positions: Any) -> list[npt.NDArray[np.float64]]:

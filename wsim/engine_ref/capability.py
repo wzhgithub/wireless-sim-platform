@@ -199,7 +199,9 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
         params_json_schema=_object(
             {
                 "slot_duration_s": _number(
-                    exclusiveMinimum=0, description="Length of one scheduling slot; 1 ms."
+                    minimum=1e-4,
+                    description="Length of one scheduling slot; 1 ms. A tenth of a millisecond is"
+                    " the shortest accepted.",
                 ),
                 "total_prbs": _integer(
                     minimum=1,

@@ -262,18 +262,40 @@ def set_node_enabled(world: SimulationWorld, node_id: str, enabled: bool) -> Non
 
 def _service_changed(world: SimulationWorld, node: NodeRuntime) -> None:
     """Apply a change of a node's service state to what depends on it."""
+    from wsim.engine_ref import mac
+
     world.touch()
     world.logical.mark_dirty()
     if node.in_service:
+        # Back in service, a jammer on the node emits again if its window is open.
+        for jammer in world.jammers:
+            if jammer.interface.node is node:
+                sync_jammer(world, jammer)
         return
-    # A node out of service stops emitting at once and can no longer receive what is in flight.
+    # A node out of service stops emitting at once: what it has on the air is cut here and
+    # now, so that nothing of it outlives the node's absence (see mac.cut_transmission).
     for tx in list(world.active):
-        if tx.src.node is node:
+        if tx.src.node is not node:
+            continue
+        for jammer in world.jammers:
+            if jammer.transmission is tx:
+                # The jammer holds nothing on the air; sync_jammer starts it again when the
+                # node is back and its window is still open.
+                jammer.transmission = None
+                world.emit(
+                    "jammer_state",
+                    tx.src.target_id,
+                    jammer_id=jammer.jammer_id,
+                    active=False,
+                )
+        if tx.kind == "data":
+            mac.cut_transmission(world, tx, FailureReasonCode.NODE_FAILED)
+        else:
             interference.end_transmission(world, tx)
-            tx.src.current_tx = None
-            if tx.reception is not None:
-                # Cut short on the air: it is recorded as lost with the node, never delivered.
-                tx.reception.mac_failure = FailureReasonCode.NODE_FAILED
+            tx.finished = True
+            if tx.src.current_tx is tx:
+                tx.src.current_tx = None
+    # It can no longer receive what other nodes have in flight towards it.
     for reception in world.receptions:
         if reception.dst.node is node:
             reception.mac_failure = FailureReasonCode.NODE_FAILED

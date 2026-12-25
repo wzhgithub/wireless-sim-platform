@@ -6,6 +6,8 @@ terminal is given is read from the ``prb_allocation`` events the engine traces, 
 
 from __future__ import annotations
 
+import math
+import time
 from collections import defaultdict
 from typing import Any
 
@@ -247,3 +249,51 @@ def test_a_scheduler_the_engine_does_not_know_is_refused() -> None:
         adapter.apply_knob_commit(
             knob_commit(interface_target("bs"), "mac.prb_scheduler", "fifo", apply_at_s=0.0)
         )
+
+
+# -- what a slot costs under a backlog
+
+
+def backlogged_cell(rate_pps: float = 4000.0) -> Any:
+    """The six-terminal cell with every terminal asking for four times what it can be given, so
+    that a backlog grows without bound while the run lasts."""
+    return cell(scheduler="pf", rate_pps=rate_pps)
+
+
+def cpu_seconds_to_run(duration_s: float) -> float:
+    """Processor time a station needs to schedule ``duration_s`` of a backlogged run: the best of
+    two attempts, so that another process on the host does not count against it."""
+    best = math.inf
+    for _ in range(2):
+        adapter = prepared(backlogged_cell())
+        started = time.process_time()
+        adapter.step_until(duration_s)
+        best = min(best, time.process_time() - started)
+    return best
+
+
+def test_planning_a_slot_costs_the_same_however_large_the_backlog_grows() -> None:
+    """A slot is planned by walking the links that wait, never the packets. Doubling the run
+    doubles the backlog a station carries and the packets it sends, so it may cost twice as much;
+    a scheduler that walked the backlog at every slot would cost four times as much."""
+    short = cpu_seconds_to_run(0.5)
+    long = cpu_seconds_to_run(1.0)
+
+    assert short > 0.0
+    assert long < 2.6 * short, (short, long)
+
+
+def test_a_backlogged_station_serves_its_links_from_the_front_of_each_line() -> None:
+    """However long a link's line has grown, the packet it is granted is the one that has waited
+    longest, and no packet is granted twice."""
+    adapter = prepared(backlogged_cell())
+    drive(adapter, 0.3)
+
+    records = adapter.collect_results().packet_records
+    for terminal in TERMINALS:
+        attempts = [r for r in records if r.src_node_id == "bs" and r.dst_node_id == terminal]
+        sent = [r.lineage.flow_packet_id for r in attempts]
+        assert sent == sorted(sent), terminal  # in the order the flow numbered them
+        assert len(sent) == len(set(sent)), terminal
+    queued = adapter.snapshot_views(["iface:bs:rf0"])["iface:bs:rf0"].queue_depth
+    assert queued > 5000  # the backlog the scheduler worked under

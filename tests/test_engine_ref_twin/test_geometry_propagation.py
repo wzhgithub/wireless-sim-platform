@@ -19,6 +19,7 @@ import types
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -523,13 +524,22 @@ def _site_asset() -> CollectedDataAsset:
 class FakeSionnaRt(types.ModuleType):
     """A stand-in for ``sionna.rt`` with the surface the adapter uses.
 
-    It answers every link with the free-space loss at 100 m plus one decibel for every obstacle in
-    the scene, so that a trace written through it can be told from the built-in caster's.
+    Its channel coefficients have the six axes Sionna RT gives them: receiver, receiver antenna,
+    transmitter, transmitter antenna, path and time step. Each link gets paths of its own, of
+    different strengths and two on the first link, so a trace comes out right only when the powers
+    of a link's paths are summed over the path axis alone. ``cir`` takes the two keyword arguments
+    Sionna RT takes and no others.
     """
 
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        error: Exception | None = None,
+        powers: dict[tuple[int, int], list[float]] | None = None,
+    ) -> None:
         super().__init__("sionna.rt")
         self.error = error
+        #: Linear power of each path of each ``(receiver, transmitter)`` pair.
+        self.powers = powers
         self.scenes: list[dict[str, Any]] = []
         outer = self
 
@@ -558,18 +568,41 @@ class FakeSionnaRt(types.ModuleType):
                 elif isinstance(item, Mesh):
                     self.record["meshes"] += 1
 
+        class Paths:
+            """What the path solver returns: the channel impulse response of the scene."""
+
+            def __init__(self, gains: Any) -> None:
+                self._gains = gains
+
+            def cir(
+                self, *, normalize_delays: bool = True, out_type: str = "numpy"
+            ) -> tuple[Any, Any]:
+                if out_type != "numpy":
+                    raise TypeError(f"cir() cannot write {out_type!r}")
+                return self._gains, np.zeros_like(self._gains, dtype=np.float64)
+
         class PathSolver:
             def __call__(self, scene: Scene, **_options: Any) -> Any:
                 outer.scenes.append({"frequency": scene.frequency, **scene.record})
                 if outer.error is not None:
                     raise outer.error
-                loss_db = free_space_loss_db(100.0) + scene.record["meshes"]
-                amplitude = 10.0 ** (-loss_db / 20.0)
-                gains = [
-                    [[[[[amplitude]]]]] * len(scene.record["transmitters"])
-                    for _ in range(len(scene.record["receivers"]))
-                ]
-                return types.SimpleNamespace(cir=lambda **_ignored: (gains, None))
+                transmitters = len(scene.record["transmitters"])
+                receivers = len(scene.record["receivers"])
+                powers = outer.powers
+                if powers is None:
+                    powers = {
+                        (receiver, transmitter): outer.default_paths(receiver)
+                        for receiver in range(receivers)
+                        for transmitter in range(transmitters)
+                    }
+                width = max((len(lines) for lines in powers.values()), default=1)
+                gains = np.zeros((receivers, 1, transmitters, 1, width, 1), dtype=np.complex128)
+                for (receiver, transmitter), lines in powers.items():
+                    for path, power in enumerate(lines):
+                        gains[receiver, 0, transmitter, 0, path, 0] = math.sqrt(power) * np.exp(
+                            0.3j * path
+                        )
+                return Paths(gains)
 
         self.Transmitter = Placed
         self.Receiver = Placed
@@ -577,6 +610,16 @@ class FakeSionnaRt(types.ModuleType):
         self.PlanarArray = lambda **_ignored: "isotropic"
         self.PathSolver = PathSolver
         self.scene = types.SimpleNamespace(empty_scene=Scene)
+
+    @staticmethod
+    def default_paths(receiver: int) -> list[float]:
+        """Two paths of different strength to the first receiver, two to the second, each pair
+        adding up to a loss of its own."""
+        if receiver == 0:
+            whole = 10.0 ** (-(free_space_loss_db(100.0) + 2.0) / 10.0)
+            return [0.7 * whole, 0.3 * whole]
+        whole = 10.0 ** (-(free_space_loss_db(60.0) + 0.5) / 10.0)
+        return [0.25 * whole, 0.75 * whole]
 
 
 def install(monkeypatch: pytest.MonkeyPatch, fake: FakeSionnaRt) -> None:
@@ -642,19 +685,36 @@ def test_where_sionna_rt_is_to_be_had_the_adapter_delegates_the_tracing_to_it(
 ) -> None:
     fake = FakeSionnaRt()
     install(monkeypatch, fake)
-    path, table, metadata = materialize(SionnaRtMaterializer(), params(), tmp_path / "adapted")
+    _, table, metadata = materialize(SionnaRtMaterializer(), params(), tmp_path / "adapted")
 
     assert metadata[METHOD_METADATA_KEY] == "sionna_rt"
     assert FALLBACK_REASON_KEY not in metadata
-    # Two obstacles in the scene cost one decibel each, by the stand-in's rule, on every link.
-    assert sorted(set(losses_of(table, "b") + losses_of(table, "c"))) == pytest.approx(
-        [free_space_loss_db(100.0) + 2.0], abs=1e-9
-    )
+    # Each link carries its own loss, the sum of the powers of its paths: not a loss of another
+    # link, and not a power summed over antennas or over links.
+    assert losses_of(table, "b") == pytest.approx([free_space_loss_db(100.0) + 2.0] * 2, abs=1e-9)
+    assert losses_of(table, "c") == pytest.approx([free_space_loss_db(60.0) + 0.5] * 2, abs=1e-9)
     (scene,) = fake.scenes
     assert scene["frequency"] == FREQUENCY_HZ
     assert scene["transmitters"] == [("tx-0", list(AT_GROUND))]  # one position serves both links
     assert scene["receivers"] == [("rx-0", list(FAR_END)), ("rx-1", [0.0, 60.0, 1.5])]
     assert scene["meshes"] == 2
+
+
+def test_a_link_sionna_rt_finds_no_path_for_sends_the_whole_trace_to_the_built_in_caster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No path at all is no loss a trace can hold. Rather than invent one, the trace is the
+    built-in caster's and says why."""
+    install(monkeypatch, FakeSionnaRt(powers={(0, 0): [], (1, 0): [1e-9]}))
+    builtin, builtin_table, _ = materialize(
+        GeometryPropagationMaterializer(), params(), tmp_path / "b"
+    )
+    adapted, adapted_table, metadata = materialize(SionnaRtMaterializer(), params(), tmp_path / "a")
+
+    assert metadata[METHOD_METADATA_KEY] == BUILTIN
+    assert metadata[FALLBACK_REASON_KEY].startswith("sionna_rt_no_path")
+    assert adapted_table.to_pylist() == builtin_table.to_pylist()
+    del builtin
 
 
 def test_when_sionna_rt_cannot_run_the_adapter_falls_back_and_says_why(

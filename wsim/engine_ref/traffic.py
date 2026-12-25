@@ -202,7 +202,8 @@ def reroute_queued(world: SimulationWorld, node: NodeRuntime) -> None:
     route the overrides name now; one that has none left is recorded with what stopped it.
     """
     for interface in node.interfaces.values():
-        waiting, interface.queue = interface.queue, []
+        waiting = list(interface.queue)
+        interface.queue.clear()
         for packet in waiting:
             enqueue(world, node, packet)
 
@@ -271,10 +272,16 @@ def record(
     verdict: ChainVerdict | None,
     *,
     delivered_e2e: bool = False,
+    at_s: float | None = None,
 ) -> None:
-    """Append the ``PacketEventRecord`` of one hop attempt."""
+    """Append the ``PacketEventRecord`` of one hop attempt.
+
+    The record is dated at the current virtual time, or at ``at_s``: a transmission cut short by
+    its node leaving service is recorded at the cut, and dated at the end of the airtime it
+    would have had.
+    """
     world.records.append(
-        _record_of(world, packet, source, target, failure_reason, verdict, delivered_e2e)
+        _record_of(world, packet, source, target, failure_reason, verdict, delivered_e2e, at_s)
     )
 
 
@@ -286,9 +293,10 @@ def _record_of(
     failure_reason: FailureReasonCode | None,
     verdict: ChainVerdict | None,
     delivered_e2e: bool,
+    at_s: float | None = None,
 ) -> Any:
     return PacketEventRecord(
-        sim_time_s=world.now,
+        sim_time_s=world.now if at_s is None else at_s,
         lineage=packet.lineage,
         src_node_id=source[0],
         src_interface_id=source[1],

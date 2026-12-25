@@ -36,7 +36,14 @@ from wsim.engine_ref.capability import (
     NS3_BASELINE_ID,
     reference_capability_manifest,
 )
-from wsim.engine_ref.checkpoint_state import STATE_FORMAT, export_state, import_state
+from wsim.engine_ref.checkpoint_state import (
+    INFINITE_ALLOWED,
+    STATE_FORMAT,
+    check_state_header,
+    export_state,
+    import_state,
+    measurement_period,
+)
 from wsim.engine_ref.dual_graph import CouplingEdge
 from wsim.engine_ref.ir_readers import (
     AntennaGainGrid,
@@ -119,11 +126,15 @@ class ReferenceDiscreteEventAdapter:
 
         A checkpoint staged by :meth:`load_checkpoint` before this call is resumed here: the
         world is built from ``build_plan`` and then carries the run as it stood when the
-        checkpoint was saved.
+        checkpoint was saved. The staged checkpoint is given up only once the run has been
+        resumed from it: if it was not taken from ``build_plan``, it stays staged, and this raises.
         """
         self._plan, self._irs, self._seed = build_plan, self._load_irs(build_plan, ir_paths), seed
-        staged, self._staged = self._staged, None
-        self._world = self._build_world() if staged is None else self._restored_world(staged)
+        if self._staged is None:
+            self._world = self._build_world()
+            return
+        self._world = self._restored_world(self._staged)
+        self._staged = None
 
     def step_until(self, target_time_s: float) -> None:
         self._require_world().run_until(target_time_s)
@@ -151,18 +162,20 @@ class ReferenceDiscreteEventAdapter:
         """Write the state of the run at the virtual time it has reached to ``out_path``; return
         that time and the SHA-256 of the file.
 
-        The checkpoint carries the whole run so far: what the run produced and what it needs to go
-        on. An engine that was not prepared has no run to save.
+        The checkpoint carries what the run needs to go on, and what it produced so far only as
+        counts: it stays small however long the run already was. An engine that was not prepared
+        has no run to save.
         """
         world = self._require_world()
+        tally = world.resume_tally
         return write_checkpoint(
             Path(out_path),
             engine=CHECKPOINT_ENGINE,
             sim_time_s=world.now,
             build_plan_digest=world.plan.build_plan_digest,
             base_seed=world.seed,
-            packet_record_count=len(world.records),
-            engine_event_count=len(world.events),
+            packet_record_count=tally.packet_records + len(world.records),
+            engine_event_count=tally.engine_events + len(world.events),
             state=export_state(world),
         )
 
@@ -175,7 +188,9 @@ class ReferenceDiscreteEventAdapter:
         and the ``Materialized IR`` of that run are used again, and the checkpoint must belong to
         the same ``BuildPlan`` and seed.
         """
-        checkpoint = read_checkpoint(Path(checkpoint_path), expected_sha256)
+        checkpoint = read_checkpoint(
+            Path(checkpoint_path), expected_sha256, infinite_allowed=INFINITE_ALLOWED
+        )
         if checkpoint.engine != CHECKPOINT_ENGINE:
             raise SchemaValidationError(
                 f"the checkpoint was written by '{checkpoint.engine}', not by this engine"
@@ -183,9 +198,16 @@ class ReferenceDiscreteEventAdapter:
                 details={"reason": "foreign_checkpoint", "engine": checkpoint.engine},
             )
         if self._world is None:
+            # Staged: what does not need the plan is checked now, so that a state that
+            # contradicts its own checkpoint is refused before anything is prepared.
+            check_state_header(checkpoint.state, sim_time_s=checkpoint.sim_time_s)
             self._staged = checkpoint
             return checkpoint.sim_time_s
-        assert self._plan is not None and self._irs is not None
+        if self._plan is None or self._irs is None:
+            raise WsimError(
+                "ReferenceDiscreteEventAdapter holds a run but no BuildPlan to rebuild it from",
+                details={"reason": "engine_without_plan"},
+            )
         self._world = self._restored_world(checkpoint)
         return checkpoint.sim_time_s
 
@@ -197,7 +219,11 @@ class ReferenceDiscreteEventAdapter:
         return self._require_world().now
 
     def collect_trace_events(self) -> tuple[TraceEvent, ...]:
-        """Every engine event emitted so far, in virtual-time order."""
+        """Every engine event the run emitted, in virtual-time order.
+
+        For a run resumed from a checkpoint these are the events since the checkpoint: what came
+        before is counted in the run's metrics and not kept.
+        """
         return tuple(self._require_world().events)
 
     def coupling_edges(self) -> tuple[CouplingEdge, ...]:
@@ -205,11 +231,12 @@ class ReferenceDiscreteEventAdapter:
         return self._require_world().coupling_edges()
 
     def prb_allocations(self) -> tuple[PrbAllocationEntry, ...]:
-        """Every ``Physical Resource Block`` allocation of the run so far, in slot order."""
+        """Every ``Physical Resource Block`` allocation since the run started or was resumed,
+        in slot order."""
         return tuple(self._require_world().prb_allocations)
 
     def handovers(self) -> tuple[HandoverEventRecord, ...]:
-        """Every ``Cell Handover`` of the run so far, in virtual-time order."""
+        """Every ``Cell Handover`` since the run started or was resumed, in virtual-time order."""
         return tuple(self._require_world().handovers)
 
     # -- internals ------------------------------------------------------------------
@@ -238,7 +265,12 @@ class ReferenceDiscreteEventAdapter:
 
     def _restored_world(self, checkpoint: Checkpoint) -> SimulationWorld:
         """A fresh world for the plan, carrying the run the checkpoint saved."""
-        assert self._plan is not None
+        if self._plan is None or self._irs is None:
+            raise WsimError(
+                "ReferenceDiscreteEventAdapter cannot resume a checkpoint before it is given a"
+                " BuildPlan",
+                details={"reason": "engine_without_plan"},
+            )
         if checkpoint.build_plan_digest != self._plan.build_plan_digest:
             raise ArtifactIntegrityError(
                 f"the checkpoint was taken from BuildPlan {checkpoint.build_plan_digest}, not from"
@@ -259,12 +291,36 @@ class ReferenceDiscreteEventAdapter:
                     "base_seed": self._seed,
                 },
             )
+        period = measurement_period(checkpoint.state)
+        if period != self._measurement_interval_s:
+            raise ArtifactIntegrityError(
+                "the checkpoint was taken from an engine that measured neighbours every"
+                f" {period!r} s, and this one measures every {self._measurement_interval_s!r} s:"
+                " resume it with the same period",
+                details={
+                    "reason": "checkpoint_measurement_period_mismatch",
+                    "checkpoint_measurement_interval_s": period,
+                    "measurement_interval_s": self._measurement_interval_s,
+                },
+            )
         world = self._build_world()
         try:
-            import_state(world, checkpoint.state)
+            import_state(world, checkpoint.state, sim_time_s=checkpoint.sim_time_s)
         except WsimError:
-            raise
-        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
+            raise  # the engine said what is wrong with the state, as a typed refusal
+        except (
+            AssertionError,
+            StopIteration,
+            OverflowError,
+            RecursionError,
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ) as error:
+            # Nothing of the state should reach this; should any, it is the checkpoint that is
+            # wrong, and it is refused like any other unsound one rather than failing the run.
             raise SchemaValidationError(
                 f"the state of the checkpoint does not fit this engine: {type(error).__name__}:"
                 f" {error}",

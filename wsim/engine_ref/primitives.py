@@ -16,7 +16,12 @@ from typing import Any, Protocol
 import numpy as np
 import numpy.typing as npt
 
-from wsim.contracts import CapabilityMismatchError, ModelSpecRef, PrimitiveCategory
+from wsim.contracts import (
+    CapabilityMismatchError,
+    ModelSpecRef,
+    PrimitiveCategory,
+    SchemaValidationError,
+)
 from wsim.engine_ref import physics
 from wsim.engine_ref.capability import (
     CONTROL_FRAME_DURATION_S,
@@ -72,6 +77,9 @@ class CsmaParams:
 PRB_SLOT_S = 0.001
 PRB_TOTAL_PRBS = 50
 PF_SCHEDULER = "pf"
+#: Shortest slot ``mac.prb_ofdma.v1`` accepts. A shorter one schedules more events per second of
+#: virtual time than a run can carry.
+PRB_MIN_SLOT_S = 1e-4
 
 
 @dataclass(frozen=True)
@@ -89,6 +97,19 @@ class PrbOfdmaParams:
     scheduler: str = PF_SCHEDULER
     priority_node_ids: tuple[str, ...] = ()
     max_tx_attempts: int = MAX_TX_ATTEMPTS
+
+    def __post_init__(self) -> None:
+        _checked(self.slot_duration_s, "slot_duration_s", at_least=PRB_MIN_SLOT_S)
+        if self.total_prbs < 1:
+            raise _refusal("total_prbs", self.total_prbs, "must be at least 1")
+        if self.max_tx_attempts < 1:
+            raise _refusal("max_tx_attempts", self.max_tx_attempts, "must be at least 1")
+        if self.scheduler not in PRB_SCHEDULERS:
+            raise CapabilityMismatchError(
+                f"mac.prb_ofdma.v1 names an unknown scheduler '{self.scheduler}'; the engine"
+                f" schedules with {', '.join(PRB_SCHEDULERS)}",
+                details={"scheduler": self.scheduler, "known_schedulers": list(PRB_SCHEDULERS)},
+            )
 
     @property
     def frame_duration_s(self) -> float:
@@ -147,8 +168,14 @@ class DopplerFastFadingPropagation:
     coherence_scale: float = 1.0
 
     def __post_init__(self) -> None:
-        if self.coherence_scale <= 0.0:
-            raise ValueError("coherence_scale must be positive")
+        # JSON Schema counts NaN and infinity as numbers, so a range in the schema is not enough:
+        # the model checks its own parameters, whatever way they reach it.
+        _checked(self.exponent, "exponent", at_least=1.0, at_most=6.0)
+        _checked(self.reference_distance_m, "reference_distance_m", above=0.0)
+        if self.reference_loss_db is not None:
+            _checked(self.reference_loss_db, "reference_loss_db")
+        _checked(self.k_factor_db, "k_factor_db")
+        _checked(self.coherence_scale, "coherence_scale", above=0.0)
 
     def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
         return physics.log_distance_path_loss_db(
@@ -429,6 +456,77 @@ WAVEFORM_PRIMITIVE_IDS = frozenset({"jammer.barrage.v1", "jammer.pulsed.v1"})
 TRAFFIC_PRIMITIVE_IDS = frozenset({"traffic.cbr.v1", "traffic.poisson.v1"})
 
 
+def _checked(
+    value: Any,
+    name: str,
+    *,
+    at_least: float | None = None,
+    at_most: float | None = None,
+    above: float | None = None,
+) -> float:
+    """A parameter that must be a finite number, and lie where the primitive needs it.
+
+    Raises :class:`~wsim.contracts.errors.SchemaValidationError` for anything else, naming the
+    parameter.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _refusal(name, value, "must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise _refusal(name, value, "must be a finite number")
+    if at_least is not None and number < at_least:
+        raise _refusal(name, value, f"must be at least {at_least:g}")
+    if at_most is not None and number > at_most:
+        raise _refusal(name, value, f"must be at most {at_most:g}")
+    if above is not None and number <= above:
+        raise _refusal(name, value, f"must be greater than {above:g}")
+    return number
+
+
+def _checked_parameter(
+    params: dict[str, Any], name: str, default: float | None = None, **limits: float
+) -> float:
+    value = params.get(name, default)
+    if value is None:
+        raise _refusal(name, value, "must be a number")
+    return _checked(value, name, **limits)
+
+
+def _checked_points(value: Any, name: str, *, count: int | None = None) -> NDArrayF:
+    """A parameter that must be a sequence of points, each ``count`` finite coordinates."""
+    try:
+        rows = [list(row) for row in value]
+    except TypeError as error:
+        raise _refusal(name, value, "must be a sequence of points") from error
+    if count is not None and len(rows) < count:
+        raise _refusal(name, value, f"must hold at least {count} points")
+    if not rows:
+        raise _refusal(name, value, "must hold at least one point")
+    points = []
+    for row in rows:
+        if len(row) != 3:
+            raise _refusal(name, row, "must hold three coordinates, x, y and z")
+        points.append([_checked(item, name) for item in row])
+    return np.asarray(points, dtype=np.float64)
+
+
+def _checked_count(params: dict[str, Any], name: str, default: int, *, at_least: int) -> int:
+    """A parameter that must be a whole number no smaller than ``at_least``."""
+    value = params.get(name, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _refusal(name, value, "must be a whole number")
+    if value < at_least:
+        raise _refusal(name, value, f"must be at least {at_least}")
+    return int(value)
+
+
+def _refusal(name: str, value: Any, what: str) -> SchemaValidationError:
+    return SchemaValidationError(
+        f"parameter '{name}' {what}, found {value!r}",
+        details={"reason": "invalid_parameter", "parameter": name},
+    )
+
+
 def _number(params: dict[str, Any], name: str, default: float) -> float:
     value = params.get(name, default)
     return float(value)
@@ -470,12 +568,17 @@ def build_propagation(ref: ModelSpecRef) -> PropagationModel:
             )
         return PassthroughPropagation(coupling=coupling)
     if ref.type == "prop.doppler_fast_fading.v1":
+        reference_loss = params.get("reference_loss_db")
         return DopplerFastFadingPropagation(
-            exponent=_number(params, "exponent", DEFAULT_FADING_EXPONENT),
-            reference_distance_m=_number(params, "reference_distance_m", 1.0),
-            reference_loss_db=_optional_number(params, "reference_loss_db"),
-            k_factor_db=_number(params, "k_factor_db", 6.0),
-            coherence_scale=_number(params, "coherence_scale", 1.0),
+            exponent=_checked_parameter(
+                params, "exponent", DEFAULT_FADING_EXPONENT, at_least=1.0, at_most=6.0
+            ),
+            reference_distance_m=_checked_parameter(params, "reference_distance_m", 1.0, above=0.0),
+            reference_loss_db=(
+                None if reference_loss is None else _checked_parameter(params, "reference_loss_db")
+            ),
+            k_factor_db=_checked_parameter(params, "k_factor_db", 6.0),
+            coherence_scale=_checked_parameter(params, "coherence_scale", 1.0, above=0.0),
         )
     raise _unknown(ref, PrimitiveCategory.CHANNEL)
 
@@ -518,10 +621,14 @@ def build_mobility(ref: ModelSpecRef) -> MobilityModel:
         params = ref.params
         corners = params.get("waypoints_m")
         return WaypointMobility(
-            waypoints_m=None if corners is None else np.asarray(corners, dtype=np.float64),
-            speed_mps=_number(params, "speed_mps", DEFAULT_WAYPOINT_SPEED_MPS),
+            waypoints_m=None
+            if corners is None
+            else _checked_points(corners, "waypoints_m", count=2),
+            speed_mps=_checked_parameter(
+                params, "speed_mps", DEFAULT_WAYPOINT_SPEED_MPS, at_least=0.0
+            ),
             closed_loop=bool(params.get("closed_loop", False)),
-            dwell_s=_number(params, "dwell_s", 0.0),
+            dwell_s=_checked_parameter(params, "dwell_s", 0.0, at_least=0.0),
         )
     raise _unknown(ref, PrimitiveCategory.MOBILITY)
 
@@ -552,19 +659,21 @@ def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams | Prb
     if ref.type == "mac.tx_only.v1":
         return TxOnlyParams()
     if ref.type == "mac.prb_ofdma.v1":
-        scheduler = str(params.get("scheduler", PF_SCHEDULER))
+        scheduler = params.get("scheduler", PF_SCHEDULER)
         if scheduler not in PRB_SCHEDULERS:
             raise CapabilityMismatchError(
-                f"mac.prb_ofdma.v1 names an unknown scheduler '{scheduler}'; the engine schedules"
+                f"mac.prb_ofdma.v1 names an unknown scheduler {scheduler!r}; the engine schedules"
                 f" with {', '.join(PRB_SCHEDULERS)}",
-                details={"scheduler": scheduler, "known_schedulers": list(PRB_SCHEDULERS)},
+                details={"scheduler": str(scheduler), "known_schedulers": list(PRB_SCHEDULERS)},
             )
         return PrbOfdmaParams(
-            slot_duration_s=_number(params, "slot_duration_s", PRB_SLOT_S),
-            total_prbs=_integer(params, "total_prbs", PRB_TOTAL_PRBS),
-            scheduler=scheduler,
+            slot_duration_s=_checked_parameter(
+                params, "slot_duration_s", PRB_SLOT_S, at_least=PRB_MIN_SLOT_S
+            ),
+            total_prbs=_checked_count(params, "total_prbs", PRB_TOTAL_PRBS, at_least=1),
+            scheduler=str(scheduler),
             priority_node_ids=tuple(str(node) for node in params.get("priority_node_ids", ())),
-            max_tx_attempts=_integer(params, "max_tx_attempts", MAX_TX_ATTEMPTS),
+            max_tx_attempts=_checked_count(params, "max_tx_attempts", MAX_TX_ATTEMPTS, at_least=1),
         )
     raise _unknown(ref, PrimitiveCategory.MAC)
 
