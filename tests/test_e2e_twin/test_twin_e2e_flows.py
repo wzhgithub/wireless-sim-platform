@@ -188,7 +188,10 @@ def test_a_virtual_site_from_its_venue_to_its_playback_a_live_edit_and_its_expor
     answered = as_alice.get(f"{TWIN}/venues/campus-binjiang/versions/{campus['version']}")
     assert answered.status_code == 200, answered.text
     venue = answered.json()["venue"]
+    # The park of the reference page: 63 buildings in its core and 249 around them.
     assert len(venue["obstacles"]) == 312
+    assert sum(1 for obstacle in venue["obstacles"] if obstacle["name"] == "核心楼") == 63
+    assert len(venue["routes"]) == 32
     # A virtual site: nothing in it belongs to a Live Site, so everything in it may be changed.
     assert venue["site_boundary"]["has_live_site"] is False
 
@@ -274,8 +277,8 @@ def test_a_virtual_site_from_its_venue_to_its_playback_a_live_edit_and_its_expor
     assert baseline.status_code == 200, baseline.text
     field = computed.json()
     assert field["source"] == "builtin_ray_caster" and field["venue_id"] == "campus-binjiang"
-    # 1,000 m by 600 m, a point every 50 m: a row for each of 13 steps in y, 21 values in a row.
-    assert len(field["values"]) == 13 and all(len(row) == 21 for row in field["values"])
+    # 1,792 m by 1,536 m, a point every 50 m: a row for each of 31 steps in y, 36 values in a row.
+    assert len(field["values"]) == 31 and all(len(row) == 36 for row in field["values"])
     delta = as_alice.post(
         f"{TWIN}/coverage/delta",
         json={

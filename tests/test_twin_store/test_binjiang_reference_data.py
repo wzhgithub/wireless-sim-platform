@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from presets_examples.venues.campus_binjiang import reference_document
 from scripts.extract_binjiang_venue import (
     REFERENCE_PAGE,
     DocumentError,
@@ -98,3 +99,9 @@ def test_a_document_of_another_place_is_refused(document: dict[str, Any]) -> Non
 
     with pytest.raises(DocumentError, match="id is not"):
         check_document(other)
+
+
+def test_the_builders_read_the_page_document_from_the_copy() -> None:
+    """The park's builders read the copy shipped beside them, and the copy is the page's document
+    whole: the same sections, by the same numbers."""
+    assert reference_document() == load_document(REFERENCE_PAGE)
