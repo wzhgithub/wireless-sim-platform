@@ -23,8 +23,9 @@ Beside the windows, a folded run says of each ``Base Station`` over the whole ru
 granted and what it carried (:meth:`AggregatedRun.resources`): the blocks its scheduler granted,
 the blocks it had, the ``Resource Utilisation`` of the one over the other — the same share each
 window's ``prb_utilization`` is, over a longer time — and its ``Carrying Efficiency``, the payload
-it delivered on its grants divided by them. A station that granted no blocks, as one whose access
-is not scheduled in blocks does not, has no carrying efficiency: there is nothing to divide by.
+it sent that was delivered divided by the blocks it was granted. A station that granted no blocks,
+as one whose access is not scheduled in blocks does not, has no carrying efficiency: there is
+nothing to divide by.
 
 The aggregated windows of a run are kept in memory by :class:`AggregationCache`, under the run and
 the window length, and never past a bound. Two runs share nothing there, and a cache that is
@@ -322,8 +323,12 @@ class StationResources:
 
     ``prb_granted`` counts the ``Physical Resource Block`` s its scheduler granted and
     ``prb_available`` those of every slot of the run, so ``resource_utilisation`` is the share of
-    its blocks that were granted, as each window's is of that window's. The ``Carrying Efficiency``
-    is the payload the station delivered divided by the blocks it was granted: ``None`` when it was
+    its blocks that were granted, as each window's is of that window's; the mean of the windows is
+    the run's own share only when the run is a whole number of windows of one length, since a run
+    that ends inside a window leaves a shorter last one, measured against a whole window's blocks.
+    ``payload_delivered_bytes`` is what the station itself sent and what arrived, on its grants or
+    otherwise: a packet a terminal sent to it is not the station's payload here. The ``Carrying
+    Efficiency`` is that payload divided by the blocks it was granted: ``None`` when it was
     granted none, since there is then nothing to divide by.
     """
 
@@ -409,7 +414,10 @@ class AggregatedRun:
 
         The blocks a station granted are those of every ``prb_allocation`` its scheduler traced,
         and the blocks it had are those of every slot of the run: a station that schedules no
-        blocks had none and granted none. The payload is what the station sent that was delivered.
+        blocks had none and granted none. The payload is what the station sent that was delivered,
+        counted from its own transmissions: a packet a terminal sent it is not its payload, and a
+        station that only receives, as one whose access it does not schedule does, delivers
+        nothing here even while packets arrive at it.
         """
         return tuple(
             StationResources(

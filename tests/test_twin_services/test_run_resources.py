@@ -118,17 +118,22 @@ def test_a_station_is_granted_what_a_hand_counting_says_and_carries_what_its_pac
     assert station.carrying_efficiency_bytes_per_prb == pytest.approx(DELIVERED_BYTES / GRANTED)
 
 
-def test_the_utilisation_of_a_whole_run_is_that_of_its_windows(
+def test_the_utilisation_of_a_whole_run_is_the_mean_of_its_windows_when_no_window_is_cut_short(
     store: SqliteArtifactStore, counted_run: Any
 ) -> None:
     """The utilisation over the run is the share of the run's blocks that were granted, as each
-    window's is the share of that window's: one definition over two lengths of time."""
+    window's is the share of that window's: one definition over two lengths of time. The run here
+    is a whole number of windows of one length, 0.3 s in three of 100 ms, and only then is the
+    mean of the windows the run's own share. A run that ends inside a window leaves a shorter
+    last one, which is measured against a whole window's blocks."""
     service = TwinReplayService(store)
     (station,) = folded_of(store, counted_run).resources()
     frames = service.get_playback_frames(
         counted_run.run_id, counted_run, from_idx=0, limit=1000, window_ms=DEFAULT_WINDOW_MS
     ).frames
 
+    # The run ends on the edge of its third window: no window of it is cut short.
+    assert round(DURATION_S * 1000) == 3 * DEFAULT_WINDOW_MS
     assert [frame.window_index for frame in frames] == list(range(3))
     # Every window of 100 ms holds 100 slots, each granting 13 of its 50 blocks.
     assert [frame.stations[0].prb_utilization for frame in frames] == pytest.approx([0.26] * 3)
