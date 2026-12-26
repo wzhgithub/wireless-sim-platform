@@ -98,12 +98,20 @@ import { CONSTELLATION_VIEW_PATH, ConstellationPage } from "../twin/constellatio
 workbench of today (`PARK_SCENE_PATH`, `/twin/workbench?venue=campus-binjiang`); at the merge
 the workspace takes its place, and that one constant is all that changes.
 
-**The entry is not in this branch.** The console's layout holds its own list of the Digital
-Twin's pages (`TWIN_PAGES` in `web/src/layout/ConsoleLayout.test.tsx`) and holds the registry to
-it, so an entry under `/twin` needs `"星座视图"` added to that list and to the registry's own
-test (`TWIN_PAGES` in `web/src/pages/registry.test.ts`, whose two counts of nine become ten).
-The layout is the appearance line's to rewrite, so the list was left as it is and the gate kept
-green; whoever mounts the entry adds the name to both lists.
+**The entry is not in this branch.** Mounting it needs three lists, two of which are in a
+directory this line may not edit, `web/src/layout`, because the appearance line is rewriting it:
+`GROUPS` in `web/src/layout/ConsoleLayout.tsx`, which says which pages the side panel lists (the
+path `/twin/constellation` joins the Digital Twin's group), and `TWIN_PAGES` in
+`web/src/layout/ConsoleLayout.test.tsx`, which holds the layout to that list (`"星座视图"` joins
+it). The third is this component's to list: the registry's own test names the twin's pages
+(`TWIN_PAGES` in `web/src/pages/registry.test.ts`, whose two counts of nine become ten). The
+lists were left as they are and the gate kept green; whoever mounts the entry adds the page to
+all three, and rebuilds `web/static`.
+
+Until then `web/static` is the build of the sources and carries nothing of the view: nothing
+imports the component, so the build leaves it out, and the console of this branch cannot open
+`/twin/constellation`. The view is seen in a working tree with the three lists changed, which is
+how its photographs are taken; such a tree is not committed.
 
 ## The files
 
