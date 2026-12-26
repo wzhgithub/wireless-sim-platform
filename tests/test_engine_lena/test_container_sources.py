@@ -4,7 +4,7 @@ Building the image compiles ns-3 and 5G-LENA, which takes longer than a test run
 tests do instead:
 
 * they hold the Dockerfile to what makes the container safe to run — built in stages, pinned to
-  two commits, holding one program, run as a user that is not root;
+  two commits, holding one program with the libraries it links, run as a user that is not root;
 * they hold the runner's sources to the protocol the Python side speaks — all nine commands, the
   handover algorithm, the schedulers and the channel the engine is asked for;
 * they keep the traces the runner writes in step with the platform: the Arrow schemas embedded
@@ -120,16 +120,27 @@ def test_the_runner_is_built_by_the_build_system_of_ns3_from_the_repository_s_ow
     assert "-DWSIM_LENA_VERSION=" in text and "-DWSIM_NS3_VERSION=" in text
 
 
-def test_the_image_that_runs_holds_the_runner_and_the_c_runtime_and_nothing_of_the_build() -> None:
+def test_the_image_that_runs_holds_the_runner_and_the_libraries_it_links_and_nothing_else() -> None:
+    text = DOCKERFILE.read_text(encoding="utf-8")
     lines = instructions()
     runtime_start = max(index for index, (keyword, _) in enumerate(lines) if keyword == "FROM")
     runtime = lines[runtime_start:]
 
+    # ns-3 names a program it builds after its own release: the target it builds for the runner
+    # comes out of ./ns3 build as ns3.<release>-wsim-lena-runner, not under the target's name.
+    tag = re.search(r"^ARG NS3_TAG=(\S+)", text, re.MULTILINE)
+    assert tag is not None
+    built_as = f"ns{tag.group(1).removeprefix('ns-').replace('-', '.')}-wsim-lena-runner"
     copied = [rest for keyword, rest in runtime if keyword == "COPY"]
     assert copied == [
-        "--from=build /opt/ns-3/build/wsim-lena-runner/wsim-lena-runner"
-        " /usr/local/bin/wsim-lena-runner"
+        f"--from=build /opt/ns-3/build/wsim-lena-runner/{built_as} /usr/local/bin/wsim-lena-runner",
+        # The runner links the shared libraries of ns-3 and 5G-LENA. They stay where they were
+        # built, and the runner is told to look there.
+        "--from=build /opt/ns-3/build/lib/ /opt/ns-3/build/lib/",
     ]
+    assert [
+        rest for keyword, rest in runtime if keyword == "ENV" and "LD_LIBRARY_PATH" in rest
+    ] == ["LD_LIBRARY_PATH=/opt/ns-3/build/lib"]
     installed = " ".join(rest for keyword, rest in runtime if keyword == "RUN")
     assert "libstdc++6" in installed
     assert "--no-install-recommends" in installed and "rm -rf /var/lib/apt/lists/*" in installed

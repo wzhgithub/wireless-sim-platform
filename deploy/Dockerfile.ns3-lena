@@ -2,9 +2,10 @@
 #
 # This is a second image, beside the image of the gateway, which holds Python packages only. It
 # is built in two stages: ns-3 and 5G-LENA are compiled in a builder image, and the image the
-# platform runs holds the runner and the C++ runtime and nothing else. The platform starts one
-# container from it for each run, with no network, a read-only root filesystem, no capabilities,
-# and the run's directory mounted (wsim/engine_lena/backend.py).
+# platform runs holds the runner, the shared libraries of ns-3 it links and the C++ runtime, and
+# nothing else. The platform starts one container from it for each run, with no network, a
+# read-only root filesystem, no capabilities, and the run's directory mounted
+# (wsim/engine_lena/backend.py).
 #
 # Build it from the root of the repository, which is the context of the build:
 #
@@ -76,7 +77,15 @@ RUN apt-get update \
  && mkdir -p /work/in /work/out \
  && chown -R wsim:wsim /work
 
-COPY --from=build /opt/ns-3/build/wsim-lena-runner/wsim-lena-runner /usr/local/bin/wsim-lena-runner
+# The runner, and the shared libraries of ns-3 and 5G-LENA it links. The build system of ns-3
+# names a program it builds after its own release: the target scratch_wsim-lena-runner_wsim-lena-runner
+# above comes out as ns3.49-wsim-lena-runner (the release of NS3_TAG, without its "ns-"), under
+# build/wsim-lena-runner/. The libraries are put where they were built, build/lib/, which is where
+# a program built in that tree looks for them; LD_LIBRARY_PATH names the same place, so the runner
+# finds them whether or not the build left that path inside it.
+COPY --from=build /opt/ns-3/build/wsim-lena-runner/ns3.49-wsim-lena-runner /usr/local/bin/wsim-lena-runner
+COPY --from=build /opt/ns-3/build/lib/ /opt/ns-3/build/lib/
+ENV LD_LIBRARY_PATH=/opt/ns-3/build/lib
 
 USER wsim
 WORKDIR /work
