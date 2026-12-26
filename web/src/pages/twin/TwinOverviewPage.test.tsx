@@ -141,7 +141,7 @@ describe("the Digital Twin overview", () => {
 })
 
 describe("the places a person can open from the overview", () => {
-  it("lists the four built-in venues and the high-speed heterogeneous preset, as the gateway stores them", async () => {
+  it("lists the four built-in venues and the high-speed heterogeneous preset, the park first and the laboratory second", async () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
@@ -149,10 +149,11 @@ describe("the places a person can open from the overview", () => {
     const venues = await screen.findByRole("region", { name: /孪生场所/ })
     const options = within(venues).getAllByRole("option").map((option) => option.getAttribute("value"))
     expect(options).toEqual([...SHIPPED_VENUE_IDS])
+    // The order is the owner's (the record's Q25): the park the workspace opens on, then the laboratory.
     expect(within(venues).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "滨江科创园",
-      "小园区",
       "实验室",
+      "小园区",
       "厂房",
       "高速异构走廊",
     ])

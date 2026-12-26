@@ -74,9 +74,9 @@ function runStateWord(run: string | null, playing: boolean | null): { readonly t
 }
 
 /** One thing the bar names: its quiet name, then its value. */
-function Fact({ name, children }: { readonly name: string; readonly children: ReactNode }): ReactElement {
+function Fact({ name, children, ...rest }: { readonly name: string; readonly children: ReactNode } & Omit<React.HTMLAttributes<HTMLSpanElement>, "className">): ReactElement {
   return (
-    <span className="twin-workspace-fact">
+    <span className="twin-workspace-fact" {...rest}>
       <span className="name">{name}</span>
       <span className="value">{children}</span>
     </span>
@@ -115,7 +115,7 @@ export function TwinStatusLine({ venue, scene, run, simTimeS, durationS, playing
           </select>
         </span>
       )}
-      <Fact name="场景">{scene ?? "—"}</Fact>
+      <Fact name="场景" data-fact="scene">{scene ?? "—"}</Fact>
       <Fact name="运行">{run === null ? "—" : <code className="font-mono text-xs">{run}</code>}</Fact>
       <Fact name="时间">
         {simTimeS === null || durationS === null ? (

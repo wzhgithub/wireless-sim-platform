@@ -276,11 +276,11 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
     )
 
   const numbers = (
-    <StatGrid className="md:grid-cols-2">
-      <StatCard inline label="发送的包" value={network === null ? "—" : formatCount(network.total_e2e_packets_sent)} />
-      <StatCard inline label="送达的包" value={network === null ? "—" : formatCount(network.total_e2e_packets_delivered)} />
-      <StatCard inline label="端到端送达率" value={network === null ? "—" : formatRatio(network.e2e_delivery_ratio)} />
-      <StatCard inline label="平均 SINR" value={network === null ? "—" : `${formatDb(network.mean_sinr_db)} dB`} />
+    <StatGrid className="grid-cols-2 md:grid-cols-2">
+      <StatCard inline label="发送的包" value={network === null ? "—" : formatCount(network.total_e2e_packets_sent)} className="[&>p:last-child]:text-[22px]" />
+      <StatCard inline label="送达的包" value={network === null ? "—" : formatCount(network.total_e2e_packets_delivered)} className="[&>p:last-child]:text-[22px]" />
+      <StatCard inline label="送达率" value={network === null ? "—" : formatRatio(network.e2e_delivery_ratio)} className="[&>p:last-child]:text-[22px]" />
+      <StatCard inline label="平均 SINR" value={network === null ? "—" : `${formatDb(network.mean_sinr_db)} dB`} className="[&>p:last-child]:text-[22px]" />
     </StatGrid>
   )
 

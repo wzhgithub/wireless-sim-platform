@@ -80,7 +80,7 @@ export function PlaybackBar({ controls, onOpenDetail, compact = false, className
         className,
       )}
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div className={cn("flex flex-wrap items-center gap-y-2", compact ? "gap-x-2" : "gap-x-3")}>
         <Button variant="outline" size="icon-sm" aria-label="上一窗口" title="上一个窗口（100 ms）" onClick={() => controls.stepWindow(-1)}>
           <StepBack />
         </Button>
@@ -99,19 +99,36 @@ export function PlaybackBar({ controls, onOpenDetail, compact = false, className
 
         <SimClock simTimeS={simTimeS} durationS={durationS} className={compact ? "border-0 bg-transparent px-1 shadow-none" : undefined} />
 
-        <LabeledField label="仿真速度" className={compact ? "w-24" : "w-28"}>
-          <SelectBox value={String(speed)} onChange={(event) => controls.setSpeed(Number(event.target.value) as PlaybackSpeed)}>
+        {compact ? (
+          // Floating over a scene, the speed is named by its own value; the bar keeps one line.
+          <SelectBox aria-label="仿真速度" className="w-20" value={String(speed)} onChange={(event) => controls.setSpeed(Number(event.target.value) as PlaybackSpeed)}>
             {PLAYBACK_SPEEDS.map((choice) => (
               <option key={choice} value={String(choice)}>
                 {speedLabel(choice)}
               </option>
             ))}
           </SelectBox>
-        </LabeledField>
+        ) : (
+          <LabeledField label="仿真速度" className="w-28">
+            <SelectBox value={String(speed)} onChange={(event) => controls.setSpeed(Number(event.target.value) as PlaybackSpeed)}>
+              {PLAYBACK_SPEEDS.map((choice) => (
+                <option key={choice} value={String(choice)}>
+                  {speedLabel(choice)}
+                </option>
+              ))}
+            </SelectBox>
+          </LabeledField>
+        )}
 
-        <Button variant="ghost" size={compact ? "sm" : "default"} icon={<SkipBack />} onClick={() => controls.restart()}>
-          回到开头
-        </Button>
+        {compact ? (
+          <Button variant="ghost" size="icon-sm" aria-label="回到开头" title="回到开头" onClick={() => controls.restart()}>
+            <SkipBack />
+          </Button>
+        ) : (
+          <Button variant="ghost" icon={<SkipBack />} onClick={() => controls.restart()}>
+            回到开头
+          </Button>
+        )}
         <CheckField label="循环播放" checked={loop} onChange={(checked) => controls.setLoop(checked)} />
       </div>
 

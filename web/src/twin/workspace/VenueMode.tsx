@@ -25,7 +25,7 @@ import { FiveLayerImplementation } from "../architecture/FiveLayerImplementation
 import { FivePartArchitecture } from "../architecture/FivePartArchitecture"
 import { venueChoices } from "../architecture/VenueSelector"
 import { VenueSelector } from "../architecture/VenueSelector"
-import { SHIPPED_VENUES } from "../architecture/shippedVenues"
+import { HIGH_SPEED_PRESET_ID, SHIPPED_VENUES } from "../architecture/shippedVenues"
 import { TerminalList } from "../panels/TerminalList"
 import { confidenceBoundary } from "../shared/ConfidenceBadge"
 import { buildTwinScene } from "../shared/twinScene"
@@ -110,7 +110,9 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
     }
   }, [client])
   const choices = venueChoices(stored)
-  const chosenId = venueId ?? choices[0]?.venueId ?? SHIPPED_VENUES[0]?.venueId ?? "campus-binjiang"
+  // The corridor's address opens the workspace on the corridor, as a place of its own.
+  const chosenId =
+    venueId ?? (sheet === "high-speed" ? HIGH_SPEED_PRESET_ID : (choices[0]?.venueId ?? SHIPPED_VENUES[0]?.venueId ?? "campus-binjiang"))
   const chosen = choices.find((choice) => choice.venueId === chosenId) ?? null
 
   // The place's document, its scenes and the cast of its first scene.

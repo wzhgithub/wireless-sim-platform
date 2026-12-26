@@ -4,6 +4,9 @@
  * names from here what each one holds — counted from what `presets_examples/venues/` and
  * `presets_examples/high_speed_heterogeneous.py` put in it.
  *
+ * The order is the owner's (the record's Q25): the Binjiang park, which the Twin Workspace opens
+ * on, then the laboratory, then the small park, the factory and the corridor.
+ *
  * What the gateway stores is read beside them (`GET /api/v1/twin/venues`): a stored version of
  * one of these shows its version, and a venue of the signed-in user's own is listed after them.
  */
@@ -25,11 +28,11 @@ export function venueKindLabel(kind: VenueKind): string {
 /** The id of the high-speed heterogeneous preset's venue, which is also its scenario's and scene's id. */
 export const HIGH_SPEED_PRESET_ID = "high-speed-hetero"
 
-/** The five places the platform ships, the four venues first. */
+/** The five places the platform ships, the four venues first: the Binjiang park, then the laboratory (the record's Q25). */
 export const SHIPPED_VENUE_IDS = [
   "campus-binjiang",
-  "campus-small",
   "lab-studio",
+  "campus-small",
   "factory-demo",
   HIGH_SPEED_PRESET_ID,
 ] as const
@@ -61,20 +64,20 @@ export const SHIPPED_VENUES: readonly ShippedVenue[] = [
     wayIn: intoWorkbench("campus-binjiang", "打开园区工作台"),
   },
   {
-    venueId: "campus-small",
-    name: "小园区",
-    kind: "campus_3d",
-    holds: "400 m × 300 m 的小园区 · 13 栋建筑 · 1 条路线",
-    preset: false,
-    wayIn: intoWorkbench("campus-small", "打开小园区工作台"),
-  },
-  {
     venueId: "lab-studio",
     name: "实验室",
     kind: "indoor_lab",
     holds: "17.85 m × 6.90 m · 2 路现场设备 · 14 份预计算射线场与实测步行记录",
     preset: false,
     wayIn: intoWorkbench("lab-studio", "打开实验室工作台"),
+  },
+  {
+    venueId: "campus-small",
+    name: "小园区",
+    kind: "campus_3d",
+    holds: "400 m × 300 m 的小园区 · 13 栋建筑 · 1 条路线",
+    preset: false,
+    wayIn: intoWorkbench("campus-small", "打开小园区工作台"),
   },
   {
     venueId: "factory-demo",
