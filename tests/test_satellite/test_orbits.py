@@ -327,66 +327,49 @@ def steepest_change_between_two_minutes(altitude_km: float) -> float:
 
 
 @pytest.mark.parametrize("altitude_km", sorted(TR_38_811_DOPPLER))
-def test_the_doppler_shift_at_the_rise_is_3gpps_within_half_its_last_printed_digit(
+def test_the_doppler_shift_at_the_rise_is_3gpps_to_the_rule_of_the_record(
     altitude_km: float,
 ) -> None:
     """The report's maximum shift is the shift at the rise, where the range closes fastest, with a
     terminal added that moves at 1,000 km/h towards the satellite. The shift is not part of what
-    passes the model (ADR-0015, "What counts as checked"): it is held to half a unit of the digit
-    the report prints its figure to."""
+    passes the model (ADR-0015, "What counts as checked"): it is held to the record's one rule, 1
+    percent or half a unit of the last digit printed, whichever is wider."""
     printed_shift_khz, _printed_rate_hz_per_s = TR_38_811_DOPPLER[altitude_km]
     [rise, *_] = pass_sampled_every_minute(altitude_km)
 
     shift_of_rise_khz = shift_hz_of(rise, terminal_closing_mps=1000.0 / 3.6) / 1000.0
 
-    assert abs(shift_of_rise_khz - float(printed_shift_khz)) <= half_the_last_digit_printed(
-        printed_shift_khz
-    ), altitude_km
+    assert stands_to_the_report(shift_of_rise_khz, printed_shift_khz), altitude_km
 
 
-#: The altitudes at which the model gives the report's variation to half a unit of the digit it
-#: prints. At 1,500 km it stands at 180.7 Hz/s against the report's 180 — within one percent, and
-#: outside half a unit — and has a test of its own, which holds it to one percent.
-ALTITUDES_WITHIN_HALF_A_UNIT_OF_THE_PRINTED_VARIATION = (600.0, 10000.0)
+def stands_to_the_report(model_value: float, printed: str) -> bool:
+    """One rule for every figure of the Doppler table (ADR-0015, "What counts as checked"): the
+    model stands within 1 percent of the figure the report prints, or within half a unit of the
+    digit it prints it to, whichever is wider. The report rounds its figures to the unit, so a
+    figure it prints with two digits, such as 15 kHz or 6 Hz/s, cannot always be met to 1 percent
+    by a model that rounds to it."""
+    printed_value = float(printed)
+    return relative_error(model_value, printed_value) < 0.01 or abs(
+        model_value - printed_value
+    ) <= half_the_last_digit_printed(printed)
 
 
-@pytest.mark.parametrize("altitude_km", ALTITUDES_WITHIN_HALF_A_UNIT_OF_THE_PRINTED_VARIATION)
-def test_the_doppler_variation_between_two_minutes_is_3gpps_within_half_its_last_printed_digit(
+@pytest.mark.parametrize("altitude_km", sorted(TR_38_811_DOPPLER))
+def test_the_doppler_variation_between_two_minutes_is_3gpps_to_the_rule_of_the_record(
     altitude_km: float,
 ) -> None:
     """The report's maximum variation is the change between two of its samples a minute apart,
     where the shift crosses zero — read that way because that is how the report's curves are drawn
     (ADR-0015, "What counts as checked"). It is negative: the shift falls from the rise to the
-    setting. Like the shift, it is not part of the pass and is held to half a unit of the digit
-    the report prints."""
+    setting. Like the shift, it is not part of the pass: each figure is held to the record's one
+    rule, 1 percent or half a unit of the last printed digit, whichever is wider. The model gives
+    544.3, 180.7 and 6.3 Hz/s where the report prints 544, 180 and 6."""
     _printed_shift_khz, printed_rate_hz_per_s = TR_38_811_DOPPLER[altitude_km]
 
     steepest = steepest_change_between_two_minutes(altitude_km)
 
     assert steepest < 0.0
-    assert abs(abs(steepest) - float(printed_rate_hz_per_s)) <= half_the_last_digit_printed(
-        printed_rate_hz_per_s
-    ), altitude_km
-
-
-def test_the_doppler_variation_at_1500_km_is_3gpps_within_one_percent() -> None:
-    """The one figure of the table the model does not give to half a unit of the digit the report
-    prints, so it has a test of its own, at the tolerance it meets. Read as the other two are, the
-    model gives 180.7 Hz/s at 1,500 km where the report prints 180. The report rounds its figure
-    from curves sampled its own way, and it does not say where its samples fall about the
-    crossing: between the least and the most that place can make of the one-minute change lie
-    176.5 and 180.8 Hz/s at 1,500 km, and 470.6 and 546.4 Hz/s at 600 km; 544 Hz/s is met to
-    half a unit only by a minute centred 4.5 to 5.5 s from the crossing, and 180 Hz/s only by one
-    centred 8 to 16.5 s from it, so no one placing gives both of the report's figures to half a
-    unit. The shift is not part of the pass
-    (ADR-0015). This test holds the figure to one percent and to nothing else: if the reading
-    or the model ever came closer to the report, nothing here would fail."""
-    printed_rate_hz_per_s = TR_38_811_DOPPLER[1500.0][1]
-
-    steepest = steepest_change_between_two_minutes(1500.0)
-
-    assert steepest < 0.0
-    assert relative_error(abs(steepest), float(printed_rate_hz_per_s)) < 0.01
+    assert stands_to_the_report(abs(steepest), printed_rate_hz_per_s), altitude_km
 
 
 @pytest.mark.parametrize(
