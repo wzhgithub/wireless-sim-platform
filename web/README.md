@@ -60,7 +60,10 @@ this README (which names utilities only to speak of them).
   `rounded-panel`, `text-h1`, …). The rules are these.
   - **Light by default.** The light scheme is the root of the file; the dark scheme is a choice that
     holds wherever the page's root carries the class `dark`, and on a screen alone — a page on paper
-    takes the light values whatever scheme it was shown in. The dark scheme keeps the same roles on
+    takes the light values whatever scheme it was shown in, the browser's own parts of a control
+    included (the arrow of a drop-down, the edge of a box): the print rules of `src/index.css` tell
+    the browser the page is light, by a rule that outweighs the scheme the page's script writes on
+    the root. The dark scheme keeps the same roles on
     deep blue-grey grounds, with the same accents lightened; it is kept usable and its contrast is
     checked, and is not drawn to match the reference pages.
   - **Colours that mean one thing.** Blue leads — the action a page mainly offers, the active page,

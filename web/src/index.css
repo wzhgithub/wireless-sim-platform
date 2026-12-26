@@ -265,6 +265,10 @@
  * ground with the radius the reference pages give one.
  */
 .console-dialog {
+  /* The browser stands a modal dialog over the middle of the page by a margin of auto. The
+   * stylesheet tool's base reset sets every element's margin to none, which would press the dialog
+   * into the top-left corner of the page, so the margin is given back here. */
+  margin: auto;
   border: none;
   border-radius: var(--corner-dialog);
   padding: 0;
@@ -321,6 +325,15 @@
   html,
   body {
     background: #fff;
+  }
+
+  /* The browser draws its own parts — the arrow of a drop-down, the edge of a box, a tick — for the
+   * scheme the root says it is in. The tokens take their light values on paper (`ui/tokens.css`),
+   * and this tells the browser the same. It must outweigh a style on the element, because the page's
+   * own script writes the scheme it is shown in onto the root as one (`ui/theme.tsx`), and a page
+   * shown in the dark scheme would otherwise have its drop-downs drawn for a dark ground, on white. */
+  html {
+    color-scheme: light !important;
   }
 
   .console-main h1,

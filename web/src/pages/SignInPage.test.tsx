@@ -36,6 +36,14 @@ describe("the sign-in page", () => {
     expect(screen.getByRole("button", { name: "登录" })).toBeDefined()
   })
 
+  it("offers its one action at the height of every other button of the console", () => {
+    renderSignIn(new FakeGateway(fakeUser()))
+    // A simulated browser lays nothing out, so the class is what is read: the button's own size,
+    // and not a larger one that only this page asks for.
+    const classes = screen.getByRole("button", { name: "登录" }).className.split(" ")
+    expect(classes).toContain("h-[38px]")
+  })
+
   it("signs in and lands on the console's first page", async () => {
     const user = userEvent.setup()
     const gateway = new FakeGateway(fakeUser())

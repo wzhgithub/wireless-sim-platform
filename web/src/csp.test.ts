@@ -41,6 +41,24 @@ function ruleOf(stylesheets: readonly string[], className: string): string | und
   return undefined
 }
 
+/** The text of each block the build wraps in the given at-rule (`@media print`), its braces matched. */
+function blocksOf(stylesheet: string, atRule: string): string[] {
+  const blocks: string[] = []
+  for (let from = stylesheet.indexOf(atRule); from !== -1; from = stylesheet.indexOf(atRule, from + atRule.length)) {
+    const open = stylesheet.indexOf("{", from + atRule.length)
+    let depth = 0
+    for (let index = open; index < stylesheet.length; index += 1) {
+      if (stylesheet[index] === "{") {
+        depth += 1
+      } else if (stylesheet[index] === "}" && (depth -= 1) === 0) {
+        blocks.push(stylesheet.slice(from, index + 1))
+        break
+      }
+    }
+  }
+  return blocks
+}
+
 /**
  * The gateway serves the console under a strict Content-Security-Policy
  * (`wsim/gateway/console.py`): scripts only from the console's own files — no
@@ -168,5 +186,27 @@ describe("the console's build draws the design system as its tokens name it", ()
     const stylesheet = (await fileSystem()).readFileSync("src/index.css", "utf8")
     expect(stylesheet).toContain('@source not "../static"')
     expect(stylesheet).toContain('@source not "../README.md"')
+  })
+})
+
+/**
+ * Two things the page's own stylesheet must give back, because the stylesheet tool's base reset
+ * and the page's own script each take one away: a dialog's place over the middle of the page, and
+ * the light scheme on paper.
+ */
+describe("the console's build stands a dialog over the page, and prints in the light scheme", () => {
+  it("stands a dialog over the middle of the page: the browser centres one by a margin of auto, which the tool's base reset sets to none, so the part's own rule gives it back", async () => {
+    const rule = ruleOf(await builtStylesheets(), "console-dialog")
+    expect(rule).toBeDefined()
+    expect(rule).toMatch(/(?:^|;)margin:auto(?:;|$)/)
+  })
+
+  it("tells the browser that a page on paper is light, by a rule that wins over the scheme the page's own script writes on the root", async () => {
+    // The browser draws its own parts — the arrow of a drop-down, the edge of a box — for the scheme
+    // the root says. The page's script sets it as a style on the root, so the rule for paper must
+    // carry more weight than a style on the element.
+    const printed = (await builtStylesheets()).flatMap((stylesheet) => blocksOf(stylesheet, "@media print"))
+    expect(printed.length).toBeGreaterThan(0)
+    expect(printed.some((block) => /(?:^|[{},])html\{[^}]*color-scheme:light!important/.test(block))).toBe(true)
   })
 })

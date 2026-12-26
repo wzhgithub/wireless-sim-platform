@@ -160,7 +160,7 @@ export function SignInPage(): ReactElement {
                 required
               />
             </LabeledField>
-            <Button type="submit" size="lg" className="mt-1 w-full" loading={sending} disabled={sending}>
+            <Button type="submit" className="mt-1 w-full" loading={sending} disabled={sending}>
               {sending ? "正在登录…" : "登录"}
             </Button>
             {error !== null && <AlertNotice>{error}</AlertNotice>}
