@@ -7,6 +7,7 @@ import { HANDOVER, OCCLUSION, playbackFrameFixture, playbackMetaFixture, station
 import { buildTwinScene } from "../shared/twinScene"
 import type { TwinScene } from "../shared/twinScene"
 import { coverageCellsOf, coverageOfDelta, coverageOfField } from "./coverageOverlay"
+import { DRONE_FLIGHT_M } from "./bodies"
 import { coverageColour } from "../workbench/coverageMath"
 import { MARK_PX, TRAFFIC_DOT_PX } from "./marks"
 import { PLACE_COLOURS } from "./placeColours"
@@ -336,6 +337,36 @@ describe("the bodies near the camera", () => {
     }
     // A station is never one of them: it is drawn as a mast.
     expect(rig.bodiesShown().some((id) => id.startsWith("gnb-"))).toBe(false)
+  })
+
+  it("stand on the ground under their node, or on the roof it stands on, though a node is reported at the height of its antenna; a drone flies at its node's height", () => {
+    const scene = parkScene()
+    const walker = scene.nodes.find((node) => node.id === terminalId(1))
+    const roof = parkVenue().obstacles[0]
+    if (walker === undefined || roof === undefined) {
+      throw new Error("no cast")
+    }
+    // A car in the street beside the walker, a camera fixed to the roof of a building, and a drone
+    // flying thirty metres over the walker: each is reported at the height of its antenna.
+    const beside = (id: string, terminalType: string, position: readonly [number, number, number]): TwinScene["nodes"][number] => ({ ...walker, id, terminalType, position })
+    const car = beside("veh-beside", "vehicle", [walker.position[0] + 2, walker.position[1] + 2, 1.5])
+    const onRoof = beside("cam-roof", "fixed_camera", [roof.position_m[0], roof.position_m[1], roof.size_m[2] + 0.5])
+    const drone = beside("uav-over", "uav", [walker.position[0] + 3, walker.position[1] + 3, 30])
+    const rig = parkRig(scene)
+    rig.setPose({ position: [walker.position[0] + 6, walker.position[1] - 9, walker.position[2] + 6], target: walker.position })
+    const flown: TwinScene = { ...scene, nodes: [...scene.nodes, car, onRoof, drone] }
+    rig.update(flown)
+    expect(rig.bodiesShown()).toEqual(expect.arrayContaining([walker.id, car.id, onRoof.id, drone.id]))
+
+    // The walker and the car stand on the pavement under them all the same.
+    expect(rig.bodyStandsAt(walker.id)).toEqual([walker.position[0], walker.position[1], 0])
+    expect(rig.bodyStandsAt(car.id)).toEqual([car.position[0], car.position[1], 0])
+    // The camera's pole stands on the roof it is fixed to.
+    expect(rig.bodyStandsAt(onRoof.id)).toEqual([onRoof.position[0], onRoof.position[1], roof.size_m[2]])
+    // A drone's figure is built a walker's height over its origin: the origin is that far under the drone.
+    expect(rig.bodyStandsAt(drone.id)).toEqual([drone.position[0], drone.position[1], 30 - DRONE_FLIGHT_M])
+    // A station has no body: it is a mast.
+    expect(rig.bodyStandsAt("gnb-01")).toBeNull()
   })
 
   it("face the way their node is moving, and keep facing it while it stands still", () => {

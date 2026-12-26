@@ -175,10 +175,11 @@ wears the same colour in both. It is drawn in the manner of the reference pages 
 - **A node is known at any distance** by a mark drawn over the scene at a size in pixels of the
   page, the same on a screen of two device pixels to a pixel as on one, in the shape the plan
   draws for its type and in the colour of its station (`marks.ts`); near the camera a body stands
-  under the mark (`bodies.ts`). A station stands on the roof under it, with a mast, three panels
-  and a tag that names it; a click on a mark picks its node, and a click anywhere in a station's
-  tag picks the station — over whatever stands behind the tag. Each station has a colour of its
-  own, and its terminals and their access lines wear it too.
+  on the ground under the mark — on the roof, for a node fixed to one — and a drone's flies at the
+  height the drone is reported at (`bodies.ts`). A station stands on the roof under it, with a
+  mast, three panels and a tag that names it; a click on a mark picks its node, and a click
+  anywhere in a station's tag picks the station — over whatever stands behind the tag. Each
+  station has a colour of its own, and its terminals and their access lines wear it too.
 - **Access lines** are drawn in the station's colour, bright for the station or the terminal
   chosen on the page, with dots of traffic that run towards the station for uplink and away from
   it for downlink, as many of them as the traffic's rate. The dots are an illustration, and a word

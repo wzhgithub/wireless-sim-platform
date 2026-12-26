@@ -19,6 +19,12 @@ import type { SceneNode } from "../shared/twinScene"
 /** The grey a body's colour is quietened with. */
 const GREY = new Color("#d9d7d0")
 
+/**
+ * How high a drone's figure is built over its origin, in metres: a walker's height over the
+ * ground. Every other figure stands on the ground at its origin.
+ */
+export const DRONE_FLIGHT_M = 1.5
+
 /** The kinds of body a node can be given. */
 export type BodyKind = "pedestrian" | "vehicle" | "camera" | "drone" | "robot_dog" | "other"
 
@@ -88,8 +94,8 @@ function bodyGeometry(kind: BodyKind): BufferGeometry {
       parts.push(pole(0.07, 4.2, 0), part([0.3, 0.26, 0.62], [0, 4.3, 0.18]))
       break
     case "drone": {
-      // A drone flying at a walker's height over the ground: a body, four arms and their rotors.
-      parts.push(part([0.5, 0.14, 0.5], [0, 1.5, 0]))
+      // A drone flying a walker's height over its origin: a body, four arms and their rotors.
+      parts.push(part([0.5, 0.14, 0.5], [0, DRONE_FLIGHT_M, 0]))
       const arms: readonly (readonly [number, number])[] = [
         [0.5, 0.5],
         [-0.5, 0.5],
@@ -97,8 +103,8 @@ function bodyGeometry(kind: BodyKind): BufferGeometry {
         [-0.5, -0.5],
       ]
       for (const [x, z] of arms) {
-        parts.push(part([0.06, 0.05, 0.75], [x / 2, 1.5, z / 2], Math.atan2(x, z)))
-        parts.push(new CylinderGeometry(0.26, 0.26, 0.03, 12).translate(x, 1.54, z))
+        parts.push(part([0.06, 0.05, 0.75], [x / 2, DRONE_FLIGHT_M, z / 2], Math.atan2(x, z)))
+        parts.push(new CylinderGeometry(0.26, 0.26, 0.03, 12).translate(x, DRONE_FLIGHT_M + 0.04, z))
       }
       break
     }
@@ -151,6 +157,7 @@ const COLOUR_SHARE = 0.55
 export interface BodyEntry {
   readonly id: string
   readonly kind: BodyKind
+  /** The point the figure is built from: the ground it stands on, or — a drone's — the point it flies from. */
   readonly at: Vector3
   readonly colour: string
   /** Its turn about the vertical, in degrees clockwise from the place's north. */
@@ -162,6 +169,7 @@ export class BodyLayer {
   readonly group = new Group()
   #layers = new Map<BodyKind, InstancedMesh>()
   readonly #shown = new Set<string>()
+  readonly #origins = new Map<string, Vector3>()
   readonly #scratch = new Matrix4()
   readonly #tint = new Color()
 
@@ -188,9 +196,15 @@ export class BodyLayer {
     return [...this.#shown]
   }
 
+  /** The point of the scene the body of a node is built from, as it is drawn now; null where the node has no body. */
+  originOf(id: string): Vector3 | null {
+    return this.#origins.get(id) ?? null
+  }
+
   /** Draws a body for each entry within `range` of `centre`, and for no other. */
   set(bodies: readonly BodyEntry[], centre: Vector3, range: number): void {
     this.#shown.clear()
+    this.#origins.clear()
     for (const [kind, layer] of this.#layers) {
       const near = bodies.filter((body) => body.kind === kind && body.at.distanceTo(centre) <= range)
       let mesh = layer
@@ -206,6 +220,7 @@ export class BodyLayer {
         this.#scratch.makeRotationY(-(body.headingDeg * Math.PI) / 180)
         this.#scratch.setPosition(body.at)
         mesh.setMatrixAt(index, this.#scratch)
+        this.#origins.set(body.id, body.at)
         // The body faces the place's north unturned; its turn about the vertical is clockwise seen from above.
         this.#tint.set(body.colour).lerp(GREY, 1 - COLOUR_SHARE)
         mesh.setColorAt(index, this.#tint)

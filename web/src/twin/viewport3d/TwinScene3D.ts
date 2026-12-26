@@ -65,8 +65,8 @@ import { glyphOf, nodeColour, stationOrderOf, trafficDotCount } from "../shared/
 import type { NodeGlyphShape } from "../shared/nodeGlyphs"
 import type { SceneNode, SceneObstacle, TwinScene } from "../shared/twinScene"
 import { venueOf, worldOf } from "./axes"
-import { BodyLayer, bodyKindOf } from "./bodies"
-import type { BodyEntry } from "./bodies"
+import { BodyLayer, bodyKindOf, DRONE_FLIGHT_M } from "./bodies"
+import type { BodyEntry, BodyKind } from "./bodies"
 import { bodyUnder, firstBoxHit } from "./buildingHit"
 import { buildBuildings, placementOf, polygonBody } from "./buildings"
 import type { BuiltBuildings } from "./buildings"
@@ -1284,13 +1284,34 @@ export class TwinScene3D {
       if (before !== undefined && (before[0] !== node.position[0] || before[1] !== node.position[1])) {
         this.#headings.set(node.id, (Math.atan2(node.position[0] - before[0], node.position[1] - before[1]) * 180) / Math.PI)
       }
-      bodies.push({ id: node.id, kind, at, colour: this.#nodeColour.get(node.id) ?? "#888888", headingDeg: this.#headings.get(node.id) ?? 0 })
+      bodies.push({ id: node.id, kind, at: this.#bodyOrigin(twin, kind, at), colour: this.#nodeColour.get(node.id) ?? "#888888", headingDeg: this.#headings.get(node.id) ?? 0 })
     }
     this.#bodyEntries = bodies
     this.#bodies.set(bodies, this.camera.position, BODY_RANGE_M)
     for (const node of twin.nodes) {
       this.#before.set(node.id, node.position)
     }
+  }
+
+  /**
+   * The point of the scene a node's figure is built from. A node is reported at the height of its
+   * antenna — a walker's phone, a car's roof, a camera's head — while its figure stands on the
+   * ground under it, or on the roof of the building it is fixed to. A drone's figure is built a
+   * walker's height over its origin, so that its origin lies that far under the drone, which then
+   * flies at the height it is reported at.
+   */
+  #bodyOrigin(twin: TwinScene, kind: BodyKind, at: Vector3): Vector3 {
+    if (kind === "drone") {
+      return at.clone().setY(Math.max(this.#groundHeight, at.y - DRONE_FLIGHT_M))
+    }
+    const under = bodyUnder(twin.obstacles, at)
+    return at.clone().setY(under === null ? this.#groundHeight : under.position[2] + under.size[2])
+  }
+
+  /** The point of the place a node's body stands on — or, a drone's, flies from — in the venue's metres, as it is drawn now; null where the node has no body. */
+  bodyStandsAt(nodeId: string): Vec3 | null {
+    const origin = this.#bodies?.originOf(nodeId) ?? null
+    return origin === null ? null : venueOf(origin)
   }
 
   // -- the stations ------------------------------------------------------------------------
