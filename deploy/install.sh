@@ -36,7 +36,9 @@
 #
 # The password of the first administrator comes from the environment variable WSIM_ADMIN_PASSWORD,
 # or is generated and printed once. On Kubernetes it is kept in a secret of the cluster, which the
-# installer reads on every later run.
+# installer reads on every later run. Under Docker Compose nothing keeps it: a later run that has
+# to sign in as the administrator, to register the bundles the image ships with, needs it in the
+# environment variable, and says so when it is not given rather than signing in with another.
 #
 # Works with bash 3.2 and later. PRECHECK_SYSROOT names a root to read and write the system's
 # files under instead of /; the tests set it.
@@ -77,9 +79,11 @@ TOOLKIT_REPO_URL=https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-
 STORE_DIR=/var/lib/wsim
 TLS_DIR=/etc/wsim/tls
 #: The work directory the engine and the gateway share, in each of their containers, and the
-#: option by which the gateway is told of it. The engine service is built by the task D4; when it
-#: settles another option, this is the one line to change.
-ENGINE_WORK_DIR=$STORE_DIR/engine-work
+#: option by which the gateway is told of it. The gateway mounts it outside the store: it is
+#: another volume, and the store holds none of the engine's work, so that a copy of the store
+#: carries none of it. The engine service is built by the task D4; when it settles another
+#: option, this is the one line to change.
+ENGINE_WORK_DIR=/var/lib/wsim-engine-work
 ENGINE_WORK_MOUNT=/work
 ENGINE_WORK_OPTION=--engine-work-dir
 #: Where the image of the gateway carries the Scenario Preset bundles it ships with.
@@ -641,6 +645,13 @@ decide() {
     say "控制台的访问方式：$S_CONSOLE"
     if [ "$S_TARGET" = auto ] && [ "$TARGET" = compose ] && report_has "- kubectl 客户端："; then
         say "注意：这台机器上有 kubectl，但集群没有应答，所以改用 Docker Compose。要用 Kubernetes 时，先让集群可以访问，再重新运行。"
+    fi
+    if [ "$SUBCOMMAND" = upgrade ] && [ "$TARGET" = compose ] && [ -z "${WSIM_ADMIN_PASSWORD-}" ]; then
+        # Nothing keeps the administrator's password from one run to the next under Docker Compose,
+        # as the cluster's secret does on Kubernetes: without it the bundles the new image ships
+        # with cannot be registered. Said here, while nothing has been changed and the owner can
+        # still stop and give it.
+        say "注意：没有给出管理员口令（环境变量 $PASSWORD_ENV）。升级之后，镜像自带的预设包不会重新注册；要注册它们，请在重新运行这条命令前，把管理员 $S_ADMIN_USERNAME 的口令写进 $PASSWORD_ENV。"
     fi
 }
 
@@ -1595,6 +1606,9 @@ EXEC=()
 EXEC_NOINPUT=()
 PASSWORD=
 PASSWORD_SOURCE=
+#: Cleared when the installer finds that it has no password of the administrator, so that nothing
+#: signs in as the administrator with one that is not its.
+ADMINISTRATOR_PASSWORD_KNOWN=1
 UPGRADE=0
 PODS_OUTPUT=
 
@@ -1857,8 +1871,32 @@ create_administrator() {
     if [ "$STATUS" -ne 0 ]; then
         case $OUTPUT in
             *"already holds a user"*)
-                say "管理员 $S_ADMIN_USERNAME 已经存在，口令没有改变。"
-                return 0
+                if [ "$PASSWORD_SOURCE" != generated ]; then
+                    say "管理员 $S_ADMIN_USERNAME 已经存在，口令没有改变。"
+                    return 0
+                fi
+                # The store holds a user already, and the password made in this run is not its: the
+                # owner gave none, and nothing kept the one of the first installation. Under Docker
+                # Compose nothing keeps it, as the cluster's secret does on Kubernetes; there, this
+                # is a store that keeps its users while the secret is gone. The installer cannot
+                # sign in as the administrator then, and does not try: a sign-in refused five
+                # times locks the account.
+                local why="管理员 $S_ADMIN_USERNAME 已经存在，但安装程序没有它的口令：这次运行没有在环境变量 $PASSWORD_ENV 里给出，而安装程序生成的口令不是它的"
+                local next="把管理员 $S_ADMIN_USERNAME 的口令（安装时显示过的那一个，或者在控制台里修改后的那一个）写进环境变量 $PASSWORD_ENV，然后重新运行这条命令"
+                if [ "$TARGET" = kubernetes ]; then
+                    why="$why。在 Kubernetes 上安装程序从集群的密钥 $ADMINISTRATOR_SECRET 读取口令，而这次没有找到它"
+                else
+                    why="$why。用 Docker Compose 时安装程序不保存口令，安装时显示过的那一个只保存在你手里"
+                fi
+                if [ "$UPGRADE" -eq 1 ]; then
+                    # An upgrade is not stopped by this: what was registered stays registered. The
+                    # bundles of the new image are not, and the owner is told how to register them.
+                    say "$why。"
+                    say "警告：镜像自带的预设包没有注册，安装程序不能以管理员 $S_ADMIN_USERNAME 的身份登录。下一步：$next。"
+                    ADMINISTRATOR_PASSWORD_KNOWN=0
+                    return 0
+                fi
+                fail "$why" "$next"
                 ;;
         esac
         fail "网关没有创建管理员 $S_ADMIN_USERNAME（$(said)）" \
@@ -1884,7 +1922,9 @@ create_administrator() {
 
 register_presets() {
     # The Scenario Preset bundles the image ships with, registered on the gateway: the installer
-    # signs in as the administrator it just created, or the one the cluster keeps the password of.
+    # signs in as the administrator it just created, or the one whose password it was given or the
+    # cluster keeps. Without a password of the administrator it signs in as nobody.
+    [ "$ADMINISTRATOR_PASSWORD_KNOWN" -eq 1 ] || return 0
     phase "注册镜像自带的预设包"
     local authority=$STORE_DIR/tls/cert.pem next
     [ -z "$S_TLS_CERT" ] || authority=$TLS_DIR/tls.crt
@@ -1917,17 +1957,23 @@ confirm_gpu() {
 # ---- Copying the store ---------------------------------------------------------------------------------
 
 copy_pod_overrides() {
-    # copy_pod_overrides IMAGE: the pod that reads the store out: it mounts the claim and runs the
-    # given image, which has tar; it is given no token and no privilege.
+    # copy_pod_overrides IMAGE: the pod that reads the store out. It mounts the claim and runs the
+    # given image, which has tar and coreutils; it is given no token and no privilege. Its own
+    # command only keeps it running: the store is read out of it by kubectl exec, whose output
+    # reaches the installer. A pod that ran the tar as its command would write the store to its
+    # own log and end at once, before anything could read it. The pod that writes a store back
+    # (restore) idles the same way.
     cat <<OVERRIDES
-{"spec":{"restartPolicy":"Never","automountServiceAccountToken":false,"securityContext":{"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001},"containers":[{"name":"$COPY_POD","image":"$1","imagePullPolicy":"IfNotPresent","command":["tar","cf","-","-C","$STORE_DIR","."],"volumeMounts":[{"name":"store","mountPath":"$STORE_DIR"}],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}],"volumes":[{"name":"store","persistentVolumeClaim":{"claimName":"$STORE_CLAIM"}}]}}
+{"spec":{"restartPolicy":"Never","automountServiceAccountToken":false,"securityContext":{"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001},"containers":[{"name":"$COPY_POD","image":"$1","imagePullPolicy":"IfNotPresent","command":["sleep","infinity"],"volumeMounts":[{"name":"store","mountPath":"$STORE_DIR"}],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}],"volumes":[{"name":"store","persistentVolumeClaim":{"claimName":"$STORE_CLAIM"}}]}}
 OVERRIDES
 }
 
 copy_store() {
     # copy_store START-AGAIN: a copy of the store as a tar archive under the output directory,
     # made while no gateway writes to the store. START-AGAIN is 1 when the gateway is to run again
-    # afterwards (a backup), and 0 when what follows starts the new gateway (an upgrade).
+    # afterwards (a backup), and 0 when what follows starts the new gateway (an upgrade). The copy
+    # is the store's own filesystem: the tar stays on it, so that nothing mounted within the store
+    # would be carried along.
     local start_again=$1
     phase "复制数据目录"
     # The image the copy is made with: the one the installation before ran, where there is one
@@ -1940,15 +1986,18 @@ copy_store() {
     if [ "$TARGET" = kubernetes ]; then
         # The gateway is stopped first, so that the store is copied as it lies, and it stays
         # stopped when the copy fails: the next step says so, and how the version that is still
-        # installed is started again. A pod that mounts the claim then reads the store out
-        # through kubectl, into the archive.
+        # installed is started again. A pod that mounts the claim then waits, running, until the
+        # store is read out of it through kubectl, into the archive.
         next="网关已经停止（副本数为 0），数据目录没有改动。要先用原来的版本恢复服务，运行 kubectl -n $S_NAMESPACE scale deployment/$GATEWAY --replicas=1。确认数据卷已经绑定（kubectl -n $S_NAMESPACE get pvc），并且镜像 $copy_image 在节点上；然后重新运行这条命令"
         checked "$next" kubectl -n "$S_NAMESPACE" scale "deployment/$GATEWAY" --replicas=0
         run kubectl -n "$S_NAMESPACE" wait --for=delete pod -l "$NAME_LABEL=$GATEWAY" --timeout=300s
         run kubectl -n "$S_NAMESPACE" delete pod "$COPY_POD" --ignore-not-found --wait=true
         checked "$next" kubectl -n "$S_NAMESPACE" run "$COPY_POD" --image "$copy_image" --restart=Never \
-            --pod-running-timeout=5m --overrides "$(copy_pod_overrides "$copy_image")"
-        kubectl -n "$S_NAMESPACE" exec "$COPY_POD" -- tar cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
+            --overrides "$(copy_pod_overrides "$copy_image")"
+        # Neither creating the pod nor running a command in it waits for its container: the pod is
+        # waited for until it runs.
+        checked "$next" kubectl -n "$S_NAMESPACE" wait --for=condition=Ready "pod/$COPY_POD" --timeout=300s
+        kubectl -n "$S_NAMESPACE" exec "$COPY_POD" -- tar --one-file-system cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
         status=$?
         if [ "$status" -ne 0 ]; then
             fail "读出数据目录失败（$(said_from_file "$archive.errors")）" "$next"
@@ -1967,7 +2016,7 @@ copy_store() {
         next="网关的容器已经停止，数据目录没有改动。要先用原来的版本恢复服务，运行 docker compose -f $COMPOSE_FILE start ${services[*]}。确认镜像 $copy_image 在这台服务器上；然后重新运行这条命令"
         checked "$next" docker compose -f "$COMPOSE_FILE" stop "${services[@]}"
         docker run --rm --user root --network none --volume "wsim-store:$STORE_DIR:ro" \
-            --entrypoint tar "$copy_image" cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
+            --entrypoint tar "$copy_image" --one-file-system cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
         status=$?
         if [ "$status" -ne 0 ]; then
             fail "读出数据目录失败（$(said_from_file "$archive.errors")）" "$next"

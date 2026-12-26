@@ -182,8 +182,15 @@ ADMINISTRATOR_EXISTS = (
     " user exists"
 )
 
-#: What the pod that copies the store answers with: the store, as a tar stream.
+#: The store, as the pod that copies it reads it out: the store's own filesystem alone, so that
+#: nothing mounted within it is carried along.
+TAR_COMMAND = ["tar", "--one-file-system", "cf", "-", "-C", "/var/lib/wsim", "."]
 TAR_STREAM = "the store, as a tar stream"
+COPY_POD = "wsim-store-copy"
+
+#: Where the gateway mounts the work directory it shares with the engine: outside the store, which
+#: is another volume, so that the store holds none of the engine's work.
+WORK_DIRECTORY = "/var/lib/wsim-engine-work"
 
 
 class Run:
@@ -467,6 +474,31 @@ def assert_never_builds(rig: Installer) -> None:
     assert building == [], f"the installer asked a tool to build an image: {building}"
 
 
+def assert_store_is_copied_out_of_an_idling_pod(calls: Sequence[Sequence[str]]) -> None:
+    """The store is read out of a pod that mounts its claim and keeps running. The gateway is
+    stopped first; the pod is created and waited for until it runs; only then does kubectl run
+    the tar in it. A pod that ran the tar as its own command would write the store to its own log
+    and end at once, and nothing was applied before the gateway was stopped."""
+    asked = calls_matching(calls, "kubectl")
+
+    def position(*prefix: str) -> int:
+        found = [
+            index for index, call in enumerate(asked) if call[1 : len(prefix) + 1] == list(prefix)
+        ]
+        assert found, f"kubectl was not asked to {' '.join(prefix)}: {asked}"
+        return found[0]
+
+    stopped = position("-n", "wsim", "scale", "deployment/wsim-gateway", "--replicas=0")
+    created = position("-n", "wsim", "run", COPY_POD)
+    running = position("-n", "wsim", "wait", "--for=condition=Ready", f"pod/{COPY_POD}")
+    read_out = position("-n", "wsim", "exec", COPY_POD)
+    assert stopped < created < running < read_out, [call[1:] for call in asked]
+    # What runs in the pod comes after the separator of kubectl exec.
+    command = asked[read_out]
+    assert command[command.index("--") + 1 :] == TAR_COMMAND, command
+    assert not [call for call in asked[:stopped] if "apply" in call]
+
+
 def assert_password_is_private(run: Run, rig: Installer, password: str) -> None:
     """The password is in nothing the installer wrote and on no command line it ran."""
     assert password not in run.text, "the installer printed the password it was given"
@@ -591,7 +623,7 @@ def test_one_settings_file_gives_the_objects_of_kubernetes_and_the_file_of_compo
         "--tls-keyfile",
         "/etc/wsim/tls/tls.key",
         "--engine-work-dir",
-        "/var/lib/wsim/engine-work",
+        WORK_DIRECTORY,
     ]
     assert {mount["name"] for mount in pod["containers"][0]["volumeMounts"]} == {
         "store",
@@ -606,7 +638,7 @@ def test_one_settings_file_gives_the_objects_of_kubernetes_and_the_file_of_compo
         "--tls-keyfile",
         "/etc/wsim/tls/tls.key",
         "--engine-work-dir",
-        "/var/lib/wsim/engine-work",
+        WORK_DIRECTORY,
     ]
     assert gateway["volumes"][-2:] == [
         f"{certificate}:/etc/wsim/tls/tls.crt:ro",
@@ -655,6 +687,34 @@ def test_the_second_engine_is_a_deployment_without_a_network_or_a_service_accoun
     assert compose["services"]["engine"]["network_mode"] == "none"
     assert "ports" not in compose["services"]["engine"]
     assert not calls_matching(rig.calls(), "kubectl", "apply")
+
+
+def test_the_work_directory_the_gateway_shares_with_the_engine_is_outside_the_store(
+    tmp_path: Path,
+) -> None:
+    # The copy of the store, made before an upgrade and by backup, is the store's volume alone.
+    # The work directory the engine and the gateway exchange files through is another volume. The
+    # gateway mounts it outside the store, so that nothing of the engine's work lies in the store
+    # and no copy of the store carries any of it; the tar that reads the store stays on the store's
+    # own filesystem, so nothing mounted within it would be carried along either.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    image = f"wsim/ns3-lena:5.4@sha256:{'d4' * 32}"
+
+    run = rig.install("install", "--dry-run", settings=write_settings(rig, ENGINE_IMAGE=image))
+
+    assert run.status == 0, run.text
+    assert not WORK_DIRECTORY.startswith("/var/lib/wsim/"), WORK_DIRECTORY
+    container = gateway_pod(documents(rig.output / "kubernetes.yaml"))["containers"][0]
+    assert container["args"][-2:] == ["--engine-work-dir", WORK_DIRECTORY]
+    assert {mount["name"]: mount["mountPath"] for mount in container["volumeMounts"]} == {
+        "store": "/var/lib/wsim",
+        "engine-work": WORK_DIRECTORY,
+    }
+    compose = yaml.safe_load((rig.output / "compose.yaml").read_text(encoding="utf-8"))
+    gateway = compose["services"]["gateway"]
+    assert gateway["command"][-2:] == ["--engine-work-dir", WORK_DIRECTORY]
+    assert gateway["volumes"] == ["wsim-store:/var/lib/wsim", f"wsim-engine-work:{WORK_DIRECTORY}"]
 
 
 def test_an_engine_image_without_its_digest_is_refused_before_anything_runs(tmp_path: Path) -> None:
@@ -1120,16 +1180,11 @@ def test_an_upgrade_copies_the_store_first_and_keeps_the_administrator(tmp_path:
         (backup, rig.calls()[installed:after_backup]),
         (upgrade, rig.calls()[after_backup:]),
     ):
+        assert_store_is_copied_out_of_an_idling_pod(calls)
         written = run.text.split("数据目录的副本：", 1)[1].splitlines()[0]
         assert Path(written).read_text(encoding="utf-8") == f"{TAR_STREAM}\n", written
-        asked = [" ".join(call[1:]) for call in calls_matching(calls, "kubectl")]
-        # The gateway stops first, so that the store is copied as it lies; a pod that mounts
-        # the claim reads it out; only then is anything else changed.
-        stopped = asked.index("-n wsim scale deployment/wsim-gateway --replicas=0")
-        copied = asked.index("-n wsim exec wsim-store-copy -- tar cf - -C /var/lib/wsim .")
-        assert stopped < copied
-        assert not [entry for entry in asked[:stopped] if entry.startswith("apply")]
-    # The pod that copies mounts the claim and runs the gateway's own image, which has tar.
+    # The pod that copies mounts the claim and runs the gateway's own image, which has tar and
+    # coreutils; it is given no token and runs as the gateway's user.
     run_call = next(
         call for call in calls_matching(rig.calls()[after_backup:], "kubectl") if "run" in call
     )
@@ -1138,14 +1193,15 @@ def test_an_upgrade_copies_the_store_first_and_keeps_the_administrator(tmp_path:
     assert overrides["spec"]["volumes"] == [
         {"name": "store", "persistentVolumeClaim": {"claimName": "wsim-store"}}
     ]
-    assert overrides["spec"]["containers"][0]["command"] == [
-        "tar",
-        "cf",
-        "-",
-        "-C",
-        "/var/lib/wsim",
-        ".",
+    assert overrides["spec"]["containers"][0]["volumeMounts"] == [
+        {"name": "store", "mountPath": "/var/lib/wsim"}
     ]
+    # The pod idles: its own command keeps it running, and the store is read out of it by the
+    # exec. A pod that ran the tar as its command would write the store to its own log and end
+    # before the exec could reach it.
+    assert overrides["spec"]["containers"][0]["command"] == ["sleep", "infinity"]
+    for container in overrides["spec"]["containers"]:
+        assert "tar" not in [*container.get("command", []), *container.get("args", [])]
     # After a backup the gateway runs again; after an upgrade the new one does.
     backup_asked = [
         " ".join(call[1:])
@@ -1224,9 +1280,11 @@ def test_the_store_is_copied_under_docker_compose_for_a_backup_and_an_upgrade(
 
     assert backup.status == 0, backup.text
     assert upgrade.status == 0, upgrade.text
+    # A container that mounts the store's volume runs the gateway's image, whose tar reads the
+    # store's own filesystem out.
     copying = (
         "docker run --rm --user root --network none --volume wsim-store:/var/lib/wsim:ro "
-        "--entrypoint tar wsim-gateway:gpu cf - -C /var/lib/wsim ."
+        "--entrypoint tar wsim-gateway:gpu " + " ".join(TAR_COMMAND[1:])
     )
     for run, calls in (
         (backup, rig.calls()[installed:after_backup]),
@@ -1247,6 +1305,65 @@ def test_the_store_is_copied_under_docker_compose_for_a_backup_and_an_upgrade(
     upgrade_asked = [" ".join(call) for call in rig.calls()[after_backup:] if call[0] == "docker"]
     assert not [call for call in upgrade_asked if " start " in call], upgrade_asked
     assert upgrade_asked.index(f"{compose} up -d --wait") > upgrade_asked.index(copying)
+
+
+def test_under_docker_compose_a_run_without_the_administrators_password_does_not_sign_in(
+    tmp_path: Path,
+) -> None:
+    # Docker Compose keeps no password between runs, as the cluster's secret does on Kubernetes.
+    # When the store holds the administrator already and the owner gave no password, the one made
+    # in this run is not the administrator's. The installer must not sign in with it: the sign-in
+    # would be refused, and five refused sign-ins lock the account. It says which password to give,
+    # and does not fail at registering the bundles with a next step about a password that was
+    # changed in the console.
+    rig = Installer(tmp_path)
+    server_with_compose(rig)
+    settings = write_settings(rig)
+    assert rig.install("install", settings=settings, password=GIVEN_PASSWORD).status == 0
+    compose = ["compose", "-f", str(rig.output / "compose.yaml")]
+    rig.stub(
+        "docker",
+        [*compose, "exec", "-T", "gateway", "wsim", "gateway", "create-administrator"],
+        "",
+        status=1,
+        error=ADMINISTRATOR_EXISTS,
+    )
+    rig.stub("docker", [*compose, "stop"], "")
+    rig.stub("docker", ["run"], TAR_STREAM)
+
+    def registrations(calls: Sequence[Sequence[str]]) -> list[Sequence[str]]:
+        return running(calls, REGISTRATION_PROGRAM)
+
+    # An installation run again without the password: the administrator exists, and the installer
+    # has no password of it. It stops and says which password to give. It never signs in, and the
+    # password it made in this run is not shown as the administrator's.
+    before = len(rig.calls())
+    again = rig.install("install", settings=settings)
+    assert again.status != 0, again.text
+    assert "已经存在" in again.text and "WSIM_ADMIN_PASSWORD" in again.text
+    assert "控制台里改过" not in again.text, again.text
+    assert "只显示这一次，请立即保存" not in again.text, again.text
+    assert registrations(rig.calls()[before:]) == []
+
+    # With the administrator's password, the run goes on to registering the bundles.
+    before = len(rig.calls())
+    with_password = rig.install("install", settings=settings, password=GIVEN_PASSWORD)
+    assert with_password.status == 0, with_password.text
+    assert len(registrations(rig.calls()[before:])) == 1
+    assert_password_is_private(with_password, rig, GIVEN_PASSWORD)
+
+    # An upgrade without the password is not stopped by it. Before anything is changed the
+    # installer says that the bundles will not be registered; it does not sign in, warns when the
+    # bundles are not registered, and still writes the record of the installation.
+    before = len(rig.calls())
+    upgraded = rig.install("upgrade", settings=settings)
+    assert upgraded.status == 0, upgraded.text
+    assert registrations(rig.calls()[before:]) == []
+    note = upgraded.text.index("WSIM_ADMIN_PASSWORD")
+    assert note < upgraded.text.index("== 复制数据目录 =="), upgraded.text
+    assert "警告" in upgraded.text and "预设包没有注册" in upgraded.text, upgraded.text
+    assert "控制台里改过" not in upgraded.text, upgraded.text
+    assert record(rig.output / "install.record")["INSTALLED"] == "yes"
 
 
 #: How a program the installer runs in the gateway's container is kept in the installer: read
