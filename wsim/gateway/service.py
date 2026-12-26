@@ -196,8 +196,10 @@ class GatewayService:
         execute at once, from 1 to :data:`MAX_JOB_WORKERS`.
 
         ``lena_config`` tells the default executor how to reach the containerized ``ns-3 +
-        5G-LENA`` engine, without which that ``Engine Backend`` is not offered here;
-        ``lena_engine_factory`` reaches it another way. Neither applies to an ``executor`` given.
+        5G-LENA`` engine — as a service of its own beside the gateway, as a program on the host,
+        or as one container per run (ADR-0016) — without which that ``Engine Backend`` is not
+        offered here; ``lena_engine_factory`` reaches it another way. Neither applies to an
+        ``executor`` given.
 
         The gateway opens the twin tables and the realtime tables of its store, and puts what the
         platform ships into the former.

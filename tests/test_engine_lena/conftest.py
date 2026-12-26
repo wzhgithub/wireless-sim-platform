@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -207,9 +208,9 @@ def store(tmp_path: Path) -> Iterator[SqliteArtifactStore]:
         yield opened
 
 
-@pytest.fixture
-def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[StubRig]:
-    """An installed ``StubLenaProcess`` that answers every request as a healthy engine."""
+@contextmanager
+def installed_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[StubRig]:
+    """An installed stub engine that answers every request as a healthy engine."""
     rig = StubRig(
         install_executable(tmp_path / "bin" / "wsim-lena-runner", HERE / "stub_lena_runner.py"),
         tmp_path,
@@ -217,6 +218,13 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[StubRig]:
     for name, value in rig.environment.items():
         monkeypatch.setenv(name, value)
     yield rig
+
+
+@pytest.fixture
+def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[StubRig]:
+    """An installed ``StubLenaProcess`` that answers every request as a healthy engine."""
+    with installed_stub(tmp_path, monkeypatch) as rig:
+        yield rig
 
 
 @pytest.fixture
@@ -307,8 +315,8 @@ def wait_until_served(process: subprocess.Popen[bytes], socket: Path, log: Path)
     raise AssertionError(f"the engine service did not start: {log.read_text()}")
 
 
-@pytest.fixture
-def short_dir() -> Iterator[Path]:
+@contextmanager
+def short_directory() -> Iterator[Path]:
     """A directory of this host's temporary area, under a path short enough for a socket file.
 
     The path of a socket file may be at most 104 bytes long on macOS and 108 on Linux, and the
@@ -321,11 +329,15 @@ def short_dir() -> Iterator[Path]:
         shutil.rmtree(root, ignore_errors=True)
 
 
-@pytest.fixture
-def service(
+@contextmanager
+def engine_service(
     short_dir: Path, stub: StubRig, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[ServiceRig]:
-    """The engine service serving runs of the stub from a work directory of the test."""
+    """The engine service serving runs of ``stub``, as the engine's image starts it.
+
+    It is stopped afterwards, and nothing it served may outlive it: a run ends with the service
+    that served it.
+    """
     work_dir = short_dir / "w"
     log = short_dir / "supervisor.log"
     monkeypatch.setenv(stub_lena_runner.ENV_RUN_SETTINGS, str(short_dir / "settings"))
@@ -341,8 +353,23 @@ def service(
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=10.0)
-    # Whatever ended a run, no process of it outlives the service that served it.
     assert wait_until_gone(stub.pids()), "stub processes outlived the engine service"
+
+
+@pytest.fixture
+def short_dir() -> Iterator[Path]:
+    """A directory of this host's temporary area, under a path short enough for a socket file."""
+    with short_directory() as root:
+        yield root
+
+
+@pytest.fixture
+def service(
+    short_dir: Path, stub: StubRig, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[ServiceRig]:
+    """The engine service serving runs of the stub from a work directory of the test."""
+    with engine_service(short_dir, stub, monkeypatch) as rig:
+        yield rig
 
 
 def wait_until_gone(pids: set[int], timeout_s: float = 20.0) -> bool:
@@ -386,9 +413,12 @@ __all__ = [
     "DEFAULT_TERMINATE_GRACE_S",
     "DEFAULT_TIMEOUT_S",
     "fake_docker",
+    "engine_service",
+    "installed_stub",
     "process_is_gone",
     "read_log",
     "service",
+    "short_directory",
     "short_dir",
     "store",
     "stub",
