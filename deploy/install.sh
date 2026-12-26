@@ -88,6 +88,8 @@ ENGINE_WORK_MOUNT=/work
 ENGINE_WORK_OPTION=--engine-work-dir
 #: Where the image of the gateway carries the Scenario Preset bundles it ships with.
 PRESET_DIR=/srv/examples/presets
+#: How the installer asks for an answer to a question it puts to the owner.
+THE_PROMPT="输入 y 安装，其他任何回答都不安装 [y/N] "
 
 #: What marks every object as part of this installation, and the names of its objects.
 PART_LABEL=app.kubernetes.io/part-of
@@ -210,27 +212,52 @@ sysfile() { printf '%s' "${PRECHECK_SYSROOT:-}$1"; }
 
 now() { date -u +%Y%m%dT%H%M%SZ 2>/dev/null || printf 'unknown'; }
 
+reply_is_yes() {
+    # reply_is_yes FD: whether the line read from FD is a yes. A line that cannot be read is
+    # not a yes.
+    local reply
+    IFS= read -r reply <&"$1" || reply=
+    case $reply in
+        y|Y|yes|YES|是) return 0 ;;
+    esac
+    return 1
+}
+
 ask_yes() {
     # ask_yes QUESTION: whether the owner answered yes on a terminal, or gave --yes beforehand.
-    # Without a terminal to answer on the answer is no: nothing is installed on a machine that
-    # was not asked.
+    #
+    # The question is asked on the terminal (/dev/tty) when the run has one, and the answer is
+    # read there, whether or not the output goes to a file: the README's command sends the output
+    # to one, and the owner would otherwise see the installer wait with nothing on screen. What
+    # was asked and what was answered are written to the output as well, for the file to say. A
+    # run whose standard output is a terminal but which has no terminal of its own is asked there,
+    # as every run was before. Without a terminal to answer on the answer is no: nothing is
+    # installed on a machine that was not asked.
     if [ "$ASSUME_YES" -eq 1 ]; then
         say "$1"
         say "（已由 --yes 预先回答：是。）"
         return 0
     fi
+    local answer
+    if { exec 3<>/dev/tty; } 2>/dev/null; then
+        say "$1"
+        printf '%s\n%s' "$1" "$THE_PROMPT" >&3
+        reply_is_yes 3
+        answer=$?
+        exec 3>&-
+        case $answer in
+            0) say "（已经在终端上征求同意，回答：是。）" ;;
+            *) say "（已经在终端上征求同意，回答：否。）" ;;
+        esac
+        return "$answer"
+    fi
     say "$1"
     if [ ! -t 0 ]; then
-        say "没有可以回答的终端，按“否”处理。要预先同意，请在命令上加 --yes；也可以由管理员安装之后重新运行。"
+        say "没有可以提问的终端（安装程序不是在终端里运行的），按“否”处理。要预先同意，请在命令上加 --yes；也可以由管理员安装之后重新运行。"
         return 1
     fi
-    local reply
-    printf '%s' "输入 y 安装，其他任何回答都不安装 [y/N] "
-    read -r reply
-    case $reply in
-        y|Y|yes|YES|是) return 0 ;;
-    esac
-    return 1
+    printf '%s' "$THE_PROMPT"
+    reply_is_yes 0
 }
 
 # ---- The settings ---------------------------------------------------------------------------------

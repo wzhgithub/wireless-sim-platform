@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import pty
 import re
+import select
 import shutil
 import socket
 import stat
@@ -25,7 +28,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -69,6 +72,22 @@ CHANGING_COMMANDS = frozenset(
 #: the first words of that line.
 REGISTRATION_PROGRAM = "# registers the Scenario Preset bundles the image ships with"
 GPU_PROGRAM = "# confirms the GPU and Sionna RT can be used in the gateway"
+
+#: How one run of the installer is given a terminal, as the one the owner runs it from is: the
+#: program is started with the name of a pseudo-terminal of the test's, makes that terminal the
+#: controlling one of a session of its own, and puts the output back where the test sent it, a
+#: file, before it runs the installer. The terminal is then the installer's standard input and
+#: what /dev/tty opens on, and the output goes to the file: the README's command leaves it so.
+LAUNCHER = """\
+import os, sys
+output, errors = os.dup(1), os.dup(2)
+terminal = os.open(sys.argv[1], os.O_RDWR)
+os.setsid()
+os.login_tty(terminal)
+os.dup2(output, 1)
+os.dup2(errors, 2)
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
 
 #: The programs on the PATH that are the system's own, as on any Linux: the scripts keep their
 #: time limits with sleep, write the files of the installation, encode the secrets and digest the
@@ -199,6 +218,48 @@ COPY_POD = "wsim-store-copy"
 WORK_DIRECTORY = "/var/lib/wsim-engine-work"
 
 
+class Terminal:
+    """The terminal a run of the installer has: what it wrote there, and what the owner types."""
+
+    def __init__(self) -> None:
+        self.master, slave = pty.openpty()
+        # A terminal says it is ready to be read before its other end is open, and again for
+        # good once that end is closed, and a read then gives nothing: the reads do not wait.
+        os.set_blocking(self.master, False)
+        self.name = os.ttyname(slave)
+        os.close(slave)
+        #: Everything the terminal has been read so far.
+        self.shown = b""
+
+    def drain(self, seconds: float = 0.0) -> bool:
+        """Reads what the terminal was given since it was last read, waiting up to ``seconds``
+        for something: whether anything came."""
+        ready, _, _ = select.select([self.master], [], [], seconds)
+        if not ready:
+            return False
+        try:
+            given = os.read(self.master, 4096)
+        except OSError:
+            return False  # nothing to read after all, or the terminal is closed
+        self.shown += given
+        return bool(given)
+
+    def read_until(self, marker: bytes, timeout: float = 60.0) -> bytes:
+        """What the terminal was given, up to and including ``marker``; without ``marker`` in
+        time, what there is when the time is up."""
+        deadline = time.monotonic() + timeout
+        while marker not in self.shown and time.monotonic() < deadline:
+            self.drain(0.1)
+        return self.shown
+
+    def write(self, text: str) -> None:
+        """What the owner types on the terminal."""
+        os.write(self.master, text.encode("utf-8"))
+
+    def close(self) -> None:
+        os.close(self.master)
+
+
 class Run:
     """One run of the installer: what it wrote and how it ended."""
 
@@ -227,6 +288,13 @@ class Installer(precheck.Rig):
             assert found is not None, f"the installer uses the system's {tool}"
             (self.bin / tool).symlink_to(found)
         self.fed_log = root / "stdin.log"
+        self.launcher = root / "launcher.py"
+        self.launcher.write_text(LAUNCHER, encoding="utf-8")
+        #: Where a run with a terminal sends its output and its errors, as the README's command
+        #: sends them: to files. ``terminal_process`` is that run, while it runs.
+        self.sent_output = root / "install.out"
+        self.sent_errors = root / "install.err"
+        self.terminal_process: subprocess.Popen[bytes] | None = None
 
     def install(
         self,
@@ -238,6 +306,7 @@ class Installer(precheck.Rig):
         python: str | None = None,
         paths: dict[str, str] | None = None,
         umask: int | None = None,
+        on_terminal: Callable[[Terminal], None] | None = None,
     ) -> Run:
         """Run the installer once, with nothing on its PATH but the stubs and the system's tools.
 
@@ -246,8 +315,14 @@ class Installer(precheck.Rig):
         installer gives to python in the gateway's container run for real by that interpreter,
         with the paths inside the container given their counterparts by ``paths``. ``umask`` is
         the mask of permissions the run starts with, where a test cares what the installer
-        decides on its own. The run has no controlling terminal whatever the terminal pytest
-        itself was started from: whether the installer can ask a question is the test's to say.
+        decides on its own.
+
+        A run has no controlling terminal whatever the terminal pytest itself was started from,
+        so that whether the installer can ask a question is never left to the machine: its
+        standard input is nothing. ``on_terminal`` gives the run a terminal instead, the one the
+        owner runs the installer from, with the output sent to files as the README's command sends
+        it; it is called with the terminal while the installer runs, to read what the installer
+        asked there and to type the answer.
         """
         command = [precheck.BASH, str(installer), *arguments, "--output", str(self.output)]
         if settings is not None:
@@ -268,22 +343,71 @@ class Installer(precheck.Rig):
             environment["PRECHECK_STUB_PATHS"] = " ".join(
                 f"{inside}={here}" for inside, here in (paths or {}).items()
             )
-        options: dict[str, Any] = {"start_new_session": True}
+        options: dict[str, Any] = {}
         if umask is not None:
             options["umask"] = umask
-        result = subprocess.run(
-            command,
-            env=environment,
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            stdin=subprocess.DEVNULL,
-            timeout=180,
-            check=False,
-            **options,
+        if on_terminal is None:
+            result = subprocess.run(
+                command,
+                env=environment,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                stdin=subprocess.DEVNULL,
+                timeout=180,
+                check=False,
+                start_new_session=True,
+                **options,
+            )
+            return Run(result)
+        terminal = Terminal()
+        with (
+            self.sent_output.open("w", encoding="utf-8") as output,
+            self.sent_errors.open("w", encoding="utf-8") as errors,
+        ):
+            process = subprocess.Popen(
+                [sys.executable, str(self.launcher), terminal.name, *command],
+                env=environment,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=errors,
+                **options,
+            )
+            self.terminal_process = process
+            try:
+                on_terminal(terminal)
+                self.wait_while_reading(terminal, process, 180)
+            finally:
+                # A test that stopped early, by a failed assertion, does not leave the installer
+                # waiting on its terminal.
+                if process.poll() is None:
+                    process.kill()
+                self.wait_while_reading(terminal, process, 10)
+                terminal.close()
+                self.terminal_process = None
+        return Run(
+            subprocess.CompletedProcess(
+                command,
+                process.returncode,
+                self.sent_output.read_text(encoding="utf-8"),
+                self.sent_errors.read_text(encoding="utf-8"),
+            )
         )
-        return Run(result)
+
+    @staticmethod
+    def wait_while_reading(
+        terminal: Terminal, process: subprocess.Popen[bytes], seconds: float
+    ) -> None:
+        """Wait for the installer to end, reading its terminal while waiting: on some systems
+        (macOS among them) a process whose terminal still holds what it wrote there does not
+        finish ending until that is read."""
+        deadline = time.monotonic() + seconds
+        while process.poll() is None:
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(process.args, seconds)
+            terminal.drain(0.2)
 
     @property
     def output(self) -> Path:
@@ -439,6 +563,18 @@ def cluster_whose_machine_lacks_the_toolkit(rig: Installer) -> None:
     precheck.answering_cluster(
         rig, nodes=precheck.NODES_WITH_A_GPU_NODE, pods=precheck.PODS_WITH_THE_DEVICE_PLUGIN
     )
+    answer_the_cluster(rig)
+
+
+def cluster_without_the_device_plugin(rig: Installer) -> None:
+    """A cluster with a GPU node on which the NVIDIA device plugin does not run: installing the
+    variant with the GPU stack needs it, and the installer offers to install it."""
+    precheck.linux_host(rig)
+    precheck.docker_with_the_toolkit(rig)
+    precheck.answering_cluster(
+        rig, nodes=precheck.NODES_WITH_A_GPU_NODE, pods=precheck.PODS_WITHOUT_THE_DEVICE_PLUGIN
+    )
+    precheck.reachable_network(rig)
     answer_the_cluster(rig)
 
 
@@ -810,14 +946,7 @@ def test_nothing_is_installed_for_the_gpu_without_the_answer_that_allows_it(
     tmp_path: Path, answer: tuple[str, ...]
 ) -> None:
     rig = Installer(tmp_path)
-    # A cluster with a GPU node on which the device plugin does not run.
-    precheck.linux_host(rig)
-    precheck.docker_with_the_toolkit(rig)
-    precheck.answering_cluster(
-        rig, nodes=precheck.NODES_WITH_A_GPU_NODE, pods=precheck.PODS_WITHOUT_THE_DEVICE_PLUGIN
-    )
-    precheck.reachable_network(rig)
-    answer_the_cluster(rig)
+    cluster_without_the_device_plugin(rig)
 
     run = rig.install("install", *answer, settings=write_settings(rig, VARIANT="gpu"))
 
@@ -834,6 +963,75 @@ def test_nothing_is_installed_for_the_gpu_without_the_answer_that_allows_it(
         assert "重新运行" in run.text
     asked = [" ".join(call).lower() for call in rig.calls()]
     assert not [call for call in asked if "gpu-operator" in call], asked
+
+
+#: How the installer asks for an answer on a terminal.
+THE_PROMPT = "输入 y 安装，其他任何回答都不安装 [y/N] "
+
+
+@pytest.mark.parametrize("typed", ["y\n", "n\n"])
+def test_the_question_for_consent_is_asked_on_the_terminal_when_the_output_goes_to_a_file(
+    tmp_path: Path, typed: str
+) -> None:
+    # The README's command sends the output to a file. The prompt by which the installer asks
+    # consent to install the NVIDIA device plugin is not written there, where nobody would see it
+    # while the installer waits for an answer: it is written to the terminal, the answer is typed
+    # on the terminal, and the file says what was asked and what was answered.
+    rig = Installer(tmp_path)
+    cluster_without_the_device_plugin(rig)
+    while_waiting: dict[str, object] = {}
+
+    def answer(terminal: Terminal) -> None:
+        while_waiting["on the terminal"] = terminal.read_until(THE_PROMPT.encode()).decode(
+            "utf-8", "replace"
+        )
+        # The installer waits for the answer: nothing was changed before it.
+        while_waiting["changed"] = rig.changing_calls()
+        while_waiting["in the file"] = rig.sent_output.read_text(encoding="utf-8")
+        # There is a question to answer only if it reached the terminal.
+        assert THE_PROMPT in str(while_waiting["on the terminal"]), while_waiting
+        terminal.write(typed)
+
+    run = rig.install("install", settings=write_settings(rig, VARIANT="gpu"), on_terminal=answer)
+
+    assert THE_PROMPT in str(while_waiting["on the terminal"]), while_waiting
+    assert "NVIDIA 设备插件" in str(while_waiting["on the terminal"]), while_waiting
+    assert while_waiting["changed"] == [], while_waiting
+    # The prompt is the terminal's alone: the owner is asked there. The question itself is in the
+    # file too, before the answer, so that whoever reads the file knows what was consented to.
+    assert THE_PROMPT not in str(while_waiting["in the file"]), while_waiting
+    assert "是否由安装程序现在安装" in str(while_waiting["in the file"]), while_waiting
+    assert THE_PROMPT not in run.text, run.text
+    applied = [call[2:] for call in calls_matching(rig.calls(), "kubectl", "apply")]
+    if typed.startswith("y"):
+        assert "回答：是" in run.text, run.text
+        assert "设备插件已经安装" in run.text and "重新运行" in run.text, run.text
+        assert applied == [["-f", SETTINGS["DEVICE_PLUGIN_MANIFEST"]]], applied
+    else:
+        assert "回答：否" in run.text, run.text
+        assert "没有安装" in run.text and "NVIDIA 设备插件" in run.text, run.text
+        assert applied == [], applied
+    assert run.status != 0, run.text
+
+
+def test_an_offer_the_installation_does_not_need_is_declined_on_the_terminal_and_it_goes_on(
+    tmp_path: Path,
+) -> None:
+    # The owner says no on the terminal to an offer the installation does not need: nothing is
+    # installed for the GPU, and the installation goes on to its end.
+    rig = Installer(tmp_path)
+    cluster_whose_machine_lacks_the_toolkit(rig)
+
+    def decline(terminal: Terminal) -> None:
+        assert THE_PROMPT.encode() in terminal.read_until(THE_PROMPT.encode()), terminal.shown
+        terminal.write("n\n")
+
+    run = rig.install("install", settings=write_settings(rig), on_terminal=decline)
+
+    assert run.status == 0, run.text
+    assert "回答：否" in run.text and "没有安装" in run.text, run.text
+    assert installations(rig.calls()) == [], installations(rig.calls())
+    assert record(rig.output / "install.record")["INSTALLED"] == "yes"
 
 
 def test_the_container_toolkit_is_installed_only_with_the_answer_and_as_root(
