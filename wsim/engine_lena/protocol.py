@@ -19,11 +19,13 @@ A request is ``{"req_id": N, "cmd": "...", ...}`` with nine commands::
     shutdown     (nothing)
 
 An answer is ``{"req_id": N, "ok": true, ...}``, or an error envelope
-``{"req_id": N, "ok": false, "error_code": "...", "message": "...", "details": {...}}``. While
-it works on a request the engine may write event frames, which have an ``event`` member and no
-``req_id``; ``step_until`` reports ``{"event": "progress", "sim_time_s": ..., "packets": ...}``
-that way. ``req_id`` numbers the requests of one engine process from 1 and never repeats, so an
-answer can always be told from an answer to another request.
+``{"req_id": N, "ok": false, "error_code": "...", "message": "...", "details": {...}}``. What an
+answer carries beside those two is the command's own: ``capability`` carries its ``Engine
+Capability Manifest`` under the member ``manifest``, never as the answer itself. While it works on
+a request the engine may write event frames, which have an ``event`` member and no ``req_id``;
+``step_until`` reports ``{"event": "progress", "sim_time_s": ..., "packets": ...}`` that way.
+``req_id`` numbers the requests of one engine process from 1 and never repeats, so an answer can
+always be told from an answer to another request.
 
 This module is the protocol alone: it builds and reads frames and maps an error envelope to the
 platform's errors. It starts no process; :mod:`wsim.engine_lena.process` does.
@@ -376,16 +378,33 @@ def checked_hello(frame: Mapping[str, Any], *, seed: int) -> Hello:
 def checked_manifest(frame: Mapping[str, Any]) -> EngineCapabilityManifest:
     """The capability manifest an answer to ``capability`` carries, checked against the contract.
 
+    The manifest is the answer's member ``manifest`` — the answer is
+    ``{"req_id": N, "ok": true, "manifest": {...}}``. An engine that answers with the manifest's
+    own members in place of the answer, the form the runner had before it was repaired, is told
+    so by name: that identifies the engine's build.
+
     @raises EngineExecutionError: when the answer carries none, or one that is not a manifest of
         the frozen form. A manifest the platform cannot read is a faulty engine, not a bad request.
     """
+    command = "capability"
     manifest = frame.get("manifest")
     if not isinstance(manifest, dict):
+        if "engine_capability_api" in frame:
+            raise engine_failure(
+                "the engine answered 'capability' with the Engine Capability Manifest's own members"
+                " in the answer itself: the protocol carries the manifest under the member"
+                " 'manifest'",
+                reason="protocol_violation",
+                violation="manifest_not_nested",
+                command=command,
+                engine_frame=dict(frame),
+            )
         raise engine_failure(
             "the engine answered 'capability' without a manifest",
             reason="protocol_violation",
             violation="missing_member",
             member="manifest",
+            command=command,
         )
     try:
         return EngineCapabilityManifest.model_validate(manifest)

@@ -14,9 +14,11 @@ A fault file is a JSON list of rules. Each rule names the command it applies to 
   this one), ``raw_frame`` (write a frame exactly as the rule's ``text`` gives it, with
   ``{req_id}`` replaced by the request's number);
 * after the command ran, changing its answer (``after: true``): ``wrong_req_id``, ``no_ok``,
-  ``override`` (merge ``fields`` into the answer), ``tamper_output`` (append to a published file),
-  ``symlink_output`` (replace a file in ``out/`` by a symbolic link to ``target``), and
-  ``raw_frame``, which then stands in place of the answer;
+  ``override`` (merge ``fields`` into the answer), ``unfold_member`` (put the members of the
+  answer's member ``member`` into the answer in its place: the form the runner had before its
+  repair, when it answered ``capability`` with the manifest itself), ``tamper_output`` (append to
+  a published file), ``symlink_output`` (replace a file in ``out/`` by a symbolic link to
+  ``target``), and ``raw_frame``, which then stands in place of the answer;
 * while the ``checkpoint`` command runs: ``raw_checkpoint`` (write ``text`` as the checkpoint and
   declare ``sim_time_s`` and the digest of what was written).
 
@@ -393,6 +395,12 @@ def _perturbed(rule: dict[str, Any], answer: dict[str, Any], engine: Engine) -> 
         return {key: value for key, value in answer.items() if key != "ok"}
     if action == "override":
         return {**answer, **rule.get("fields", {})}
+    if action == "unfold_member":
+        # The form the runner had before its repair: what the answer carries under ``member`` is
+        # put into the answer itself, as if the engine had never wrapped it.
+        member = str(rule["member"])
+        unfolded: dict[str, Any] = answer[member]
+        return {key: value for key, value in answer.items() if key != member} | unfolded
     if action == "symlink_output":
         planted = engine.work_dir / "out" / str(rule.get("file", "checkpoint_out.json"))
         planted.unlink(missing_ok=True)

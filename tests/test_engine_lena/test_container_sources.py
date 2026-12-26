@@ -28,12 +28,18 @@ import pytest
 from wsim.contracts import (
     CapabilityMismatchError,
     EngineCapabilityManifest,
+    EngineExecutionError,
     FailureReasonCode,
     PacketEventRecord,
     PacketLineage,
 )
 from wsim.contracts.twin import PrbAllocationEntry
-from wsim.engine_lena.protocol import COMMANDS, error_from_envelope
+from wsim.engine_lena.protocol import (
+    COMMANDS,
+    checked_manifest,
+    decode_frame,
+    error_from_envelope,
+)
 from wsim.engine_lena.results import read_prb_trace_parquet
 from wsim.engine_ref import reference_capability_manifest
 from wsim.runtime.trace import TraceEvent, read_event_trace_parquet, read_packet_trace_parquet
@@ -198,6 +204,23 @@ def test_every_command_of_the_protocol_has_its_handler_in_the_runner() -> None:
     assert built.count("runner.handle(request)") == 1
     for frame in ("make_answer", "make_refusal"):
         assert frame in built
+
+
+def test_the_runner_carries_the_manifest_of_its_capability_answer_under_manifest() -> None:
+    """The platform reads the answer to ``capability`` through ``checked_manifest``, which takes
+    the manifest from the member ``manifest`` of the answer (wsim/engine_lena/protocol.py). The
+    runner once returned the manifest as the whole answer, which the platform refuses (ADR-0016)."""
+    handlers = source("runner.hpp")
+    dispatch = re.search(r"Json handle\(const Json& request\) \{(.*?)\n  \}", handlers, re.DOTALL)
+    handler = re.search(r"Json capability\(const Json& [^)]*\) \{(.*?)\n  \}", handlers, re.DOTALL)
+
+    assert dispatch is not None and handler is not None
+    assert 'if (name == "capability") return capability(request);' in dispatch.group(1)
+    assert (
+        'answer.set("manifest", manifest::capability_manifest(cpu_arch_, lena_version_));'
+        in handler.group(1)
+    )
+    assert "return manifest::capability_manifest(" not in handlers  # never the bare manifest again
 
 
 def test_the_runner_is_started_as_the_platform_starts_it() -> None:
@@ -494,6 +517,36 @@ def test_the_greeting_compares_the_seed_as_the_exact_integer_it_is(runner_progra
     # The seed comes back as the same integer, which Python reads without loss.
     assert json.loads(units["greeting_answer"]) == {"seed": largest}
     assert units["greeting_answer"] == json.dumps({"seed": largest}, separators=(",", ":"))
+
+
+def test_the_capability_answer_the_runner_writes_is_read_by_the_platform_as_its_manifest(
+    runner_program: Path,
+) -> None:
+    """Both ends of the handshake, on one wire: the runner's answer, compiled from its own JSON
+    and manifest, and the platform's reader of it."""
+    units = runner_units(runner_program)
+
+    frame = decode_frame(units["capability_answer"].encode("utf-8"))
+
+    assert [key for key in frame if key != "manifest"] == ["ok", "req_id"]  # nothing else beside
+    assert frame["req_id"] == 2 and frame["ok"] is True
+    manifest = checked_manifest(frame)
+    assert (manifest.engine_capability_api, manifest.cpu_arch) == ("1.1.0", "linux/amd64")
+    assert manifest.ns3_baseline_id == "ns3-5g-lena-v5.4"
+
+
+def test_the_bare_manifest_the_runner_once_answered_with_is_refused_by_the_platform(
+    runner_program: Path,
+) -> None:
+    units = runner_units(runner_program)
+
+    bare = decode_frame(units["bare_manifest_answer"].encode("utf-8"))
+    assert "engine_capability_api" in bare and "manifest" not in bare
+
+    with pytest.raises(EngineExecutionError) as refused:
+        checked_manifest(bare)
+
+    assert refused.value.details["violation"] == "manifest_not_nested"
 
 
 def test_the_handover_parameters_a_scenario_declares_are_read(runner_program: Path) -> None:
