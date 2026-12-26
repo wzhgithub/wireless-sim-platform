@@ -315,3 +315,25 @@ def test_a_run_resumed_from_a_checkpoint_grants_what_the_uninterrupted_run_grant
                 assert other == pytest.approx(value, rel=1e-12, abs=1e-12), name
             else:
                 assert other == value, name
+
+
+# -- where a station's slots fall -----------------------------------------------------------
+
+
+def test_a_station_s_slots_may_start_at_an_offset_into_the_grid() -> None:
+    """``slot_offset_s`` moves a station's slot grid: with an offset of 0.5 ms its first slot opens
+    0.5 ms into the run and the others follow every millisecond, numbered from the first. Cells
+    that share a channel stagger their grids by it, so that the grants of one do not all begin on
+    the same symbols as the grants of another."""
+    adapter = run_cell(rates={"ue-a": ONE_PER_SLOT_PPS}, duration_s=0.1, slot_offset_s=0.0005)
+
+    events = events_of(adapter.collect_trace_events(), "prb_allocation")
+    assert [round(event.sim_time_s, 6) for event in events[:4]] == [0.0005, 0.0015, 0.0025, 0.0035]
+    assert [event.payload["slot_index"] for event in events[:4]] == [0, 1, 2, 3]
+    records = adapter.collect_results().packet_records
+    assert records[0].sim_time_s == pytest.approx(0.0005 + 0.000704, abs=1e-9)
+
+    # An offset is a place inside the slot: one as long as the slot is refused when the engine
+    # builds the MAC, since the relation between two parameters is not one a schema can state.
+    with pytest.raises(SchemaValidationError, match="slot_offset_s"):
+        prepared(granted_cell(rates={"ue-a": ONE_PER_SLOT_PPS}, slot_offset_s=SLOT_S))

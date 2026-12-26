@@ -247,6 +247,12 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                     minimum=1,
                     description="Physical Resource Blocks the station divides each slot into.",
                 ),
+                "slot_offset_s": _number(
+                    minimum=0,
+                    description="Where the station's slot grid starts, in seconds; 0. Cells that"
+                    " share a channel stagger their grids by it, so that the grants of one do not"
+                    " all begin on the same symbols as the grants of another.",
+                ),
                 "scheduler": {
                     "enum": list(UL_GRANT_SCHEDULERS),
                     "description": "The order the station grants its blocks in: rr offers them to"

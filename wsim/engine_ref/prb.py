@@ -272,26 +272,28 @@ def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     else:
         params = interface.mac
         assert isinstance(params, (PrbOfdmaParams, UlGrantParams))
-        when = next_slot_start(world.now, params.slot_duration_s)
-        if abs(when - state.slot_index * params.slot_duration_s) < 1e-9:
+        offset = getattr(params, "slot_offset_s", 0.0)
+        when = next_slot_start(world.now, params.slot_duration_s, offset)
+        if abs(when - (offset + state.slot_index * params.slot_duration_s)) < 1e-9:
             # The slot planned last opens at this very instant and its grants are over: it is not
             # planned again, and the station waits for the next one.
-            when = next_slot_start(when + params.slot_duration_s, params.slot_duration_s)
+            when = next_slot_start(when + params.slot_duration_s, params.slot_duration_s, offset)
         world.schedule(when, PRIORITY_START, SLOT_EVENT, interface)
     interface.opportunity_pending = True
 
 
-def next_slot_start(now_s: float, slot_s: float) -> float:
+def next_slot_start(now_s: float, slot_s: float, offset_s: float = 0.0) -> float:
     """Start of the slot at or after ``now_s``, on the nanosecond grid.
 
-    A ``now_s`` exactly on a slot boundary belongs to the slot that starts there.
+    The grid opens at ``offset_s`` and then once every slot. A ``now_s`` exactly on a slot boundary
+    belongs to the slot that starts there.
     """
     from wsim.engine_ref import traffic
 
-    index = math.floor(now_s / slot_s + 1e-9)
-    start = traffic.grid_instant(index * slot_s)
+    index = math.floor((now_s - offset_s) / slot_s + 1e-9)
+    start = traffic.grid_instant(offset_s + index * slot_s)
     if start < now_s - 1e-12:
-        start = traffic.grid_instant((index + 1) * slot_s)
+        start = traffic.grid_instant(offset_s + (index + 1) * slot_s)
     return start
 
 
@@ -374,7 +376,9 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     params = interface.mac
     state = interface.prb
     assert isinstance(params, (PrbOfdmaParams, UlGrantParams)) and state is not None
-    slot_index = int(round(world.now / params.slot_duration_s))
+    slot_index = int(
+        round((world.now - getattr(params, "slot_offset_s", 0.0)) / params.slot_duration_s)
+    )
     waiting = _waiting_links(world, interface)
 
     # The slot planned last is over: fold what it granted into the throughput averages.
@@ -513,6 +517,7 @@ def set_scheduler(interface: InterfaceRuntime, scheduler: str) -> None:
             total_prbs=params.total_prbs,
             scheduler=scheduler,
             max_tx_attempts=params.max_tx_attempts,
+            slot_offset_s=params.slot_offset_s,
         )
         return
     assert isinstance(params, PrbOfdmaParams)

@@ -143,19 +143,25 @@ class UlGrantParams:
     A ``Base Station`` that mounts it divides each slot of ``slot_duration_s`` into
     ``total_prbs`` blocks and grants them to the terminals attached to it that have something to
     send, in the order ``scheduler`` puts them: ``rr`` in turn, each terminal as often as every
-    other, or ``pf`` by proportional fairness. A terminal that mounts it puts nothing on the
-    uplink without a grant, and keeps no slot of its own: the station's parameters are the
-    cell's, and the terminal's are read only for ``max_tx_attempts``. A frame, at whose boundary
-    ``mac.prb_scheduler`` takes effect, is the control frame cut down to whole slots.
+    other, or ``pf`` by proportional fairness. Its slots open at ``slot_offset_s`` and then once
+    every slot. A terminal that mounts it puts nothing on the uplink without a grant, and keeps
+    no slot of its own: the station's parameters are the cell's, and the terminal's are read only
+    for ``max_tx_attempts``. A frame, at whose boundary ``mac.prb_scheduler`` takes effect, is the
+    control frame cut down to whole slots.
     """
 
     slot_duration_s: float = UL_GRANT_SLOT_S
     total_prbs: int = UL_GRANT_TOTAL_PRBS
     scheduler: str = UL_GRANT_SCHEDULER
     max_tx_attempts: int = MAX_TX_ATTEMPTS
+    slot_offset_s: float = 0.0
 
     def __post_init__(self) -> None:
         _checked(self.slot_duration_s, "slot_duration_s", at_least=PRB_MIN_SLOT_S)
+        if not 0.0 <= self.slot_offset_s < self.slot_duration_s:
+            raise _refusal(
+                "slot_offset_s", self.slot_offset_s, "must lie within the slot it offsets"
+            )
         if self.total_prbs < 1:
             raise _refusal("total_prbs", self.total_prbs, "must be at least 1")
         if self.max_tx_attempts < 1:
@@ -759,6 +765,7 @@ def build_mac(
             total_prbs=_checked_count(params, "total_prbs", UL_GRANT_TOTAL_PRBS, at_least=1),
             scheduler=str(scheduler),
             max_tx_attempts=_checked_count(params, "max_tx_attempts", MAX_TX_ATTEMPTS, at_least=1),
+            slot_offset_s=_checked_parameter(params, "slot_offset_s", 0.0, at_least=0.0),
         )
     raise _unknown(ref, PrimitiveCategory.MAC)
 

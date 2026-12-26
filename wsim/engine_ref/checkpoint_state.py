@@ -839,6 +839,8 @@ def _read_mac(state: dict[str, Any], where: str) -> Any:
                 total_prbs=_whole(fields["total_prbs"], f"{where}.total_prbs"),
                 scheduler=_text(fields["scheduler"], f"{where}.scheduler"),
                 max_tx_attempts=_whole(fields["max_tx_attempts"], f"{where}.max_tx_attempts"),
+                # Absent from a checkpoint written before a station's grid could be offset.
+                slot_offset_s=float(fields.get("slot_offset_s", 0.0)),
             )
     except KeyError as error:
         raise _invalid(f"{where} is missing {error.args[0]!r}") from error
