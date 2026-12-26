@@ -63,7 +63,20 @@ type Network = WorkbenchStandIn | FakeGateway
 
 const requestsOf = (network: Network): FakeRequest[] => ("gateway" in network ? network.gateway : network).requests
 
-async function openWorkbench(network: Network, path = "/twin/workbench", page: { readonly pollMs?: number } = {}): Promise<void> {
+/** A page of the panel docked at the right of the workspace. */
+type Tab = "概览" | "基站" | "终端" | "实验" | "数据"
+
+/** Opens a page of the dock; the pages are tabs, and what is not the page chosen is hidden. */
+function openTab(tab: Tab): void {
+  fireEvent.click(screen.getByRole("tab", { name: new RegExp(`^${tab}`) }))
+}
+
+/** Opens a drawer over the scene from the way to it the dock offers. */
+function openDrawer(name: string): void {
+  fireEvent.click(screen.getByRole("button", { name }))
+}
+
+async function openWorkbench(network: Network, path = "/twin/workbench", page: { readonly pollMs?: number; readonly tab?: Tab } = {}): Promise<void> {
   const fetchImpl = "gateway" in network ? network.fetch : network.fetch
   vi.stubGlobal("fetch", fetchImpl)
   render(
@@ -77,6 +90,9 @@ async function openWorkbench(network: Network, path = "/twin/workbench", page: {
   await waitFor(() => expect(sent(network, "GET", `/api/v1/twin/runs/${BASE_RUN_ID}/playback/meta`)).toHaveLength(1), {
     timeout: 15000,
   })
+  // The workbench is one screen: what its long page held is in the pages of the dock and in the
+  // drawers over the scene. Most of what a change is made with is on the stations' page.
+  openTab(page.tab ?? "基站")
 }
 
 const switches = (): HTMLUListElement => screen.getByRole("list", { name: "基站开关" }) as HTMLUListElement
@@ -90,8 +106,8 @@ afterEach(() => {
 describe("opening the workbench", () => {
   it("opens the first scene of the library in a session and computes it exactly", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
-    expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
+    await openWorkbench(gateway, "/twin/workbench", { tab: "概览" })
+    expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).not.toBeNull()
     expect(within(screen.getByRole("combobox", { name: "场景" })).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "实验室：工作台",
     ])
@@ -149,7 +165,8 @@ describe("opening the workbench", () => {
       </MemoryRouter>,
     )
     expect(textOf(await waitFor(() => screen.getByRole("alert"), { timeout: LOOKUP_MS }))).toContain("引擎当前不可用")
-    expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
+    expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).not.toBeNull()
+    openTab("基站")
     expect(isDisabled(switchOf("rru-5"))).toBe(true)
   })
 })
@@ -175,7 +192,8 @@ describe("a change made to the scene", () => {
     expect(recomputes).toHaveLength(1)
     expect(bodyOf(recomputes[0])).toMatchObject({ edit_seq: 1, edit_time_s: 0 })
     expect(checked(switchOf("rru-5"))).toBe(false)
-    expect(screen.queryByRole("dialog")).toBeNull()
+    // No confirmation stands between the change and the request: nothing is asked of the person.
+    expect(screen.queryByRole("alertdialog")).toBeNull()
 
     // The estimate is on screen, and says of itself that it is one.
     await waitFor(() => expect(screen.getAllByText(/估算中/).length).toBeGreaterThan(0))
@@ -350,7 +368,7 @@ describe("a station's parameters and an experiment's", () => {
 
   it("raises a flow's rate and a body's attenuation from sliders as they are let go", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "实验" })
 
     const rate = screen.getByRole("slider", { name: "业务速率 (包/秒)" }) as HTMLInputElement
     fireEvent.change(rate, { target: { value: "40" } })
@@ -371,7 +389,7 @@ describe("the place itself: bodies, routes and terminals", () => {
 
   it("adds a body where the plan is clicked, changes what it costs a wave, and takes it away", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "实验" })
     const user = userEvent.setup()
 
     await user.click(screen.getByRole("button", { name: "添加遮挡物" }))
@@ -410,7 +428,7 @@ describe("the place itself: bodies, routes and terminals", () => {
 
   it("marks the partition the Live Site owns as read-only, with no way to change it", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "实验" })
     const row = within(bodies()).getByText("现场隔断").closest("li") as HTMLElement
     expect(within(row).getByText("现场锁定 · 只读")).not.toBeNull()
     expect(within(row).queryByRole("button", { name: /删除遮挡物/ })).toBeNull()
@@ -419,7 +437,7 @@ describe("the place itself: bodies, routes and terminals", () => {
 
   it("appends a corner to a route where the plan is clicked, opens the loop and sets its speed", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "实验" })
     const user = userEvent.setup()
 
     await user.click(screen.getByRole("button", { name: "添加航点" }))
@@ -463,7 +481,7 @@ describe("the place itself: bodies, routes and terminals", () => {
 
   it("locks the target being watched and injects disturbances at the playhead", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "终端" })
     const user = userEvent.setup()
 
     await user.click(within(screen.getByRole("list", { name: "终端" })).getByRole("button", { name: `选择 ${DOG}` }))
@@ -500,7 +518,7 @@ describe("the coverage of the place", () => {
 
   it("draws the coverage field over the plan, with its legend and who traced it", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
 
     await waitFor(() => expect(coverageAsks(gateway).length).toBeGreaterThan(0))
     expect(coverageAsks(gateway)[0]?.path).toBe("/api/v1/twin/coverage?session_id=sess-1")
@@ -516,7 +534,7 @@ describe("the coverage of the place", () => {
 
   it("keeps a field as the baseline and draws how the next one differs from it", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
     const user = userEvent.setup()
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
 
@@ -541,7 +559,7 @@ describe("the coverage of the place", () => {
 
   it("retraces the rays through Sionna RT when asked, and says which of the two answered", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
 
     fireEvent.change(screen.getByRole("combobox", { name: "射线追踪方法" }), { target: { value: "sionna_rt" } })
@@ -553,7 +571,7 @@ describe("the coverage of the place", () => {
 
   it("fits the field to the laboratory's three measured walks and shows how far it was off", async () => {
     const gateway = serveWorkbench({ labFields: true })
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
     const user = userEvent.setup()
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
 
@@ -573,7 +591,7 @@ describe("the coverage of the place", () => {
 
   it("reads the walks against one of the laboratory's precomputed ray fields when one is chosen", async () => {
     const gateway = serveWorkbench({ labFields: true })
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
 
     const picker = screen.getByRole("combobox", { name: "预计算射线场" })
@@ -588,7 +606,7 @@ describe("the coverage of the place", () => {
 
   it("draws each walk's route against the model field, and the line fitted to what was measured", async () => {
     const gateway = serveWorkbench({ labFields: true })
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
     const user = userEvent.setup()
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
     await user.click(screen.getByRole("checkbox", { name: "实测偏置回归" }))
@@ -647,7 +665,8 @@ describe("the experiment timeline and the action director", () => {
 
   it("schedules a station switch at a later moment, which the gateway takes as an edit at that moment", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "实验" })
+    openDrawer("动作导演")
     const user = userEvent.setup()
 
     choose(screen.getByRole("combobox", { name: "动作类型" }), "station_switch")
@@ -669,7 +688,8 @@ describe("the experiment timeline and the action director", () => {
 
   it("schedules a move and a reading: they are written into the scene's script, and a session is opened on that scene", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "实验" })
+    openDrawer("动作导演")
     const user = userEvent.setup()
 
     choose(screen.getByRole("combobox", { name: "动作类型" }), "move")
@@ -703,6 +723,7 @@ describe("scheduling strategies and which stations to leave on", () => {
   it("enables PRB scheduling on the stations, switches the scheduler, compares the runs and adopts one", async () => {
     const gateway = serveWorkbench()
     await openWorkbench(gateway)
+    openDrawer("调度策略与运行对比")
     const user = userEvent.setup()
 
     // The scene's stations are not scheduled in resource blocks yet, so no scheduler can be chosen.
@@ -747,6 +768,7 @@ describe("scheduling strategies and which stations to leave on", () => {
   it("recommends which stations to leave on without ever offering the site's own, and applies a combination", async () => {
     const gateway = serveWorkbench()
     await openWorkbench(gateway)
+    openDrawer("基站组合推荐")
     const user = userEvent.setup()
 
     await user.click(screen.getByRole("button", { name: "推荐基站组合" }))
@@ -860,8 +882,9 @@ describe("words and refusals", () => {
     await openWorkbench(gateway)
 
     choose(screen.getByRole("combobox", { name: "术语显示风格" }), "lab-workbench")
-    await waitFor(() => expect(textOf(screen.getByRole("heading", { level: 2, name: "机器狗" }))).toBe("机器狗"))
     expect(screen.getByRole("heading", { level: 2, name: "发射分支开关" })).not.toBeNull()
+    openTab("终端")
+    await waitFor(() => expect(textOf(screen.getByRole("heading", { level: 2, name: "机器狗" }))).toBe("机器狗"))
     expect(document.body.textContent).not.toContain("用户")
     expect(document.body.textContent).not.toMatch(/\bUsers?\b/)
   })
@@ -1051,7 +1074,7 @@ describe("asking the gateway how an edit's recomputation stands", () => {
     await letRejectionsSurface()
     expect(rejections.count()).toBe(0)
     rejections.stop()
-    expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
+    expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).not.toBeNull()
   })
 
   it("stops asking after a bounded number of tries when the gateway cannot be reached", async () => {
@@ -1101,7 +1124,9 @@ describe("a scene brought in as a file", () => {
     await waitFor(() => expect(textOf(screen.getByRole("alert"))).toContain("场所文档"))
     expect(sent(gateway, "POST", SESSIONS)).toHaveLength(1)
     expect(sent(gateway, "POST", "/api/v1/twin/venues")).toHaveLength(0)
+    openTab("概览")
     expect(library().value).toBe("lab-workbench")
+    openTab("基站")
     expect(within(switches()).getByRole("checkbox", { name: "开关 rru-5" })).not.toBeNull()
     await letRejectionsSurface()
     expect(rejections.count()).toBe(0)
@@ -1110,7 +1135,7 @@ describe("a scene brought in as a file", () => {
 
   it("is refused when it carries no script at all", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "概览" })
     const withoutScript = withoutKeys(workbenchBundleFixture(), "timeline_actions")
 
     uploadFile("导入场景文件", new File([JSON.stringify({ bundle: withoutScript })], "scene.json"))
@@ -1121,7 +1146,7 @@ describe("a scene brought in as a file", () => {
 
   it("stores the sound venue it carries before a session is opened on it, when the gateway has no such venue", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "概览" })
     const venue = workbenchVenueFixture({ venue_id: "annex", version: "1.0.0", name: "附楼" })
     const brought = {
       bundle: { ...workbenchBundleFixture(), bundle_id: "annex-scene", name: "附楼的场景", venue: { venue_id: "annex", version: "1.0.0", sha256: "b".repeat(64) } },
@@ -1134,12 +1159,12 @@ describe("a scene brought in as a file", () => {
     await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(2))
     expect(bodyOf(sent(gateway, "POST", SESSIONS)[1])["bundle"]).toMatchObject({ bundle_id: "annex-scene" })
     await waitFor(() => expect(sent(gateway, "GET", "/api/v1/twin/runs/run-scene-2/playback/meta")).toHaveLength(1))
-    expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
+    expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).not.toBeNull()
   })
 
   it("keeps the scene on the page when the gateway refuses to store the venue it carries", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "概览" })
     // A version under the platform's own venue id is an Administrator's alone to add.
     const brought = {
       bundle: { ...workbenchBundleFixture(), bundle_id: "wont-store", venue: { venue_id: "lab-studio", version: "9.9.9", sha256: "b".repeat(64) } },
@@ -1155,7 +1180,7 @@ describe("a scene brought in as a file", () => {
 
   it("keeps the scene on the page when the gateway refuses to open a session on it", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "概览" })
     // A script that switches the Live Site's own station: the gateway refuses the scene.
     const aimed = workbenchBundleFixture({
       bundle_id: "aimed-at-site",
@@ -1181,19 +1206,20 @@ describe("refusals across the gateway's routes", () => {
     [503, "SERVICE_UNAVAILABLE", "稍后"],
   ]
   const routes: readonly { readonly name: string; readonly path: string; readonly run: (user: ReturnType<typeof userEvent.setup>) => Promise<void> }[] = [
-    { name: "a coverage field", path: "/api/v1/twin/coverage", run: async (user) => void (await user.click(screen.getByRole("button", { name: "重算射线" }))) },
+    { name: "a coverage field", path: "/api/v1/twin/coverage", run: async (user) => void (openTab("数据") ?? (await user.click(screen.getByRole("button", { name: "重算射线" })))) },
     {
       name: "a coverage delta",
       path: "/api/v1/twin/coverage/delta",
       run: async (user) => {
+        openTab("数据")
         await waitFor(() => expect(screen.getAllByText("内置射线追踪").length).toBeGreaterThan(0))
         await user.click(screen.getByRole("button", { name: "设为对照" }))
         await user.click(screen.getByRole("button", { name: "重算射线" }))
       },
     },
-    { name: "a measured-walk fit", path: "/api/v1/twin/coverage/bias-regression", run: async (user) => void (await user.click(screen.getByRole("checkbox", { name: "实测偏置回归" }))) },
-    { name: "a comparison of runs", path: "/api/v1/twin/compare", run: async (user) => void (await user.click(screen.getByRole("button", { name: "对比运行" }))) },
-    { name: "a station recommendation", path: "/api/v1/twin/recommend-stations", run: async (user) => void (await user.click(screen.getByRole("button", { name: "推荐基站组合" }))) },
+    { name: "a measured-walk fit", path: "/api/v1/twin/coverage/bias-regression", run: async (user) => void (openTab("数据") ?? (await user.click(screen.getByRole("checkbox", { name: "实测偏置回归" })))) },
+    { name: "a comparison of runs", path: "/api/v1/twin/compare", run: async (user) => void (openDrawer("调度策略与运行对比") ?? (await user.click(screen.getByRole("button", { name: "对比运行" })))) },
+    { name: "a station recommendation", path: "/api/v1/twin/recommend-stations", run: async (user) => void (openDrawer("基站组合推荐") ?? (await user.click(screen.getByRole("button", { name: "推荐基站组合" })))) },
     { name: "a restoration of the Live Site", path: sessionRoute("restore-site"), run: async (user) => void (await user.click(screen.getByRole("button", { name: "恢复现场" }))) },
   ]
 
@@ -1213,7 +1239,9 @@ describe("refusals across the gateway's routes", () => {
     await letRejectionsSurface()
     expect(rejections.count()).toBe(0)
     rejections.stop()
-    expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
+    expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).not.toBeNull()
+    // The stations' page is still there, and its switches still work.
+    openTab("基站")
     expect(isDisabled(switchOf("rru-5"))).toBe(false)
   })
 
@@ -1239,7 +1267,7 @@ describe("a jammer that emits only inside a window", () => {
 
   it("is switched by a live edit while it emits, at the moment the playhead stands at", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "终端" })
     const user = userEvent.setup()
 
     fireEvent.change(screen.getByRole("slider", { name: "时间轴" }), { target: { value: "20" } })
@@ -1262,7 +1290,8 @@ describe("a jammer that emits only inside a window", () => {
 
   it("has an action written into the scene's script when it is scheduled outside its window, and the window moves to that moment", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "实验" })
+    openDrawer("动作导演")
     const user = userEvent.setup()
 
     choose(screen.getByRole("combobox", { name: "动作类型" }), "interference")
@@ -1285,7 +1314,7 @@ describe("a jammer that emits only inside a window", () => {
 
   it("is set to emit from the playhead when a disturbance is let in before its window opens", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "终端" })
     const user = userEvent.setup()
     await user.click(within(screen.getByRole("list", { name: "终端" })).getByRole("button", { name: `选择 ${DOG}` }))
 
@@ -1332,17 +1361,20 @@ describe("what carries over, and what is sent again", () => {
     await user.click(switchOf("rru-5"))
     await waitFor(() => expect(noticesOf(REPLACED)).toBe(1))
     await user.click(screen.getByRole("button", { name: "锁定当前运行为对照" }))
+    openTab("终端")
     await user.click(within(screen.getByRole("list", { name: "终端" })).getByRole("button", { name: `选择 ${DOG}` }))
     await user.click(screen.getByRole("checkbox", { name: "锁定监测对象" }))
     expect(screen.getAllByText("已锁定监测对象").length).toBeGreaterThan(0)
     expect(screen.getByRole("button", { name: "取消锁定对照" })).not.toBeNull()
 
+    openTab("概览")
     await user.selectOptions(picker(), "other-scene")
 
     await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(2))
     expect(bodyOf(sent(gateway, "POST", SESSIONS)[1])["bundle"]).toMatchObject({ bundle_id: "other-scene" })
     await waitFor(() => expect(picker().value).toBe("other-scene"))
     // Nothing chosen or kept in the first scene is carried into the second.
+    openTab("终端")
     await waitFor(() => expect(screen.queryByText("已锁定监测对象")).toBeNull())
     expect(checked(screen.getByRole("checkbox", { name: "锁定监测对象" }))).toBe(false)
     expect(screen.getByRole("button", { name: "锁定当前运行为对照" })).not.toBeNull()
@@ -1350,6 +1382,7 @@ describe("what carries over, and what is sent again", () => {
 
     // The library lists the first scene with a link to it, and the link opens it.
     const row = within(screen.getByRole("table", { name: "场景库" })).getByText("实验室：工作台").closest("tr") as HTMLElement
+    openTab("概览")
     await user.click(within(row).getByRole("link", { name: "打开" }))
 
     await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(3))
@@ -1385,7 +1418,10 @@ describe("a scene the gateway refused to open", () => {
 
     // A change made by opening the session anew on the rebuilt scene, which the gateway refuses.
     gateway.refuse({ method: "POST", path: SESSIONS, times: 1 }, { status: 403, code: "SITE_BOUNDARY_LOCKED" })
+    // The A3 policy is joined from the page of the experiments; the switches are on that of the stations.
+    openTab("实验")
     await user.click(screen.getByRole("button", { name: "为场景加入 A3 切换策略" }))
+    openTab("基站")
     await waitFor(() => expect(sent(gateway, "POST", SESSIONS).map((request) => request.status)).toEqual([201, 403]))
 
     // The session on screen is still the first one, and its next edit is its third: nothing is numbered from the beginning again.
@@ -1407,7 +1443,10 @@ describe("a scene the gateway refused to open", () => {
 
     // The gateway opens a session on the rebuilt scene, but cannot run it.
     gateway.refuse({ method: "POST", path: "/api/v1/twin/sessions/sess-2/run", times: 1 }, { status: 503, code: "ENGINE_UNAVAILABLE" })
+    // The A3 policy is joined from the page of the experiments; the switches are on that of the stations.
+    openTab("实验")
     await user.click(screen.getByRole("button", { name: "为场景加入 A3 切换策略" }))
+    openTab("基站")
     await waitFor(() => expect(sent(gateway, "POST", SESSIONS)).toHaveLength(2))
     // The failure is told of on the page, and nothing else is: the session on screen is still the first one.
     await waitFor(() => expect(screen.getAllByRole("alert").map(textOf).join(" ")).toContain("引擎当前不可用"))
@@ -1435,7 +1474,10 @@ describe("a scene the gateway refused to open", () => {
     refusedImport()
     await waitFor(() => expect(textOf(screen.getByRole("alert"))).toContain("权限"))
     gateway.refuse({ method: "POST", path: SESSIONS, times: 1 }, { status: 403, code: "SITE_BOUNDARY_LOCKED" })
+    // The A3 policy is joined from the page of the experiments; the switches are on that of the stations.
+    openTab("实验")
     await user.click(screen.getByRole("button", { name: "为场景加入 A3 切换策略" }))
+    openTab("基站")
     await waitFor(() => expect(sent(gateway, "POST", SESSIONS).map((request) => request.status)).toEqual([201, 403]))
 
     // The gateway went on being asked how the first edit stands, all through the two refusals.
@@ -1464,7 +1506,10 @@ describe("a scene the gateway refused to open", () => {
     // exact run is held back too, so that the rebuilt scene's estimate is what is on screen meanwhile.
     const releaseRun = gateway.defer({ method: "GET", path: "/api/v1/jobs/job-sess-2-run", times: 1 })
 
+    // The A3 policy is joined from the page of the experiments; the switches are on that of the stations.
+    openTab("实验")
     await user.click(screen.getByRole("button", { name: "为场景加入 A3 切换策略" }))
+    openTab("基站")
 
     await waitFor(() => expect(sent(gateway, "POST", "/api/v1/twin/sessions/sess-2/estimate")).toHaveLength(1))
     // The estimate on screen is the rebuilt scene's, not the session's own edit's.
@@ -1489,7 +1534,10 @@ describe("a scene the gateway refused to open", () => {
     await waitFor(() => expect(kpiText()).toContain("-61.0 dBm"))
 
     gateway.refuse({ method: "POST", path: SESSIONS, times: 1 }, { status: 403, code: "SITE_BOUNDARY_LOCKED" })
+    // The A3 policy is joined from the page of the experiments; the switches are on that of the stations.
+    openTab("实验")
     await user.click(screen.getByRole("button", { name: "为场景加入 A3 切换策略" }))
+    openTab("基站")
     await waitFor(() => expect(sent(gateway, "POST", SESSIONS).map((request) => request.status)).toEqual([201, 403]))
     await waitFor(() => expect(isDisabled(switchOf("rru-5"))).toBe(false))
 
@@ -1507,7 +1555,7 @@ describe("a scene the gateway refused to open", () => {
 describe("an action of a scene's script that carries no parameters", () => {
   it("is refused when it is brought in as a file, and the scene on the page stays as it was", async () => {
     const gateway = serveWorkbench()
-    await openWorkbench(gateway)
+    await openWorkbench(gateway, "/twin/workbench", { tab: "概览" })
     const rejections = watchUnhandledRejections()
     const bare = {
       ...workbenchBundleFixture(),
@@ -1523,6 +1571,6 @@ describe("an action of a scene's script that carries no parameters", () => {
     await letRejectionsSurface()
     expect(rejections.count()).toBe(0)
     rejections.stop()
-    expect(screen.getByRole("heading", { level: 1, name: "孪生工作台" })).not.toBeNull()
+    expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).not.toBeNull()
   })
 })

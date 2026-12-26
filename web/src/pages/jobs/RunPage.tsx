@@ -17,7 +17,8 @@
 import { useCallback, useEffect, useState } from "react"
 import type { ReactElement } from "react"
 import { Activity, CircleCheck, Download, Send, TrendingUp } from "lucide-react"
-import { useParams } from "react-router-dom"
+import { Link, useParams } from "react-router-dom"
+import { CirclePlay } from "lucide-react"
 import { EmptyNotice, ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { FailureReasonBarChart } from "../../results/charts/FailureReasonBarChart"
 import { ChartTable } from "../../results/charts/EChartFigure"
@@ -45,9 +46,11 @@ import {
   StatusTag,
   TextAnchor,
   TextLink,
+  buttonVariants,
 } from "../../ui/kit"
 import type { DescriptionItem } from "../../ui/kit"
 import { runPagePath } from "./jobsApi"
+import { TWIN_PLAYBACK_PATH, withQuery } from "../../twin/architecture/twinRoutes"
 import "./jobs.css"
 
 /** How many control decisions one page of the table holds. */
@@ -168,7 +171,16 @@ export function RunPage(): ReactElement {
       <PageHeader
         title={`运行 ${runId}`}
         description="一次运行读到了什么：它的结果数字、两张图、控制策略的决定，和可以下载的原始文件。"
-        extra={<TextLink to="/jobs">返回作业列表</TextLink>}
+        extra={
+          <>
+            <TextLink to="/jobs">返回作业列表</TextLink>
+            {/* Every run's page leads to its playback in the Twin Workspace (ADR-0014). */}
+            <Link to={withQuery(TWIN_PLAYBACK_PATH, { run_id: runId })} className={buttonVariants({ variant: "outline", size: "sm" })}>
+              <CirclePlay aria-hidden="true" />
+              在孪生工作区回放
+            </Link>
+          </>
+        }
       />
       {error !== null && (
         <ErrorNotice

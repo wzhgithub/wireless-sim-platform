@@ -181,6 +181,8 @@ export interface StatCardProps {
    * with.
    */
   readonly inline?: boolean
+  /** Classes of the card's own, for a place that draws it narrower than a page does. */
+  readonly className?: string
 }
 
 /** A number's tint: a state's, or the downlink's, or none. */
@@ -209,6 +211,7 @@ export function StatCard({
   tone = "neutral",
   bare = false,
   inline = false,
+  className,
 }: StatCardProps): ReactElement {
   const [ground, word] = tintOf[tone]
   const plain = tone === "neutral"
@@ -221,6 +224,7 @@ export function StatCard({
           (bare
             ? "bg-muted/60"
             : "border border-border bg-card text-card-foreground shadow-card"),
+        className,
       )}
     >
       <p

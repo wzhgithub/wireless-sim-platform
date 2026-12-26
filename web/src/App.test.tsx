@@ -17,11 +17,13 @@ function renderConsole(gateway: FakeGateway, initialPath: string): void {
 }
 
 describe("the console's routes", () => {
-  it("opens on the console's first page", async () => {
+  it("opens on the Twin Workspace after signing in", async () => {
     renderConsole(new FakeGateway(fakeUser()), "/")
-    expect(await screen.findByRole("heading", { name: "场景" })).toBeDefined()
-    // The first page is the 场景 page, which offers the ways to start a scenario.
-    expect(screen.getByRole("button", { name: "空白场景" })).toBeDefined()
+    // The first page is the Digital Twin's workspace (ADR-0014): the scene fills the window, and the
+    // bar above it names the place.
+    expect(await screen.findByRole("heading", { name: "数字孪生工作区" })).toBeDefined()
+    expect(screen.getByRole("complementary", { name: "数字孪生工作区面板" })).toBeDefined()
+    expect(screen.getByRole("combobox", { name: "场所" })).toBeDefined()
   })
 
   it("an unknown address says so and offers the way back", async () => {
@@ -35,7 +37,7 @@ describe("the console's routes", () => {
     expect(screen.getByRole("navigation", { name: "控制台页面" })).toBeDefined()
 
     await user.click(screen.getByRole("link", { name: "返回首页" }))
-    await waitFor(() => expect(screen.getByRole("heading", { name: "场景" })).toBeDefined())
+    await waitFor(() => expect(screen.getByRole("heading", { name: "数字孪生工作区" })).toBeDefined())
     expect(screen.queryByText("页面不存在")).toBeNull()
   })
 

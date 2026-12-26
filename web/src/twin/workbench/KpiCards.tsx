@@ -77,7 +77,8 @@ export function KpiCards({ kpis, baseline, source, level, engineBackend }: KpiCa
         <h3 className="text-sm font-medium text-foreground">关键指标</h3>
         <ConfidenceBadge level={level} source={source} engineBackend={engineBackend} />
       </div>
-      <StatGrid>
+      {/* Two cards to a line: the numbers stand in the panel docked at the right of the workspace. */}
+      <StatGrid className="grid-cols-2 md:grid-cols-2">
         {cards.map(({ label, value, Icon, moved: movement }) => (
           <StatCard
             key={label}
@@ -85,6 +86,7 @@ export function KpiCards({ kpis, baseline, source, level, engineBackend }: KpiCa
             value={value}
             icon={<Icon />}
             bare
+            className="[&>p:last-child]:text-[22px]"
             tone={movement === null ? "neutral" : movement.startsWith("−") ? "error" : "success"}
           />
         ))}

@@ -187,15 +187,16 @@ export function SceneLibraryPanel({
         {scenes.length === 0 ? (
           <p className="text-sm text-muted-foreground">场景库里还没有场景。</p>
         ) : (
-          <DataTable caption="场景库" bare columns={["场景", "场所", "指纹", ""]}>
+          <DataTable caption="场景库" bare columns={["场景", ""]}>
             {scenes.map((summary) => (
               <tr key={summary.bundle_id} data-library-scene={summary.bundle_id}>
-                <td className="text-foreground">{summary.name}</td>
-                <td className="font-mono text-xs">
-                  {summary.venue_id}@{summary.venue_version}
-                </td>
-                <td className="font-mono text-xs" title={summary.sha256}>
-                  {summary.sha256.slice(0, 16)}…
+                {/* The scene's place and its fingerprint are named under its name: the library is
+                    read in a drawer a few hundred pixels wide. */}
+                <td className="min-w-0 text-foreground">
+                  <span className="block truncate">{summary.name}</span>
+                  <span className="block truncate font-mono text-xs text-muted-foreground" title={`${summary.venue_id}@${summary.venue_version} · ${summary.sha256}`}>
+                    {summary.venue_id}@{summary.venue_version} · {summary.sha256.slice(0, 12)}…
+                  </span>
                 </td>
                 <td>
                   <TextLink to={`/twin/workbench?bundle_id=${encodeURIComponent(summary.bundle_id)}`}>打开</TextLink>

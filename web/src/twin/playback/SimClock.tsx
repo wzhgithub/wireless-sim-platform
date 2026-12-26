@@ -5,6 +5,7 @@
  */
 
 import type { ReactElement } from "react"
+import { cn } from "../../lib/utils"
 
 /** A time in seconds as a stopwatch reads it: minutes, seconds and tenths. */
 export function formatSimClock(seconds: number): string {
@@ -27,6 +28,8 @@ export function formatSlotTime(seconds: number): string {
 }
 
 export interface SimClockProps {
+  /** Classes of the clock's own box: the Twin Workspace floats it without one. */
+  readonly className?: string
   /** The run's own time at the playhead, in seconds. */
   readonly simTimeS: number
   /** How long the run is, in seconds. */
@@ -36,12 +39,12 @@ export interface SimClockProps {
 }
 
 /** The run's own time at the playhead, beside the length of the run. */
-export function SimClock({ simTimeS, durationS, utcIso = null }: SimClockProps): ReactElement {
+export function SimClock({ simTimeS, durationS, utcIso = null, className }: SimClockProps): ReactElement {
   return (
     <output
       role="status"
       aria-label="虚拟时钟"
-      className="inline-flex flex-wrap items-baseline gap-x-2 rounded-lg border border-border bg-card px-3 py-1.5 tabular-nums shadow-card"
+      className={cn("inline-flex flex-wrap items-baseline gap-x-2 rounded-lg border border-border bg-card px-3 py-1.5 tabular-nums shadow-card", className)}
     >
       <span className="font-mono text-lg leading-6 font-semibold text-foreground">{formatSimClock(simTimeS)}</span>
       <span className="font-mono text-sm leading-5 text-muted-foreground">/ {formatSimClock(durationS)}</span>
