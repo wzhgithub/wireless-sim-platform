@@ -267,18 +267,44 @@ def test_the_platform_names_the_adapter_by_the_kind_of_the_asset() -> None:
     assert isinstance(adapter_for("ephemeris"), TleEphemerisAdapter)
 
 
-def test_the_command_line_offers_the_adapter_and_ingests_a_snapshot_with_it(tmp_path: Path) -> None:
-    """``wsim ingest --adapter ephemeris`` names the platform's own adapter for a snapshot of
-    two-line elements, as it names its other adapters: the help of ``--adapter`` lists it, an
-    unknown adapter is refused with a list that holds it, and an import through the command line
-    registers the asset the adapter makes, in a store of its own."""
+#: The width of the terminal a command's help is drawn for in a test. Rich reads it from the
+#: environment, and it is named here so that the test does not depend on the terminal that runs
+#: it: in a narrow one a long word is cut short with an ellipsis, and no adapter would be named
+#: in full.
+HELP_WIDTH_COLUMNS = "120"
+
+
+def help_as_one_line(text: str) -> str:
+    """A command's help read as one line: the rules of its table are dropped, and its line breaks
+    and padding become single spaces, so that a row of the table that wraps is read whole."""
+    unwrapped = "".join(char for char in text if not "\u2500" <= char <= "\u257f")
+    return " ".join(unwrapped.split())
+
+
+def test_the_help_of_the_adapter_option_names_the_ephemeris_adapter_among_the_builtin_ones() -> (
+    None
+):
+    """The help of ``wsim ingest --adapter`` lists the platform's own adapter for a snapshot of
+    two-line elements, ``ephemeris``, after the four adapters the platform began with. What is
+    asserted is the row of ``--adapter`` itself: the help of the file argument names an ephemeris
+    as well, so the word alone is found in the help whether or not the option lists the adapter."""
+    from wsim.cli.main import app
+
+    explained = CliRunner().invoke(app, ["ingest", "--help"], env={"COLUMNS": HELP_WIDTH_COLUMNS})
+
+    assert explained.exit_code == 0
+    assert "per_bler_table | ephemeris" in help_as_one_line(explained.stdout)
+
+
+def test_the_command_line_refuses_an_unknown_adapter_and_ingests_a_snapshot_with_a_known_one(
+    tmp_path: Path,
+) -> None:
+    """``wsim ingest --adapter ephemeris`` ingests a snapshot of two-line elements through the
+    command line and registers the asset the adapter makes, in a store of its own; an adapter the
+    platform does not know is refused with a list that holds the ephemeris adapter."""
     from wsim.cli.main import app
 
     runner = CliRunner()
-    explained = runner.invoke(app, ["ingest", "--help"])
-    assert explained.exit_code == 0
-    assert "ephemeris" in explained.stdout
-
     file = snapshot(tmp_path, SAT_A, SAT_C)
     store_root = tmp_path / "store"
     ingested = runner.invoke(
