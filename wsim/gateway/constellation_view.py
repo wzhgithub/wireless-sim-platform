@@ -12,7 +12,9 @@ What the route answers
 * the instants sampled: ``from_s``, then every ``step_s`` up to ``to_s``;
 * for every satellite, its position at each of those instants. Between two instants a view
   interpolates; the step is the view's to choose, and an answer is bounded (``MAX_POSITIONS``) so
-  that a view of the first Starlink generation cannot ask for the impossible;
+  that a view of the first Starlink generation cannot ask for the impossible. The size of an
+  answer is found by arithmetic before any instant is built, so a step too small for its span is
+  refused without the instants having been made;
 * every orbital plane of every shell as one line of positions, drawn as it stands at ``from_s``.
   A plane turns with the Earth's turning in the frame fixed to the Earth, and nothing else
   moves it, so ``earth_rotation_rad`` gives the angle to turn a line by at each later instant;
@@ -29,6 +31,7 @@ built once is kept in a small cache, as it cannot change.
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from functools import lru_cache
 
 from pydantic import Field
@@ -270,14 +273,28 @@ def built_in_constellation(ref: str) -> Constellation:
     return found
 
 
-def sampled_times(from_s: float, to_s: float, step_s: float) -> tuple[float, ...]:
-    """The instants from ``from_s`` upwards, each ``step_s`` after the one before, up to ``to_s``;
-    ``to_s`` itself when the span is a whole number of steps.
+def instant_count(from_s: float, to_s: float, step_s: float) -> int:
+    """How many instants :func:`sampled_times` holds for a span — ``from_s``, then one every
+    ``step_s`` up to ``to_s`` — found by arithmetic, without building any of them.
 
-    A span that holds no instant is a 400 :class:`~wsim.contracts.errors.SchemaValidationError`:
-    one that ends where it begins, one before the start of the simulation, or one sampled at a
-    step that is not positive.
+    A caller that bounds the size of its answer asks this first, so that a step too small for the
+    span is refused before the first instant exists rather than after the instants were built.
+
+    A bound or a step that is not a finite number is a 400
+    :class:`~wsim.contracts.errors.SchemaValidationError`: ``nan``, ``inf`` and ``-inf`` are read as
+    numbers of the parameter's type, and no comparison with ``nan`` is true, so they are looked
+    for before anything is compared. So is a span that holds no instant: one that ends where it
+    begins, one before the start of the simulation, or one sampled at a step that is not positive.
+    A span so many steps long that their quotient overflows a float is counted exactly instead;
+    it is then more instants than any answer holds, and only that it is refused matters.
     """
+    for name, value in (("from_s", from_s), ("to_s", to_s), ("step_s", step_s)):
+        if not math.isfinite(value):
+            raise SchemaValidationError(
+                f"{name} is a number of seconds of the simulation time and must be finite:"
+                f" {name} is {value}",
+                details={"reason": "value_not_finite", "parameter": name, "value": str(value)},
+            )
     if step_s <= 0.0:
         raise SchemaValidationError(
             f"step_s is the time between two instants of the view and is above zero: {step_s}",
@@ -293,20 +310,34 @@ def sampled_times(from_s: float, to_s: float, step_s: float) -> tuple[float, ...
             f"the span of the view ends where it begins: from_s is {from_s} and to_s is {to_s}",
             details={"reason": "empty_span", "from_s": from_s, "to_s": to_s},
         )
-    count = math.floor((to_s - from_s) / step_s + 1e-9) + 1
-    return tuple(from_s + index * step_s for index in range(count))
+    steps = (to_s - from_s) / step_s
+    if math.isfinite(steps):
+        return math.floor(steps + 1e-9) + 1
+    return math.floor(Fraction(to_s - from_s) / Fraction(step_s)) + 1
 
 
-def positions_of(constellation: Constellation, times_s: tuple[float, ...]) -> int:
-    """How many positions an answer holds for ``constellation`` over ``times_s``."""
-    return constellation.satellite_count * len(times_s)
+def sampled_times(from_s: float, to_s: float, step_s: float) -> tuple[float, ...]:
+    """The instants from ``from_s`` upwards, each ``step_s`` after the one before, up to ``to_s``;
+    ``to_s`` itself when the span is a whole number of steps.
+
+    The span is refused as :func:`instant_count` refuses it. The number of instants is
+    :func:`instant_count`, which a caller bounds its answer by before any instant is built.
+    """
+    return tuple(from_s + index * step_s for index in range(instant_count(from_s, to_s, step_s)))
+
+
+def positions_of(constellation: Constellation, instants: int) -> int:
+    """How many positions an answer holds for ``constellation`` at ``instants`` sampled instants."""
+    return constellation.satellite_count * instants
 
 
 def least_step_that_fits(constellation: Constellation, from_s: float, to_s: float) -> float | None:
     """The least of the steps a view asks by whose answer over the span fits
-    :data:`MAX_POSITIONS`; ``None`` when even the longest does not."""
+    :data:`MAX_POSITIONS`; ``None`` when even the longest does not.
+
+    The size of each candidate's answer is found by arithmetic; no instant is built."""
     for step in THE_STEPS_A_VIEW_ASKS_BY:
-        if positions_of(constellation, sampled_times(from_s, to_s, step)) <= MAX_POSITIONS:
+        if positions_of(constellation, instant_count(from_s, to_s, step)) <= MAX_POSITIONS:
             return step
     return None
 
@@ -422,15 +453,17 @@ def constellation_view(
 
     An answer that would hold more than :data:`MAX_POSITIONS` is a 422
     :class:`~wsim.contracts.errors.SemanticValidationError` that names how many positions were
-    asked for and the least step a view asks by whose answer fits. The document is a pure
-    function of its arguments, so a view built once is answered again from the cache.
+    asked for and the least step a view asks by whose answer fits. The size of the answer is
+    found by arithmetic before any instant is built, so a step too small to sample the span is
+    refused at once. The document is a pure function of its arguments, so a view built once is
+    answered again from the cache.
     """
-    times_s = sampled_times(from_s, to_s, step_s)
-    positions = positions_of(constellation, times_s)
+    instants = instant_count(from_s, to_s, step_s)
+    positions = positions_of(constellation, instants)
     if positions > MAX_POSITIONS:
         least = least_step_that_fits(constellation, from_s, to_s)
         raise SemanticValidationError(
-            f"the view would hold {positions} positions over {len(times_s)} instants for"
+            f"the view would hold {positions} positions over {instants} instants for"
             f" {constellation.satellite_count} satellites, and an answer holds at most"
             f" {MAX_POSITIONS}: ask for a longer step"
             + (f", {least} seconds or more" if least is not None else "")
@@ -440,10 +473,11 @@ def constellation_view(
                 "positions": positions,
                 "max_positions": MAX_POSITIONS,
                 "satellites": constellation.satellite_count,
-                "instants": len(times_s),
+                "instants": instants,
                 "least_step_s": least,
             },
         )
+    times_s = sampled_times(from_s, to_s, step_s)
     return ConstellationView(
         constellation_ref=constellation.ref,
         constellation=constellation,

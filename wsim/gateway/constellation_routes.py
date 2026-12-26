@@ -99,9 +99,10 @@ def constellation_router(
         a line, the ``Feeder Station`` s, the park, and the ``Beam`` s of each shell.
 
         ``from_s`` and ``to_s`` bound the span of simulation time and ``step_s`` the instants
-        sampled within it. A span that holds no instant is a 400; a constellation the platform
-        does not ship is a 404; a span and step whose answer would hold more positions than an
-        answer carries is a 422 that names the least step that fits.
+        sampled within it. A span that holds no instant is a 400, and so is a bound or a step that
+        is not a finite number; a constellation the platform does not ship is a 404; a span and
+        step whose answer would hold more positions than an answer carries is a 422 that names the
+        least step that fits, refused before any instant is built.
         """
         return constellation_view(built_in_constellation(constellation_ref), from_s, to_s, step_s)
 

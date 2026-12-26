@@ -241,6 +241,26 @@ def test_a_span_that_holds_no_instant_is_refused_and_says_why(
     assert answer.json()["details"]["reason"] == reason
 
 
+@pytest.mark.parametrize("name", ["from_s", "to_s", "step_s"])
+@pytest.mark.parametrize("written", ["nan", "inf", "-inf"])
+def test_a_bound_or_step_that_is_not_a_finite_number_is_refused_and_names_it(
+    client: TestClient, name: str, written: str
+) -> None:
+    # ``nan``, ``inf`` and ``-inf`` are read as numbers of the parameter's type, and no comparison
+    # with ``nan`` is true: the view has to look for them before it compares anything, or they
+    # reach the arithmetic and the gateway answers 500. They cannot be written into an answer
+    # either, so the refusal names the parameter and the text that was sent.
+    answer = client.get(VIEW, params={name: written})
+
+    assert answer.status_code == 400, answer.text
+    assert answer.json()["error_code"] == "SCHEMA_VALIDATION_ERROR"
+    assert answer.json()["details"] == {
+        "reason": "value_not_finite",
+        "parameter": name,
+        "value": written,
+    }
+
+
 def test_a_step_that_is_not_a_number_is_refused_as_a_malformed_request(client: TestClient) -> None:
     # The gateway's rule for a parameter that is not of its type, as for a body that is not the
     # request model: the envelope of a schema validation error, with the status 400.
@@ -274,6 +294,34 @@ def test_an_answer_that_would_hold_too_many_places_is_refused_and_says_which_ste
     accepted = client.get(starlink, params={"from_s": 0, "to_s": 600, "step_s": least})
 
     assert accepted.status_code == 200, accepted.text
+
+
+def test_a_step_too_small_to_sample_the_span_is_refused_before_any_instant_is_built(
+    client: TestClient,
+) -> None:
+    starlink = f"/api/v1/constellations/{ref_of('starlink-gen1')}/view"
+    satellites = build_starlink_gen1_constellation().satellite_count
+
+    # A microsecond, over ten minutes: six hundred million instants, too many for any answer. The
+    # refusal says how many were asked for, and the least step that fits the span.
+    refused = client.get(starlink, params={"from_s": 0, "to_s": 600, "step_s": 1e-6})
+
+    assert refused.status_code == 422, refused.text
+    details = refused.json()["details"]
+    assert details["reason"] == "answer_too_large"
+    assert details["instants"] == 600_000_001
+    assert details["positions"] == satellites * 600_000_001
+    assert details["least_step_s"] == 10.0
+
+    # A step so small that its instants could not be built at all: the size of the answer is
+    # found by arithmetic, before the first instant exists, so the refusal is the same.
+    absurd = client.get(starlink, params={"from_s": 0, "to_s": 600, "step_s": 1e-300})
+
+    assert absurd.status_code == 422, absurd.text
+    asked = absurd.json()["details"]
+    assert asked["reason"] == "answer_too_large"
+    assert asked["instants"] > 10**300
+    assert asked["positions"] == satellites * asked["instants"]
 
 
 def test_the_view_of_a_constellation_is_the_same_whenever_it_is_asked(client: TestClient) -> None:
