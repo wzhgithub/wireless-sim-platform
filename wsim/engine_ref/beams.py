@@ -51,11 +51,9 @@ from wsim.contracts.constellation import (
 )
 from wsim.engine_ref.ntn_channel import (
     CALIBRATION_ORBIT_ALTITUDES_KM,
-    X_AT_HALF_POWER,
     SatelliteParameterSet,
     beam_boresights,
     beam_gain_db,
-    bessel_j1,
     payload_parameters,
 )
 from wsim.engine_ref.orbits import SatelliteState
@@ -135,13 +133,15 @@ class BeamLayout:
 
     def gain_towards(self, off_axis_deg: float) -> float:
         """The gain of a beam towards a direction ``off_axis_deg`` from its axis on the downlink,
-        by the pattern of TR 38.811 clause 6.4.1 scaled to the beam's width."""
-        scale = X_AT_HALF_POWER / math.sin(math.radians(self.half_power_beamwidth_deg / 2.0))
-        x = scale * math.sin(math.radians(off_axis_deg))
-        if abs(x) < 1e-6:
-            return self.tx_max_gain_db
-        ratio = bessel_j1(x) / x
-        return self.tx_max_gain_db + 10.0 * math.log10(max(4.0 * ratio * ratio, 1e-30))
+        by the one pattern of :func:`wsim.engine_ref.ntn_channel.beam_gain_db`, as
+        :meth:`beams_at` finds it for many directions at once."""
+        return float(
+            beam_gain_db(
+                off_axis_deg,
+                max_gain_db=self.tx_max_gain_db,
+                half_power_beamwidth_deg=self.half_power_beamwidth_deg,
+            )
+        )
 
     def beams_at(self, uv: npt.ArrayLike) -> tuple[npt.NDArray[np.int64], NDArrayF, NDArrayF]:
         """For many directions of the UV plane at once, as rows of ``uv``: ``(index, off-axis angle

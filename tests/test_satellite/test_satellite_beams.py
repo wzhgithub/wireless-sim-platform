@@ -32,6 +32,7 @@ from test_satellite.support import (
 )
 from wsim.contracts import LinkRole, NodeRole, ScenarioSpec
 from wsim.contracts.constellation import Constellation
+from wsim.contracts.models import GroundOrigin
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.engine_ref.beams import beam_layout, layout_of, satellite_axes, uv_coordinates
 from wsim.engine_ref.ntn_channel import SatelliteParameterSet, beam_boresights, payload_parameters
@@ -194,6 +195,33 @@ def test_a_terminal_outside_every_beam_of_a_satellite_is_in_no_beam_of_it() -> N
 
     assert inside is not None and inside.off_axis_deg < layout.half_power_beamwidth_deg / 2.0
     assert outside is None
+
+
+def test_a_direction_is_placed_alike_found_one_at_a_time_and_among_many_at_once() -> None:
+    """The engine finds the beam of one terminal at a time; the layout also places many directions
+    at once. Over the boresights, a grid across the footprint and ground beyond every beam, the
+    two give the same beam, the same angle off its axis and the same gain to a millionth of a
+    decibel: there is one account of where a beam reaches and of what it sends towards a place."""
+    layout = beam_layout(600.0, parameter_set=SatelliteParameterSet.SET_1, band="S")
+    across = np.linspace(-0.25, 0.25, num=41)
+    grid = np.stack(np.meshgrid(across, across), axis=-1).reshape(-1, 2)
+    directions = np.vstack((layout.boresights, grid))
+
+    one_at_a_time = [layout.beam_at(float(u), float(v)) for u, v in directions]
+    index, off_axis_deg, gain_db = layout.beams_at(directions)
+
+    placed = 0
+    for position, found, angle, gain in zip(
+        one_at_a_time, index, off_axis_deg, gain_db, strict=True
+    ):
+        if position is None:
+            assert found == -1
+            continue
+        placed += 1
+        assert found == position.index
+        assert angle == pytest.approx(position.off_axis_deg, abs=1e-9)
+        assert gain == pytest.approx(position.gain_db, abs=1e-9)
+    assert placed > 400  # most of the grid lies in the footprint
 
 
 # ---------------------------------------------------------------------------
@@ -466,3 +494,42 @@ def test_a_terminal_in_no_beam_of_a_satellite_is_granted_none_of_its_blocks() ->
     results = adapter.collect_results()
     delivered = {record.dst_node_id for record in results.packet_records if record.delivered_hop}
     assert delivered == {"ue-east"}
+
+
+# ---------------------------------------------------------------------------
+# The far side of the Earth
+# ---------------------------------------------------------------------------
+
+#: The antipode of the park: where a terminal has the satellite that stands over the park on the
+#: other side of the Earth.
+ANTIPODE = GroundOrigin(latitude_deg=-30.0, longitude_deg=-60.0)
+
+
+def test_a_terminal_on_the_far_side_of_the_earth_stands_in_no_beam_of_the_satellite() -> None:
+    """A ray sent straight down from a satellite passes through the Earth and comes out at the
+    antipode of the point beneath it. A terminal standing there has the satellite on the other
+    side of the Earth: at the nadir as it sees it, in none of its beams, and receiving nothing
+    from it."""
+    spec = sweep_scenario().model_copy(update={"ground_origin": ANTIPODE})
+    adapter = prepared(spec)
+
+    view = ue_view(adapter)
+    assert view.extra["satellite_elevation_deg"]["sat-1"] == pytest.approx(-90.0, abs=0.1)
+    assert view.extra["satellite_visible"]["sat-1"] is False
+    assert "sat-1" not in view.extra["satellite_beam_index"]
+    assert "sat-1" not in view.extra["satellite_rx_power_dbm"]
+    assert beam_of(adapter, "sat-1", "ue") is None
+
+
+def test_a_satellite_grants_no_blocks_to_a_terminal_on_the_far_side_of_the_earth() -> None:
+    """The blocks of a satellite go only where its beams reach. With both of its terminals on the
+    far side of the Earth it grants no block in any slot, and nothing is delivered."""
+    spec = beam_cell_scenario().model_copy(update={"ground_origin": ANTIPODE})
+    adapter = prepared(spec)
+
+    adapter.step_until(0.2)
+
+    kinds = {event.event_kind for event in adapter.collect_trace_events()}
+    assert "prb_allocation" not in kinds
+    results = adapter.collect_results()
+    assert not {record.dst_node_id for record in results.packet_records if record.delivered_hop}

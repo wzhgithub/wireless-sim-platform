@@ -193,6 +193,25 @@ def test_lineage_tracker_deduplicates_end_to_end_deliveries() -> None:
     assert second.flow_packet_id == "f#000002"
 
 
+def test_lineage_tracker_gives_the_outcomes_of_the_flows_named() -> None:
+    """``(generated at, delivered at or None)`` of every packet of the flows named, in the order
+    they were generated and of no other flow: a caller measuring one node's traffic names the
+    flows the node is an end of. A flow id may itself hold the ``#`` that ends a packet id, and is
+    still told apart from a flow whose id is the part before it."""
+    tracker = PacketLineageTracker()
+    hashed = tracker.open_packet("up#link", 0.0)
+    down = tracker.open_packet("down", 0.1)
+    tracker.open_packet("up", 0.2)
+    assert tracker.note_hop_delivery(hashed, final_destination=True, at_s=0.25)
+    assert tracker.note_hop_delivery(down, final_destination=True, at_s=0.4)
+
+    assert tracker.outcomes_of_flows(frozenset({"up#link"})) == ((0.0, 0.25),)
+    assert tracker.outcomes_of_flows(frozenset({"up"})) == ((0.2, None),)
+    assert tracker.outcomes_of_flows(frozenset({"down"})) == ((0.1, 0.4),)
+    assert tracker.outcomes_of_flows(frozenset({"up", "down"})) == ((0.1, 0.4), (0.2, None))
+    assert tracker.outcomes_of_flows(frozenset({"elsewhere"})) == ()
+
+
 def test_gc1_delivers_end_to_end_on_the_built_in_phy_without_any_per_table(
     store: SqliteArtifactStore, work_dir: Path
 ) -> None:
