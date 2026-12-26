@@ -139,9 +139,11 @@ function JobSummary({ job }: { job: JobResource }): ReactElement {
     <section aria-label="作业信息" className="flex min-w-0 flex-col gap-4">
       <DescriptionList
         stacked
-        // The job's target is a name a machine gave, the longest of its facts: on a wide window the
-        // four short facts take a fixed share each and the target the room that is left.
-        className="xl:grid-cols-[repeat(4,minmax(0,9rem))_minmax(0,1fr)]"
+        // The job's scenario and its target are names a machine gave, the longest of its facts: on
+        // a wide window the three short facts keep the width of their own value, and the two long
+        // ones share the room that is left — the target the larger share, for a run's id is the
+        // longer of the two. Otherwise the scenario is folded into a narrow column beside them.
+        className="xl:grid-cols-[max-content_max-content_minmax(0,1.3fr)_max-content_minmax(0,1.6fr)]"
         items={[
           { label: "类型", content: <Badge tone="outline">{jobKindLabel(job.job_kind)}</Badge> },
           {

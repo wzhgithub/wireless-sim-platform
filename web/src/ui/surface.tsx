@@ -320,7 +320,9 @@ export interface DescriptionListProps {
   /**
    * The fields read as a strip, as the reference page's status bar reads its measures: each value
    * under its name, as many to a line as the window has room for — a record's identity in the
-   * height of a line or two, where a two-column list would take a row per field.
+   * height of a line or two, where a two-column list would take a row per field. The fields share
+   * the whole line they make: a track with no field in it collapses, so the end of a line of five
+   * in a window with room for six is not left empty.
    */
   readonly stacked?: boolean
 }
@@ -332,7 +334,7 @@ export function DescriptionList({ items, className, stacked = false }: Descripti
       className={cn(
         "description-list grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2.5 text-sm",
         stacked &&
-          "is-stacked grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-x-8 gap-y-3 text-field",
+          "is-stacked grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-x-8 gap-y-3 text-field",
         className,
       )}
     >

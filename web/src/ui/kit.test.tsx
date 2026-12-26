@@ -127,6 +127,15 @@ describe("the console's parts", () => {
     expect(term.nextElementSibling?.textContent).toBe("已完成")
   })
 
+  it("a strip's fields share its whole width: no empty column is left standing at its end", () => {
+    render(<DescriptionList stacked items={[{ label: "状态", content: "已完成" }, { label: "场景", content: "a" }]} />)
+    const columns = screen.getByText("状态").closest("dl")!.className.split(" ").filter((name) => name.startsWith("grid-cols-"))
+    // However many fields there are, they fill the line they make: a track with no field in it
+    // collapses (auto-fit) instead of keeping a field's width and leaving the row's end empty.
+    expect(columns.some((name) => name.includes("auto-fit"))).toBe(true)
+    expect(columns.some((name) => name.includes("auto-fill"))).toBe(false)
+  })
+
   it("a form's actions stand at its foot, on the right", () => {
     render(<FormActions><Button>提交试验</Button></FormActions>)
     const actions = screen.getByRole("button", { name: "提交试验" }).parentElement
