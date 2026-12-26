@@ -29,6 +29,7 @@ Layout
 ``checkpoint_state``  the run state of the world as a checkpoint writes and reads it
 ``primitives``     the ``Engine Primitive`` implementations
 ``physics``        pure PHY mathematics
+``orbits``        pure mathematics of orbits: where a satellite is and what a place sees of it
 """
 
 from wsim.engine_ref.adapter import ReferenceDiscreteEventAdapter
