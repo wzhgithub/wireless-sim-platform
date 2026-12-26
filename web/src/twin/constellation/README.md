@@ -13,7 +13,7 @@ merged without having been written against the console the appearance line is re
 | --- | --- |
 | The Earth | A sphere of 6,371 km, as in TR 38.811, with a texture the console's own script paints (`earthTexture.ts`): the ocean and a coarse outline of the continents from the points shipped in `continents.ts`. Nothing is loaded from anywhere. |
 | The orbits | One line of positions for every orbital plane of every shell (`LineLoop`), as the gateway gives it at the first instant of the span, turned about the Earth's axis by the angle the gateway gives as time moves. |
-| The satellites | A point of a fixed size in pixels (`sizeAttenuation: false`), a disc, so that a satellite is as visible from beyond the highest orbit as from the region of the park. |
+| The satellites | A point of a fixed size in pixels of the page (`sizeAttenuation: false`), a disc, so that a satellite is as visible from beyond the highest orbit as from the region of the park. Three.js scales a point's size by the renderer's pixel ratio when it gives it to the graphics card, so the marks are as wide on the page on a screen of several device pixels to one as on any other. |
 | The Feeder Stations and the park | Points of a fixed size in pixels — a square for a station, a diamond for the park — with labels placed where they are drawn, and hidden when the Earth is in the way. |
 | The reach of the beams | The line where each beam's cone meets the ground, drawn for every satellite the park sees at or above the least elevation of its shell's pattern. Near the park (within 2,500 km of it) every beam is drawn; beyond that each satellite's reach is one outline, since from there the nineteen beams of each of a hundred satellites cannot be told apart. The layer can be switched off from the legend. |
 
@@ -42,7 +42,11 @@ Every position comes from `wsim.engine_ref.orbits` and from nowhere else, so the
 never disagree about where a satellite is. Between two sampled instants the view interpolates
 in a straight line; the step is the view's to choose (`chooseStepS` in `api.ts`), and the gateway
 refuses an answer that would hold more positions than an answer carries, naming the least step
-that fits.
+that fits. The first generation of Starlink (4,408 satellites) is asked by 30 s over its 1,200 s:
+41 instants and 180,728 positions, a satellite moving nearly 230 km between two of them. A step too
+small for its span is refused before any instant is built — the gateway finds the size of the
+answer by arithmetic first — and a bound or a step that is not a finite number (`nan`, `inf`) is a
+400 that names the parameter.
 
 ### What the task of the channel must provide
 

@@ -11,9 +11,10 @@
  * texture `earthTexture.ts` paints. Every orbit is a line of positions at the first instant of
  * the span, turned about the Earth's axis as time moves by the angle the gateway gives: a plane
  * turns with the Earth's turning in the frame fixed to the Earth, and by nothing else. A
- * satellite is a point of a fixed size in pixels, so it is as visible from beyond the highest
- * orbit as from the region of the park. A beam's reach is the line where its cone meets the
- * ground, drawn for the satellites the park can see above the pattern's least elevation.
+ * satellite is a point of a fixed size in pixels of the page (`marks.ts` says how that survives a
+ * screen of several device pixels to one), so it is as visible from beyond the highest orbit as
+ * from the region of the park. A beam's reach is the line where its cone meets the ground, drawn
+ * for the satellites the park can see above the pattern's least elevation.
  */
 
 import {

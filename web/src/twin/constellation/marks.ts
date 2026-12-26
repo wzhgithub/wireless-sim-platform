@@ -7,8 +7,11 @@
  * console's own script when the view is made; nothing is loaded for it. A ring in the colour of
  * the page's background sets each mark off from whatever it is drawn over.
  *
- * The marks are points of a fixed size in pixels, so that a satellite stays as visible from
- * beyond the highest orbit as from the region of the park.
+ * The marks are points of a fixed size in pixels of the page, so that a satellite stays as visible
+ * from beyond the highest orbit as from the region of the park. WebGL reads a point's width in
+ * device pixels, and Three.js multiplies a material's size by the renderer's pixel ratio before it
+ * gives the size to the graphics card (`refreshUniformsPoints`), so a mark is as wide on the page
+ * on a screen of several device pixels to one as on any other, and nothing here knows the ratio.
  */
 
 import { CanvasTexture, SRGBColorSpace } from "three"

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { coloursFromTokens } from "./colours"
 import { ASSUMED_PLACE_SUFFIX, ConstellationCanvas } from "./ConstellationCanvas"
 import type { ConstellationCanvasHandle, ViewOrder } from "./ConstellationCanvas"
+import { PARK_MARK_PX, SATELLITE_MARK_PX, STATION_MARK_PX } from "./ConstellationScene"
 import { viewFixture } from "./fixtures"
 import { fakeWebGLContext, resetStandIn, standInOutcomes } from "./webglStandIn"
 
@@ -14,6 +15,7 @@ const data = viewFixture()
 const colours = coloursFromTokens(() => null)
 
 const browserGetContext = HTMLCanvasElement.prototype.getContext
+const browserDevicePixelRatio = window.devicePixelRatio
 
 /**
  * How many frames the renderer has drawn. Three.js gives each renderer its own functions, which
@@ -91,6 +93,7 @@ beforeEach(() => {
 
 afterEach(() => {
   HTMLCanvasElement.prototype.getContext = browserGetContext
+  Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: browserDevicePixelRatio })
   vi.restoreAllMocks()
 })
 
@@ -195,5 +198,20 @@ describe("the canvas of the Constellation View", () => {
     page.unmount()
 
     expect(standInOutcomes().contextsReleased).toBe(1)
+  })
+
+  it("draws its marks as wide in pixels of the page on a dense screen as on any other", async () => {
+    // A screen of two device pixels to a pixel of the page. The canvas draws at that ratio, and
+    // the width of a point reaches the graphics card in device pixels. The marks' materials are
+    // sized in pixels of the page; the renderer scales each by its own ratio when it gives it to
+    // the card, so a satellite's 6 is told as 12 device pixels and is 6 pixels wide on the page.
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 2 })
+    render(<Harness />)
+    await settled()
+
+    const drawing = screen.getByRole("region", { name: "星座视图场景" }).querySelector("canvas")
+    expect(drawing?.width).toBe(WIDTH * 2)
+    const widths = [...new Set(standInOutcomes().pointWidths)].sort((one, other) => one - other)
+    expect(widths).toEqual([2 * SATELLITE_MARK_PX, 2 * STATION_MARK_PX, 2 * PARK_MARK_PX])
   })
 })

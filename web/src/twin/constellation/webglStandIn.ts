@@ -11,13 +11,22 @@ let contextsReleased = 0
 /** How many frames the renderer drew: a frame begins with the renderer clearing its canvas. */
 let framesCleared = 0
 
-export function standInOutcomes(): { readonly contextsReleased: number; readonly framesCleared: number } {
-  return { contextsReleased, framesCleared }
+/** Every width the renderer gave a point, in device pixels: what the graphics card would be told
+ * a mark is wide, each time a material of points is set up for drawing. */
+let pointWidths: number[] = []
+
+export function standInOutcomes(): {
+  readonly contextsReleased: number
+  readonly framesCleared: number
+  readonly pointWidths: readonly number[]
+} {
+  return { contextsReleased, framesCleared, pointWidths }
 }
 
 export function resetStandIn(): void {
   contextsReleased = 0
   framesCleared = 0
+  pointWidths = []
 }
 
 export function fakeWebGLContext(viewport: { readonly width: number; readonly height: number }): unknown {
@@ -40,6 +49,10 @@ export function fakeWebGLContext(viewport: { readonly width: number; readonly he
     MAX_VERTEX_UNIFORM_VECTORS: 14,
     MAX_FRAGMENT_UNIFORM_VECTORS: 15,
     MAX_VARYING_VECTORS: 16,
+    // The two constants whose values matter: Three.js knows a uniform's type by the number the
+    // graphics card gives it, and a float's is 0x1406.
+    FLOAT: 0x1406,
+    ACTIVE_UNIFORMS: 18,
   }
   const answers: Record<string, unknown> = {
     getParameter: (parameter: number) =>
@@ -68,14 +81,23 @@ export function fakeWebGLContext(viewport: { readonly width: number; readonly he
     }),
     checkFramebufferStatus: () => 36053,
     isContextLost: () => false,
-    getProgramParameter: () => true,
+    getProgramParameter: (_program: unknown, parameter: number) =>
+      parameter === known.ACTIVE_UNIFORMS ? 2 : true,
     getShaderParameter: () => true,
     getProgramInfoLog: () => "",
     getShaderInfoLog: () => "",
-    getActiveUniform: () => ({ name: "x", size: 1, type: 0 }),
+    // Every program is said to have the two uniforms of a material of points that tell the card
+    // how wide a point is: `size`, the width, and `scale`, which narrows it with distance.
+    getActiveUniform: (_program: unknown, index: number) =>
+      index === 0 ? { name: "size", size: 1, type: known.FLOAT } : { name: "scale", size: 1, type: known.FLOAT },
     getActiveAttrib: () => ({ name: "a", size: 1, type: 0 }),
-    getUniformLocation: () => ({}),
+    getUniformLocation: (_program: unknown, name: string) => ({ name }),
     getAttribLocation: () => 0,
+    uniform1f: (location: { name: string }, value: number) => {
+      if (location.name === "size") {
+        pointWidths.push(value)
+      }
+    },
     getError: () => 0,
     createProgram: () => ({}),
     createShader: () => ({}),
