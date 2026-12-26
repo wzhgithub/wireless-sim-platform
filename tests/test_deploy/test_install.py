@@ -17,14 +17,26 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import shutil
+import socket
 import subprocess
+import sys
+import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
+import uvicorn
 import yaml
+
+from wsim.compiler import load_preset_file
+from wsim.gateway import create_gateway_app
+from wsim.gateway.identity import bootstrap_administrator
+from wsim.gateway.tls import ensure_certificate
+from wsim.store import SqliteArtifactStore
 
 from . import test_precheck as precheck
 
@@ -33,6 +45,8 @@ REPOSITORY = HERE.parents[1]
 DEPLOY = REPOSITORY / "deploy"
 INSTALLER = DEPLOY / "install.sh"
 EXAMPLE = DEPLOY / "install.settings.example"
+#: The Scenario Preset bundles the image ships with, in the repository.
+BUNDLES = REPOSITORY / "presets_examples"
 
 #: Separates the arguments of one call, and the lines it read, in what the stubs record.
 ARGUMENT_SEPARATOR = "\x1f"
@@ -41,7 +55,7 @@ INPUT_SEPARATOR = "\x1e"
 #: The words by which kubectl, docker and the package manager change something. The precheck runs
 #: none of them; an installation that stops before it changes anything runs none either.
 CHANGING_COMMANDS = frozenset(
-    {"apply", "create", "delete", "scale", "run", "up", "install", "restart", "load"}
+    {"apply", "create", "delete", "scale", "run", "up", "install", "restart", "load", "import"}
 )
 
 #: How the program the installer runs in the gateway's container to register the bundles begins,
@@ -51,8 +65,9 @@ REGISTRATION_PROGRAM = "# registers the Scenario Preset bundles the image ships 
 GPU_PROGRAM = "# confirms the GPU and Sionna RT can be used in the gateway"
 
 #: The programs on the PATH that are the system's own, as on any Linux: the scripts keep their
-#: time limits with sleep, write the files of the installation, and encode the secrets.
-REAL_TOOLS = ("sleep", "cat", "mkdir", "rm", "chmod", "base64", "od", "tr", "date")
+#: time limits with sleep, write the files of the installation, encode the secrets and digest the
+#: settings into the pod template.
+REAL_TOOLS = ("sleep", "cat", "mkdir", "rm", "chmod", "base64", "od", "tr", "date", "cksum")
 
 STUB = r"""#!/bin/bash
 # A stub of one command the installer or the precheck runs. It records how it was called in
@@ -82,6 +97,33 @@ if [ ${#read_lines[@]} -gt 0 ]; then
     for line in "${read_lines[@]}"; do printf '\036%s' "$line" >> "$PRECHECK_STUB_STDIN"; done
     printf '\n' >> "$PRECHECK_STUB_STDIN"
 fi
+# A test may have a program that is given to python run for real, by the interpreter
+# PRECHECK_STUB_PYTHON names and with the lines the call read: the programs the installer runs in
+# the gateway's container are tried against a gateway of this repository this way. The paths
+# inside the gateway's container are given their counterparts on this machine by
+# PRECHECK_STUB_PATHS, as "inside=here" pairs separated by spaces.
+if [ -n "${PRECHECK_STUB_PYTHON:-}" ] && [ "$name" = kubectl ]; then
+    all=("$@")
+    index=0
+    previous=
+    for arg in "$@"; do
+        if [ "$previous" = python ] && [ "$arg" = -c ]; then
+            program=${all[$((index + 1))]}
+            arguments=()
+            for argument in "${all[@]:$((index + 2))}"; do
+                for pair in ${PRECHECK_STUB_PATHS:-}; do
+                    [ "${pair%%=*}" != "$argument" ] || argument=${pair#*=}
+                done
+                arguments[${#arguments[@]}]=$argument
+            done
+            { [ ${#read_lines[@]} -eq 0 ] || printf '%s\n' "${read_lines[@]}"; } \
+                | "$PRECHECK_STUB_PYTHON" -c "$program" "${arguments[@]+"${arguments[@]}"}"
+            exit $?
+        fi
+        previous=$arg
+        index=$((index + 1))
+    done
+fi
 answer=
 count=${#tokens[@]}
 while [ -z "$answer" ] && [ "$count" -ge 0 ]; do
@@ -108,6 +150,7 @@ SETTINGS = {
     "IMAGE_CPU": "wsim-gateway:local",
     "IMAGE_GPU": "wsim-gateway:gpu",
     "REGISTRY": "",
+    "IMAGE_ARCHIVES": "",
     "STORAGE_CLASS": "",
     "STORE_SIZE": "20Gi",
     "CONSOLE": "NodePort",
@@ -178,8 +221,17 @@ class Installer(precheck.Rig):
         settings: Path | None = None,
         password: str | None = None,
         installer: Path = INSTALLER,
+        cwd: Path | None = None,
+        python: str | None = None,
+        paths: dict[str, str] | None = None,
     ) -> Run:
-        """Run the installer once, with nothing on its PATH but the stubs and the system's tools."""
+        """Run the installer once, with nothing on its PATH but the stubs and the system's tools.
+
+        ``installer`` and ``cwd`` let the installer be run the way its README tells the owner to
+        run it: by its own name, from the directory that holds it. ``python`` makes a program the
+        installer gives to python in the gateway's container run for real by that interpreter,
+        with the paths inside the container given their counterparts by ``paths``.
+        """
         command = [precheck.BASH, str(installer), *arguments, "--output", str(self.output)]
         if settings is not None:
             command += ["--settings", str(settings)]
@@ -194,9 +246,15 @@ class Installer(precheck.Rig):
         }
         if password is not None:
             environment["WSIM_ADMIN_PASSWORD"] = password
+        if python is not None:
+            environment["PRECHECK_STUB_PYTHON"] = python
+            environment["PRECHECK_STUB_PATHS"] = " ".join(
+                f"{inside}={here}" for inside, here in (paths or {}).items()
+            )
         result = subprocess.run(
             command,
             env=environment,
+            cwd=cwd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -350,6 +408,17 @@ def server_with_compose(rig: Installer, *, toolkit: bool = True) -> None:
         [*compose, "exec", "-T", "gateway", "python", "-c", GPU_PROGRAM],
         "torch 2.16.0+cu130 cuda 13.0 gpu NVIDIA GeForce RTX 5090",
     )
+
+
+def cluster_whose_machine_lacks_the_toolkit(rig: Installer) -> None:
+    """A cluster with a GPU node and the device plugin running; this machine has a GPU and Docker
+    but no NVIDIA container toolkit. The installation does not need it here: the GPU pods run
+    on the cluster's GPU nodes, so the offer of the toolkit is one the owner may decline."""
+    server_with_compose(rig, toolkit=False)
+    precheck.answering_cluster(
+        rig, nodes=precheck.NODES_WITH_A_GPU_NODE, pods=precheck.PODS_WITH_THE_DEVICE_PLUGIN
+    )
+    answer_the_cluster(rig)
 
 
 def documents(path: Path) -> list[dict[str, Any]]:
@@ -696,6 +765,24 @@ def test_a_driver_that_is_too_old_stops_the_installation_before_anything_is_chan
     assert_password_is_private(run, rig, GIVEN_PASSWORD)
 
 
+def test_an_old_driver_does_not_stop_an_installation_of_the_variant_without_the_gpu_stack(
+    tmp_path: Path,
+) -> None:
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig, driver="535.183.06")
+
+    run = rig.install("install", settings=write_settings(rig, VARIANT="cpu"))
+
+    # The variant without the GPU stack uses no NVIDIA driver, so an old one is no reason to stop.
+    assert run.status == 0, run.text
+    assert record(rig.output / "install.record")["VARIANT"] == "cpu"
+    assert gateway_pod(documents(rig.output / "kubernetes.yaml"))["containers"][0]["image"] == (
+        "wsim-gateway:local"
+    )
+    # The driver is still reported, as a note and not as a stop.
+    assert "535.183.06" in run.text and "安装没有完成" not in run.text
+
+
 def test_the_secret_holds_the_administrators_password_and_a_given_password_is_never_printed(
     tmp_path: Path,
 ) -> None:
@@ -748,6 +835,41 @@ def test_check_stops_when_something_the_installation_needs_is_missing(tmp_path: 
     assert rig.changing_calls() == [], rig.changing_calls()
 
 
+def test_check_says_the_installation_can_start_when_only_an_offer_remains_that_it_does_not_need(
+    tmp_path: Path,
+) -> None:
+    rig = Installer(tmp_path)
+    cluster_whose_machine_lacks_the_toolkit(rig)
+
+    run = rig.install("check", settings=write_settings(rig))
+
+    # The toolkit is something the installer may install with the owner's answer, not something
+    # the installation needs here: check ends well and says the installer will ask about it.
+    assert run.status == 0, run.text
+    assert "NVIDIA 容器工具包" in run.text
+    assert "安装可以开始" in run.text and "安装还不能开始" not in run.text
+    assert rig.changing_calls() == [], rig.changing_calls()
+
+
+def test_an_offer_the_installation_does_not_need_is_passed_over_when_it_cannot_be_honoured(
+    tmp_path: Path,
+) -> None:
+    rig = Installer(tmp_path)
+    cluster_whose_machine_lacks_the_toolkit(rig)
+    # The owner answers yes beforehand, but is not root: the toolkit cannot be installed.
+    rig.stub("id", ["-u"], "1000")
+
+    run = rig.install("install", "--yes", settings=write_settings(rig))
+
+    assert run.status == 0, run.text
+    assert "警告" in run.text and "root" in run.text and "NVIDIA 容器工具包" in run.text
+    assert installations(rig.calls()) == [], installations(rig.calls())
+    assert [call[2:] for call in calls_matching(rig.calls(), "kubectl", "apply")] == [
+        ["-f", str(rig.output / "kubernetes.yaml")],
+        ["-f", str(rig.output / "administrator.secret.yaml")],
+    ]
+
+
 def test_a_server_without_kubernetes_is_installed_with_docker_compose(tmp_path: Path) -> None:
     rig = Installer(tmp_path)
     server_with_compose(rig)
@@ -770,6 +892,9 @@ def test_a_server_without_kubernetes_is_installed_with_docker_compose(tmp_path: 
     assert record(rig.output / "install.record")["TARGET"] == "compose"
     assert "控制台地址：https://<这台服务器的地址>:8443" in run.text
     assert_password_is_private(run, rig, GIVEN_PASSWORD)
+    # Compose never reads the secret, so the file that holds the password in clear is not left
+    # behind once the installation ends.
+    assert not (rig.output / "administrator.secret.yaml").exists()
     assert_never_builds(rig)
 
 
@@ -800,6 +925,180 @@ def test_the_installation_registers_the_bundles_the_image_ships_and_confirms_the
     # Where the GPU variant is installed, the installation confirms the GPU and Sionna RT.
     probe = running(rig.calls(), GPU_PROGRAM)
     assert len(probe) == 1 and probe[0][1:4] == ["-n", "wsim", "exec"], probe
+
+
+def test_a_change_of_the_settings_carried_by_the_config_map_replaces_the_gateway_pod(
+    tmp_path: Path,
+) -> None:
+    # The gateway reads these settings from its ConfigMap when it starts. The pod template
+    # carries a digest of the map, so that a change of one setting replaces the pod: without it,
+    # applying the map alone leaves the running gateway on its old settings, and an upgrade that
+    # changes only a setting would be reported as done without taking effect.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+
+    def deployment() -> dict[str, Any]:
+        return object_named(documents(rig.output / "kubernetes.yaml"), "Deployment", "wsim-gateway")
+
+    settings = write_settings(rig, MAX_JOB_WORKERS="4", LOG_LEVEL="info")
+    assert rig.install("install", "--dry-run", settings=settings).status == 0
+    before = deployment()
+    # The same settings give the same template: the pod is not replaced for nothing.
+    assert rig.install("install", "--dry-run", settings=settings).status == 0
+    assert deployment() == before
+
+    assert (
+        rig.install(
+            "install", "--dry-run", settings=write_settings(rig, MAX_JOB_WORKERS="8")
+        ).status
+        == 0
+    )
+
+    after = deployment()
+    annotations = after["spec"]["template"]["metadata"]["annotations"]
+    assert annotations != before["spec"]["template"]["metadata"]["annotations"]
+    # Nothing else in the deployment differs: the digest is what makes the change visible to the
+    # cluster, and the ConfigMap holds the new value.
+    del after["spec"]["template"]["metadata"]["annotations"]
+    del before["spec"]["template"]["metadata"]["annotations"]
+    assert after == before
+    config_map = object_named(
+        documents(rig.output / "kubernetes.yaml"), "ConfigMap", "wsim-gateway"
+    )
+    assert config_map["data"]["WSIM_MAX_JOB_WORKERS"] == "8"
+
+
+def test_every_pod_template_carries_the_labels_its_selectors_find_it_by(tmp_path: Path) -> None:
+    # A deployment whose selector matches no label on its pod template is refused by the cluster;
+    # a service or a network policy that selects pods by a label then finds none.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    image = f"wsim/ns3-lena:5.4@sha256:{'c3' * 32}"
+
+    run = rig.install("install", "--dry-run", settings=write_settings(rig, ENGINE_IMAGE=image))
+
+    assert run.status == 0, run.text
+    objects = documents(rig.output / "kubernetes.yaml")
+    template_labels: dict[str, dict[str, str]] = {}
+    for name in ("wsim-gateway", "wsim-engine"):
+        deployment = object_named(objects, "Deployment", name)
+        template = deployment["spec"]["template"]
+        template_labels[name] = template["metadata"]["labels"]
+        assert template_labels[name] == {
+            **deployment["spec"]["selector"]["matchLabels"],
+            "app.kubernetes.io/part-of": "wsim",
+        }
+        assert set(template) == {"metadata", "spec"}, list(template)
+    assert object_named(objects, "Service", "wsim-gateway")["spec"]["selector"] == {
+        key: template_labels["wsim-gateway"][key] for key in ("app.kubernetes.io/name",)
+    }
+    assert object_named(objects, "NetworkPolicy", "wsim-engine")["spec"]["podSelector"] == {
+        "matchLabels": {
+            "app.kubernetes.io/name": template_labels["wsim-engine"]["app.kubernetes.io/name"]
+        }
+    }
+
+
+def test_image_archives_are_imported_into_this_machines_runtime_before_anything_is_applied(
+    tmp_path: Path,
+) -> None:
+    rig = Installer(tmp_path)
+    server_with_compose(rig)
+    archives = tmp_path / "images"
+    archives.mkdir()
+    names = ("wsim-gateway-gpu.tar", "wsim-engine.tar.gz")
+    for name in names:
+        (archives / name).write_text("an image, as an archive\n", encoding="utf-8")
+    rig.stub("docker", ["load"], "Loaded image: wsim-gateway:gpu")
+    settings = write_settings(rig, IMAGE_ARCHIVES=str(archives))
+
+    # A dry run imports nothing.
+    dry = rig.install("install", "--dry-run", settings=settings)
+    assert dry.status == 0, dry.text
+    assert not calls_matching(rig.calls(), "docker", "load")
+
+    run = rig.install("install", settings=settings)
+
+    assert run.status == 0, run.text
+    calls = rig.calls()
+    loaded = [call for call in calls if call[0] == "docker" and "load" in call]
+    assert [call[3] for call in loaded] == [str(archives / name) for name in names], loaded
+    assert all(call[2] == "-i" for call in loaded), loaded
+    # Every archive is imported into this machine's Docker before the platform is started, and
+    # nothing is built or pulled.
+    started = [
+        index
+        for index, call in enumerate(calls)
+        if call[:2] == ["docker", "compose"] and "up" in call
+    ]
+    assert max(calls.index(call) for call in loaded) < started[0]
+    assert not [call for call in calls if "pull" in call[1:]]
+    assert record(rig.output / "install.record")["IMAGES"] == "archives"
+    assert_never_builds(rig)
+
+
+def test_image_archives_are_imported_into_a_nodes_containerd_and_the_other_nodes_are_named(
+    tmp_path: Path,
+) -> None:
+    # A machine that is a node of the cluster: containerd with its tool ctr, and no Docker.
+    rig = Installer(tmp_path)
+    precheck.linux_host(rig)
+    precheck.gpu_on_the_host(rig, "595.45.04")
+    rig.stub("containerd", ["--version"], "containerd github.com/containerd/containerd/v2 2.0.0")
+    rig.stub("nvidia-ctk", ["--version"], "NVIDIA Container Toolkit CLI version 1.17.5")
+    precheck.answering_cluster(
+        rig, nodes=precheck.NODES_WITH_A_GPU_NODE, pods=precheck.PODS_WITH_THE_DEVICE_PLUGIN
+    )
+    precheck.reachable_network(rig)
+    answer_the_cluster(rig)
+    archives = tmp_path / "images"
+    archives.mkdir()
+    (archives / "wsim-gateway-gpu.tar").write_text("an image, as an archive\n", encoding="utf-8")
+    settings = write_settings(rig, IMAGE_ARCHIVES=str(archives))
+
+    # Without a runtime to import into, the check says so and nothing can start.
+    refused = rig.install("check", settings=settings)
+    assert refused.status == 1, refused.text
+    assert "导入" in refused.text and rig.changing_calls() == []
+
+    rig.stub("ctr", ["--version"], "ctr github.com/containerd/containerd/v2 2.0.0")
+    rig.stub("ctr", ["-n", "k8s.io", "images", "import"], "unpacking wsim-gateway:gpu...done")
+    run = rig.install("install", settings=settings)
+
+    assert run.status == 0, run.text
+    imported = [call for call in rig.calls() if call[0] == "ctr" and "import" in call]
+    assert imported == [
+        ["ctr", "-n", "k8s.io", "images", "import", str(archives / "wsim-gateway-gpu.tar")]
+    ]
+    applied = next(
+        index for index, call in enumerate(rig.calls()) if call[:2] == ["kubectl", "apply"]
+    )
+    assert rig.calls().index(imported[0]) < applied
+    # The installer reaches this machine alone: the owner is told to import the same archives
+    # into every other node, by the same command.
+    assert "ctr -n k8s.io images import" in run.text and "其他每一个节点" in run.text
+
+
+def test_image_archives_that_cannot_be_read_are_refused_before_anything_runs(
+    tmp_path: Path,
+) -> None:
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+
+    missing = rig.install("install", settings=write_settings(rig, IMAGE_ARCHIVES="/no/such/dir"))
+    assert missing.status == 2, missing.text
+    assert "IMAGE_ARCHIVES" in missing.text
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    nothing = rig.install("install", settings=write_settings(rig, IMAGE_ARCHIVES=str(empty)))
+    assert nothing.status == 2, nothing.text
+    assert "镜像文件" in nothing.text
+    # The archives and a registry are two ways of bringing the images in: one of the two.
+    both = rig.install(
+        "install", settings=write_settings(rig, IMAGE_ARCHIVES=str(empty), REGISTRY="r:5000")
+    )
+    assert both.status == 2, both.text
+    assert rig.calls() == [], "the settings are read before the precheck runs"
 
 
 def test_an_upgrade_copies_the_store_first_and_keeps_the_administrator(tmp_path: Path) -> None:
@@ -861,6 +1160,175 @@ def test_an_upgrade_copies_the_store_first_and_keeps_the_administrator(tmp_path:
     assert installation["INSTALLED"] == "yes"
 
 
+def test_an_upgrade_copies_the_store_with_the_previous_image_and_says_the_gateway_is_down(
+    tmp_path: Path,
+) -> None:
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    assert (
+        rig.install(
+            "install", settings=write_settings(rig, IMAGE_GPU="wsim-gateway:gpu-1.0")
+        ).status
+        == 0
+    )
+    answer_the_cluster(rig, administrator_exists=True)
+    answer_the_store_copy(rig)
+    settings = write_settings(rig, IMAGE_GPU="wsim-gateway:gpu-1.1")
+
+    upgrade = rig.install("upgrade", settings=settings)
+
+    assert upgrade.status == 0, upgrade.text
+    run_call = next(call for call in calls_matching(rig.calls(), "kubectl") if "run" in call)
+    # The pod that copies the store runs the image that was installed before: it is on the node,
+    # because the gateway ran it. The new image may not be there yet.
+    assert run_call[run_call.index("--image") + 1] == "wsim-gateway:gpu-1.0"
+    assert gateway_pod(documents(rig.output / "kubernetes.yaml"))["containers"][0]["image"] == (
+        "wsim-gateway:gpu-1.1"
+    )
+    installation = record(rig.output / "install.record")
+    assert installation["PREVIOUS_IMAGE"] == "wsim-gateway:gpu-1.0"
+    assert installation["IMAGE"] == "wsim-gateway:gpu-1.1"
+
+    # When the copy fails, the gateway has been stopped already: the installer says so, and how
+    # to start the version that is still installed.
+    rig.stub("kubectl", [*IN_NAMESPACE, "run"], "Error from server: NotFound", status=1)
+    failed = rig.install("upgrade", settings=settings)
+    assert failed.status != 0, failed.text
+    assert "网关已经停止" in failed.text and "--replicas=1" in failed.text
+
+
+def test_the_store_is_copied_under_docker_compose_for_a_backup_and_an_upgrade(
+    tmp_path: Path,
+) -> None:
+    rig = Installer(tmp_path)
+    server_with_compose(rig)
+    settings = write_settings(rig)
+    assert rig.install("install", settings=settings, password=GIVEN_PASSWORD).status == 0
+    compose = " ".join(["docker", "compose", "-f", str(rig.output / "compose.yaml")])
+    rig.stub("docker", ["compose", "-f", str(rig.output / "compose.yaml"), "stop"], "")
+    rig.stub("docker", ["compose", "-f", str(rig.output / "compose.yaml"), "start"], "")
+    rig.stub("docker", ["run"], TAR_STREAM)
+    rig.stub(
+        "docker",
+        ["compose", "-f", str(rig.output / "compose.yaml"), "exec", "-T", "gateway"]
+        + ["wsim", "gateway", "create-administrator"],
+        "",
+        status=1,
+        error=ADMINISTRATOR_EXISTS,
+    )
+    installed = len(rig.calls())
+
+    backup = rig.install("backup")
+    after_backup = len(rig.calls())
+    upgrade = rig.install("upgrade", settings=settings)
+
+    assert backup.status == 0, backup.text
+    assert upgrade.status == 0, upgrade.text
+    copying = (
+        "docker run --rm --user root --network none --volume wsim-store:/var/lib/wsim:ro "
+        "--entrypoint tar wsim-gateway:gpu cf - -C /var/lib/wsim ."
+    )
+    for run, calls in (
+        (backup, rig.calls()[installed:after_backup]),
+        (upgrade, rig.calls()[after_backup:]),
+    ):
+        asked = [" ".join(call) for call in calls if call[0] == "docker"]
+        # The gateway's container stops first, so that the store is copied as it lies; a container
+        # that mounts the store's volume and runs the gateway's image reads it out.
+        assert asked.index(f"{compose} stop gateway") < asked.index(copying), asked
+        written = run.text.split("数据目录的副本：", 1)[1].splitlines()[0]
+        assert Path(written).read_text(encoding="utf-8") == f"{TAR_STREAM}\n", written
+    # After a backup the gateway's container runs again; after an upgrade the new gateway is
+    # started by Compose once the copy is made, and nothing starts the old one.
+    backup_asked = [
+        " ".join(call) for call in rig.calls()[installed:after_backup] if call[0] == "docker"
+    ]
+    assert backup_asked[-1] == f"{compose} start gateway"
+    upgrade_asked = [" ".join(call) for call in rig.calls()[after_backup:] if call[0] == "docker"]
+    assert not [call for call in upgrade_asked if " start " in call], upgrade_asked
+    assert upgrade_asked.index(f"{compose} up -d --wait") > upgrade_asked.index(copying)
+
+
+#: How a program the installer runs in the gateway's container is kept in the installer: read
+#: into a variable from a document that ends with a line PROGRAM.
+PROGRAM = re.compile(r"IFS= read -r -d '' (\w+) <<'PROGRAM' \|\| true\n(.*?)\nPROGRAM\n", re.DOTALL)
+
+
+def programs_in(text: str) -> dict[str, str]:
+    """The programs the installer keeps in a shell variable, by the variable's name."""
+    return dict(PROGRAM.findall(text))
+
+
+def test_the_programs_run_in_the_gateway_are_python_that_compiles() -> None:
+    programs = programs_in(INSTALLER.read_text(encoding="utf-8"))
+
+    assert set(programs) == {"REGISTER_PRESETS", "CONFIRM_GPU"}, list(programs)
+    for name, source in programs.items():
+        compile(source, name, "exec")
+    # The stubs tell the programs apart by their first words.
+    assert programs["REGISTER_PRESETS"].startswith(REGISTRATION_PROGRAM)
+    assert programs["CONFIRM_GPU"].startswith(GPU_PROGRAM)
+
+
+def free_port() -> int:
+    """A port of this machine that nothing listens on when the test asks."""
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        return int(reserved.getsockname()[1])
+
+
+def test_the_bundles_are_registered_on_a_gateway_that_serves_over_tls(tmp_path: Path) -> None:
+    # A gateway of this repository, served over TLS on this machine, stands in for the one the
+    # cluster runs: the program the installer runs in the gateway's container signs in to it as
+    # the administrator, registers the bundles the image ships with and signs out again.
+    rig = Installer(tmp_path)
+    server_without_a_gpu(rig)
+    port = free_port()
+    with SqliteArtifactStore(tmp_path / "store") as store:
+        bootstrap_administrator(store, "admin", GIVEN_PASSWORD)
+        certificate, key = ensure_certificate(tmp_path / "tls")
+        gateway = uvicorn.Server(
+            uvicorn.Config(
+                create_gateway_app(store),
+                host="127.0.0.1",
+                port=port,
+                ssl_certfile=str(certificate),
+                ssl_keyfile=str(key),
+                log_level="warning",
+            )
+        )
+        serving = threading.Thread(target=gateway.run, daemon=True)
+        serving.start()
+        deadline = time.monotonic() + 60
+        while not gateway.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert gateway.started, "the gateway did not start serving"
+        try:
+            run = rig.install(
+                "install",
+                settings=write_settings(rig, PORT=str(port)),
+                password=GIVEN_PASSWORD,
+                python=sys.executable,
+                paths={
+                    "/srv/examples/presets": str(BUNDLES),
+                    "/var/lib/wsim/tls/cert.pem": str(certificate),
+                },
+            )
+        finally:
+            gateway.should_exit = True
+            serving.join(timeout=60)
+        registered = {preset_id for preset_id, _, _ in store.list_presets()}
+
+    assert run.status == 0, run.text
+    shipped = {
+        load_preset_file(bundle).preset_id
+        for bundle in BUNDLES.iterdir()
+        if bundle.suffix in {".yaml", ".yml", ".json"}
+    }
+    assert registered == shipped, run.text
+    assert_password_is_private(run, rig, GIVEN_PASSWORD)
+
+
 def test_a_failure_says_what_failed_and_what_to_do_next(tmp_path: Path) -> None:
     rig = Installer(tmp_path)
     server_with_a_gpu(rig)
@@ -911,16 +1379,20 @@ def test_a_dry_run_leaves_the_record_of_the_installation_as_it_is(tmp_path: Path
     assert rig.install("install", settings=settings).status == 0
     installed = len(rig.calls())
 
-    run = rig.install("install", "--dry-run", settings=settings)
+    installed_again = rig.install("install", "--dry-run", settings=settings)
+    upgraded = rig.install("upgrade", "--dry-run", settings=settings)
 
-    assert run.status == 0, run.text
+    for run in (installed_again, upgraded):
+        assert run.status == 0, run.text
     # What a dry run writes is kept apart from the record of the installation, so that upgrade,
     # backup and selfcheck still find a platform that was installed.
     assert record(rig.output / "install.record")["INSTALLED"] == "yes"
     assert record(rig.output / "install.dry-run.record")["INSTALLED"] == "no"
-    assert not [
-        call for call in rig.calls()[installed:] if CHANGING_COMMANDS.intersection(call[1:])
-    ]
+    # Neither dry run changed anything: in particular the one of an upgrade does not stop the
+    # gateway to copy the store, since nothing would start it again.
+    changed = [call for call in rig.calls()[installed:] if CHANGING_COMMANDS.intersection(call[1:])]
+    assert changed == [], changed
+    assert not (rig.output / "backups").exists()
 
 
 def test_restore_backup_and_selfcheck_have_their_entrances_in_the_one_command(
@@ -960,3 +1432,24 @@ def test_settings_that_cannot_be_used_are_refused_before_anything_runs(tmp_path:
     example = EXAMPLE.read_text(encoding="utf-8")
     for key in SETTINGS:
         assert f"\n{key}=" in f"\n{example}", f"the example does not give {key}"
+
+
+def test_the_installer_runs_by_its_own_name_from_the_directory_that_holds_it(
+    tmp_path: Path,
+) -> None:
+    # The owner copies the installer, the precheck and the settings into one directory and runs
+    # `bash install.sh check` there, as the README and the usage text say. The installer then
+    # finds its settings and the precheck beside it, not in a directory called install.sh.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    copied = rig.root / "wsim"
+    copied.mkdir()
+    for name in ("install.sh", "precheck.sh"):
+        shutil.copy(DEPLOY / name, copied / name)
+    write_settings(rig).rename(copied / "install.settings")
+
+    run = rig.install("check", installer=Path("install.sh"), cwd=copied)
+
+    assert run.status == 0, run.text
+    assert (rig.output / "precheck-report.txt").exists()
+    assert "安装需要的环境都齐全" in run.text

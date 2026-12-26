@@ -14,7 +14,8 @@
 # of any Linux (base64 among them) and nothing else installed. It reads one settings file, runs the precheck and reads its report before anything is
 # changed, writes the objects of Kubernetes and the file of Docker Compose from the same settings,
 # and applies one of them: the cluster when the precheck found one that answers, Docker Compose
-# otherwise. It never builds an image: the images are pulled from a registry the settings name, or
+# otherwise. It never builds an image: the images are pulled from a registry the settings name,
+# are imported by the installer from archives the settings name into this machine's runtime, or
 # are already on each node. Where the precheck found a GPU it installs the variant of the image
 # with the GPU stack, where it found none the other. The NVIDIA device plugin and the NVIDIA
 # container toolkit are installed only with the owner's answer; a driver and the GPU Operator are
@@ -30,7 +31,7 @@
 #                     objects, the Compose file, copies of the store and the installation record.
 #                     ./wsim-install by default. upgrade, backup and selfcheck read the record
 #                     from there.
-#   --dry-run         (install) write the files and change nothing.
+#   --dry-run         (install, upgrade) write the files and change nothing.
 #   --yes             answer yes beforehand to the questions the installation may ask.
 #
 # The password of the first administrator comes from the environment variable WSIM_ADMIN_PASSWORD,
@@ -47,7 +48,13 @@ export LC_ALL=C
 
 # ---- What is fixed ------------------------------------------------------------------------------
 
-HERE=${BASH_SOURCE[0]%/*}
+#: The directory of this script, where the precheck and the default settings file are. Run by its
+#: own name (`bash install.sh`), the script's path has no directory part: it is the one it was
+#: run from.
+case ${BASH_SOURCE[0]} in
+    */*) HERE=${BASH_SOURCE[0]%/*} ;;
+    *) HERE=. ;;
+esac
 PRECHECK=$HERE/precheck.sh
 SETTINGS_DEFAULT=$HERE/install.settings
 OUTPUT_DEFAULT=$PWD/wsim-install
@@ -139,7 +146,8 @@ install.settings 放在同一个目录里运行。它只依赖 bash 和 Linux �
   --settings FILE   设置文件。不指定时，用本脚本旁边的 install.settings。
   --output DIR      写入安装文件的目录：预检报告、Kubernetes 对象、Compose 配置、数据目录的
                     副本和安装记录。默认是当前目录下的 wsim-install。
-  --dry-run         （install）只写出配置文件，不向集群应用，也不启动任何东西。
+  --dry-run         （install、upgrade）只写出配置文件，不复制数据目录，不向集群应用，也不启动
+                    或停止任何东西。
   --yes             对“是否安装 NVIDIA 设备插件 / 容器工具包”的询问预先回答“是”。
   -h, --help        显示这段说明。
 
@@ -235,6 +243,7 @@ S_VARIANT=auto
 S_IMAGE_CPU=
 S_IMAGE_GPU=
 S_REGISTRY=
+S_IMAGE_ARCHIVES=
 S_STORAGE_CLASS=
 S_STORE_SIZE=20Gi
 S_CONSOLE=NodePort
@@ -267,7 +276,9 @@ read_settings() {
             \'*\') value=${value#\'}; value=${value%\'} ;;
         esac
         case $key in
-            NAMESPACE|TARGET|VARIANT|IMAGE_CPU|IMAGE_GPU|REGISTRY|STORAGE_CLASS|STORE_SIZE|CONSOLE)
+            NAMESPACE|TARGET|VARIANT|IMAGE_CPU|IMAGE_GPU|REGISTRY|IMAGE_ARCHIVES)
+                ;;
+            STORAGE_CLASS|STORE_SIZE|CONSOLE)
                 ;;
             NODE_PORT|INGRESS_HOST|INGRESS_CLASS|PORT|MAX_JOB_WORKERS|GPU_WORKER_SLOTS|LOG_LEVEL)
                 ;;
@@ -309,6 +320,20 @@ check_settings() {
     require IMAGE_GPU "$IMAGE_PATTERN" "一个镜像的名字，例如 wsim-gateway:gpu"
     require REGISTRY '^$|^[A-Za-z0-9][A-Za-z0-9._:-]*$' \
         "空，或者镜像仓库的地址（主机名和端口，不带 http:// 和路径）"
+    require IMAGE_ARCHIVES '^$|^/[^[:space:]]+$' \
+        "空，或者存放镜像文件的目录在这台服务器上的绝对路径"
+    if [ -n "$S_IMAGE_ARCHIVES" ]; then
+        [ -z "$S_REGISTRY" ] || settings_error "IMAGE_ARCHIVES 和 REGISTRY 不能同时写" \
+            "镜像由安装程序导入这台机器时，把 REGISTRY 留空；由集群的节点从镜像仓库获取时，把 IMAGE_ARCHIVES 留空"
+        [ -d "$S_IMAGE_ARCHIVES" ] || settings_error "找不到存放镜像文件的目录 $S_IMAGE_ARCHIVES" \
+            "把 IMAGE_ARCHIVES 改成这台服务器上存放镜像文件的目录"
+        local archive found=0
+        for archive in "$S_IMAGE_ARCHIVES"/*.tar "$S_IMAGE_ARCHIVES"/*.tar.gz "$S_IMAGE_ARCHIVES"/*.tgz; do
+            [ ! -f "$archive" ] || found=1
+        done
+        [ "$found" -eq 1 ] || settings_error "目录 $S_IMAGE_ARCHIVES 里没有镜像文件（.tar、.tar.gz 或 .tgz）" \
+            "把镜像文件放进这个目录：用 docker save 或 ctr 导出的文件，可以直接是 .tar.gz 压缩的"
+    fi
     require STORAGE_CLASS "^$|$DNS_NAME" "空，或者存储类别的名称"
     require STORE_SIZE "$QUANTITY" "一个容量，例如 20Gi"
     require CONSOLE '^(NodePort|LoadBalancer|Ingress)$' "NodePort、LoadBalancer 或 Ingress"
@@ -510,9 +535,16 @@ run_the_precheck() {
     say "预检报告：$REPORT（请把它发回给工程师）"
     read_report
     print_summary
+}
+
+check_the_driver() {
+    # The GPU stack of the image needs a driver that is new enough: where the variant with it is
+    # installed, a driver too old stops the installation, before anything is changed. The variant
+    # without it uses no NVIDIA driver, so an old one does not stop that installation.
+    [ "$VARIANT" = gpu ] || return 0
     if [ "$DRIVER_STATE" = too_old ]; then
         fail "NVIDIA 驱动 $DRIVER_VERSION 太旧：GPU 依赖需要 $DRIVER_NEEDED 或更新的驱动，兼容模式下至少 580。安装程序不代为安装驱动，驱动过旧时它会停止。" \
-            "请把 NVIDIA 驱动升级到 $DRIVER_NEEDED 或更新，然后重新运行这条命令"
+            "请把 NVIDIA 驱动升级到 $DRIVER_NEEDED 或更新，然后重新运行这条命令；这台服务器不用 GPU 时，在设置文件里写 VARIANT=cpu"
     fi
 }
 
@@ -584,6 +616,7 @@ decide() {
     fi
     IMAGES=imported
     [ -z "$S_REGISTRY" ] || IMAGES=registry
+    [ -z "$S_IMAGE_ARCHIVES" ] || IMAGES=archives
     CONSOLE_ADDRESS="https://<这台服务器的地址>:$S_PORT"
     if [ "$TARGET" = kubernetes ]; then
         case $S_CONSOLE in
@@ -600,11 +633,11 @@ decide() {
         say "安装到：还无法确定（既没有可以访问的集群，也没有可用的 Docker 和 Compose 插件）"
     fi
     say "镜像的变体：$VARIANT（$IMAGE）"
-    if [ "$IMAGES" = registry ]; then
-        say "镜像的来源：镜像仓库 $S_REGISTRY"
-    else
-        say "镜像的来源：各个节点上已经导入的镜像，名字必须与上面的完全一致"
-    fi
+    case $IMAGES in
+        registry) say "镜像的来源：镜像仓库 $S_REGISTRY" ;;
+        archives) say "镜像的来源：安装程序把 $S_IMAGE_ARCHIVES 里的镜像文件导入这台机器的容器运行时" ;;
+        *) say "镜像的来源：各个节点上已经导入的镜像，名字必须与上面的完全一致" ;;
+    esac
     say "控制台的访问方式：$S_CONSOLE"
     if [ "$S_TARGET" = auto ] && [ "$TARGET" = compose ] && report_has "- kubectl 客户端："; then
         say "注意：这台机器上有 kubectl，但集群没有应答，所以改用 Docker Compose。要用 Kubernetes 时，先让集群可以访问，再重新运行。"
@@ -682,6 +715,10 @@ verify() {
         problem "设置文件里写的镜像仓库 $S_REGISTRY 无法访问，或者预检无法确认它" \
             "确认仓库的地址、端口和证书；或者把 REGISTRY 留空，改为把镜像导入各个节点"
     fi
+    if [ -n "$S_IMAGE_ARCHIVES" ] && ! import_tool; then
+        problem "设置文件里写了 IMAGE_ARCHIVES，但这台机器上没有可以导入镜像的容器运行时（Docker 的守护进程没有应答，也没有 ctr）" \
+            "在这台机器上启动 Docker，或者安装 containerd 的命令行工具 ctr；也可以改为在 REGISTRY 里写镜像仓库的地址，或者事先把镜像导入每个节点，再把 IMAGE_ARCHIVES 留空"
+    fi
 
     if [ "$S_VARIANT" = gpu ] && [ "$HOST_GPUS" -eq 0 ] && [ "$GPU_NODES" -eq 0 ]; then
         problem "设置文件里写的是 VARIANT=gpu，但预检没有找到 GPU：这台机器上没有 NVIDIA 驱动，集群里也没有提供 nvidia.com/gpu 的节点" \
@@ -718,9 +755,14 @@ verify() {
 
     print_problems
     print_offers
-    if [ "$DRIVER_STATE" = compatibility ]; then
-        say ""
-        say "注意：NVIDIA 驱动 $DRIVER_VERSION 低于 $DRIVER_NEEDED，GPU 依赖只能以兼容模式运行。"
+    if [ "$VARIANT" = gpu ]; then
+        if [ "$DRIVER_STATE" = compatibility ]; then
+            say ""
+            say "注意：NVIDIA 驱动 $DRIVER_VERSION 低于 $DRIVER_NEEDED，GPU 依赖只能以兼容模式运行。"
+        elif [ "$DRIVER_STATE" = too_old ]; then
+            say ""
+            say "注意：NVIDIA 驱动 $DRIVER_VERSION 太旧，带 GPU 依赖的镜像在这台服务器上用不了；这次安装的是不带 GPU 依赖的变体，不受影响。"
+        fi
     fi
 }
 
@@ -735,7 +777,17 @@ answer_the_offers() {
         if ask_yes "${OFFER_WHAT[$index]}。是否由安装程序现在安装？"; then
             case ${OFFER_KIND[$index]} in
                 plugin) install_device_plugin ;;
-                toolkit) install_toolkit ;;
+                toolkit)
+                    if ! install_toolkit; then
+                        # An offer the installation does not need is passed over with a warning,
+                        # as when it was declined; one it needs stops the installation.
+                        if [ "${OFFER_BLOCKING[$index]}" -eq 1 ]; then
+                            fail "没有安装：${OFFER_WHAT[$index]}（$OFFER_FAILURE）" "$OFFER_NEXT"
+                        fi
+                        say "警告：没有安装：${OFFER_WHAT[$index]}（$OFFER_FAILURE）。下一步：$OFFER_NEXT。"
+                        continue
+                    fi
+                    ;;
             esac
             say ""
             if [ "${OFFER_KIND[$index]}" = plugin ]; then
@@ -771,21 +823,40 @@ install_device_plugin() {
     say "集群的节点需要能获取它的镜像（nvcr.io），或者事先把这个镜像导入各个节点。"
 }
 
+#: Why the NVIDIA container toolkit could not be installed from here, and what to do instead,
+#: set by toolkit_refused.
+OFFER_FAILURE=
+OFFER_NEXT=
+
+toolkit_refused() {
+    # toolkit_refused WHY NEXT-STEP: the toolkit cannot be installed from here. The installation
+    # stops when it needs the toolkit, and goes on with a warning when it does not.
+    OFFER_FAILURE=$1
+    OFFER_NEXT=$2
+    return 1
+}
+
 install_toolkit() {
+    # Installs the toolkit the way NVIDIA documents it. What keeps it from being installed at all
+    # (not root, a distribution the installer does not know) is told to the caller, who decides
+    # whether the installation can go on; a failure while the machine is being changed stops it.
     phase "安装 NVIDIA 容器工具包"
     local next="确认这台机器能访问 nvidia.github.io 和它的软件源之后，以 root 重新运行；或者由管理员按 NVIDIA 的说明安装容器工具包"
     if ! have id; then
-        fail "找不到 id，无法确认安装程序是否以 root 运行；安装 NVIDIA 容器工具包需要 root" \
+        toolkit_refused "找不到 id，无法确认安装程序是否以 root 运行；安装 NVIDIA 容器工具包需要 root" \
             "安装 coreutils 之后重新运行，或者由管理员按 NVIDIA 的说明安装容器工具包"
+        return 1
     fi
     run id -u
     if [ "$STATUS" -ne 0 ] || [ "$(printf '%s' "$OUTPUT" | tr -d '[:space:]')" != 0 ]; then
-        fail "安装 NVIDIA 容器工具包需要以 root 运行安装程序（当前的用户号是“$OUTPUT”，root 是 0）" \
+        toolkit_refused "安装 NVIDIA 容器工具包需要以 root 运行安装程序（当前的用户号是“$OUTPUT”，root 是 0）" \
             "用 sudo 重新运行这条命令，并保留环境变量里的管理员口令：sudo -E bash install.sh …；或者由管理员按 NVIDIA 的说明安装它"
+        return 1
     fi
     if [ ! -r "$(sysfile /etc/os-release)" ]; then
-        fail "读不到 /etc/os-release，无法确定这台机器的 Linux 发行版" \
+        toolkit_refused "读不到 /etc/os-release，无法确定这台机器的 Linux 发行版" \
             "由管理员按 NVIDIA 的说明为这台机器的发行版安装容器工具包"
+        return 1
     fi
     local line id_name= id_like=
     while IFS= read -r line; do
@@ -803,8 +874,9 @@ install_toolkit() {
         debian|ubuntu) install_toolkit_deb "$next" ;;
         rhel|fedora|centos|rocky|almalinux|amzn|sles|opensuse-leap) install_toolkit_rpm "$next" ;;
         *)
-            fail "安装程序不会在“$id_name”上自动安装 NVIDIA 容器工具包" \
+            toolkit_refused "安装程序不会在“$id_name”上自动安装 NVIDIA 容器工具包" \
                 "由管理员按 NVIDIA 的说明（docs.nvidia.com/datacenter/cloud-native/container-toolkit）为这种发行版安装它，然后重新运行"
+            return 1
             ;;
     esac
     if [ "$DOCKER_ANSWERS" -eq 1 ]; then
@@ -858,8 +930,19 @@ install_toolkit_rpm() {
 
 labels() {
     # The labels of one object of the installation, indented for a metadata block.
-    printf '    %s: %s\n' "$NAME_LABEL" "$1"
-    printf '    %s: %s\n' "$PART_LABEL" "$PART"
+    label_lines "    " "$1"
+}
+
+template_labels() {
+    # The same labels on the pod template of a deployment, one level deeper: the deployment's
+    # selector finds its pods by them, and refuses the deployment without them.
+    label_lines "        " "$1"
+}
+
+label_lines() {
+    # label_lines INDENT NAME
+    printf '%s%s: %s\n' "$1" "$NAME_LABEL" "$2"
+    printf '%s%s: %s\n' "$1" "$PART_LABEL" "$PART"
 }
 
 gateway_extra_arguments() {
@@ -894,6 +977,26 @@ gateway_command() {
     gateway_extra_arguments "      "
 }
 
+gateway_settings() {
+    # The settings the gateway is started with, as the data of its ConfigMap: the gateway takes
+    # them as arguments, and the arguments read them from this map.
+    printf '  WSIM_GATEWAY_HOST: "0.0.0.0"\n'
+    printf '  WSIM_GATEWAY_PORT: "%s"\n' "$S_PORT"
+    printf '  WSIM_MAX_JOB_WORKERS: "%s"\n' "$S_MAX_JOB_WORKERS"
+    printf '  WSIM_GPU_WORKER_SLOTS: "%s"\n' "$S_GPU_WORKER_SLOTS"
+    printf '  WSIM_LOG_LEVEL: "%s"\n' "$S_LOG_LEVEL"
+}
+
+config_map_digest() {
+    # The digest of the ConfigMap's data, as one word. It is written into the pod template, so
+    # that any change of the settings replaces the pod: the gateway reads them when it starts,
+    # and would keep the old ones for as long as the pod runs.
+    have cksum || fail "找不到 cksum，无法为网关的设置计算摘要" "安装 coreutils 之后重新运行这条命令"
+    local sum
+    sum=$(gateway_settings | cksum)
+    printf '%s' "${sum%% *}"
+}
+
 render_kubernetes() {
     # Every object the installation applies but the secrets, which are written apart because they
     # hold what must not be passed around with the rest.
@@ -905,11 +1008,13 @@ render_kubernetes() {
       # The cluster has a runtime class named nvidia, which gives a pod its GPU.
       runtimeClassName: nvidia"
     fi
-    if [ "$IMAGES" = registry ]; then
-        comment="Pulled by the nodes from the registry the settings name."
-    else
-        comment="Already imported into each node under exactly this name."
-    fi
+    case $IMAGES in
+        registry) comment="Pulled by the nodes from the registry the settings name." ;;
+        archives)
+            comment="Imported by the installer into this machine from the archives the settings name, and by hand into every other node."
+            ;;
+        *) comment="Already imported into each node under exactly this name." ;;
+    esac
 
     cat <<EOF
 ---
@@ -933,11 +1038,7 @@ metadata:
   labels:
 $(labels "$GATEWAY")
 data:
-  WSIM_GATEWAY_HOST: "0.0.0.0"
-  WSIM_GATEWAY_PORT: "$S_PORT"
-  WSIM_MAX_JOB_WORKERS: "$S_MAX_JOB_WORKERS"
-  WSIM_GPU_WORKER_SLOTS: "$S_GPU_WORKER_SLOTS"
-  WSIM_LOG_LEVEL: "$S_LOG_LEVEL"
+$(gateway_settings)
 
 ---
 # The store: every run, every user and the certificate. It is one directory, opened by one
@@ -979,7 +1080,11 @@ spec:
   template:
     metadata:
       labels:
-$(labels "$GATEWAY")
+$(template_labels "$GATEWAY")
+      annotations:
+        # Changed whenever the ConfigMap above is, so that a change of the settings replaces the
+        # pod: the gateway reads them when it starts, and would keep the old ones otherwise.
+        checksum/config: "$(config_map_digest)"
     spec:
       # The gateway starts, generates its certificate and serves. A pod that is being replaced
       # is given the time to finish the jobs it was running.
@@ -1217,7 +1322,7 @@ spec:
   template:
     metadata:
       labels:
-$(labels "$ENGINE")
+$(template_labels "$ENGINE")
     spec:
       automountServiceAccountToken: false
       nodeSelector:
@@ -1460,6 +1565,7 @@ write_record() {
             PREVIOUS_IMAGE "$PREVIOUS_IMAGE" \
             IMAGES "$IMAGES" \
             REGISTRY "$S_REGISTRY" \
+            IMAGE_ARCHIVES "$S_IMAGE_ARCHIVES" \
             ENGINE_IMAGE "$S_ENGINE_IMAGE" \
             PORT "$S_PORT" \
             CONSOLE "$S_CONSOLE" \
@@ -1562,6 +1668,49 @@ generate_password() {
     printf '%s' "$random"
 }
 
+#: The command by which an archive is imported into this machine's container runtime, chosen by
+#: import_tool; empty when there is none.
+IMPORT=()
+
+import_tool() {
+    # The command that imports an image archive into the container runtime of this machine: ctr
+    # where the target is a cluster and the tool is here (it imports into the namespace kubelet
+    # reads), else the loader of Docker where its daemon answers, else ctr again. Nothing is built
+    # and nothing is pulled.
+    IMPORT=()
+    if [ "$TARGET" = kubernetes ] && have ctr; then
+        IMPORT=(ctr -n k8s.io images import)
+    elif [ "$DOCKER_ANSWERS" -eq 1 ]; then
+        IMPORT=(docker load -i)
+    elif have ctr; then
+        IMPORT=(ctr -n k8s.io images import)
+    else
+        return 1
+    fi
+}
+
+import_images() {
+    # The archives the settings name, imported into the container runtime of this machine before
+    # anything is applied. The installer reaches this machine alone: the owner is told what to run
+    # on every other node of the cluster.
+    [ -n "$S_IMAGE_ARCHIVES" ] || return 0
+    phase "导入镜像"
+    local archive next
+    next="确认镜像文件可以读取（.tar、.tar.gz 或 .tgz），这台机器上的容器运行时可以导入它之后，重新运行这条命令"
+    import_tool
+    for archive in "$S_IMAGE_ARCHIVES"/*.tar "$S_IMAGE_ARCHIVES"/*.tar.gz "$S_IMAGE_ARCHIVES"/*.tgz; do
+        [ -f "$archive" ] || continue
+        checked "$next" "${IMPORT[@]}" "$archive"
+        say "$OUTPUT"
+        say "已经导入：$archive"
+    done
+    if [ "$TARGET" = kubernetes ]; then
+        say "镜像已经导入这台机器的容器运行时。集群的每一个节点都要有这些镜像：请在其他每一个节点上，对每个镜像文件运行同样的导入命令：${IMPORT[*]} <镜像文件>"
+    else
+        say "镜像已经导入这台服务器的 Docker。"
+    fi
+}
+
 apply_and_start() {
     phase "应用配置并启动"
     if [ "$TARGET" = kubernetes ]; then
@@ -1583,6 +1732,9 @@ apply_and_start() {
             checked "确认这台服务器能访问镜像仓库 $S_REGISTRY 之后重新运行" \
                 docker compose -f "$COMPOSE_FILE" pull
         fi
+        # From here on this machine is changed, so the file that holds the password is removed
+        # when this run ends, whichever way it ends. Compose never reads it.
+        SECRETS_APPLIED=1
         checked "看 Docker 的输出：缺少镜像时，把镜像导入这台服务器（名字与设置文件里的完全一致），或者在设置文件里写 REGISTRY；用不了 GPU 时，确认装了 NVIDIA 容器工具包，或者写 VARIANT=cpu。然后重新运行" \
             docker compose -f "$COMPOSE_FILE" up -d --wait
         say "$OUTPUT"
@@ -1765,10 +1917,10 @@ confirm_gpu() {
 # ---- Copying the store ---------------------------------------------------------------------------------
 
 copy_pod_overrides() {
-    # The pod that reads the store out: it mounts the claim and runs the gateway's own image,
-    # which has tar; it is given no token and no privilege.
+    # copy_pod_overrides IMAGE: the pod that reads the store out: it mounts the claim and runs the
+    # given image, which has tar; it is given no token and no privilege.
     cat <<OVERRIDES
-{"spec":{"restartPolicy":"Never","automountServiceAccountToken":false,"securityContext":{"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001},"containers":[{"name":"$COPY_POD","image":"$IMAGE","imagePullPolicy":"IfNotPresent","command":["tar","cf","-","-C","$STORE_DIR","."],"volumeMounts":[{"name":"store","mountPath":"$STORE_DIR"}],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}],"volumes":[{"name":"store","persistentVolumeClaim":{"claimName":"$STORE_CLAIM"}}]}}
+{"spec":{"restartPolicy":"Never","automountServiceAccountToken":false,"securityContext":{"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001},"containers":[{"name":"$COPY_POD","image":"$1","imagePullPolicy":"IfNotPresent","command":["tar","cf","-","-C","$STORE_DIR","."],"volumeMounts":[{"name":"store","mountPath":"$STORE_DIR"}],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}],"volumes":[{"name":"store","persistentVolumeClaim":{"claimName":"$STORE_CLAIM"}}]}}
 OVERRIDES
 }
 
@@ -1778,17 +1930,24 @@ copy_store() {
     # afterwards (a backup), and 0 when what follows starts the new gateway (an upgrade).
     local start_again=$1
     phase "复制数据目录"
+    # The image the copy is made with: the one the installation before ran, where there is one
+    # (an upgrade), else the one of this installation. The gateway ran it on this node, so it is
+    # there; the new image of an upgrade may not have reached the node yet.
+    local copy_image=$IMAGE
+    [ -z "$PREVIOUS_IMAGE" ] || copy_image=$PREVIOUS_IMAGE
     local archive=$OUTPUT_DIR/backups/wsim-store-$(now).tar next status services
-    next="确认数据卷已经绑定（kubectl -n $S_NAMESPACE get pvc），并且镜像 $IMAGE 在节点上；然后重新运行这条命令"
     checked "无法创建存放副本的目录。确认 $OUTPUT_DIR 可以写入之后重新运行" mkdir -p "$OUTPUT_DIR/backups"
     if [ "$TARGET" = kubernetes ]; then
-        # The gateway is stopped first, so that the store is copied as it lies. A pod that mounts
-        # the claim then reads it out through kubectl, into the archive.
+        # The gateway is stopped first, so that the store is copied as it lies, and it stays
+        # stopped when the copy fails: the next step says so, and how the version that is still
+        # installed is started again. A pod that mounts the claim then reads the store out
+        # through kubectl, into the archive.
+        next="网关已经停止（副本数为 0），数据目录没有改动。要先用原来的版本恢复服务，运行 kubectl -n $S_NAMESPACE scale deployment/$GATEWAY --replicas=1。确认数据卷已经绑定（kubectl -n $S_NAMESPACE get pvc），并且镜像 $copy_image 在节点上；然后重新运行这条命令"
         checked "$next" kubectl -n "$S_NAMESPACE" scale "deployment/$GATEWAY" --replicas=0
         run kubectl -n "$S_NAMESPACE" wait --for=delete pod -l "$NAME_LABEL=$GATEWAY" --timeout=300s
         run kubectl -n "$S_NAMESPACE" delete pod "$COPY_POD" --ignore-not-found --wait=true
-        checked "$next" kubectl -n "$S_NAMESPACE" run "$COPY_POD" --image "$IMAGE" --restart=Never \
-            --pod-running-timeout=5m --overrides "$(copy_pod_overrides)"
+        checked "$next" kubectl -n "$S_NAMESPACE" run "$COPY_POD" --image "$copy_image" --restart=Never \
+            --pod-running-timeout=5m --overrides "$(copy_pod_overrides "$copy_image")"
         kubectl -n "$S_NAMESPACE" exec "$COPY_POD" -- tar cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
         status=$?
         if [ "$status" -ne 0 ]; then
@@ -1800,13 +1959,15 @@ copy_store() {
             checked "$next" kubectl -n "$S_NAMESPACE" scale "deployment/$GATEWAY" --replicas=1
         fi
     else
-        # The gateway's containers are stopped first; a container that mounts the store's volume
-        # and runs the gateway's image reads it out into the archive.
+        # The gateway's containers are stopped first, so that the store is copied as it lies, and
+        # they stay stopped when the copy fails: the next step says so. A container that mounts
+        # the store's volume and runs the gateway's image reads it out into the archive.
         services=(gateway)
         [ -z "$S_ENGINE_IMAGE" ] || services+=(engine)
+        next="网关的容器已经停止，数据目录没有改动。要先用原来的版本恢复服务，运行 docker compose -f $COMPOSE_FILE start ${services[*]}。确认镜像 $copy_image 在这台服务器上；然后重新运行这条命令"
         checked "$next" docker compose -f "$COMPOSE_FILE" stop "${services[@]}"
         docker run --rm --user root --network none --volume "wsim-store:$STORE_DIR:ro" \
-            --entrypoint tar "$IMAGE" cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
+            --entrypoint tar "$copy_image" cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
         status=$?
         if [ "$status" -ne 0 ]; then
             fail "读出数据目录失败（$(said_from_file "$archive.errors")）" "$next"
@@ -1854,11 +2015,24 @@ command_check() {
     load_settings
     run_the_precheck
     decide
+    check_the_driver
     verify
-    if [ "${#PROBLEMS[@]}" -gt 0 ] || [ "${#OFFER_WHAT[@]}" -gt 0 ]; then
+    local index blocking=0
+    if [ "${#OFFER_BLOCKING[@]}" -gt 0 ]; then
+        for index in "${!OFFER_BLOCKING[@]}"; do
+            [ "${OFFER_BLOCKING[$index]}" -eq 0 ] || blocking=1
+        done
+    fi
+    if [ "${#PROBLEMS[@]}" -gt 0 ] || [ "$blocking" -eq 1 ]; then
         say ""
         say "安装还不能开始：处理上面每一项之后，重新运行 bash install.sh check。"
         exit 1
+    fi
+    if [ "${#OFFER_WHAT[@]}" -gt 0 ]; then
+        # An offer the installation does not need is no reason to stop: the installer asks about
+        # it when it installs, and goes on when the answer is no.
+        say ""
+        say "安装可以开始。安装程序会先征求你的同意，再安装上面列出的一项；不同意也可以继续安装。"
     fi
     say ""
     say "安装需要的环境都齐全。下一步：bash install.sh install --settings $SETTINGS"
@@ -1879,6 +2053,7 @@ command_install() {
     load_settings
     run_the_precheck
     decide
+    check_the_driver
     verify
     if [ "$DRY_RUN" -eq 1 ]; then
         if [ "${#PROBLEMS[@]}" -gt 0 ]; then
@@ -1889,13 +2064,16 @@ command_install() {
         if [ "${#PROBLEMS[@]}" -gt 0 ]; then
             fail "安装需要的东西还不齐全（见上面的清单）" "按每一项的下一步处理之后，重新运行这条命令"
         fi
+        import_images
         answer_the_offers
     fi
     if [ "$SUBCOMMAND" = upgrade ]; then
         UPGRADE=1
         require_record
         PREVIOUS_IMAGE=$(record_value IMAGE)
-        copy_store 0
+        # A dry run changes nothing, so it does not copy the store either: the copy stops the
+        # gateway, and a dry run starts nothing again.
+        [ "$DRY_RUN" -eq 1 ] || copy_store 0
     fi
     set_exec
     render_everything
@@ -1909,6 +2087,7 @@ command_install() {
         fi
         say ""
         say "这是 --dry-run：配置文件已经写出，没有向集群应用任何东西，也没有启动任何东西。"
+        [ "$SUBCOMMAND" != upgrade ] || say "数据目录也没有复制，网关仍在运行。"
         say "安装之后的控制台地址：$CONSOLE_ADDRESS"
         say "正式安装：bash install.sh install --settings $SETTINGS --output $OUTPUT_DIR"
         exit 0

@@ -24,8 +24,9 @@ TARGET=auto
 #   cpu   用不带 GPU 依赖的变体，即使这台服务器有 GPU
 VARIANT=auto
 
-# 两个变体的镜像名。镜像必须在每个节点上已经导入（名字要与此完全一致），或者放在下面
-# REGISTRY 写的镜像仓库里。安装程序不构建镜像。
+# 两个变体的镜像名。镜像必须已经导入每个节点（名字要与此完全一致），或者放在下面 REGISTRY
+# 写的镜像仓库里，或者放在下面 IMAGE_ARCHIVES 写的目录里由安装程序导入这台机器。安装程序不
+# 构建镜像。
 # 不带 GPU 依赖的变体：
 IMAGE_CPU=wsim-gateway:local
 # 带 GPU 依赖的变体：
@@ -35,6 +36,13 @@ IMAGE_GPU=wsim-gateway:gpu
 # 写了之后，镜像名的前面会加上它（例如 registry.internal:5000/wsim-gateway:gpu），由集群的
 # 节点自行获取。留空表示镜像已经导入每个节点。离线服务器请留空。
 REGISTRY=
+
+# 存放镜像文件的目录在这台服务器上的绝对路径，例如 /home/owner/wsim/images。写了之后，
+# 安装程序在应用配置之前，把目录里的每个镜像文件（.tar、.tar.gz 或 .tgz，用 docker save 或
+# ctr 导出的）导入这台机器的容器运行时。安装程序只能导入它所在的这一台机器：用 Kubernetes
+# 时，集群的其他每一个节点要由你用同样的命令导入。留空（默认）表示不导入。
+# 这一项与 REGISTRY 只能写其中一个。
+IMAGE_ARCHIVES=
 
 # 数据目录所在的存储卷使用的存储类别。集群有默认的存储类别时可以留空；没有默认的时，
 # 预检报告会提醒你在这里写明名称。
