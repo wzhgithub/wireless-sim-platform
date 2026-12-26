@@ -1,7 +1,8 @@
 """The mathematics of orbits (``wsim.engine_ref.orbits``), set against what 3GPP publishes.
 
-The figures are those of TR 38.811 and TR 38.821. What ADR-0015 holds the model to is its
-propagation delay at every elevation 3GPP tabulates, within one percent:
+What passes the model is what the owner set as the pass (Q49, ADR-0015 "What counts as checked"):
+the propagation delay within one percent, and, for the link budget of a later milestone, the median
+of the coupling loss within 2 dB. The delay figures are these:
 
 * TR 38.811 Table 5.3.4.1-1: the slant range and the one-way delay to a gateway at 5°
   and to a terminal at 10°, the distance at the zenith, and the delays of both payloads on the
@@ -9,13 +10,13 @@ propagation delay at every elevation 3GPP tabulates, within one percent:
 * TR 38.821 Table 4.2-2 and Table 7.1-1: the round trip of a `Transparent Payload` whose two
   links are seen at one elevation.
 
-The `Carrier Doppler Shift` is not part of that criterion. It is set beside TR 38.811 Table
-5.3.4.3.2-7 all the same, each figure read as the report computes it: the shift at the rise for a
-terminal that closes the range fastest, and the steepest change between two samples a minute
-apart, as the report's curves are sampled. The model lands within one percent of four of the six
-figures. Of the other two, at 10,000 km, the report prints 15 kHz with two digits and 6 Hz/s with
-one; the model gives 14.66 kHz and 6.32 Hz/s, which is outside one percent of the printed figures
-and inside the half-unit of their last digit. The two tests that cover them hold them to that.
+The `Carrier Doppler Shift` is not part of the pass. It is set beside TR 38.811 Table
+5.3.4.3.2-7 all the same — 48 kHz and 544 Hz/s at 600 km, 40 kHz and 180 Hz/s at 1,500 km, and
+15 kHz and 6 Hz/s at 10,000 km — and held to half a unit of the last digit the report prints, for
+each of its figures but one: the variation at 1,500 km, which the model gives as 180.7 Hz/s where
+the report prints 180, and which is held to one percent. Each figure is read as the report
+computes it: the shift at the rise for a terminal that closes the range fastest, and the steepest
+change between two samples a minute apart, where the shift crosses zero.
 
 The rest is what the mathematics must hold to on its own: a circular orbit is a circle, the Earth
 turns once a sidereal day, the frame of a place has east, north and up where the engine's antennas
@@ -270,13 +271,22 @@ def test_the_round_trip_of_a_transparent_payload_is_3gpps_at_each_altitude() -> 
 # TR 38.811 Table 5.3.4.3.2-7: the Doppler shift at 2 GHz and its variation
 # ---------------------------------------------------------------------------
 
-#: What the report prints for each altitude in km: the maximum Doppler shift at 2 GHz in kHz, and
-#: the maximum variation in Hz/s.
-TR_38_811_DOPPLER: dict[float, tuple[float, float]] = {
-    600.0: (48.0, 544.0),
-    1500.0: (40.0, 180.0),
-    10000.0: (15.0, 6.0),
+#: What TR 38.811 Table 5.3.4.3.2-7 prints for each altitude in km: the maximum `Carrier Doppler
+#: Shift` at 2 GHz, in kHz, and the maximum variation of the shift, in Hz/s. Each figure is kept as
+#: the report prints it, so that the digit it stops at is not lost: the table prints to the unit.
+TR_38_811_DOPPLER: dict[float, tuple[str, str]] = {
+    600.0: ("48", "544"),
+    1500.0: ("40", "180"),
+    10000.0: ("15", "6"),
 }
+
+
+def half_the_last_digit_printed(figure: str) -> float:
+    """Half a unit of the last digit ``figure`` is printed to: ``"6"`` gives 0.5, and ``"6.0"``
+    would give 0.05. A figure the report prints is the number it rounded to, so the number it
+    computed lies within this of it."""
+    decimals = len(figure.partition(".")[2])
+    return 0.5 * 10.0**-decimals
 
 
 def pass_sampled_every_minute(altitude_km: float) -> list[SatelliteState]:
@@ -308,54 +318,76 @@ def shift_hz_of(state: SatelliteState, *, terminal_closing_mps: float = 0.0) -> 
     return float(carrier_doppler_shift_hz(geometry.range_rate_mps, S_BAND_HZ))
 
 
-@pytest.mark.parametrize("altitude_km", [600.0, 1500.0])
-def test_the_doppler_shift_at_the_rise_is_3gpps_within_one_percent(altitude_km: float) -> None:
+def steepest_change_between_two_minutes(altitude_km: float) -> float:
+    """The greatest fall of the `Carrier Doppler Shift` between two consecutive samples, a minute
+    apart, of one pass read from its rise: the report's maximum Doppler shift variation."""
+    shifts = [shift_hz_of(state) for state in pass_sampled_every_minute(altitude_km)]
+    changes = [(later - earlier) / 60.0 for earlier, later in zip(shifts, shifts[1:], strict=False)]
+    return min(changes)
+
+
+@pytest.mark.parametrize("altitude_km", sorted(TR_38_811_DOPPLER))
+def test_the_doppler_shift_at_the_rise_is_3gpps_within_half_its_last_printed_digit(
+    altitude_km: float,
+) -> None:
     """The report's maximum shift is the shift at the rise, where the range closes fastest, with a
-    terminal added that moves at 1,000 km/h towards the satellite."""
-    shift_khz, _rate = TR_38_811_DOPPLER[altitude_km]
+    terminal added that moves at 1,000 km/h towards the satellite. The shift is not part of what
+    passes the model (ADR-0015, "What counts as checked"): it is held to half a unit of the digit
+    the report prints its figure to."""
+    printed_shift_khz, _printed_rate_hz_per_s = TR_38_811_DOPPLER[altitude_km]
     [rise, *_] = pass_sampled_every_minute(altitude_km)
 
     shift_of_rise_khz = shift_hz_of(rise, terminal_closing_mps=1000.0 / 3.6) / 1000.0
-    assert relative_error(shift_of_rise_khz, shift_khz) < 0.01
+
+    assert abs(shift_of_rise_khz - float(printed_shift_khz)) <= half_the_last_digit_printed(
+        printed_shift_khz
+    ), altitude_km
 
 
-def test_the_doppler_shift_at_ten_thousand_km_is_3gpps_to_the_two_digits_it_prints() -> None:
-    """The report prints ``+/-15 kHz`` for 10,000 km with two digits. The figure it computed lies
-    between two of them, so the model is matched to the half-unit the last printed digit allows
-    and not more closely: it gives 14.66 kHz, which is what the report rounds to 15."""
-    (_shift_khz, _rate) = TR_38_811_DOPPLER[10000.0]
-    [rise, *_] = pass_sampled_every_minute(10000.0)
-
-    shift_of_rise_khz = shift_hz_of(rise, terminal_closing_mps=1000.0 / 3.6) / 1000.0
-
-    assert 14.5 <= shift_of_rise_khz <= 15.5
+#: The altitudes at which the model gives the report's variation to half a unit of the digit it
+#: prints. At 1,500 km it stands at 180.7 Hz/s against the report's 180 — within one percent, and
+#: outside half a unit — and has a test of its own, which says so.
+ALTITUDES_WITHIN_HALF_A_UNIT_OF_THE_PRINTED_VARIATION = (600.0, 10000.0)
 
 
-def test_the_steepest_change_between_two_minutes_is_3gpps_within_one_percent() -> None:
+@pytest.mark.parametrize("altitude_km", ALTITUDES_WITHIN_HALF_A_UNIT_OF_THE_PRINTED_VARIATION)
+def test_the_doppler_variation_between_two_minutes_is_3gpps_within_half_its_last_printed_digit(
+    altitude_km: float,
+) -> None:
     """The report's maximum variation is the change between two of its samples a minute apart,
-    where the shift crosses zero. It is negative: the shift falls from the rise to the setting."""
-    for altitude_km in (600.0, 1500.0):
-        (_shift_khz, rate_hz_per_s) = TR_38_811_DOPPLER[altitude_km]
-        shifts = [shift_hz_of(state) for state in pass_sampled_every_minute(altitude_km)]
-        changes = [
-            (later - earlier) / 60.0 for earlier, later in zip(shifts, shifts[1:], strict=False)
-        ]
+    where the shift crosses zero — read that way because that is how the report's curves are drawn
+    (ADR-0015, "What counts as checked"). It is negative: the shift falls from the rise to the
+    setting. Like the shift, it is not part of the pass and is held to half a unit of the digit
+    the report prints."""
+    _printed_shift_khz, printed_rate_hz_per_s = TR_38_811_DOPPLER[altitude_km]
 
-        steepest = min(changes)
-        assert steepest < 0.0
-        assert relative_error(abs(steepest), rate_hz_per_s) < 0.01, altitude_km
+    steepest = steepest_change_between_two_minutes(altitude_km)
 
-
-def test_the_steepest_change_at_ten_thousand_km_is_3gpps_to_the_digit_it_prints() -> None:
-    """The report prints ``-6 Hz/s`` for 10,000 km with one digit. The change between two of its
-    samples is matched to the half-unit of that digit."""
-    (_shift_khz, rate_hz_per_s) = TR_38_811_DOPPLER[10000.0]
-    shifts = [shift_hz_of(state) for state in pass_sampled_every_minute(10000.0)]
-    changes = [(later - earlier) / 60.0 for earlier, later in zip(shifts, shifts[1:], strict=False)]
-
-    steepest = min(changes)
     assert steepest < 0.0
-    assert abs(abs(steepest) - rate_hz_per_s) <= 0.5
+    assert abs(abs(steepest) - float(printed_rate_hz_per_s)) <= half_the_last_digit_printed(
+        printed_rate_hz_per_s
+    ), altitude_km
+
+
+def test_the_doppler_variation_at_1500_km_is_3gpps_within_one_percent_and_outside_half_a_unit() -> (
+    None
+):
+    """The one figure of the table the model does not give to half a unit of the digit the report
+    prints. Read as the other two are, the model gives 180.7 Hz/s at 1,500 km where the report
+    prints 180. The report rounds its figure from curves sampled its own way, and it does not say
+    where its samples fall about the crossing: between the least and the most that place can make
+    of the one-minute change lie 176.5 and 180.8 Hz/s at 1,500 km, and 470.6 and 546.4 Hz/s at
+    600 km, and no one placing gives both of the report's figures to half a unit. The shift is not
+    part of the pass (ADR-0015); this figure is held to one percent, and this test holds it to
+    that and no closer, so that the record keeps saying what is so."""
+    printed_rate_hz_per_s = TR_38_811_DOPPLER[1500.0][1]
+
+    steepest = steepest_change_between_two_minutes(1500.0)
+
+    assert relative_error(abs(steepest), float(printed_rate_hz_per_s)) < 0.01
+    assert abs(abs(steepest) - float(printed_rate_hz_per_s)) > half_the_last_digit_printed(
+        printed_rate_hz_per_s
+    )
 
 
 @pytest.mark.parametrize(
@@ -382,7 +414,7 @@ def test_from_one_instant_to_the_next_the_shift_changes_faster_than_between_two_
 
     rate_hz_per_s_of_the_instant = after - before
     assert rate_hz_per_s_of_the_instant == pytest.approx(-instantaneous_hz_per_s, abs=1.0)
-    assert abs(rate_hz_per_s_of_the_instant) > TR_38_811_DOPPLER[altitude_km][1]
+    assert abs(rate_hz_per_s_of_the_instant) > float(TR_38_811_DOPPLER[altitude_km][1])
 
 
 def test_the_doppler_shift_is_signed_by_whether_the_range_grows_or_shrinks() -> None:
