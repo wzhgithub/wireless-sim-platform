@@ -126,7 +126,7 @@ export function windowShareOf(style: FacadeStyle): number {
  * one floor high. A wall repeats it along its width by its columns and up its height by its
  * floors.
  */
-export function paintFacade(drawing: FacadeDrawing, style: FacadeStyle, pixels: number = 256, colours: PlaceColours = PLACE_COLOURS): void {
+export function paintFacade(drawing: FacadeDrawing, style: FacadeStyle, pixels = 256): void {
   const look = LOOKS[style]
   drawing.fillStyle = look.wall
   drawing.fillRect(0, 0, pixels, pixels)
@@ -156,7 +156,7 @@ export function paintFacade(drawing: FacadeDrawing, style: FacadeStyle, pixels: 
   drawing.lineWidth = Math.max(1, pixels / 128)
   drawing.strokeRect(x, y, width, height)
   // The floor line: a shadowed joint where one storey meets the next.
-  drawing.fillStyle = colours.shadowInk
+  drawing.fillStyle = "#2a3a55"
   drawing.fillRect(0, pixels - Math.max(2, pixels / 64), pixels, Math.max(2, pixels / 64))
 }
 

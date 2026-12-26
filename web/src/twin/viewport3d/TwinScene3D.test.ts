@@ -199,9 +199,34 @@ describe("the place the scene draws, as it comes to be known", () => {
     // The nodes are still drawn, each once.
     expect(rig.nodeIds()).toHaveLength(8)
     // The ground was drawn again for the place, not added to: one ground carries what the venue
-    // lays on it — its road, its lawn, its tree and the shadow of what stands there.
+    // lays on it — its road and its lawn; the shadows of what stands there are the sun's.
     expect(meshesOf(rig).filter((mesh) => mesh.name === "ground")).toHaveLength(1)
-    expect(rig.groundLayers()).toEqual(["ground", "road", "green", "tree-shadow", "shadow"])
+    expect(rig.groundLayers()).toEqual(["ground", "road", "green"])
+  })
+
+  it("takes its view again for the place there is, when the venue of the run arrives after the camera was posed for its nodes", () => {
+    // A page often knows the run's nodes before the venue they were made in: the camera is first
+    // posed for the few metres the nodes cover, as if the place were no bigger than a room, and
+    // a flight to the whole of that small place may even be on its way.
+    const rig = new TwinScene3D(nodesOnly())
+    rig.flyToPreset("overview", nodesOnly())
+
+    const venue = venueFixture({ bounds_m: [-896, 896, -768, 768, 0, 128] })
+    rig.update(buildTwinScene({ venue, meta: playbackMetaFixture(shape), frame: null, selectedNodeId: null }))
+
+    // The flight to the small place is not carried on: the camera stands at the view it asked
+    // for, taken for the place there is, and nothing is still moving.
+    expect(rig.pose()).toEqual(poseForPreset("overview", { minX: -896, maxX: 896, minY: -768, maxY: 768, minZ: 0, maxZ: 128 }))
+    expect(rig.advance(1 / 60)).toBe(false)
+  })
+
+  it("leaves the camera where a person put it when the place changes under it", () => {
+    const rig = new TwinScene3D(nodesOnly())
+    rig.adoptCamera(new Vector3(3, 4, 5), new Vector3(1, 1, 1))
+
+    rig.update(sceneOfVenue(venueFixture()))
+
+    expect(rig.pose().position).toEqual([3, -5, 4])
   })
 
   it("is drawn again when the venue changes for another, and follows its changes", () => {

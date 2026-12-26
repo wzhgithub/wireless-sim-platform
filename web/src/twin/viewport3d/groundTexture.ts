@@ -1,17 +1,17 @@
 /**
  * The ground of the place, painted once into a picture from the venue's own scenery: its roads
- * with their markings, the pavements beside them, its greens, its water, the routes a node may
- * follow, and the shadows of what stands on it. The 3D viewport lays the picture under the
- * place; nothing of it is loaded — the console's own script draws it, as the gateway's security
- * policy allows.
+ * with their markings, the pavements beside them, its greens, its water and the routes a node
+ * may follow. The 3D viewport lays the picture under the place; nothing of it is loaded — the
+ * console's own script draws it, as the gateway's security policy allows. The shadows of what
+ * stands on the ground are not painted here: the sun casts them at run time, and a shadow
+ * painted under a shadow cast reads as two.
  *
  * The painter is given the drawing it paints on, so that it can be asked to paint on any canvas
  * a browser offers — and, where none can be had, not at all. It knows the scene and the colours
  * of the place and nothing of Three.js.
  */
 
-import type { SceneBounds, SceneObstacle, SceneScenery, TwinScene } from "../shared/twinScene"
-import { shadowStepPerMetre } from "./placeColours"
+import type { SceneBounds, SceneScenery, TwinScene } from "../shared/twinScene"
 import type { PlaceColours } from "./placeColours"
 
 /** What the painter asks of a drawing: the part of a canvas's context it uses. */
@@ -28,7 +28,7 @@ export interface GroundDrawing {
   closePath(): void
   moveTo(x: number, y: number): void
   lineTo(x: number, y: number): void
-  ellipse(x: number, y: number, radiusX: number, radiusY: number, rotation?: number, startAngle?: number, endAngle?: number): void
+  ellipse(x: number, y: number, radiusX: number, radiusY: number, rotation: number, startAngle: number, endAngle: number): void
   fill(): void
   stroke(): void
   save(): void
@@ -48,57 +48,6 @@ export function groundTextureSize(bounds: SceneBounds): { readonly width: number
   const long = reach > 600 ? 4096 : 2048
   const share = (side: number): number => Math.max(64, Math.round((long * Math.min(side, reach)) / reach))
   return { width: share(bounds.maxX - bounds.minX), height: share(bounds.maxY - bounds.minY) }
-}
-
-/** The convex hull of points on a plane, in order round it; a shadow is the hull of what casts it and of where its top would fall. */
-export function convexHull(points: ReadonlyArray<readonly [number, number]>): ReadonlyArray<readonly [number, number]> {
-  const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  if (sorted.length < 3) {
-    return sorted
-  }
-  const turn = (o: readonly [number, number], a: readonly [number, number], b: readonly [number, number]): number =>
-    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-  const lower: (readonly [number, number])[] = []
-  for (const point of sorted) {
-    while (lower.length >= 2 && turn(lower[lower.length - 2]!, lower[lower.length - 1]!, point) <= 0) {
-      lower.pop()
-    }
-    lower.push(point)
-  }
-  const upper: (readonly [number, number])[] = []
-  for (let index = sorted.length - 1; index >= 0; index -= 1) {
-    const point = sorted[index]!
-    while (upper.length >= 2 && turn(upper[upper.length - 2]!, upper[upper.length - 1]!, point) <= 0) {
-      upper.pop()
-    }
-    upper.push(point)
-  }
-  upper.pop()
-  lower.pop()
-  return [...lower, ...upper]
-}
-
-/** The corners of a body's footprint on the ground, as it stands: a box turned by its yaw, a polygon as it is given. */
-function footprintOf(obstacle: SceneObstacle): ReadonlyArray<readonly [number, number]> {
-  if (obstacle.shape === "polygon") {
-    return obstacle.footprint ?? []
-  }
-  const [width, depth] = obstacle.size
-  const [x, y] = obstacle.position
-  const half: ReadonlyArray<readonly [number, number]> = [
-    [-width / 2, -depth / 2],
-    [width / 2, -depth / 2],
-    [width / 2, depth / 2],
-    [-width / 2, depth / 2],
-  ]
-  if (obstacle.shape === "cylinder") {
-    return Array.from({ length: 12 }, (_, index): readonly [number, number] => {
-      const angle = (index / 12) * Math.PI * 2
-      return [x + (width / 2) * Math.cos(angle), y + (depth / 2) * Math.sin(angle)]
-    })
-  }
-  const yaw = (obstacle.yawDeg * Math.PI) / 180
-  return half.map(([dx, dy]) => [x + dx * Math.cos(yaw) - dy * Math.sin(yaw), y + dx * Math.sin(yaw) + dy * Math.cos(yaw)])
 }
 
 /** Whether a green's name says it holds water, a pitch or a plaza, as the reference park's three parks do. */
@@ -137,14 +86,13 @@ export function paintGround(drawing: GroundDrawing, scene: TwinScene, colours: P
   }
   const disc = (x: number, y: number, radius: number): void => {
     drawing.beginPath()
-    drawing.ellipse(px(x), py(y), metres(radius), metres(radius))
+    drawing.ellipse(px(x), py(y), metres(radius), metres(radius), 0, 0, Math.PI * 2)
   }
   const polygon = (points: ReadonlyArray<readonly [number, number]>): void => {
     drawing.beginPath()
     points.forEach(([x, y], index) => (index === 0 ? drawing.moveTo(px(x), py(y)) : drawing.lineTo(px(x), py(y))))
     drawing.closePath()
   }
-  const [stepX, stepY] = shadowStepPerMetre()
 
   // The ground everything else is laid on.
   drawing.fillStyle = colours.paving
@@ -312,34 +260,6 @@ export function paintGround(drawing: GroundDrawing, scene: TwinScene, colours: P
       drawing.fill()
     }
   }
-
-  // The shadows of what stands on the ground, each cast by the sun onto the ground. The
-  // buildings' shadows are drawn again at run time by the sun's shadow map, sharper; these are
-  // what the ground keeps where that map is too coarse to reach, and what it falls back on.
-  drawing.fillStyle = colours.shadowInk
-  drawing.save()
-  drawing.globalAlpha = colours.shadowShare
-  for (const obstacle of scene.obstacles) {
-    const height = obstacle.size[2]
-    if (height <= 0 || obstacle.shape === "cylinder") {
-      continue
-    }
-    const footprint = footprintOf(obstacle)
-    polygon(convexHull([...footprint, ...footprint.map(([x, y]) => [x + stepX * height, y + stepY * height] as const)]))
-    drawing.fill()
-  }
-  for (const item of scene.scenery) {
-    if (item.kind !== "tree") {
-      continue
-    }
-    const height = Math.max(item.size[2], 1)
-    const radius = Math.max(item.size[0] / 2, 0.8) * 1.15
-    const [x, y] = item.position
-    drawing.beginPath()
-    drawing.ellipse(px(x + stepX * height * 0.45), py(y + stepY * height * 0.45), metres(radius * 1.15), metres(radius * 0.85))
-    drawing.fill()
-  }
-  drawing.restore()
 
   // The names the venue gives to places, written where it puts them.
   drawing.fillStyle = "#4a5568"

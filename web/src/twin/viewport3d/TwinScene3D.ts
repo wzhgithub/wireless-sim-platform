@@ -22,8 +22,6 @@
 
 import {
   BoxGeometry,
-  BufferAttribute,
-  BufferGeometry,
   CanvasTexture,
   Color,
   CylinderGeometry,
@@ -35,7 +33,6 @@ import {
   InstancedMesh,
   Line,
   LineBasicMaterial,
-  LineDashedMaterial,
   LineSegments,
   Matrix4,
   Mesh,
@@ -53,7 +50,14 @@ import {
   Vector2,
   Vector3,
 } from "three"
-import type { Object3D, Texture } from "three"
+import type { Object3D, Texture ,
+  BufferAttribute,
+  BufferGeometry} from "three"
+import { Line2 } from "three/examples/jsm/lines/Line2.js"
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js"
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js"
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js"
+import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js"
 import type { ChartTheme } from "../../ui/chartTheme"
 import type { Vec3 } from "../api/types"
 import type { CameraPresetId } from "../shared/cameraPresets"
@@ -65,7 +69,7 @@ import { bodyUnder, firstBoxHit } from "./buildingHit"
 import { buildBuildings, placementOf, polygonBody } from "./buildings"
 import type { BuiltBuildings } from "./buildings"
 import { clampTarget, FLIGHT_SECONDS, interpolatePose, landmarksOf, poseForView, reachOf } from "./cameraRig"
-import type { CameraPose, SceneLandmarks } from "./cameraRig"
+import type { CameraPose, CameraView, SceneLandmarks } from "./cameraRig"
 import { coverageColourOf, coverageLegendOf, sharesOf } from "./coverageOverlay"
 import type { CoverageOverlaySpec, LegendTick } from "./coverageOverlay"
 import { facadeStyleOf, hashOf, paintFacade, paintRoof } from "./facades"
@@ -243,8 +247,9 @@ function paintPicture(width: number, height: number, paint: (drawing: CanvasRend
     }
     paint(drawing, canvas)
     return canvas
-  } catch {
-    // No canvas to paint a picture on: the scene draws without it.
+  } catch (error) {
+    // No canvas to paint a picture on: the scene draws without it, and says why once.
+    console.warn("A picture the scene draws from could not be painted; it is drawn without it.", error)
     return null
   }
 }
@@ -312,6 +317,16 @@ function placeSignature(twin: TwinScene): string {
   return `${signatureOf(twin.bounds)}|${signatureOf(twin.obstacles)}|${signatureOf(twin.scenery)}|${signatureOf(twin.routes ?? [])}|${twin.nodes.map((node) => node.id).join(",")}`
 }
 
+/** Where a drawn ray starts and ends, in the venue's metres. */
+function rayEnds(line: Line2): { readonly from: Vec3; readonly to: Vec3 } {
+  const start = line.geometry.attributes["instanceStart"] as BufferAttribute
+  const end = line.geometry.attributes["instanceEnd"] as BufferAttribute
+  return {
+    from: venueOf(new Vector3().fromBufferAttribute(start, 0)),
+    to: venueOf(new Vector3().fromBufferAttribute(end, 0)),
+  }
+}
+
 /** The place's bounds, as the camera's arithmetic keeps them. */
 function boundsOfScene(bounds: TwinScene["bounds"]): { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number } {
   return { minX: bounds.minX, maxX: bounds.maxX, minY: bounds.minY, maxY: bounds.maxY, minZ: bounds.minZ, maxZ: bounds.maxZ }
@@ -341,12 +356,6 @@ export function groundLayersOf(twin: TwinScene): string[] {
   if ((twin.routes ?? []).length > 0) {
     kinds.add("route")
   }
-  if (twin.scenery.some((item) => item.kind === "tree")) {
-    kinds.add("tree-shadow")
-  }
-  if (twin.obstacles.some((obstacle) => obstacle.size[2] > 0)) {
-    kinds.add("shadow")
-  }
   return ["ground", ...kinds]
 }
 
@@ -355,7 +364,9 @@ export function groundLayersOf(twin: TwinScene): string[] {
  */
 export class TwinScene3D {
   readonly scene = new Scene()
-  readonly camera = new PerspectiveCamera(50, 16 / 9, 0.1, 60_000)
+  // The camera comes no nearer to what it looks at than a metre or two, and starting its depth
+  // there keeps the ground and what lies under it apart to the far side of a park.
+  readonly camera = new PerspectiveCamera(50, 16 / 9, 1, 60_000)
 
   readonly #colours: TwinSceneColours
   /** What stands in the place: its ground, its buildings and its trees. */
@@ -379,6 +390,9 @@ export class TwinScene3D {
   #bounds = { minX: 0, maxX: 1, minY: 0, maxY: 1, minZ: 0, maxZ: 1 }
   #landmarks: SceneLandmarks = { street: null, river: null }
   #trafficFlowing = true
+  /** The view the camera was last asked for; "free" once a person has moved the camera by hand. */
+  #view: CameraView | "free" = "overview"
+  #followedPosition: Vec3 | null = null
 
   #placeDrawn = ""
   /** The bodies a ray can be asked about that are not boxes: polygons, whose shape only their geometry knows. */
@@ -407,7 +421,7 @@ export class TwinScene3D {
   #pulses: DrawnPulse[] = []
   #handoverMarks: HandoverMark[] = []
   #blockage: BlockageMark | null = null
-  #rays = new Map<string, Line>()
+  #rays = new Map<string, Line2>()
   #highlighted: readonly string[] = []
   #highlights: Object3D[] = []
   #selectionRing: Mesh | null = null
@@ -421,7 +435,9 @@ export class TwinScene3D {
     this.scene.add(this.#place, this.#effects, this.#selection, this.#overlay)
     this.#bounds = boundsOfScene(twin.bounds)
     this.#landmarks = landmarksOf(twin)
-    this.setPose(poseForView("overview", twin.bounds, null, this.#landmarks))
+    // The opening view is the whole place, and stays the view asked for until another is.
+    const opening = poseForView("overview", twin.bounds, null, this.#landmarks)
+    this.#look(worldOf(opening.position), worldOf(opening.target))
     this.#build(twin)
     this.update(twin, null)
   }
@@ -437,11 +453,13 @@ export class TwinScene3D {
   setPose(pose: CameraPose): void {
     this.#flight = null
     this.#followedAt = null
+    this.#view = "free"
     this.#look(worldOf(pose.position), worldOf(clampTarget(this.#bounds, pose.target)))
   }
 
   /** Starts a flight from the view the camera is in to another; {@link advance} carries it there. */
   flyTo(pose: CameraPose, seconds: number = FLIGHT_SECONDS): void {
+    this.#view = "free"
     this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds }
   }
 
@@ -451,13 +469,19 @@ export class TwinScene3D {
     this.#followedId = preset === "follow" ? followedId : null
     this.#followedAt = null
     this.#landmarks = landmarksOf(twin)
-    this.flyTo(poseForView(preset, twin.bounds, followed?.position ?? null, this.#landmarks))
+    this.#followedPosition = followed?.position ?? null
+    const pose = poseForView(preset, twin.bounds, followed?.position ?? null, this.#landmarks)
+    this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds: FLIGHT_SECONDS }
+    this.#view = preset
   }
 
   /** Flies to the close view of one node, to show a person where it is. */
   flyToFocus(node: Vec3, twin: TwinScene): void {
     this.#followedId = null
-    this.flyTo(poseForView("focus", twin.bounds, node, this.#landmarks))
+    this.#followedPosition = node
+    const pose = poseForView("focus", twin.bounds, node, this.#landmarks)
+    this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds: FLIGHT_SECONDS }
+    this.#view = "focus"
   }
 
   /** Keeps a node where the camera looks as it moves, from the view the camera is in; null follows none. */
@@ -530,6 +554,7 @@ export class TwinScene3D {
   adoptCamera(position: Vector3, target: Vector3): void {
     this.#flight = null
     this.#followedAt = null
+    this.#view = "free"
     const kept = worldOf(clampTarget(this.#bounds, venueOf(target)))
     this.camera.position.copy(position)
     this.#target.copy(kept)
@@ -546,9 +571,15 @@ export class TwinScene3D {
     const offset = this.camera.position.clone().sub(this.#target)
     // A zoom is a person's own move: from then on the camera is free, within arm's reach of what
     // it looks at and no further than the whole place twice over.
+    this.#view = "free"
     const reach = reachOf(this.#bounds)
     const distance = Math.min(reach * 3, Math.max(2, offset.length() / factor))
     this.#look(this.#target.clone().add(offset.setLength(distance)), this.#target)
+  }
+
+  /** The longer side of the place on the ground, in metres: the measure its views are worked out from. */
+  reachMetres(): number {
+    return reachOf(this.#bounds)
   }
 
   /** The point of the ground a pixel of the viewport shows, in the venue's metres; null where the pixel shows only the sky. */
@@ -659,14 +690,8 @@ export class TwinScene3D {
   /** The rays drawn, with where each starts and ends in the venue's metres. */
   propagationRays(): { readonly fromId: string; readonly toId: string; readonly from: Vec3; readonly to: Vec3 }[] {
     return [...this.#rays].map(([key, line]) => {
-      const ends = line.geometry.attributes["position"] as BufferAttribute
       const [fromId = "", toId = ""] = key.split(">")
-      return {
-        fromId,
-        toId,
-        from: venueOf(new Vector3().fromBufferAttribute(ends, 0)),
-        to: venueOf(new Vector3().fromBufferAttribute(ends, 1)),
-      }
+      return { fromId, toId, ...rayEnds(line) }
     })
   }
 
@@ -716,7 +741,7 @@ export class TwinScene3D {
     })
   }
 
-  /** What the ground of the place carries, in the order it was laid: the kinds of its scenery, and the pavement, the routes and the shadows where there are any. */
+  /** What the ground of the place carries, in the order it was laid: the kinds of its scenery, and the pavement and the routes where there are any. The shadows of what stands on it are the sun's, cast at run time. */
   groundLayers(): readonly string[] {
     return [...this.#groundLayers]
   }
@@ -827,10 +852,15 @@ export class TwinScene3D {
    * high on a screen of `pixelRatio` device pixels to a pixel, and keeps the sky and the fade
    * about the camera. Called before each frame is drawn.
    */
-  syncOverlay(heightPx: number, pixelRatio: number): void {
+  syncOverlay(widthPx: number, heightPx: number, pixelRatio: number): void {
     this.#tags?.layout(this.camera, heightPx)
     this.#marks?.sizeInPixels(pixelRatio)
     this.#traffic?.sizeInPixels(pixelRatio)
+    // The lines are so many pixels wide, and need to know how many pixels the view has.
+    const lineMaterials = [this.#linkMaterial, this.#linkMaterialBright, ...[...this.#rays.values()].map((line) => line.material as LineMaterial)]
+    for (const material of lineMaterials) {
+      material?.resolution.set(widthPx * pixelRatio, heightPx * pixelRatio)
+    }
     this.#sky?.follow(this.camera, this.#target, reachOf(this.#bounds))
   }
 
@@ -866,8 +896,20 @@ export class TwinScene3D {
   /** Draws the scene as a window of the run shows it, with the selected node ringed. */
   update(twin: TwinScene, selectedNodeId: string | null = null): void {
     if (this.#placeDrawn !== placeSignature(twin)) {
+      const before = this.#bounds
       this.#clearPlace()
       this.#build(twin)
+      // A run's nodes are often known before the venue it was made in is read. Where the place
+      // the camera was posed for has turned out to be another — a room and not a point — the
+      // view it was asked for is taken again for the place there is; a view a person moved by
+      // hand is left where they put it.
+      if (this.#view !== "free" && (before.minX !== this.#bounds.minX || before.maxX !== this.#bounds.maxX || before.minY !== this.#bounds.minY || before.maxY !== this.#bounds.maxY)) {
+        // A flight still on its way to the view of the smaller place ends here, not there.
+        this.#flight = null
+        this.#followedAt = null
+        const pose = poseForView(this.#view, twin.bounds, this.#followedPosition, this.#landmarks)
+        this.#look(worldOf(pose.position), worldOf(clampTarget(this.#bounds, pose.target)))
+      }
     }
     this.#obstacles = twin.obstacles
     this.#stationOrder = stationOrderOf(twin)
@@ -982,11 +1024,12 @@ export class TwinScene3D {
       this.#place.add(this.#buildScenery(twin))
     }
 
-    // The land beyond the place, which the distance fades into the sky.
+    // The land beyond the place, which the distance fades into the sky. It lies a metre under
+    // the place: far enough that, seen from above a park, the ground and it are told apart.
     const beyond = new Mesh(new PlaneGeometry(reach * 12, reach * 12), new MeshLambertMaterial({ color: colours.beyond }))
     beyond.name = "land-beyond"
     beyond.rotation.x = -Math.PI / 2
-    beyond.position.copy(centre).setY(minZ - 0.2)
+    beyond.position.copy(centre).setY(minZ - 1)
     this.#place.add(beyond)
 
     // The buildings: solid, with facades by their material, merged by look.
@@ -1311,34 +1354,36 @@ export class TwinScene3D {
         },
       ]
     })
-    if (this.#links === null || this.#linksBright === null) {
-      const make = (name: string, opacity: number, renderOrder: number): LineSegments => {
-        const lines = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ vertexColors: true, transparent: true, opacity, depthTest: false, fog: false }))
+    if (this.#links === null || this.#linksBright === null || this.#linkMaterial === null || this.#linkMaterialBright === null) {
+      // The lines are drawn a pixel and a half wide — a line of the graphics card's own is one
+      // pixel, and lost on a street — and the chosen station's nearly twice that.
+      const make = (name: string, opacity: number, widthPx: number, renderOrder: number): [LineSegments2, LineMaterial] => {
+        const material = new LineMaterial({ linewidth: widthPx, vertexColors: true, transparent: true, opacity, depthTest: false, fog: false })
+        const lines = new LineSegments2(new LineSegmentsGeometry(), material)
         lines.name = name
         lines.frustumCulled = false
         lines.renderOrder = renderOrder
-        return lines
+        return [lines, material]
       }
-      this.#links = make("access-lines", 0.32, 16)
-      this.#linksBright = make("access-lines-selected", 0.95, 17)
+      ;[this.#links, this.#linkMaterial] = make("access-lines", 0.42, 1.3, 16)
+      ;[this.#linksBright, this.#linkMaterialBright] = make("access-lines-selected", 1, 3, 17)
       this.#overlay.add(this.#links, this.#linksBright)
     }
-    const fill = (lines: LineSegments, wanted: readonly DrawnAccessLine[]): void => {
-      const positions = new Float32Array(Math.max(wanted.length, 1) * 6)
-      const colours = new Float32Array(Math.max(wanted.length, 1) * 6)
-      wanted.forEach((line, index) => {
+    const fill = (lines: LineSegments2, wanted: readonly DrawnAccessLine[]): void => {
+      const positions: number[] = []
+      const colours: number[] = []
+      wanted.forEach((line) => {
         const from = drawnAt.get(line.terminalId)
         const to = drawnAt.get(line.stationId)
         if (from === undefined || to === undefined) {
           return
         }
-        positions.set([from.x, from.y + 0.4, from.z, to.x, to.y, to.z], index * 6)
+        positions.push(from.x, from.y + 0.4, from.z, to.x, to.y, to.z)
         const colour = new Color(line.colour)
-        colours.set([colour.r, colour.g, colour.b, colour.r, colour.g, colour.b], index * 6)
+        colours.push(colour.r, colour.g, colour.b, colour.r, colour.g, colour.b)
       })
-      lines.geometry.setAttribute("position", new BufferAttribute(positions, 3))
-      lines.geometry.setAttribute("color", new BufferAttribute(colours, 3))
-      lines.geometry.setDrawRange(0, wanted.length * 2)
+      lines.geometry.setPositions(positions.length > 0 ? positions : [0, 0, 0, 0, 0, 0])
+      lines.geometry.setColors(colours.length > 0 ? colours : [1, 1, 1, 1, 1, 1])
     }
     fill(this.#links, this.#lines.filter((line) => !line.emphasised))
     fill(this.#linksBright, this.#lines.filter((line) => line.emphasised))
@@ -1354,8 +1399,10 @@ export class TwinScene3D {
     }
   }
 
-  #links: LineSegments | null = null
-  #linksBright: LineSegments | null = null
+  #links: LineSegments2 | null = null
+  #linksBright: LineSegments2 | null = null
+  #linkMaterial: LineMaterial | null = null
+  #linkMaterialBright: LineMaterial | null = null
 
   #runDotsAlongLinks(): void {
     if (this.#traffic === null) {
@@ -1397,17 +1444,16 @@ export class TwinScene3D {
       const key = `${ray.fromId}>${ray.toId}`
       let line = this.#rays.get(key)
       if (line === undefined) {
-        line = new Line(new BufferGeometry().setFromPoints([from, to]), new LineDashedMaterial({ color: this.#colours.ray, dashSize: 1, gapSize: 0.6, depthTest: false }))
+        const geometry = new LineGeometry()
+        geometry.setPositions([from.x, from.y, from.z, to.x, to.y, to.z])
+        line = new Line2(geometry, new LineMaterial({ color: this.#colours.ray, linewidth: 2.5, dashed: true, dashSize: 2, gapSize: 1.4, depthTest: false, fog: false }))
         line.name = `ray-${key}`
+        line.frustumCulled = false
         line.renderOrder = 17
         this.#effects.add(line)
         this.#rays.set(key, line)
       } else {
-        const ends = line.geometry.attributes["position"] as BufferAttribute
-        ends.setXYZ(0, from.x, from.y, from.z)
-        ends.setXYZ(1, to.x, to.y, to.z)
-        ends.needsUpdate = true
-        line.geometry.computeBoundingSphere()
+        line.geometry.setPositions([from.x, from.y, from.z, to.x, to.y, to.z])
       }
       // The dashes are spaced along the ray, so they are laid out again for its new length.
       line.computeLineDistances()

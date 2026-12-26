@@ -22,7 +22,7 @@ export type ShapeGlyph = Exclude<NodeGlyphShape, "mast">
 export const SHAPE_GLYPHS: readonly ShapeGlyph[] = ["dot", "square", "diamond", "lens", "ring", "burst"]
 
 /** How wide a mark is, in pixels of the page whatever the camera's distance. */
-export const MARK_PX: Readonly<Record<ShapeGlyph, number>> = { dot: 7, square: 8, diamond: 9, lens: 9, ring: 9, burst: 10 }
+export const MARK_PX: Readonly<Record<ShapeGlyph, number>> = { dot: 9, square: 10, diamond: 11, lens: 11, ring: 11, burst: 12 }
 
 /** How wide the white outline around a mark is, in pixels of the page. */
 export const MARK_OUTLINE_PX = 1.5
@@ -86,7 +86,7 @@ function radiusOf(pixels: number, markPx: number): number {
   return pixels / 2 - (pixels / markPx) * (MARK_OUTLINE_PX + 0.75)
 }
 
-/** Paints the inside of a mark, white: the scene colours it by the node. A ring is a ring; a lens keeps its eye clear. */
+/** Paints the inside of a mark, white: the scene colours it by the node. A ring is a ring; a camera's lens has a dark eye, that it reads as a lens and not a square. */
 export function paintMarkFill(drawing: MarkDrawing, glyph: ShapeGlyph, pixels = 64): void {
   const middle = pixels / 2
   const radius = radiusOf(pixels, MARK_PX[glyph])
@@ -97,11 +97,15 @@ export function paintMarkFill(drawing: MarkDrawing, glyph: ShapeGlyph, pixels = 
   if (glyph === "ring") {
     drawing.clearRect(middle - radius * 0.5, middle - radius * 0.5, radius, radius)
   } else if (glyph === "lens") {
-    drawing.clearRect(middle - radius * 0.34, middle - radius * 0.34, radius * 0.68, radius * 0.68)
+    // Multiplied by the node's colour with the rest, the eye stays the darkest of it.
+    drawing.fillStyle = "#1a2430"
+    drawing.beginPath()
+    drawing.arc(middle, middle, radius * 0.24, 0, Math.PI * 2)
+    drawing.fill()
   }
 }
 
-/** Paints a mark's white outline, and the white eye of a lens, on the same picture as its inside. */
+/** Paints a mark's white outline on the same picture as its inside, so that it reads on any ground. */
 export function paintMarkOutline(drawing: MarkDrawing, glyph: ShapeGlyph, pixels = 64): void {
   const middle = pixels / 2
   const radius = radiusOf(pixels, MARK_PX[glyph]) + (pixels / MARK_PX[glyph]) * MARK_OUTLINE_PX
@@ -109,11 +113,6 @@ export function paintMarkOutline(drawing: MarkDrawing, glyph: ShapeGlyph, pixels
   drawing.fillStyle = "#ffffff"
   traceShape(drawing, glyph, middle, radius)
   drawing.fill()
-  if (glyph === "lens") {
-    drawing.beginPath()
-    drawing.arc(middle, middle, radius * 0.2, 0, Math.PI * 2)
-    drawing.fill()
-  }
 }
 
 /** A picture of a round dot, white: for the traffic on a line, coloured by the node's station. */
@@ -434,12 +433,15 @@ export class TagLayer {
     if (heightPx <= 0) {
       return
     }
-    const worldPerPixel = (2 * Math.tan(((camera.fov / 2) * Math.PI) / 180)) / heightPx
+    // A sprite the camera does not shrink with distance covers, for each unit of its scale, one
+    // share of the view's height however far it is: so many units make one pixel of the page.
+    const unitsPerPixel = (2 * Math.tan(((camera.fov / 2) * Math.PI) / 180)) / heightPx
     for (const tag of this.#tags.values()) {
-      const distance = camera.position.distanceTo(tag.anchor)
-      const scale = worldPerPixel * distance
-      tag.sprite.position.copy(tag.anchor).setY(tag.anchor.y + scale * (TAG_HEIGHT_PX / 2 + 12))
-      tag.sprite.scale.set(scale * tag.pixels.width, scale * tag.pixels.height, 1)
+      // Its place in the scene is another matter: to stand so many pixels over its anchor, it is
+      // lifted by as much of the world as those pixels cover at the anchor's distance.
+      const worldPerPixel = (unitsPerPixel * camera.position.distanceTo(tag.anchor)) / 2
+      tag.sprite.position.copy(tag.anchor).setY(tag.anchor.y + worldPerPixel * (TAG_HEIGHT_PX + 12))
+      tag.sprite.scale.set(unitsPerPixel * tag.pixels.width, unitsPerPixel * tag.pixels.height, 1)
     }
   }
 

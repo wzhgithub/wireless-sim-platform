@@ -27,8 +27,11 @@ export class SkyAndLight {
   readonly sky: Mesh
   readonly fog: Fog
   readonly #dome: ShaderMaterial
+  readonly #scene: Scene
+  readonly #lights: HemisphereLight
 
   constructor(scene: Scene, colours: PlaceColours = PLACE_COLOURS, shadowMapSize = 2048) {
+    this.#scene = scene
     const horizon = new Color(colours.horizon)
     const zenith = new Color(colours.zenith)
     this.#dome = new ShaderMaterial({
@@ -64,7 +67,7 @@ export class SkyAndLight {
     scene.add(this.sky)
 
     // The sun: a directional light that casts shadows, standing where the place's sun does.
-    this.sun = new DirectionalLight(new Color(colours.sun), 2.3)
+    this.sun = new DirectionalLight(new Color(colours.sun), 1.9)
     this.sun.castShadow = true
     this.sun.shadow.mapSize.set(shadowMapSize, shadowMapSize)
     this.sun.shadow.bias = -0.0004
@@ -72,7 +75,8 @@ export class SkyAndLight {
     scene.add(this.sun, this.sun.target)
 
     // The light the sky gives from above and the ground from below.
-    scene.add(new HemisphereLight(new Color(colours.skyLight), new Color(colours.groundLight), 1.5))
+    this.#lights = new HemisphereLight(new Color(colours.skyLight), new Color(colours.groundLight), 0.85)
+    scene.add(this.#lights)
 
     // The distance fades into the colour of the sky at its horizon.
     this.fog = new Fog(horizon.clone(), 1000, 3000)
@@ -104,8 +108,8 @@ export class SkyAndLight {
     this.sky.position.copy(camera.position)
     this.sky.scale.setScalar(Math.max(reach * 6, 1000))
     const distance = camera.position.distanceTo(target)
-    this.fog.near = Math.max(distance * 1.15, 10)
-    this.fog.far = Math.max(distance * 3.2 + reach * 0.35, 60)
+    this.fog.near = Math.max(distance * 1.0, 10)
+    this.fog.far = Math.max(distance * 2.6 + reach * 0.12, 60)
   }
 
   /**
@@ -128,8 +132,9 @@ export class SkyAndLight {
     this.sun.target.updateMatrixWorld()
   }
 
-  /** Lets the sky and the shadow map go. */
+  /** Takes the sky, the sun and the sky's light out of the scene, and lets what they held go. */
   dispose(): void {
+    this.#scene.remove(this.sky, this.sun, this.sun.target, this.#lights)
     this.sky.geometry.dispose()
     this.#dome.dispose()
     this.sun.shadow.map?.dispose()

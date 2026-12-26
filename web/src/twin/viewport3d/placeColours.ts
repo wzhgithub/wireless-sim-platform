@@ -30,9 +30,6 @@ export interface PlaceColours {
   readonly bank: string
   /** A path in a park, and the route a walker or a vehicle is told to follow. */
   readonly path: string
-  /** The shadow something standing casts on the ground: its ink and how much of it. */
-  readonly shadowInk: string
-  readonly shadowShare: number
   readonly roof: string
   readonly roofFurniture: string
   /** The sky at the horizon, which is also the colour the distance fades into. */
@@ -58,8 +55,6 @@ export const PLACE_COLOURS: PlaceColours = {
   water: "#6ea3ad",
   bank: "#cfd9cf",
   path: "#d9d2bd",
-  shadowInk: "#2a3a55",
-  shadowShare: 0.34,
   roof: "#d3d0c6",
   roofFurniture: "#e3e1d9",
   horizon: "#dde8f1",
@@ -69,16 +64,5 @@ export const PLACE_COLOURS: PlaceColours = {
   groundLight: "#b9b3a4",
 }
 
-/** Where the sun stands: its bearing from the place's north, clockwise, and its height above the horizon, in degrees. */
+/** Where the sun stands: its bearing from the place's north, clockwise, and its height above the horizon, in degrees. The shadows of what stands on the ground fall from it at run time. */
 export const SUN = { bearingDeg: 225, elevationDeg: 52 } as const
-
-/**
- * The way a shadow falls on the ground for each metre of height: towards the north-east when
- * the sun is in the south-west. `x` runs east and `y` north, as in the venue.
- */
-export function shadowStepPerMetre(bearingDeg: number = SUN.bearingDeg, elevationDeg: number = SUN.elevationDeg): readonly [number, number] {
-  // The sun's bearing points from the place towards the sun; a shadow falls the opposite way.
-  const away = ((bearingDeg + 180) * Math.PI) / 180
-  const reach = 1 / Math.tan((elevationDeg * Math.PI) / 180)
-  return [Math.sin(away) * reach, Math.cos(away) * reach]
-}

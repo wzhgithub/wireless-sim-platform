@@ -17,6 +17,15 @@ describe("a legend colorbar", () => {
     }
   })
 
+  it("names the scale of a throughput field by the top a page gives it", () => {
+    render(<LegendColorbar scale="throughput" maxMbps={40} />)
+
+    const legend = screen.getByRole("group", { name: "吞吐量色标（Mbit/s）" })
+    expect(legend.textContent).toContain("0")
+    expect(legend.textContent).toContain("20")
+    expect(legend.textContent).toContain("40")
+  })
+
   it("gives each confidence level its own word and mark, so that the colour is never the only sign", () => {
     render(<LegendColorbar scale="confidence" />)
 

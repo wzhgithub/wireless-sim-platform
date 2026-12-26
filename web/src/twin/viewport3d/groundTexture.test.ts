@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest"
 import { playbackMetaFixture, venueFixture } from "../api/twinFixtures"
 import { buildTwinScene } from "../shared/twinScene"
 import type { TwinScene } from "../shared/twinScene"
-import { convexHull, greenFeatureOf, groundTextureSize, paintGround } from "./groundTexture"
+import { greenFeatureOf, groundTextureSize, paintGround } from "./groundTexture"
 import type { GroundDrawing } from "./groundTexture"
-import { PLACE_COLOURS, shadowStepPerMetre } from "./placeColours"
+import { PLACE_COLOURS } from "./placeColours"
 
 /** A drawing that keeps what was painted on it, in pixels, instead of showing it. */
 class Recording implements GroundDrawing {
@@ -151,26 +151,7 @@ describe("the ground of a place, painted from its scenery", () => {
     expect(pond.shapes.some((shape) => shape.kind === "fill" && shape.style === PLACE_COLOURS.water)).toBe(true)
   })
 
-  it("casts the shadow of what stands on the ground the way the sun makes it fall: towards the north-east, as far as its height", () => {
-    const [stepX, stepY] = shadowStepPerMetre()
-    const drawing = painted(sceneOf())
-    // The laboratory's first building stands at (12, 8), 8 m by 6 m, 3 m high.
-    const shadow = drawing.shapes.find((shape) => shape.kind === "fill" && shape.style === PLACE_COLOURS.shadowInk)
-    expect(shadow).toBeDefined()
-    const xs = shadow!.points.map(([x]) => x / scale)
-    const ys = shadow!.points.map(([, y]) => 24 - y / scale)
-    expect(Math.max(...xs)).toBeCloseTo(12 + 4 + stepX * 3, 3)
-    expect(Math.max(...ys)).toBeCloseTo(8 + 3 + stepY * 3, 3)
-    expect(Math.min(...xs)).toBeCloseTo(12 - 4, 3)
-    expect(shadow?.alpha).toBeLessThan(1)
-  })
 
-  it("keeps the order of things on the ground: a shadow over a pavement, as the sun would have it", () => {
-    const drawing = painted(sceneOf())
-    const lastMarking = drawing.shapes.length - 1 - [...drawing.shapes].reverse().findIndex((shape) => shape.kind === "stroke")
-    const firstShadow = drawing.shapes.findIndex((shape) => shape.kind === "fill" && shape.style === PLACE_COLOURS.shadowInk)
-    expect(firstShadow).toBeGreaterThan(lastMarking)
-  })
 
   it("draws the routes of the venue as dashed paths, and the names the venue gives to places", () => {
     const scene = sceneOf({
@@ -197,21 +178,4 @@ describe("the picture the ground is painted into", () => {
     expect(groundTextureSize({ minX: 0, maxX: 40, minY: 0, maxY: 24, minZ: 0, maxZ: 4 })).toEqual({ width: 2048, height: 1229 })
   })
 
-  it("takes in the points furthest out and lets the rest go", () => {
-    const hull = convexHull([
-      [0, 0],
-      [4, 0],
-      [4, 3],
-      [0, 3],
-      [2, 1],
-      [2, 2],
-    ])
-    expect(hull).toHaveLength(4)
-    expect(hull).toEqual(
-      expect.arrayContaining([
-        [0, 0],
-        [4, 3],
-      ]),
-    )
-  })
 })

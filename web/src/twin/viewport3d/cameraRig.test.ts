@@ -84,7 +84,9 @@ function sceneWith(street: boolean, river: boolean, place: SceneBounds = { minX:
 describe("the street and the river views", () => {
   it("finds the middle of a street and of the water where the place has them, and nothing where it has neither", () => {
     const both = landmarksOf(sceneWith(true, true))
-    expect(both.street).toEqual([20, 12, 0])
+    expect(both.street?.centre).toEqual([20, 12, 0])
+    // The street runs west to east, so the street view looks down it from the west.
+    expect(both.street?.along).toEqual([1, 0])
     expect(both.river?.centre).toEqual([20, 6, 0])
     expect(both.river?.halfAcross).toBe(3)
 
@@ -100,8 +102,9 @@ describe("the street and the river views", () => {
     const overview = poseForPreset("overview", scene.bounds)
 
     expect(street.position[2]).toBeLessThan(overview.position[2])
-    expect(street.position[1]).toBeLessThan(street.target[1])
-    expect(street.target[0]).toBeCloseTo(20, 3)
+    // From the west, over the street's west end, looking east down it.
+    expect(street.position[0]).toBeLessThan(street.target[0])
+    expect(street.target).toEqual([20, 12, 0])
   })
 
   it("stands over the water for the river view and looks across it at the place, its north away from the camera", () => {
@@ -144,7 +147,7 @@ describe("where the camera may stand", () => {
     for (const place of [bounds, park, corridor]) {
       const reach = Math.max(place.maxX - place.minX, place.maxY - place.minY)
       for (const preset of CAMERA_PRESETS.map((candidate) => candidate.id)) {
-        const pose = poseForPreset(preset, place, [place.minX, place.minY, place.minZ], landmarksOf(sceneWith(true, true)))
+        const pose = poseForPreset(preset, place, [place.minX, place.minY, place.minZ], landmarksOf(sceneWith(true, true, place)))
         const [least, most] = distanceRangeOf(preset, reach)
         const stand = distance(pose.position, pose.target)
         expect(stand, `${preset} at ${reach} m`).toBeGreaterThanOrEqual(least - 1)

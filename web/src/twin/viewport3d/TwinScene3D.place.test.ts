@@ -178,8 +178,9 @@ describe("the ground of the place", () => {
     const rig = parkRig()
 
     expect(rig.groundLayers()).toEqual(
-      expect.arrayContaining(["ground", "pavement", "road", "green", "pond", "pitch", "plaza", "river", "route", "tree-shadow", "shadow"]),
+      expect.arrayContaining(["ground", "pavement", "road", "green", "pond", "pitch", "plaza", "river", "route"]),
     )
+    expect(rig.groundLayers()).not.toContain("shadow")
   })
 
   it("is painted into one picture where a canvas offers a drawing, and drawn as shapes in the same colours where none does", () => {
@@ -253,9 +254,9 @@ describe("the light of the place", () => {
 describe("what tells a node apart", () => {
   it("is a mark of a size in pixels, whatever the distance: a pedestrian's is as wide from across the park as from its street", () => {
     const rig = parkRig()
-    expect(rig.markDiameterPx(terminalId(1))).toBe(7)
-    expect(rig.markDiameterPx(terminalId(PARK_COUNTS.pedestrians + 1))).toBe(8)
-    expect(rig.markDiameterPx(terminalId(TERMINALS))).toBe(9)
+    expect(rig.markDiameterPx(terminalId(1))).toBe(9)
+    expect(rig.markDiameterPx(terminalId(PARK_COUNTS.pedestrians + 1))).toBe(10)
+    expect(rig.markDiameterPx(terminalId(TERMINALS))).toBe(11)
 
     rig.setPose({ position: [0, -300, 200], target: [0, 0, 0] })
     const far = rig.markDiameterPx(terminalId(1))

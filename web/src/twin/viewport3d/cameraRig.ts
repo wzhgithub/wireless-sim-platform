@@ -30,8 +30,8 @@ export const reachOf = (bounds: SceneBounds): number =>
 
 /** What a place offers to look at beyond its bounds: where its streets and its water are. */
 export interface SceneLandmarks {
-  /** The middle of a street of the place, for the street view; null where it has none. */
-  readonly street: Vec3 | null
+  /** The middle of a street of the place and the way the street runs, for the street view; null where it has none. */
+  readonly street: { readonly centre: Vec3; readonly along: readonly [number, number] } | null
   /** The middle of the place's water and half of how far it runs across, for the river view; null where there is none. */
   readonly river: { readonly centre: Vec3; readonly halfAcross: number } | null
 }
@@ -51,8 +51,19 @@ export function landmarksOf(scene: TwinScene): SceneLandmarks {
     const middle = points[Math.floor(points.length / 2)] ?? points[0]
     return middle === undefined ? item.position : [middle[0], middle[1], item.position[2]]
   }
+  // The way a street runs: along its longer side where the venue gives it as a rectangle, along
+  // its first stretch where it gives it as a line.
+  const runsAlong = (item: (typeof items)[number]): readonly [number, number] => {
+    const first = item.points[0]
+    const second = item.points[1]
+    if (!(item.size[0] > 0 || item.size[1] > 0) && first !== undefined && second !== undefined) {
+      const length = Math.hypot(second[0] - first[0], second[1] - first[1]) || 1
+      return [(second[0] - first[0]) / length, (second[1] - first[1]) / length]
+    }
+    return item.size[0] >= item.size[1] ? [1, 0] : [0, 1]
+  }
   return {
-    street: road === undefined ? null : middleOf(road),
+    street: road === undefined ? null : { centre: middleOf(road), along: runsAlong(road) },
     river: water === undefined ? null : { centre: middleOf(water), halfAcross: water.size[1] / 2 },
   }
 }
@@ -66,6 +77,25 @@ export function clampTarget(bounds: SceneBounds, point: Vec3): Vec3 {
   ]
 }
 
+/**
+ * How far the camera stands from the middle of the place to show the whole of it. A room is
+ * shown whole from a little further than its longer side. A great park is shown from much
+ * nearer than its whole extent, as the reference pages show theirs: its core fills the view,
+ * and the backdrop around it fades into the sky.
+ */
+export function overviewDistance(reach: number): number {
+  const near = 300
+  const far = 1200
+  if (reach <= near) {
+    return reach * 1.1
+  }
+  if (reach >= far) {
+    return reach * 0.42
+  }
+  const share = (reach - near) / (far - near)
+  return reach * (1.1 + (0.42 - 1.1) * share)
+}
+
 /** How near and how far the camera stands from what it looks at in a view, in metres. */
 export function distanceRangeOf(view: CameraView, reach: number): readonly [number, number] {
   switch (view) {
@@ -76,13 +106,14 @@ export function distanceRangeOf(view: CameraView, reach: number): readonly [numb
     case "street":
       return [30, 140]
     case "riverside":
-      return [120, 520]
+      // Its least is the water's own breadth away: a narrow stream in a small place is looked at from near.
+      return [8, 560]
     case "corner":
       return [reach * 0.5, reach * 2]
     case "focus":
       return [4, 12]
     default:
-      return [reach * 0.8, reach * 2.4]
+      return [overviewDistance(reach) * 0.7, reach * 2.4]
   }
 }
 
@@ -148,23 +179,33 @@ export function poseForPreset(
     case "follow":
       return followPose(followed ?? centre, bounds)
     case "street": {
-      const target = clampTarget(bounds, landmarks.street ?? centre)
-      return poseFrom(target, between(reach * 0.5, ...distanceRangeOf("street", reach)), [0, -0.95, 0.6], bounds.minZ)
+      const street = landmarks.street
+      const target = clampTarget(bounds, street?.centre ?? centre)
+      // The camera stands back along the street, a little to one side, and looks down it.
+      const [ax, ay] = street?.along ?? [0, 1]
+      const along: [number, number, number] = [-ax * 0.92 - ay * 0.2, -ay * 0.92 + ax * 0.2, 0.55]
+      return poseFrom(target, between(reach * 0.09, ...distanceRangeOf("street", reach)), along, bounds.minZ)
     }
     case "riverside": {
+      // Over the water, near its far bank, looking back across it at the place: the water fills
+      // the foreground and the place stands behind it, as the reference page shows its river.
       const river = landmarks.river
-      const target = clampTarget(
-        bounds,
-        river === null ? [centre[0], bounds.minY + (bounds.maxY - bounds.minY) / 3, bounds.minZ] : [river.centre[0], river.centre[1], bounds.minZ],
-      )
-      return poseFrom(target, between(reach * 0.3, ...distanceRangeOf("riverside", reach)), [0.22, -0.9, 0.42], bounds.minZ)
+      const distance = between(reach * 0.3, ...distanceRangeOf("riverside", reach))
+      if (river === null) {
+        const target: Vec3 = [centre[0], bounds.minY + (bounds.maxY - bounds.minY) / 3, bounds.minZ]
+        return poseFrom(clampTarget(bounds, target), distance, [0.22, -0.9, 0.42], bounds.minZ)
+      }
+      const [cx, cy] = river.centre
+      const target = clampTarget(bounds, [cx, cy + river.halfAcross * 2 + distance * 0.18, bounds.minZ])
+      const position: Vec3 = [cx + distance * 0.15, cy - river.halfAcross * 0.7, bounds.minZ + distance * 0.42]
+      return { position, target }
     }
     case "corner": {
       const target = centre
       return poseFrom(target, reach * 0.95, [-0.67, -0.67, 0.32], bounds.maxZ)
     }
     default:
-      return poseFrom(centre, reach * 1.1, [0, -0.77, 0.64], bounds.maxZ)
+      return poseFrom(centre, overviewDistance(reach), [0, -0.77, 0.64], bounds.maxZ)
   }
 }
 
