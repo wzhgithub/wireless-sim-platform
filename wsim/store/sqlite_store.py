@@ -189,8 +189,19 @@ class SqliteArtifactStore(ArtifactStore):
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             conn.executescript(DB_SCHEMA_PATH.read_text(encoding="utf-8"))
-            identity.upgrade_schema(conn)
-            upgrade_twin_job_columns(conn)
+            # The two steps that follow read the columns a table has and add the missing ones.
+            # They run under the write lock: two processes opening one new store together
+            # would otherwise both find a column missing, and the second would fail on adding
+            # it again. Under the lock the second waits for the first, and then finds it there.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                identity.upgrade_schema(conn)
+                upgrade_twin_job_columns(conn)
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.rollback()
+                raise
+            conn.execute("COMMIT")
             if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
                 raise WsimError("SQLite refused to enable foreign key enforcement")
         except BaseException:
