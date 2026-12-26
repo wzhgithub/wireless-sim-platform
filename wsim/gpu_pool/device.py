@@ -9,8 +9,11 @@ Detection is read-only: it imports a framework when it is installed and asks it 
 sees. It never allocates on a device, never raises, and never influences a decision.
 
 A ``Control Policy Plugin`` that computes with a model is handed one of these devices
-(:func:`model_compute_device`, ADR-0016): CUDA where PyTorch reports it and the CPU elsewhere.
-Nothing here imports PyTorch when it is not installed.
+(:func:`model_compute_device`, ADR-0016): CUDA where PyTorch reports it and the CPU elsewhere. A
+copy of a policy that never computes a batch — the one the control bridge keeps to answer a
+pooled or isolated policy's fallbacks — is handed the CPU of the same host instead
+(:func:`cpu_compute_device`), so that none of its weights go to the device outside the pool's
+slots. Nothing here imports PyTorch when it is not installed.
 """
 
 from __future__ import annotations
@@ -141,3 +144,26 @@ def model_compute_device(detected: ComputeDevice | None = None) -> ComputeDevice
     if detected.backend in (TORCH_CPU_BACKEND, TORCH_MPS_BACKEND):
         return replace(detected, backend=TORCH_CPU_BACKEND, device="cpu")
     return replace(detected, backend=NUMPY_BACKEND, device="cpu")
+
+
+def cpu_compute_device(detected: ComputeDevice | None = None) -> ComputeDevice:
+    """The CPU of the host ``detected`` describes, with the framework it has (ADR-0009).
+
+    This is what a copy of a ``Control Policy Plugin`` that never computes a batch is handed. The
+    control bridge builds one such copy for every policy whose batches are computed elsewhere —
+    by the :class:`~wsim.gpu_pool.SharedGpuInferencePool`, by a worker process — to answer its
+    fallbacks. Handed the host's device, that copy would move its weights to it, outside the
+    pool's slots and for the life of the run, for nothing. The device is the one
+    :func:`model_compute_device` hands with the accelerator left out: ``torch-cpu`` where PyTorch
+    is installed, ``numpy`` where it is not.
+
+    ``detected`` is what :func:`detect_compute_device` found, or a device a host hands its
+    policies; it is detected here when not given. Nothing is raised.
+    """
+    if detected is None:
+        detected = detect_compute_device()
+    if detected.backend == TORCH_CUDA_BACKEND:
+        detected = replace(
+            detected, backend=TORCH_CPU_BACKEND, device="cpu", gpu_model=None, cuda_version=None
+        )
+    return model_compute_device(detected)

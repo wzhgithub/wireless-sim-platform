@@ -31,8 +31,11 @@ blackboard writes (:class:`~wsim.contracts.TickBatchResponse`).
 * **A policy that computes with a model** — one that offers ``bind_device`` — is handed the device
   the host has before its first batch, in every isolation (ADR-0016): CUDA where PyTorch reports it
   and the CPU elsewhere. The pool hands it to the instances it builds; this bridge, to the ones it
-  builds itself, and the worker process to the one it hosts. After the run :meth:`policy_models`
-  says what each was handed, and the runner writes it on the ``RunManifest``.
+  builds itself, and the worker process to the one it hosts. The copy this bridge keeps only to
+  answer the fallbacks of a pooled or isolated policy never computes a batch, and is handed the CPU
+  instead, so that none of its weights sits on the device outside the pool's slots (ADR-0009).
+  After the run :meth:`policy_models` says what each deciding instance was handed, and the runner
+  writes it on the ``RunManifest``.
 
 What the bridge does with an answer
 -----------------------------------
@@ -1334,6 +1337,11 @@ _FALLBACK_KINDS: dict[str, FallbackKind] = {
     "protocol_error": FallbackKind.INVALID_RESPONSE,
 }
 
+#: The isolations under which a policy's batches are computed somewhere other than by the copy the
+#: bridge builds from its implementation: in the pool's own instance, or in the worker process.
+#: That copy then answers the fallbacks alone.
+_DECIDED_ELSEWHERE = (ExecutionIsolation.SUBPROCESS_IPC, ExecutionIsolation.SHARED_GPU_POOL)
+
 
 class _PooledExecutor(_Executor):
     """``shared_gpu_pool``: the batch is served by a bounded ``GpuInferencePool``."""
@@ -1417,6 +1425,7 @@ class TickBatchedControlBridge(ControlStepHook):
         self._gpu_pool = gpu_pool
         self._model_policies: dict[tuple[str, str], ControlPolicyPlugin] = {}
         self._handed_device: ComputeDevice | None = None
+        self._cpu: ComputeDevice | None = None
         try:
             self._bind(manifests, plugins, gpu_pool, worker_startup_timeout_s)
         except BaseException:
@@ -1424,18 +1433,23 @@ class TickBatchedControlBridge(ControlStepHook):
             raise
         self._calendar = ControlCalendar.for_plan(plan)
 
-    def _hand_model_device(self, policy: ControlPolicyPlugin | None, key: tuple[str, str]) -> None:
-        """Hand ``policy`` the device of this run when it computes with a model, and remember it.
+    def _hand_model_device(
+        self, policy: ControlPolicyPlugin | None, key: tuple[str, str], *, computes_batches: bool
+    ) -> None:
+        """Hand ``policy`` a device when it computes with a model, and remember it.
 
-        The pool does the same for the instances it builds itself; this is for the instance the
-        bridge builds, which answers the fallbacks of a pooled or isolated policy and the batches of
-        an ``in_process`` one.
+        The pool does the same for the instances it builds itself; this is for the copy the bridge
+        builds from the plan's implementations. ``computes_batches`` says whether that copy is the
+        policy that decides — it is under ``in_process`` isolation — in which case it is handed the
+        device the host has. A copy kept only to answer the fallbacks of a pooled or isolated
+        policy is handed the CPU (:func:`wsim.gpu_pool.cpu_compute_device`): it never computes a
+        batch, so none of its weights is to sit on the device outside the pool's slots.
         """
         from wsim.gpu_pool.model_policy import computes_with_model, hand_device
 
         if policy is None or not computes_with_model(policy):
             return
-        hand_device(policy, self._model_device())
+        hand_device(policy, self._model_device() if computes_batches else self._cpu_device())
         self._model_policies[key] = policy
 
     def _model_device(self) -> ComputeDevice:
@@ -1453,6 +1467,14 @@ class TickBatchedControlBridge(ControlStepHook):
                 pool_device if isinstance(pool_device, ComputeDevice) else None
             )
         return self._handed_device
+
+    def _cpu_device(self) -> ComputeDevice:
+        """The CPU of this host: the device of :meth:`_model_device` with the device left out."""
+        if self._cpu is None:
+            from wsim.gpu_pool.device import cpu_compute_device
+
+            self._cpu = cpu_compute_device(self._model_device())
+        return self._cpu
 
     # -- construction ------------------------------------------------------------
 
@@ -1559,7 +1581,12 @@ class TickBatchedControlBridge(ControlStepHook):
         fallback_plugin = None
         if source is not None:
             fallback_plugin = instantiate(source, what=what)
-        self._hand_model_device(fallback_plugin, key)
+        # The copy built here decides only under in_process isolation. Under the other two the
+        # batches are computed elsewhere — by the pool's own instance, by the worker process — and
+        # this copy answers the fallbacks alone.
+        self._hand_model_device(
+            fallback_plugin, key, computes_batches=manifest.isolation not in _DECIDED_ELSEWHERE
+        )
         if manifest.isolation is ExecutionIsolation.SUBPROCESS_IPC:
             host = self._hosts.get(key)
             if host is None:

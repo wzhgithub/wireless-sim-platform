@@ -31,7 +31,12 @@ from wsim.contracts.errors import WsimError
 from wsim.contracts.ipc import TickBatchRequest
 from wsim.contracts.models import PolicyModelRecord
 from wsim.contracts.protocols import DeterministicRng, ReadOnlyBlackboard
-from wsim.gpu_pool import ComputeDevice, SharedGpuInferencePool, model_compute_device
+from wsim.gpu_pool import (
+    ComputeDevice,
+    SharedGpuInferencePool,
+    cpu_compute_device,
+    model_compute_device,
+)
 from wsim.runtime import TickBatchedControlBridge, run_simulation
 
 from .support import compile_plan, control_manifest, plain_link, registry, store_plan
@@ -449,6 +454,151 @@ def test_an_in_process_model_policy_is_handed_the_device_too(store: Any) -> None
     assert manifest.metrics_summary.control_fallback_count == 0
 
 
+# --------------------------------------------------------------------------
+# The copy the bridge keeps for the fallbacks
+# --------------------------------------------------------------------------
+
+
+def builds(built: list[Any], policy: Any) -> Any:
+    """A factory for the bridge that notes every policy object it builds, for the test to ask what
+    each was handed."""
+
+    def build() -> Any:
+        built.append(policy())
+        return built[-1]
+
+    return build
+
+
+def handed_to(policy: DevicePolicy) -> tuple[str, str]:
+    """The backend and the name of the device the platform handed ``policy``."""
+    assert policy.bound is not None, "a model policy is handed its device before any batch"
+    return (policy.bound.backend, policy.bound.device)
+
+
+def test_the_cpu_of_a_host_is_its_device_with_the_device_left_out() -> None:
+    """What a copy of a policy that never computes a batch is handed: the same framework as the
+    host's device, on the CPU, named as no accelerator."""
+    cuda = ComputeDevice(
+        backend="torch-cuda",
+        device="cuda:0",
+        gpu_model=STANDIN_GPU,
+        torch_version="0.0-standin",
+        cuda_version="99.0",
+        numpy_version="2.0",
+    )
+
+    cpu = cpu_compute_device(cuda)
+
+    assert (cpu.backend, cpu.device, cpu.gpu_model, cpu.cuda_version) == (
+        "torch-cpu",
+        "cpu",
+        None,
+        None,
+    )
+    assert cpu.torch_version == "0.0-standin"  # the framework is there; the device is not
+    without_torch = ComputeDevice(backend="numpy", device="cpu", numpy_version="2.0")
+    assert cpu_compute_device(without_torch) == without_torch
+    assert cpu_compute_device(cuda) != cuda
+
+
+def test_the_copy_kept_for_the_fallbacks_of_a_pooled_policy_is_handed_the_cpu(
+    store: Any, torch_calls: list[tuple[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pooled policy's batches are computed by the pool's own instance, inside its slots. The
+    copy the bridge builds from ``control_plugins`` only answers its fallbacks, so no weights of it
+    are to go to the device — where they would sit outside the slots for the life of the run
+    (ADR-0009). It is handed the CPU instead; the record of the run still names the device the
+    batches were computed on."""
+    monkeypatch.setitem(sys.modules, "torch", standin_torch(cuda=True, calls=torch_calls))
+    from wsim.engine_ref import ReferenceDiscreteEventAdapter
+
+    plan, manifests = model_plan(store)
+    built: list[DevicePolicy] = []
+    pool = SharedGpuInferencePool(max_slots=1, policies={KEY: DevicePolicy})
+    bridge = TickBatchedControlBridge(
+        plan, manifests, plugins={KEY: builds(built, DevicePolicy)}, gpu_pool=pool
+    )
+    try:
+        # Nothing was served yet: the one copy built is the one kept for the fallbacks.
+        assert len(built) == 1
+        assert handed_to(built[0]) == ("torch-cpu", "cpu")
+        assert devices_of(torch_calls, "as_tensor") == ["torch.device('cpu')"]  # its weights
+
+        manifest = run_simulation(plan, ReferenceDiscreteEventAdapter(), store, control_hook=bridge)
+    finally:
+        pool.close()
+
+    # The pool's instance took the device for its weights and for every batch; nothing else did.
+    assert set(devices_of(torch_calls, "as_tensor")[1:]) == {"torch.device('cuda:0')"}
+    assert manifest.model_policies == {
+        f"{PLUGIN}@1.0.0": PolicyModelRecord(
+            device="cuda:0", backend="torch-cuda", model_sha256=DIGEST
+        )
+    }
+    assert manifest.metrics_summary.control_fallback_count == 0
+
+
+def test_an_in_process_model_policy_is_handed_the_device_because_it_computes_the_batches(
+    store: Any, torch_calls: list[tuple[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In ``in_process`` isolation the copy the bridge builds is the policy that computes, and it
+    takes the device the host has: the weights, then every batch."""
+    monkeypatch.setitem(sys.modules, "torch", standin_torch(cuda=True, calls=torch_calls))
+    from wsim.engine_ref import ReferenceDiscreteEventAdapter
+
+    in_process = pooled_manifest().model_copy(update={"isolation": ExecutionIsolation.IN_PROCESS})
+    builder = plain_link(duration_s=0.3, rate_pps=20.0).with_control(
+        "model", in_process, scope=ControlScope(all_nodes=True), trigger=periodic(100.0)
+    )
+    plan = store_plan(compile_plan(builder.build(), registry(in_process)), store)
+    built: list[DevicePolicy] = []
+    bridge = TickBatchedControlBridge(
+        plan, registry(in_process), plugins={KEY: builds(built, DevicePolicy)}
+    )
+
+    manifest = run_simulation(plan, ReferenceDiscreteEventAdapter(), store, control_hook=bridge)
+
+    assert handed_to(built[0]) == ("torch-cuda", "cuda:0")
+    assert set(devices_of(torch_calls, "as_tensor")) == {"torch.device('cuda:0')"}
+    assert manifest.model_policies[f"{PLUGIN}@1.0.0"].device == "cuda:0"
+    assert manifest.metrics_summary.control_fallback_count == 0
+
+
+def test_the_copy_kept_for_the_fallbacks_of_an_isolated_policy_is_handed_the_cpu_too(
+    store: Any, torch_calls: list[tuple[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In ``subprocess_ipc`` isolation the worker process computes the batches on the device it is
+    handed there. The copy the bridge keeps for the fallbacks is handed the CPU, as for a pooled
+    policy — here on a host whose device the stand-in reports, in the bridge's process only."""
+    monkeypatch.setitem(sys.modules, "torch", standin_torch(cuda=True, calls=torch_calls))
+    from wsim.engine_ref import ReferenceDiscreteEventAdapter
+
+    from .support import PLUGINS
+    from .worker_plugins import WorkerModelPolicy
+
+    manifest = pooled_manifest().model_copy(
+        update={
+            "isolation": ExecutionIsolation.SUBPROCESS_IPC,
+            "entrypoint": f"{PLUGINS}:WorkerModelPolicy",
+        }
+    )
+    builder = plain_link(duration_s=0.2, rate_pps=20.0).with_control(
+        "model", manifest, scope=ControlScope(all_nodes=True), trigger=periodic(100.0)
+    )
+    plan = store_plan(compile_plan(builder.build(), registry(manifest)), store)
+    built: list[WorkerModelPolicy] = []
+    bridge = TickBatchedControlBridge(
+        plan, registry(manifest), plugins={KEY: builds(built, WorkerModelPolicy)}
+    )
+
+    run = run_simulation(plan, ReferenceDiscreteEventAdapter(), store, control_hook=bridge)
+
+    assert len(built) == 1 and built[0].handed == "torch-cpu:cpu:torch.device('cpu')"
+    assert run.metrics_summary.control_fallback_count == 0  # the worker answered every batch
+    assert run.model_policies[f"{PLUGIN}@1.0.0"].model_sha256 == "c" * 64
+
+
 def test_a_run_without_a_model_policy_records_none_and_an_older_manifest_still_reads(
     store: Any,
 ) -> None:
@@ -570,8 +720,11 @@ def test_the_record_survives_the_gateways_own_pool_which_wraps_the_pool_it_serve
             device="cuda:0", backend="torch-cuda", model_sha256=DIGEST
         )
     }
-    # The batches were computed on the device the inner pool handed, as the stand-in saw them.
-    assert set(devices_of(torch_calls, "as_tensor")) == {"torch.device('cuda:0')"}
+    # The pool's instance and its batches went to the device, as the stand-in saw them; the copy
+    # the bridge keeps for the fallbacks went to the CPU, before any of them.
+    placed = devices_of(torch_calls, "as_tensor")
+    assert placed[0] == "torch.device('cpu')"
+    assert placed[1:] and set(placed[1:]) == {"torch.device('cuda:0')"}
 
 
 def test_an_isolated_worker_hands_the_model_policy_the_device_of_the_host(store: Any) -> None:

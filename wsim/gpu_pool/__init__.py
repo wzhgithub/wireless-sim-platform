@@ -13,10 +13,17 @@ Public seams
 * :class:`ModelPolicy` / :func:`hand_device` / :func:`model_compute_device` — the interface by which
   a ``Control Policy Plugin`` says it computes with a model and is handed the device the host has
   (ADR-0016): CUDA where PyTorch reports it, the CPU elsewhere.
+  :func:`cpu_compute_device` is the CPU of the same host, handed to a copy of a policy that never
+  computes a batch.
 """
 
 from wsim.gpu_pool.batched import DeterministicMlp, array_backend, stack_observations
-from wsim.gpu_pool.device import ComputeDevice, detect_compute_device, model_compute_device
+from wsim.gpu_pool.device import (
+    ComputeDevice,
+    cpu_compute_device,
+    detect_compute_device,
+    model_compute_device,
+)
 from wsim.gpu_pool.model_policy import (
     ModelPolicy,
     ModelPolicyBinding,
@@ -34,6 +41,7 @@ __all__ = [
     "SharedGpuInferencePool",
     "array_backend",
     "computes_with_model",
+    "cpu_compute_device",
     "detect_compute_device",
     "hand_device",
     "model_compute_device",

@@ -46,6 +46,8 @@ class ModelPolicy(Protocol):
 
         Called once for every policy object the platform builds, before its first batch. It may
         raise when the model cannot run on that device; the batch is then not computed on it.
+        A copy the platform keeps only to answer a pooled or isolated policy's fallbacks never
+        computes a batch, and is handed the CPU of the host instead of its device.
         """
         ...
 
