@@ -305,15 +305,19 @@ def beam_boresights(
 
     The layout is the hexagonal mapping of TR 38.821 Tables 6.1.1.1-4 and 6.1.1.1-6: the
     beams stand on a lattice of the adjacent beam spacing, the central beam at the nadir for a low
-    orbit and at the elevation of the target for the geostationary orbit. Nineteen beams are two
-    tiers about the centre; another count must make a whole number of tiers.
+    orbit and at the elevation of the target for the geostationary orbit. A whole number of tiers
+    about the centre holds ``1 + 3·t·(t + 1)`` beams — 1, 7, 19, 37 — and no other count is a
+    hexagonal layout; the count of beams is a parameter of a preset (Q51), 19 by default.
     """
-    if beam_count < 1 or (beam_count != 1 and beam_count != 7 and beam_count != 19):
-        raise ValueError("a hexagonal layout of beams has 1, 7 or 19 beams: whole tiers")
+    if beam_count < 1 or beam_count != hexagonal_beam_count(hexagonal_tiers(beam_count)):
+        raise ValueError(
+            f"{beam_count} beams do not make whole tiers about a centre: a hexagonal layout holds"
+            " 1 + 3·t·(t + 1) beams, t being the count of tiers"
+        )
     orbit = _orbit_of(altitude_km)
     hpbw_deg = payload_parameters(parameter_set, orbit, band).hpbw_deg
     spacing = adjacent_beam_spacing(hpbw_deg)
-    tiers = {1: 0, 7: 1, 19: 2}[beam_count]
+    tiers = hexagonal_tiers(beam_count)
     central = _central_boresight(orbit)
     rows = []
     for q in range(-tiers, tiers + 1):
@@ -325,9 +329,29 @@ def beam_boresights(
                         central[1] + spacing * math.sqrt(3.0) / 2.0 * r,
                     )
                 )
+    # The central beam first, then tier by tier: by distance from the central boresight.
     return np.asarray(
-        sorted(rows, key=lambda row: (row[0] ** 2 + row[1] ** 2, row[0])), dtype=np.float64
+        sorted(
+            rows,
+            key=lambda row: (
+                (row[0] - central[0]) ** 2 + (row[1] - central[1]) ** 2,
+                row[0] - central[0],
+            ),
+        ),
+        dtype=np.float64,
     )
+
+
+def hexagonal_tiers(beam_count: int) -> int:
+    """The count of tiers about the centre that a hexagonal layout of ``beam_count`` beams has,
+    when it has a whole one; 0 for any other count."""
+    tiers = round((math.sqrt(12.0 * beam_count - 3.0) - 3.0) / 6.0) if beam_count >= 1 else 0
+    return tiers if beam_count == hexagonal_beam_count(tiers) else 0
+
+
+def hexagonal_beam_count(tiers: int) -> int:
+    """The count of beams in a hexagonal layout of ``tiers`` tiers about a central beam."""
+    return 1 + 3 * tiers * (tiers + 1)
 
 
 def _central_boresight(orbit: str) -> tuple[float, float]:
@@ -359,7 +383,8 @@ class PayloadParameters:
     uplink, and the greatest gain and the 3 dB beamwidth of its beam.
 
     The EIRP density assumes a back-off of 5 dB at the amplifier (Note 5); every value is per
-    beam (Note 3).
+    beam (Note 3). ``beam_diameter_km_printed`` is the diameter the report prints at the orbit's
+    altitude, informative; it is not a number for a set derived for another band.
     """
 
     parameter_set: SatelliteParameterSet
@@ -1246,7 +1271,9 @@ def link_budget(
 
     The receiver is named either by its gain, its noise figure and its antenna temperature —
     G/T follows by equation 6.1.3.1-3 — or by its G/T directly, as a satellite's receiver is
-    in TR 38.821. The received power is ``EIRP − FSPL − losses + G_R`` (equation 6.1.3.1-2 in
+    in TR 38.821. A receiver named by its G/T alone is taken to have no gain and the noise
+    temperature that its G/T implies, so that its CNR is right and its received power is that at
+    a lossless antenna. The received power is ``EIRP − FSPL − losses + G_R`` (equation 6.1.3.1-2 in
     power); the noise is ``k·T·B`` over the system temperature; the CNR is their ratio; the CNIR
     adds a carrier-to-interference ratio when the scenario has one. The free space loss is
     equation 6.6-2 of TR 38.811, as the report directs.

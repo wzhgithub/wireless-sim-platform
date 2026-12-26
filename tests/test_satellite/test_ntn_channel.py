@@ -50,6 +50,7 @@ from wsim.engine_ref.ntn_channel import (
     aperture_max_gain_db,
     atmospheric_gas_attenuation_db,
     basic_path_loss_db,
+    beam_boresights,
     bessel_j1,
     calibration_cases,
     calibration_link_budget,
@@ -802,6 +803,26 @@ def test_the_same_seed_gives_the_same_distribution_twice() -> None:
     np.testing.assert_array_equal(first, again)
     assert first.shape == (19 * 10,)
     assert not np.array_equal(first, other)
+
+
+def test_the_beam_layout_holds_whole_tiers() -> None:
+    """A hexagonal layout holds 1 + 3·t·(t + 1) beams: one central beam and whole tiers about it,
+    at the spacing of TR 38.821; another count is refused."""
+    nineteen = beam_boresights(600.0, parameter_set=SatelliteParameterSet.SET_1, band="Ka")
+    assert nineteen.shape == (19, 2)
+    assert nineteen[0] == pytest.approx((0.0, 0.0))
+    radii = np.hypot(nineteen[:, 0], nineteen[:, 1])
+    assert radii[1] == pytest.approx(0.0267, rel=1e-2)
+    # The second tier has six beams at sqrt(3) spacings and six at two spacings from the centre.
+    assert sorted(set(np.round(radii[1:], 6))) == pytest.approx([0.0267, 0.0462, 0.0534], rel=1e-2)
+    thirty_seven = beam_boresights(
+        600.0, parameter_set=SatelliteParameterSet.SET_1, band="Ka", beam_count=37
+    )
+    assert thirty_seven.shape == (37, 2)
+    with pytest.raises(ValueError):
+        beam_boresights(600.0, parameter_set=SatelliteParameterSet.SET_1, band="Ka", beam_count=12)
+    geo = beam_boresights(35786.0, parameter_set=SatelliteParameterSet.SET_1, band="Ka")
+    assert geo[0] == pytest.approx((0.107, 0.0))
 
 
 def test_the_cases_are_the_thirty_of_table_6_1_1_1_9() -> None:
