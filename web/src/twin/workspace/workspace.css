@@ -239,6 +239,12 @@
   padding: 4px 12px 16px;
 }
 
+/* Each block of a page keeps the room it needs — the page scrolls, and a block never shrinks
+ * below what it holds: a panel hides its own overflow, which would let a flex line squeeze it. */
+.twin-workspace-dock-page > * {
+  flex-shrink: 0;
+}
+
 /* The page not chosen is not on screen: its own display must not undo the hidden attribute. */
 .twin-workspace-dock-page[hidden] {
   display: none;
