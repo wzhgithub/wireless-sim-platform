@@ -56,6 +56,8 @@ export interface SceneLibraryProps {
   /** A scene brought in as a file is opened, with the venue document the file carried if it did. */
   readonly onOpen: (bundle: TwinSceneBundleJson, venue: TwinVenueJson | null) => void
   readonly toasts: Toasts
+  /** Drawn inside a drawer that already names the library: the library's panel draws no heading of its own. */
+  readonly unheaded?: boolean
 }
 
 /** The scene library, the scene's files, the venue's appearance models and the runs. */
@@ -70,6 +72,7 @@ export function SceneLibraryPanel({
   onSaved,
   onOpen,
   toasts,
+  unheaded = false,
 }: SceneLibraryProps): ReactElement {
   const [name, setName] = useState("")
   const [fingerprint, setFingerprint] = useState<string | null>(null)
@@ -183,7 +186,7 @@ export function SceneLibraryPanel({
 
   return (
     <section aria-label="场景库" className="flex min-w-0 flex-col gap-4">
-      <Panel label="场景库" description="平台与您保存的场景，各带规范输入指纹（sha256）。">
+      <Panel label="场景库" unheaded={unheaded} description={unheaded ? undefined : "平台与您保存的场景，各带规范输入指纹（sha256）。"}>
         {scenes.length === 0 ? (
           <p className="text-sm text-muted-foreground">场景库里还没有场景。</p>
         ) : (

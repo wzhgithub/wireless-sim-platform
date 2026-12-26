@@ -44,6 +44,11 @@ export interface TwinStatusProps {
   readonly durationS: number | null
   /** Whether the run is being played; null where no run is on screen. */
   readonly playing: boolean | null
+  /**
+   * Whether the engine is computing for the scene on screen — a session's exact recomputation, a
+   * job still going — so that the state word says so rather than reading against the line under it.
+   */
+  readonly computing?: boolean
   /** The engine that computed the run, in its own words; null where it is not known. */
   readonly engine: string | null
   /** The load of the host; null until it is read. */
@@ -65,8 +70,11 @@ export function hostLoadWord(host: HostLoad | null): string {
   return `作业 ${host.jobs_running}/${host.max_job_workers} · 推理槽位 ${slots}/${host.gpu_worker_slots}`
 }
 
-/** The state of the run on screen, in a word. */
-function runStateWord(run: string | null, playing: boolean | null): { readonly tone: "processing" | "neutral"; readonly word: string } {
+/** The state of the scene on screen, in a word: the engine's work comes first, then the run's. */
+function runStateWord(run: string | null, playing: boolean | null, computing: boolean): { readonly tone: "processing" | "neutral"; readonly word: string } {
+  if (computing) {
+    return { tone: "processing", word: "计算中" }
+  }
   if (run === null) {
     return { tone: "neutral", word: "未运行" }
   }
@@ -84,8 +92,8 @@ function Fact({ name, children, ...rest }: { readonly name: string; readonly chi
 }
 
 /** The first line: the workspace's name, the place, and what is on screen. */
-export function TwinStatusLine({ venue, scene, run, simTimeS, durationS, playing, engine, host, words, part }: Omit<TwinStatusProps, "simplification">): ReactElement {
-  const state = runStateWord(run, playing)
+export function TwinStatusLine({ venue, scene, run, simTimeS, durationS, playing, computing = false, engine, host, words, part }: Omit<TwinStatusProps, "simplification">): ReactElement {
+  const state = runStateWord(run, playing, computing)
   return (
     <div className="twin-workspace-status-line">
       <h1 className="text-h3 font-heading text-foreground">{WORKSPACE_TITLE}</h1>

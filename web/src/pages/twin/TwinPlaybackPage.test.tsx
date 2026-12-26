@@ -297,6 +297,30 @@ describe("the playback of a run", () => {
     expect(screen.queryByRole("region", { name: "终端详情" })).toBeNull()
   })
 
+  it("gives the Escape key to a drawer that is open alone: the drawer closes, and the node chosen and the view stay", async () => {
+    const gateway = new FakeGateway()
+    serveRun(gateway)
+    renderPlayback(gateway)
+    await opened("终端")
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索终端" }), { target: { value: "ue-060" } })
+    fireEvent.click(screen.getByRole("button", { name: "选择 ue-060" }))
+    expect(screen.getByRole("region", { name: "终端详情" })).toBeDefined()
+    openPage("数据")
+    fireEvent.click(screen.getByRole("button", { name: "随时间的曲线" }))
+    const drawer = screen.getByRole("dialog", { name: "随时间的曲线" })
+
+    // One press: the drawer's alone. The terminal chosen is still chosen, and the view is not sent back to the whole place.
+    fireEvent.keyDown(drawer, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "随时间的曲线" })).toBeNull())
+    openPage("终端")
+    expect(screen.getByRole("region", { name: "终端详情" })).toBeDefined()
+
+    // With no drawer open, the key is the playback's again: it lets the chosen node go.
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByRole("region", { name: "终端详情" })).toBeNull())
+  })
+
   it("goes back to the first window, plays in a loop when asked, and scrubs to any moment", async () => {
     const gateway = new FakeGateway()
     serveRun(gateway)

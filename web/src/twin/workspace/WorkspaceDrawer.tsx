@@ -31,10 +31,13 @@ export interface WorkspaceDrawerProps {
 
 /** A drawer over the scene of the workspace. */
 export function WorkspaceDrawer({ title, description, onClose, size = "side", extra, children }: WorkspaceDrawerProps): ReactElement {
-  // The Escape key closes the drawer, wherever the person's keys are inside it.
+  // The Escape key closes the drawer, wherever the person's keys are inside it — and the key is
+  // the drawer's alone: it is marked as handled, so that the shortcuts of the scene under it (the
+  // playback's, which let the chosen node go on Escape) stand down while a drawer is open.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault()
         onClose()
       }
     }

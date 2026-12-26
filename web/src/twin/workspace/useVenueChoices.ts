@@ -10,8 +10,8 @@ import { useEffect, useState } from "react"
 import type { GatewayClient } from "../../api/gatewayClient"
 import { fetchTwinVenues } from "../api/twinClient"
 import type { TwinVenueSummaryJson } from "../api/types"
-import { venueChoices } from "../architecture/VenueSelector"
-import type { VenueChoice } from "../architecture/VenueSelector"
+import { venueChoices } from "../architecture/VenueChoice"
+import type { VenueChoice } from "../architecture/VenueChoice"
 
 /** The places offered to the bar, and the one chosen among them. */
 export function useVenueChoices(client: GatewayClient, chosenId: string | null): { readonly choices: readonly VenueChoice[]; readonly chosen: VenueChoice | null } {

@@ -42,7 +42,6 @@ import { PLAYBACK_KEYS_HINT, PlaybackBar, PlaybackDetails } from "../playback/Pl
 import { PlaybackOverlay } from "../playback/PlaybackOverlay"
 import { usePlaybackController } from "../playback/usePlaybackController"
 import { usePlaybackShortcuts } from "../playback/usePlaybackShortcuts"
-import { eventMarkerLabel } from "../playback/TimelineScrubber"
 import { eventKindWord } from "../playback/eventKinds"
 import { useCameraControls } from "../viewport3d/cameraControls"
 import { canDraw3D } from "../workbench/WorkbenchStage"
@@ -53,6 +52,7 @@ import type { WorkspaceTab } from "./TwinWorkspaceFrame"
 import { WorkspaceDrawer } from "./WorkspaceDrawer"
 import { WorkspaceStage, ViewControls } from "./WorkspaceStage"
 import { useHostLoad } from "./useHostLoad"
+import { RunTimeline } from "./RunTimeline"
 import { useVenueChoices } from "./useVenueChoices"
 import { WORKSPACE_PART_PATH } from "./workspaceRoutes"
 import { withQuery } from "../architecture/twinRoutes"
@@ -280,7 +280,7 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
       <StatCard inline label="发送的包" value={network === null ? "—" : formatCount(network.total_e2e_packets_sent)} className="[&>p:last-child]:text-[22px]" />
       <StatCard inline label="送达的包" value={network === null ? "—" : formatCount(network.total_e2e_packets_delivered)} className="[&>p:last-child]:text-[22px]" />
       <StatCard inline label="送达率" value={network === null ? "—" : formatRatio(network.e2e_delivery_ratio)} className="[&>p:last-child]:text-[22px]" />
-      <StatCard inline label="平均 SINR" value={network === null ? "—" : `${formatDb(network.mean_sinr_db)} dB`} className="[&>p:last-child]:text-[22px]" />
+      <StatCard inline label="平均 SINR" value={network === null ? "—" : formatDb(network.mean_sinr_db)} className="[&>p:last-child]:text-[22px]" />
     </StatGrid>
   )
 
@@ -405,26 +405,7 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
   }
 
   const durationS = playback.durationS
-  const timeline = (
-    <div role="group" aria-label="运行的事件" className="flex min-w-0 flex-col gap-1.5">
-      <div className="relative h-6 rounded-md border border-border bg-muted/40">
-        {events.map((event, index) => (
-          <span
-            key={`${event.kind}-${index}`}
-            aria-hidden="true"
-            title={eventMarkerLabel(event)}
-            className="absolute top-1.5 h-3 w-1 -translate-x-1/2 rounded-full bg-[var(--info)]"
-            style={{ left: `${durationS > 0 ? (event.sim_time_s / durationS) * 100 : 0}%` }}
-          />
-        ))}
-        <span data-playhead-at={playback.simTimeS} aria-hidden="true" className="absolute top-[-0.25rem] h-7 w-0.5 rounded-full bg-[var(--ring)]" style={{ left: `${durationS > 0 ? Math.min(100, (playback.simTimeS / durationS) * 100) : 0}%` }} />
-      </div>
-      <p className="text-xs leading-5 text-muted-foreground">
-        0 s — {durationS.toFixed(1)} s；播放头在 {playback.simTimeS.toFixed(1)} s，每个窗口 {Math.round(playback.windowS * 1000)} ms
-        {meta !== null ? `，共 ${meta.frame_count} 个窗口` : ""}。事件 {events.length} 个，随时间的曲线从「数据」页打开。
-      </p>
-    </div>
-  )
+  const timeline = <RunTimeline controls={playback} events={events} frameCount={meta === null ? null : meta.frame_count} eventsNote="随时间的曲线从「数据」页打开。" />
 
   return (
     <TwinWorkspaceFrame
@@ -475,8 +456,8 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
       timeline={{ title: "运行的时间轴", children: timeline }}
       drawer={
         curvesOpen && manifest !== null ? (
-          <WorkspaceDrawer title="随时间的曲线" onClose={closeCurves} size="wide">
-            <Panel label="随时间的曲线" description="全网与所选节点在各统计窗口的读数，与播放头同步。">
+          <WorkspaceDrawer title="随时间的曲线" description="全网与所选节点在各统计窗口的读数，与播放头同步。" onClose={closeCurves} size="wide">
+            <Panel label="随时间的曲线" unheaded>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <LegendColorbar scale="confidence" />
                 <LegendColorbar scale="sinr" className="w-56" />

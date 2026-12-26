@@ -38,6 +38,12 @@ export interface PanelProps {
   readonly className?: string
   /** A panel whose content goes to its edge (a table) keeps no space around it. */
   readonly flush?: boolean
+  /**
+   * A panel drawn inside a drawer that already names it: it draws its content alone, under the
+   * drawer's own heading, and keeps its name for a reader only — so that a name is never written
+   * twice on one screen. What it offers (`extra`) stands in a row above its content.
+   */
+  readonly unheaded?: boolean
   readonly children: ReactNode
 }
 
@@ -52,10 +58,19 @@ export function Panel({
   icon,
   className,
   flush = false,
+  unheaded = false,
   children,
 }: PanelProps): ReactElement {
   const Heading = level === 3 ? "h3" : "h2"
   const quiet = level === 3
+  if (unheaded) {
+    return (
+      <section aria-label={label} className={cn("flex min-w-0 flex-col gap-4", className)}>
+        {extra !== undefined && <div className="flex flex-wrap items-center gap-2">{extra}</div>}
+        {children}
+      </section>
+    )
+  }
   return (
     <section
       aria-label={label}
@@ -227,9 +242,12 @@ export function StatCard({
         className,
       )}
     >
+      {/* Inline, the name gives way to the number: it is cut with an ellipsis in a narrow card,
+          and the number stays whole. On its own line, it never shrinks. */}
       <p
         className={cn(
-          "flex min-w-0 shrink-0 items-center gap-1.5 truncate text-field font-medium",
+          "flex min-w-0 items-center gap-1.5 truncate text-field font-medium",
+          !inline && "shrink-0",
           plain ? "text-muted-foreground" : word,
         )}
       >

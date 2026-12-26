@@ -861,8 +861,9 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
     switch (drawer) {
       case "library":
         return (
-          <WorkspaceDrawer title="场景库" description="平台与您保存的场景、保存导出与导入，以及运行记录。" onClose={closeDrawer} extra={null}>
+          <WorkspaceDrawer title="场景库" description="平台与您保存的场景，各带规范输入指纹（sha256）；保存、导出与导入，以及运行记录。" onClose={closeDrawer} extra={null}>
             <SceneLibraryPanel
+              unheaded
               client={client}
               scenes={scenes ?? []}
               draft={draft}
@@ -880,7 +881,7 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
         return (
           <WorkspaceDrawer title="动作导演" description="为场景的脚本加入一个定时动作：选类型、目标和时刻，加入后立即生效。" onClose={closeDrawer}>
             {draft !== null && (
-              <ActionDirector draft={draft} disabled={!live.ready} durationS={playback?.durationS ?? scene?.bundle.scenario.duration_s ?? 0} simTimeS={simTimeS} onSchedule={onSchedule} />
+              <ActionDirector unheaded draft={draft} disabled={!live.ready} durationS={playback?.durationS ?? scene?.bundle.scenario.duration_s ?? 0} simTimeS={simTimeS} onSchedule={onSchedule} />
             )}
           </WorkspaceDrawer>
         )
@@ -927,6 +928,8 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
         simTimeS: playback?.durationS === undefined ? null : simTimeS,
         durationS: playback?.durationS ?? null,
         playing: playback?.playing ?? null,
+        // The engine at work on the scene — a scene being opened and computed, or an edit being recomputed — is said before the run's state.
+        computing: live.busy || live.computing !== null,
         engine: engineBackend === null ? null : engineBackend === "python_ref" ? "Python 引擎" : "ns-3 + 5G-LENA 引擎",
         host,
         simplification,

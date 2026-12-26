@@ -1212,7 +1212,8 @@ describe("refusals across the gateway's routes", () => {
       path: "/api/v1/twin/coverage/delta",
       run: async (user) => {
         openTab("数据")
-        await waitFor(() => expect(screen.getAllByText("内置射线追踪").length).toBeGreaterThan(0))
+        // The baseline can be set only once a field is there to keep: the page says so by enabling the way to it.
+        await waitFor(() => expect(screen.getByRole("button", { name: "设为对照" }).hasAttribute("disabled")).toBe(false))
         await user.click(screen.getByRole("button", { name: "设为对照" }))
         await user.click(screen.getByRole("button", { name: "重算射线" }))
       },
@@ -1572,5 +1573,24 @@ describe("an action of a scene's script that carries no parameters", () => {
     expect(rejections.count()).toBe(0)
     rejections.stop()
     expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).not.toBeNull()
+  })
+})
+
+describe("the drawers of the laboratory's workflow", () => {
+  it("name what they hold once: a panel a drawer holds draws no second heading of the drawer's own name", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway, "/twin/workbench", { tab: "实验" })
+
+    // The scene library's drawer is open as the workbench's address opens it: its name stands once,
+    // as the drawer's own heading of the second level, and the library's table follows it.
+    const library = screen.getByRole("dialog", { name: "场景库" })
+    expect(within(library).getAllByRole("heading", { name: "场景库" })).toHaveLength(1)
+    expect(within(library).getAllByRole("heading", { level: 2 }).map(textOf)).toEqual(["场景库", "保存、导出与导入", "运行记录"])
+    expect(within(library).getByRole("table", { name: "场景库" })).toBeDefined()
+
+    openDrawer("动作导演")
+    const director = screen.getByRole("dialog", { name: "动作导演" })
+    expect(within(director).getAllByRole("heading", { name: "动作导演" })).toHaveLength(1)
+    expect(within(director).getByRole("combobox", { name: "动作类型" })).toBeDefined()
   })
 })

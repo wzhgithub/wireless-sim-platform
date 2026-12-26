@@ -197,7 +197,12 @@ describe("the library of the factory's demonstrations", () => {
     for (const name of names) {
       expect(name).toContain("60 s")
     }
-    expect(screen.getByRole("dialog", { name: "演示实验库" })).toBeDefined()
+    // The sheet names itself once: the library it holds draws no second heading of that name, and
+    // keeps its carousel's controls in a row above the demonstrations.
+    const sheet = screen.getByRole("dialog", { name: "演示实验库" })
+    expect(within(sheet).getAllByRole("heading", { name: "演示实验库" })).toHaveLength(1)
+    expect(within(sheet).getByRole("button", { name: "下一个" })).toBeDefined()
+    expect(within(sheet).getByRole("checkbox", { name: "自动轮播" })).toBeDefined()
   })
 
   it("shows the chosen demonstration's story and its script, and offers to run it", async () => {

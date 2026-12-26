@@ -8,8 +8,9 @@
  * in a session and compute it exactly; the runs the user has made, with the way to play one; the
  * engines this host can run; the architecture of the twin; and what the place's data is and where
  * it came from. Each page the workspace gathered — the algorithm engines, the job pipeline, the
- * run data centre, the live data, the demonstrations and the high-speed corridor — opens from here
- * as a sheet over the scene, at the address it always had.
+ * run data centre, the live data and the demonstrations — opens from here as a sheet over the
+ * scene, at the address it always had; the high-speed corridor is a mode of the workspace of its
+ * own (`CorridorMode`).
  */
 
 import { useEffect, useMemo, useState } from "react"
@@ -19,12 +20,11 @@ import { useGatewayClient } from "../../session/SessionContext"
 import { ErrorNotice } from "../../results/RequestStates"
 import { Button, DataTable, EmptyState, LabeledField, Panel, RadioChoice, SelectBox, StatCard, StatGrid, StatusTag, TextLink } from "../../ui/kit"
 import { fetchTwinVenue, fetchTwinVenues } from "../api/twinClient"
-import type { PlaybackMetaJson, TwinSceneBundleJson, TwinVenueJson, TwinVenueSummaryJson } from "../api/types"
+import type { PlaybackMetaJson, PlaybackNodeInfoJson, TwinSceneBundleJson, TwinVenueJson, TwinVenueSummaryJson } from "../api/types"
 import { EngineBackendCards } from "../architecture/EngineBackendCards"
 import { FiveLayerImplementation } from "../architecture/FiveLayerImplementation"
 import { FivePartArchitecture } from "../architecture/FivePartArchitecture"
-import { venueChoices } from "../architecture/VenueSelector"
-import { VenueSelector } from "../architecture/VenueSelector"
+import { VenueCard, venueChoices } from "../architecture/VenueChoice"
 import { HIGH_SPEED_PRESET_ID, SHIPPED_VENUES } from "../architecture/shippedVenues"
 import { TerminalList } from "../panels/TerminalList"
 import { confidenceBoundary } from "../shared/ConfidenceBadge"
@@ -35,7 +35,6 @@ import { fetchRunHistory, fetchScene, fetchScenes } from "../workbench/workbench
 import type { TwinSceneBundleSummaryJson } from "../workbench/workbenchApi"
 import { initialDraft } from "../workbench/liveEditModel"
 import type { RunSummaryJson } from "../datacenter/datacenterApi"
-import { HighSpeedWorkbench } from "../highspeed/HighSpeedWorkbench"
 import { AlgorithmsPage } from "../algorithms/AlgorithmsPage"
 import { PipelinePage } from "../pipeline/PipelinePage"
 import { DatacenterPage } from "../datacenter/DatacenterPage"
@@ -65,9 +64,11 @@ const ARCHITECTURE_VIEWS: readonly { readonly value: ArchitectureView; readonly 
   { value: "layers", label: "平台五层实现", description: "平台按哪五层建成，每层的代码在哪里，以及贯穿各层的两条线。" },
 ]
 
+/** A page the workspace gathers as a sheet over the scene; the workbench, the playback and the corridor are modes of their own. */
+export type SheetPart = Exclude<WorkspacePart, "overview" | "workbench" | "playback" | "high-speed">
+
 /** What each sheet the opening view can open holds: its sentence on what it is for. */
-export const SHEET_DESCRIPTIONS: Readonly<Record<Exclude<WorkspacePart, "overview" | "workbench" | "playback">, string>> = {
-  "high-speed": "二十座基站与一千个异构终端的六十秒：在走廊里看列车、汽车、无人机与行人终端，用 Python 引擎或容器化 ns-3 + 5G-LENA 引擎运行，并把两次运行并排比较。",
+export const SHEET_DESCRIPTIONS: Readonly<Record<SheetPart, string>> = {
   algorithms: "把平台登记的每一个算法放到一起比较：VI-RT、MC-FM、RA-CTC，以及之后注册的任何算法，各按自己的参数运行，并与归档曲线和 ns-3 + 5G-LENA 运行对照。",
   pipeline: "一次作业经过的六个真实阶段，各阶段的调用记录、耗时与脱敏载荷；管理员可调整并发、暂停或恢复队列，并提交单步诊断作业。",
   datacenter: "一次运行留下的全部数据：字段字典、逐窗逐时隙的协议回溯、重构验证、快照与数据来源、关联分析和实时读数。",
@@ -79,7 +80,7 @@ export interface VenueModeProps {
   /** The place to open, named in the address; the first of the platform's own when none is. */
   readonly venueId: string | null
   /** The page the workspace gathered whose sheet is open; none for the opening view itself. */
-  readonly sheet: Exclude<WorkspacePart, "overview" | "workbench" | "playback"> | null
+  readonly sheet: SheetPart | null
   /** The address asked for a playback and named no run: the opening view says how to name one. */
   readonly playbackAsked: boolean
 }
@@ -94,25 +95,32 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
   const [architecture, setArchitecture] = useState<ArchitectureView>("parts")
 
   // The places: the platform's own first, in the order the owner chose, and the user's own after them.
+  // A gateway that cannot say what it stores leaves the platform's own places, and the dock says so.
   const [stored, setStored] = useState<readonly TwinVenueSummaryJson[]>([])
+  const [storedFailure, setStoredFailure] = useState<unknown>(null)
   useEffect(() => {
     let current = true
     fetchTwinVenues(client).then(
       (answer) => {
         if (current) {
           setStored(answer.venues)
+          setStoredFailure(null)
         }
       },
-      () => undefined,
+      (error: unknown) => {
+        if (current) {
+          setStored([])
+          setStoredFailure(error)
+        }
+      },
     )
     return () => {
       current = false
     }
   }, [client])
   const choices = venueChoices(stored)
-  // The corridor's address opens the workspace on the corridor, as a place of its own.
-  const chosenId =
-    venueId ?? (sheet === "high-speed" ? HIGH_SPEED_PRESET_ID : (choices[0]?.venueId ?? SHIPPED_VENUES[0]?.venueId ?? "campus-binjiang"))
+  // The place the address names, else the first of the platform's own: the Binjiang park.
+  const chosenId = venueId ?? (choices[0]?.venueId ?? SHIPPED_VENUES[0]?.venueId ?? "campus-binjiang")
   const chosen = choices.find((choice) => choice.venueId === chosenId) ?? null
 
   // The place's document, its scenes and the cast of its first scene.
@@ -222,13 +230,37 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
   const closeSheet = (): void => void navigate(WORKSPACE_PART_PATH.overview)
   const openSheet = (part: WorkspacePart): void => void navigate(WORKSPACE_PART_PATH[part])
 
-  const stations = scripted?.cast.filter((node) => node.role === "gateway" || node.role === "relay") ?? []
+  // A Base Station carries a cell of its own: a relay is counted among the nodes in support of the
+  // terminals, as the platform's own page of the corridor counts them, and keeps its own role in the scene.
+  const stations = scripted?.cast.filter((node) => node.role === "gateway") ?? []
+  const support = scripted?.cast.filter((node) => node.role !== "gateway" && node.role !== "terminal") ?? []
   const terminals = scripted?.cast.filter((node) => node.role === "terminal") ?? []
   const sceneName = bundle?.name ?? null
-  const simplification = (
+  const placeName = venue?.name ?? chosen?.name ?? chosenId
+  // What the scene on screen simplifies, read from what is drawn: the place, the scene, what each
+  // gives the picture, and what is left out — no run has been made, so nothing on it was computed.
+  const simplification = venueFailure !== null ? (
+    <>
+      <StatusTag tone="error">没有读到</StatusTag>
+      <span>{placeName}没有读到：画面上没有场景，也没有任何数字。</span>
+    </>
+  ) : venue === null ? (
+    <>
+      <StatusTag tone="processing">正在读取</StatusTag>
+      <span>正在读取{placeName}的几何与场景…</span>
+    </>
+  ) : (
     <>
       <StatusTag tone="neutral">未运行</StatusTag>
-      <span>场景按{t("Twin Venue")}的几何与场景脚本绘制，画面上没有引擎计算的结果。打开并计算后，数字由引擎给出。</span>
+      <span>
+        {placeName}按场所的几何绘制
+        {sceneName === null
+          ? scenes === null && scenesFailure === null
+            ? "，它的场景还在读取"
+            : ""
+          : `，场景「${sceneName}」的脚本把 ${String(stations.length)} 座基站和 ${String(terminals.length)} 个终端放在脚本给的位置`}
+        ；画面上没有引擎计算的结果。打开并计算后，数字由引擎给出。
+      </span>
     </>
   )
 
@@ -276,7 +308,31 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
     </div>
   )
 
+  /** The nodes of the scene's script of one kind, each with its place and the way to find it in the scene. */
+  const scriptedCastList = (name: string, nodes: readonly PlaybackNodeInfoJson[]): ReactElement =>
+    nodes.length === 0 ? (
+      <p className="text-sm text-muted-foreground">这个场所的场景没有读到{name}。</p>
+    ) : (
+      <ul aria-label={name} className="flex min-w-0 flex-col divide-y divide-border">
+        {nodes.map((node) => (
+          <li key={node.node_id} className="flex min-w-0 items-center gap-2 py-2">
+            <code className="min-w-0 flex-1 truncate text-xs text-foreground">{node.node_id}</code>
+            <span className="text-xs text-muted-foreground">
+              ({node.position_m[0].toFixed(1)}, {node.position_m[1].toFixed(1)}, {node.position_m[2].toFixed(1)}) m
+            </span>
+            <Button variant="ghost" size="sm" onClick={() => locate(node.node_id)}>
+              定位
+            </Button>
+          </li>
+        ))}
+      </ul>
+    )
+
   const precomputed = venue?.precomputed_fields ?? []
+  /** The place chosen in the bar: another place opens the opening view on it; the corridor opens its own part. */
+  const choosePlace = (next: string): void =>
+    void navigate(next === HIGH_SPEED_PRESET_ID ? WORKSPACE_PART_PATH["high-speed"] : withQuery(WORKSPACE_PART_PATH.overview, { venue: next }))
+
   const originItems = [
     { label: "场所", content: venue?.name ?? "—" },
     { label: "版本", content: chosen?.storedVersion ?? "—" },
@@ -302,8 +358,15 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
         {venueFailure !== null && (
           <ErrorNotice error={venueFailure} headline="无法读取这个场所：" onRetry={() => setAttempt((tries) => tries + 1)} />
         )}
-        <VenueSelector />
-        <Panel label="场景" description="这个场所的场景：打开一个，工作区为它新建会话并由引擎精确计算。">
+        <Panel label={t("Twin Venue")} description="场所在上面的栏里选择；这里说明所选的场所装有什么，并从这里进入。">
+          {storedFailure !== null && (
+            <p role="status" className="text-sm text-muted-foreground">
+              平台保存的场所没有读到；这里只列出平台自带的场所。
+            </p>
+          )}
+          {chosen === null ? <p className="text-sm text-muted-foreground">正在读取场所…</p> : <VenueCard place={chosen} />}
+        </Panel>
+        <Panel label="场所的场景" description="打开一个场景，工作区为它新建会话并由引擎精确计算；之后就能在场景上改动。">
           {scenePicker}
         </Panel>
         <EngineBackendCards />
@@ -344,24 +407,13 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
     stations: (
       <>
         <Panel label={t("Base Station")} description="场景脚本里的基站。打开并计算后，这里读出它们每一窗口的状态与负载。">
-          {stations.length === 0 ? (
-            <p className="text-sm text-muted-foreground">这个场所的场景没有读到基站。</p>
-          ) : (
-            <ul aria-label="基站" className="flex min-w-0 flex-col divide-y divide-border">
-              {stations.map((node) => (
-                <li key={node.node_id} className="flex min-w-0 items-center gap-2 py-2">
-                  <code className="min-w-0 flex-1 truncate text-xs text-foreground">{node.node_id}</code>
-                  <span className="text-xs text-muted-foreground">
-                    ({node.position_m[0].toFixed(1)}, {node.position_m[1].toFixed(1)}, {node.position_m[2].toFixed(1)}) m
-                  </span>
-                  <Button variant="ghost" size="sm" onClick={() => locate(node.node_id)}>
-                    定位
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
+          {scriptedCastList("基站", stations)}
         </Panel>
+        {support.length > 0 && (
+          <Panel label="支持节点" description="中继、被动监测节点与干扰机：它们支持终端，自己不是基站。">
+            {scriptedCastList("支持节点", support)}
+          </Panel>
+        )}
         {ways(["high-speed"])}
       </>
     ),
@@ -444,7 +496,7 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
     <TwinWorkspaceFrame
       status={{
         part: sheet === null ? undefined : WORKSPACE_PART_TITLE[sheet],
-        venue: { choices: choices.map((choice) => ({ id: choice.venueId, label: choice.name })), chosen: chosenId, onChoose: (next) => void navigate(withQuery(WORKSPACE_PART_PATH.overview, { venue: next })) },
+        venue: { choices: choices.map((choice) => ({ id: choice.venueId, label: choice.name })), chosen: chosenId, onChoose: choosePlace },
         scene: sceneName,
         run: null,
         simTimeS: null,
@@ -478,11 +530,9 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
   )
 
   /** The sheet of a page the workspace gathered, open over the scene. */
-  function sheetOf(part: Exclude<WorkspacePart, "overview" | "workbench" | "playback">): ReactElement {
+  function sheetOf(part: SheetPart): ReactElement {
     const content: ReactNode = (() => {
       switch (part) {
-        case "high-speed":
-          return <HighSpeedWorkbench />
         case "algorithms":
           return <AlgorithmsPage />
         case "pipeline":
@@ -492,7 +542,7 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
         case "realtime":
           return <RealtimePage />
         case "demos":
-          return <DemoLibrary />
+          return <DemoLibrary unheaded />
       }
     })()
     return (

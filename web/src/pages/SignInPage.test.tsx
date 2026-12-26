@@ -52,7 +52,8 @@ describe("the sign-in page", () => {
 
     await submitForm(user)
 
-    await waitFor(() => expect(screen.getByRole("heading", { name: "场景" })).toBeDefined())
+    // The console's first page is the Twin Workspace (ADR-0014): its one heading of the first level names it.
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).toBeDefined())
     expect(screen.queryByLabelText("用户名")).toBeNull()
     expect(gateway.requests.some((request) => request.path === "/api/v1/auth/sign-in")).toBe(true)
   })
@@ -119,7 +120,8 @@ describe("the sign-in page", () => {
     expect(sending.hasAttribute("disabled")).toBe(true)
     await user.click(sending)
 
-    await waitFor(() => expect(screen.getByRole("heading", { name: "场景" })).toBeDefined())
+    // The console's first page is the Twin Workspace (ADR-0014): its one heading of the first level names it.
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).toBeDefined())
     const signIns = gateway.requests.filter((request) => request.path === "/api/v1/auth/sign-in")
     expect(signIns).toHaveLength(1)
   })
@@ -127,6 +129,7 @@ describe("the sign-in page", () => {
   it("does not ask a signed-in user to sign in again", async () => {
     const gateway = new FakeGateway(fakeUser())
     renderSignIn(gateway)
-    await waitFor(() => expect(screen.getByRole("heading", { name: "场景" })).toBeDefined())
+    // The console's first page is the Twin Workspace (ADR-0014): its one heading of the first level names it.
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).toBeDefined())
   })
 })

@@ -125,6 +125,40 @@ describe("the frame of the Twin Workspace", () => {
     expect(text).toContain("引擎—")
   })
 
+  it("says the engine is computing while it computes, whatever run is on screen, so that the word never reads against the line under it", () => {
+    const status = { venue: null, scene: "实验室：工作台", engine: "Python 引擎", host: null, simplification: <p role="status">正在精确计算：打开场景…</p> }
+    const frame = (run: string | null, playing: boolean | null, computing: boolean) => (
+      <Inside>
+        <TwinWorkspaceFrame
+          status={{ ...status, run, playing, computing, simTimeS: run === null ? null : 12, durationS: run === null ? null : 60 }}
+          stage={<p>场景</p>}
+          tab="overview"
+          onTabChange={() => undefined}
+          panels={PAGES}
+        />
+      </Inside>
+    )
+    /** The state words the bar shows, among the ones it can show. */
+    const words = (): string[] => {
+      const bar = screen.getByRole("heading", { level: 1, name: "数字孪生工作区" }).closest(".twin-workspace-status") as HTMLElement
+      return ["计算中", "已暂停", "仿真运行中", "未运行"].filter((word) => within(bar).queryByText(word) !== null)
+    }
+
+    // The first exact computation of a scene: nothing is on screen yet, and the engine is at work.
+    const view = render(frame(null, null, true))
+    expect(words()).toEqual(["计算中"])
+
+    // An edit of a run on screen is being recomputed: computing, not paused.
+    view.rerender(frame("run-1", false, true))
+    expect(words()).toEqual(["计算中"])
+
+    // Nothing is being computed: the word is the run's own.
+    view.rerender(frame("run-1", false, false))
+    expect(words()).toEqual(["已暂停"])
+    view.rerender(frame("run-1", true, false))
+    expect(words()).toEqual(["仿真运行中"])
+  })
+
   it("carries the stylesheet that lays the screen out: the scene fills the room, and a narrow window stacks the panels below it", async () => {
     const specifier = ["node", "fs"].join(":")
     const fs = (await import(specifier)) as { readFileSync(path: string, encoding: string): string }

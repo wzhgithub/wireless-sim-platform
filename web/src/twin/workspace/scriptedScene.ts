@@ -30,7 +30,9 @@ export function scriptedSceneOf(bundle: TwinSceneBundleJson, venue: TwinVenueJso
     }
     const metadata = profile["metadata"]
     const type = typeof metadata === "object" && metadata !== null ? (metadata as Record<string, unknown>)["terminal_type"] : undefined
-    const role = profile.role === "relay" ? "gateway" : profile.role
+    // A node keeps the role its profile gives it: a relay is drawn as the station it stands in for,
+    // and is counted among the nodes in support of the terminals, not among the base stations.
+    const role = profile.role
     return [
       {
         node_id: nodeId,

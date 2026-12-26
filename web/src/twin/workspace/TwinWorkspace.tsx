@@ -5,9 +5,9 @@
  * view of a place — the Binjiang park first. The addresses of the nine pages the workspace
  * gathered still open what they opened: the workbench's address opens the workspace on its scene
  * library and its edits; a playback address that names a run opens the workspace playing that
- * run; the high-speed corridor's address opens the workspace on that scene; and the addresses of
- * the algorithm engines, the job pipeline, the run data centre, the live data and the
- * demonstrations open the sheet that holds what each page held.
+ * run; the high-speed corridor's address opens the workspace on the corridor, drawn in its scene;
+ * and the addresses of the algorithm engines, the job pipeline, the run data centre, the live data
+ * and the demonstrations open the sheet that holds what each page held.
  *
  * Every twin page is wrapped in the providers a twin page keeps, so that the one choice of words
  * holds everywhere and a notice a part of the workspace pushes is shown.
@@ -22,6 +22,8 @@ import type { WorkspacePart } from "./workspaceRoutes"
 import { VenueMode } from "./VenueMode"
 import { WorkbenchMode } from "./WorkbenchMode"
 import { PlaybackMode } from "./PlaybackMode"
+import { CorridorMode } from "./CorridorMode"
+import { HIGH_SPEED_PRESET_ID } from "../architecture/shippedVenues"
 import "./workspace.css"
 
 /** Where a run's id is read from in a playback address. */
@@ -76,6 +78,10 @@ function WorkspaceOf({ address, pollMs }: { readonly address: WorkspaceAddress; 
     // The workbench address opens the workspace on its scene library and its edits.
     return <WorkbenchMode pollMs={pollMs} bundleId={address.bundleId} venueId={address.venueId} libraryOpen />
   }
+  if (address.part === "high-speed" || (address.part === "overview" && address.venueId === HIGH_SPEED_PRESET_ID)) {
+    // The corridor's address opens the workspace on the corridor, drawn in its scene with its controls beside it.
+    return <CorridorMode />
+  }
   return (
     <VenueMode
       venueId={address.venueId}
@@ -86,6 +92,6 @@ function WorkspaceOf({ address, pollMs }: { readonly address: WorkspaceAddress; 
 }
 
 /** Whether a part is a page the workspace gathered, which opens as a sheet over the scene. */
-function isSheetPart(part: WorkspacePart): part is Exclude<WorkspacePart, "overview" | "workbench" | "playback"> {
-  return part !== "overview" && part !== "workbench" && part !== "playback"
+function isSheetPart(part: WorkspacePart): part is Exclude<WorkspacePart, "overview" | "workbench" | "playback" | "high-speed"> {
+  return part !== "overview" && part !== "workbench" && part !== "playback" && part !== "high-speed"
 }
