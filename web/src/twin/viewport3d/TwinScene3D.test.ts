@@ -1,4 +1,4 @@
-import { InstancedMesh, Line, Mesh, PlaneGeometry, Vector3 } from "three"
+import { InstancedMesh, Line, Mesh, Vector3 } from "three"
 import { describe, expect, it, vi } from "vitest"
 import { HANDOVER, OCCLUSION, playbackFrameFixture, playbackMetaFixture, stationId, venueFixture } from "../api/twinFixtures"
 import { buildTwinScene } from "../shared/twinScene"
@@ -6,6 +6,7 @@ import type { TwinScene } from "../shared/twinScene"
 import { focusPose, poseForPreset } from "./cameraRig"
 import type { CameraPose } from "./cameraRig"
 import { TwinScene3D } from "./TwinScene3D"
+import { MarkLayer } from "./marks"
 
 const shape = { stationCount: 2, terminalCount: 6 }
 
@@ -155,12 +156,13 @@ describe("the scene and a control of the camera", () => {
     expect(rig.targetWorld().z).toBeCloseTo(-12, 3)
   })
 
-  it("takes up a view a control of the camera put it in, without moving the camera", () => {
+  it("takes up a view a control of the camera put it in without moving the camera, and keeps the point it looks at inside the place", () => {
     const rig = rigOf(sceneOf())
 
-    rig.adoptCamera(new Vector3(1, 2, 3), new Vector3(4, 5, 6))
+    // The control's target lies 5 m up, above the laboratory's 4 m: it is kept to the place's top.
+    rig.adoptCamera(new Vector3(1, 2, 3), new Vector3(4, 5, -6))
 
-    expect(rig.pose()).toEqual({ position: [1, -3, 2], target: [4, -6, 5] })
+    expect(rig.pose()).toEqual({ position: [1, -3, 2], target: [4, 6, 4] })
     expect(rig.takeCameraMoved()).toBe(false)
   })
 })
@@ -189,14 +191,17 @@ describe("the place the scene draws, as it comes to be known", () => {
     expect(rig.obstacleIds()).toEqual([])
     expect(rig.nodeIds()).toHaveLength(8)
 
+    expect(rig.groundLayers()).toEqual(["ground"])
+
     rig.update(sceneOfVenue(venueFixture()))
 
     expect(rig.obstacleIds()).toEqual(["bldg-a", "bldg-b", "rru-pole"])
     // The nodes are still drawn, each once.
     expect(rig.nodeIds()).toHaveLength(8)
-    // The ground was drawn again for the place, not added to: the one ground and the venue's lawn
-    // lie flat, and no second ground lies under them.
-    expect(meshesOf(rig).filter((mesh) => mesh.geometry instanceof PlaneGeometry)).toHaveLength(2)
+    // The ground was drawn again for the place, not added to: one ground carries what the venue
+    // lays on it — its road, its lawn, its tree and the shadow of what stands there.
+    expect(meshesOf(rig).filter((mesh) => mesh.name === "ground")).toHaveLength(1)
+    expect(rig.groundLayers()).toEqual(["ground", "road", "green", "tree-shadow", "shadow"])
   })
 
   it("is drawn again when the venue changes for another, and follows its changes", () => {
@@ -216,11 +221,11 @@ describe("the place the scene draws, as it comes to be known", () => {
 
   it("is not drawn again from one window to the next, when neither the place nor the cast changed", () => {
     const rig = rigOf(sceneOf())
-    const ground = meshesOf(rig).find((mesh) => mesh.geometry instanceof PlaneGeometry)
+    const ground = meshesOf(rig).find((mesh) => mesh.name === "ground")
 
     rig.update(sceneOf(10))
 
-    expect(meshesOf(rig).find((mesh) => mesh.geometry instanceof PlaneGeometry)).toBe(ground)
+    expect(meshesOf(rig).find((mesh) => mesh.name === "ground")).toBe(ground)
   })
 })
 
@@ -309,9 +314,20 @@ describe("the ray through what blocks a node's way, as the node moves", () => {
 })
 
 describe("letting a scene go", () => {
-  it("releases the instanced solids of its nodes as well as everything else", () => {
+  /** Every instanced drawing in the scene, whichever group it stands in. */
+  const instancedOf = (rig: TwinScene3D): InstancedMesh[] => {
+    const found: InstancedMesh[] = []
+    rig.scene.traverse((object) => {
+      if (object instanceof InstancedMesh) {
+        found.push(object)
+      }
+    })
+    return found
+  }
+
+  it("releases the instanced drawings — the trees — as well as everything else", () => {
     const rig = rigOf(sceneOf())
-    const instanced = rig.scene.children.flatMap((child) => [...child.children]).filter((child): child is InstancedMesh => child instanceof InstancedMesh)
+    const instanced = instancedOf(rig)
     expect(instanced.length).toBeGreaterThan(0)
     const released = vi.spyOn(InstancedMesh.prototype, "dispose")
 
@@ -320,14 +336,18 @@ describe("letting a scene go", () => {
     expect(released).toHaveBeenCalledTimes(instanced.length)
   })
 
-  it("releases the solids of the nodes it drew before when the cast changes", () => {
+  it("releases what it drew before when the place is drawn again, and draws the same place once", () => {
     const rig = rigOf(sceneOf())
-    const instanced = rig.scene.children.flatMap((child) => [...child.children]).filter((child): child is InstancedMesh => child instanceof InstancedMesh)
+    const instanced = instancedOf(rig)
     const released = vi.spyOn(InstancedMesh.prototype, "dispose")
+    const layersReleased = vi.spyOn(MarkLayer.prototype, "dispose")
 
     rig.update(buildTwinScene({ venue: venueFixture(), meta: playbackMetaFixture({ stationCount: 3, terminalCount: 6 }), frame: null, selectedNodeId: null }))
 
     expect(released).toHaveBeenCalledTimes(instanced.length)
+    expect(layersReleased).toHaveBeenCalledTimes(1)
+    // The trees are drawn again, once.
+    expect(instancedOf(rig)).toHaveLength(instanced.length)
   })
 })
 

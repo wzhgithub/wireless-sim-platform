@@ -9,6 +9,13 @@
  * them: when the scene moves it — a flight, a followed node — the control keeps to where the
  * scene is looking, and when the person pans, the scene takes up the view the control reached.
  *
+ * The renderer is set up deliberately: a tone mapping that keeps the sky and the shadows in
+ * range, the page's own colour space at the output, shadows from the sun drawn once for the
+ * place and again only when the camera comes to look at another stretch of it, and a pixel
+ * ratio kept within bounds. The scene is drawn only when something in it changes — a window of
+ * the run, a flight, the dots of traffic, the person turning the camera — and then for as long
+ * as it goes on changing; a still scene is drawn once and left alone.
+ *
  * The renderer and the control are the console's own build of Three.js. Nothing is loaded for
  * them. The canvas is this component's own, and the graphics context is opened for it only when
  * it is drawn on — never before, and never for a view that is not on screen. When the canvas
@@ -19,12 +26,13 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react"
 import type { ReactElement } from "react"
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js"
-import { WebGLRenderer } from "three"
+import { ACESFilmicToneMapping, PCFShadowMap, SRGBColorSpace, TOUCH, WebGLRenderer } from "three"
 import type { CameraRequest } from "../shared/cameraPresets"
+import { reachOf } from "./cameraRig"
 import type { HoverReadout } from "../shared/sceneReadout"
 import type { TwinScene } from "../shared/twinScene"
 import { useElementSize } from "../viewport2d/useElementSize"
-import { azimuthOf, focusPose } from "./cameraRig"
+import { azimuthOf } from "./cameraRig"
 import { TwinScene3D } from "./TwinScene3D"
 import type { TwinSceneColours } from "./TwinScene3D"
 
@@ -47,13 +55,15 @@ export interface SceneCanvasProps {
   readonly onUnavailable: () => void
   /** Told which way the camera is looking, in degrees clockwise from the place's north, when that changes. */
   readonly onAzimuth?: (degrees: number) => void
+  /** Whether the dots of traffic run along the access lines; they do unless a page stills them. */
+  readonly trafficFlowing?: boolean
 }
 
 /** How far the pointer must move before a press is a turn of the camera and not a click. */
 const CLICK_TOLERANCE_PX = 4
 
 /** The sharpest the canvas is drawn, in device pixels to a CSS pixel. */
-const MOST_PIXEL_RATIO = 2
+export const MOST_PIXEL_RATIO = 2
 
 /**
  * The canvases whose graphics context was given up. A browser does not give a canvas that
@@ -67,7 +77,7 @@ const spentCanvases = new WeakSet<HTMLCanvasElement>()
  * Draws the scene on a canvas of its own with WebGL.
  */
 export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(function SceneCanvas(
-  { scene, selectedNodeId, order, followedNodeId, colours, onSelect, onHover, onUnavailable, onAzimuth },
+  { scene, selectedNodeId, order, followedNodeId, colours, onSelect, onHover, onUnavailable, onAzimuth, trafficFlowing = true },
   ref,
 ): ReactElement {
   const host = useRef<HTMLDivElement | null>(null)
@@ -79,6 +89,8 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
   const rigRef = useRef<TwinScene3D | null>(null)
   rigRef.current = rig
   const size = useElementSize(host)
+  // Asks for the next frame to be drawn; the drawing loop sets it, and the rest of the component asks through it.
+  const requestFrame = useRef<() => void>(() => undefined)
 
   // The canvas's listeners outlive a render, and ask for the page's latest answers.
   const latest = useRef({ scene, selectedNodeId, onSelect, onHover, onAzimuth, onUnavailable })
@@ -87,7 +99,10 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
   useImperativeHandle(ref, () => ({ zoomBy: (factor: number) => rigRef.current?.zoomBy(factor) }), [])
 
   useEffect(() => {
-    rig?.update(scene, selectedNodeId)
+    if (rig !== null) {
+      rig.update(scene, selectedNodeId)
+      requestFrame.current()
+    }
   }, [rig, scene, selectedNodeId])
 
   const orderedSerial = order.serial
@@ -98,18 +113,25 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
     if (order.preset === "focus") {
       const node = scene.nodes.find((candidate) => candidate.id === order.nodeId)
       if (node !== undefined) {
-        rig.flyTo(focusPose(node.position, scene.bounds))
+        rig.flyToFocus(node.position, scene)
       }
-      return
+    } else {
+      rig.flyToPreset(order.preset, scene, followedNodeId)
     }
-    rig.flyToPreset(order.preset, scene, followedNodeId)
     // A view is taken when it is asked for; what follows is no concern of this effect.
+    requestFrame.current()
   }, [rig, orderedSerial])
 
   const followed = followedNodeId
   useEffect(() => {
     rig?.follow(followed, scene)
-  }, [rig, followed])
+    requestFrame.current()
+  }, [rig, followed, scene])
+
+  useEffect(() => {
+    rig?.setTrafficFlowing(trafficFlowing)
+    requestFrame.current()
+  }, [rig, trafficFlowing])
 
   useEffect(() => {
     let element = canvas.current
@@ -147,18 +169,34 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
       return
     }
     const drawingRef = drawing
+    // The renderer is set up once, for the scene it will draw: the page's colours at the output,
+    // a tone mapping that keeps a bright sky and a shadowed street both in range, the sun's
+    // shadows drawn once for the place, and no more device pixels to a pixel than a screen shows.
+    drawing.outputColorSpace = SRGBColorSpace
+    drawing.toneMapping = ACESFilmicToneMapping
+    drawing.toneMappingExposure = 1.05
+    drawing.shadowMap.enabled = true
+    drawing.shadowMap.type = PCFShadowMap
+    drawing.shadowMap.autoUpdate = false
+    drawing.shadowMap.needsUpdate = true
+    drawing.setPixelRatio(Math.min(window.devicePixelRatio || 1, MOST_PIXEL_RATIO))
     const drawn = new TwinScene3D(latest.current.scene, colours)
     drawn.update(latest.current.scene, latest.current.selectedNodeId)
-    drawing.setPixelRatio(Math.min(window.devicePixelRatio || 1, MOST_PIXEL_RATIO))
+    drawn.setTrafficFlowing(trafficFlowing)
     renderer.current = drawing
     setRig(drawn)
 
     const control = new OrbitControls(drawn.camera, element)
     control.enableDamping = true
     control.dampingFactor = 0.08
-    // The camera does not go under the ground.
+    // The camera does not go under the ground, nor further from the place than its whole extent twice over.
     control.maxPolarAngle = Math.PI / 2 - 0.02
+    control.minDistance = 2
+    control.maxDistance = reachOf(latest.current.scene.bounds) * 3
     control.zoomSpeed = 1.1
+    // One finger turns the camera and two fingers pan and zoom it, as on a phone.
+    control.touches.ONE = TOUCH.ROTATE
+    control.touches.TWO = TOUCH.DOLLY_PAN
 
     const onContextLost = (event: Event): void => {
       // The context is not restored by default: let the viewport know, and draw the plan instead.
@@ -210,43 +248,85 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
     element.addEventListener("pointermove", readOut)
     element.addEventListener("pointerleave", onPointerLeave)
 
-    let frame = 0
-    let previous = performance.now()
+    // How many frames have been drawn, told to the page through the host, so that it can be seen
+    // that a still scene is left alone.
+    let frames = 0
+    let running = false
+    let requested = 0
+    // The time of the frame before, as the browser's own clock gave it; null before the first
+    // frame of a run, which then stands still.
+    let previous: number | null = null
+    // True while the loop itself asks the control to settle, so that the control's own
+    // announcement of that change is not taken for a person's.
+    let settling = false
     // The compass reads the whole degrees; it is told only when what it reads changes.
     let lastBearing = Number.NaN
     const tick = (now: number): void => {
-      const seconds = Math.min(0.1, Math.max(0, (now - previous) / 1000))
+      running = false
+      const seconds = previous === null ? 0 : Math.min(0.1, Math.max(0, (now - previous) / 1000))
       previous = now
       drawn.advance(seconds)
       // The scene moved the camera: the control keeps to where the scene is looking.
       if (drawn.takeCameraMoved()) {
         control.target.copy(drawn.targetWorld())
       }
-      control.update()
+      settling = true
+      const moving = control.update()
+      settling = false
       if (!control.target.equals(drawn.targetWorld())) {
-        // The person panned: the scene takes up the view the control reached.
+        // The person panned: the scene takes up the view the control reached, and keeps what it
+        // looks at inside the place.
         drawn.adoptCamera(drawn.camera.position, control.target)
       }
-      drawn.syncMarkerVisibility()
+      drawn.focusShadows()
+      if (drawn.takeShadowDirty()) {
+        drawingRef.shadowMap.needsUpdate = true
+      }
+      drawn.syncOverlay(element.clientHeight, drawingRef.getPixelRatio())
       const bearing = Math.round(azimuthOf(drawn.pose()))
       if (bearing !== lastBearing) {
         lastBearing = bearing
         latest.current.onAzimuth?.(bearing)
       }
       drawingRef.render(drawn.scene, drawn.camera)
-      // The view is drawn for as long as it is on screen; the frame asked for here is the one
-      // taken back when it leaves it.
-      frame = requestAnimationFrame(tick)
+      frames += 1
+      if (host.current !== null) {
+        host.current.dataset["frames"] = String(frames)
+      }
+      // Another frame is asked for only while something goes on moving: a flight, a ring, the
+      // dots of traffic, or the camera still settling after a turn. When nothing does, the run
+      // ends here, and the next frame that is asked for starts from a standstill.
+      if (drawn.isAnimating() || moving) {
+        requestFrame()
+      } else {
+        previous = null
+      }
     }
-    frame = requestAnimationFrame(tick)
+    const requestFrame = (): void => {
+      if (!running) {
+        running = true
+        requested = requestAnimationFrame(tick)
+      }
+    }
+    requestFrame.current = requestFrame
+    // The control announces each change a person makes to it: a turn, a pan or a zoom draws a frame.
+    control.addEventListener("change", () => {
+      if (!settling) {
+        requestFrame()
+      }
+    })
+    requestFrame()
 
     return () => {
-      cancelAnimationFrame(frame)
+      if (running) {
+        cancelAnimationFrame(requested)
+      }
       element.removeEventListener("webglcontextlost", onContextLost)
       element.removeEventListener("pointerdown", onPointerDown)
       element.removeEventListener("pointerup", onPointerUp)
       element.removeEventListener("pointermove", readOut)
       element.removeEventListener("pointerleave", onPointerLeave)
+      control.removeEventListener("change", requestFrame)
       control.dispose()
       // Everything the canvas held is let go: the scene, the renderer, and the graphics context
       // the renderer opened for the canvas, which the browser may then give to another.
@@ -265,10 +345,11 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
   useEffect(() => {
     renderer.current?.setSize(width, height, false)
     rig?.resize(width, height)
+    requestFrame.current()
   }, [rig, width, height])
 
   return (
-    <div ref={host} className="h-full w-full">
+    <div ref={host} className="h-full w-full" data-frames="0">
       <canvas ref={canvas} className="block h-full w-full touch-none" />
     </div>
   )

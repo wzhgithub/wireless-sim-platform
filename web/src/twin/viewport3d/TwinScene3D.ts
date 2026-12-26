@@ -1,18 +1,23 @@
 /**
  * The scene of a window of a run as Three.js holds it, and the camera that looks at it (features
- * 7–10 and 13–18, 21): the place's ground and bodies, its scenery, every node as a solid that
- * says what it is, the lines from each terminal to the station serving it with traffic running
- * along them, the ray a blocked terminal's way takes, and the ring of a handover.
+ * 7–10 and 13–18, 21): the place — its ground painted from the venue's own scenery, its
+ * buildings solid with facades, its trees, the sky, the sun and the distance that fades into the
+ * sky — and, over it, every node as a mark that says what it is at any distance, each station on
+ * its roof with its panels and a tag that names it, the lines from the terminals to the stations
+ * serving them with traffic running along them, the mark of a handover and the mark of a
+ * blockage, and a coverage field laid over the ground when a page passes one.
  *
  * The class knows Three.js and nothing of the page: no renderer, no canvas, no pointer. That is
- * what lets it be asked questions where nothing is drawn — which node a ray from the camera hits,
- * which marks a body hides, where a flight has got to — and drawn by a canvas where something is.
- * A page moves the camera by posing it ({@link TwinScene3D.setPose}), flying it
+ * what lets it be asked questions where nothing is drawn — which node a pixel of the viewport
+ * shows, which marks a body hides, where a flight has got to — and drawn by a canvas where
+ * something is. A page moves the camera by posing it ({@link TwinScene3D.setPose}), flying it
  * ({@link TwinScene3D.flyTo}), or following a node ({@link TwinScene3D.follow}), and carries a
  * flight and the animations on by the time that passed ({@link TwinScene3D.advance}).
  *
- * Where the place has more than a handful of nodes, the terminals are drawn as instances of one
- * solid rather than as an object each, so that a thousand of them cost what a few do.
+ * Where the place has many of a thing, the thing is drawn as one: the walls of every building of
+ * one look as one drawing, the roofs as one, the trees as two, and the marks of the nodes as a
+ * dozen. So the park of the reference — 312 buildings, 1,474 trees and 200 terminals — costs
+ * what a handful of objects do.
  */
 
 import {
@@ -21,14 +26,11 @@ import {
   BufferGeometry,
   CanvasTexture,
   Color,
-  ConeGeometry,
   CylinderGeometry,
-  DirectionalLight,
+  DataTexture,
   DoubleSide,
   EdgesGeometry,
-  ExtrudeGeometry,
   Group,
-  HemisphereLight,
   IcosahedronGeometry,
   InstancedMesh,
   Line,
@@ -39,33 +41,40 @@ import {
   Mesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
-  OctahedronGeometry,
+  NearestFilter,
   PerspectiveCamera,
   Plane,
   PlaneGeometry,
-  Points,
-  PointsMaterial,
   Raycaster,
+  RepeatWrapping,
   RingGeometry,
-  Scene,
-  Shape,
-  SphereGeometry,
-  Sprite,
-  SpriteMaterial,
   SRGBColorSpace,
-  TorusGeometry,
+  Scene,
   Vector2,
   Vector3,
 } from "three"
-import type { Object3D } from "three"
+import type { Object3D, Texture } from "three"
 import type { ChartTheme } from "../../ui/chartTheme"
 import type { Vec3 } from "../api/types"
 import type { CameraPresetId } from "../shared/cameraPresets"
-import { glyphOf } from "../shared/nodeGlyphs"
+import { glyphOf, nodeColour, stationOrderOf, trafficDotCount } from "../shared/nodeGlyphs"
 import type { NodeGlyphShape } from "../shared/nodeGlyphs"
-import type { SceneObstacle, TwinScene } from "../shared/twinScene"
-import { FLIGHT_SECONDS, interpolatePose, poseForPreset } from "./cameraRig"
-import type { CameraPose } from "./cameraRig"
+import type { SceneNode, SceneObstacle, TwinScene } from "../shared/twinScene"
+import { venueOf, worldOf } from "./axes"
+import { bodyUnder, firstBoxHit } from "./buildingHit"
+import { buildBuildings, placementOf, polygonBody } from "./buildings"
+import type { BuiltBuildings } from "./buildings"
+import { clampTarget, FLIGHT_SECONDS, interpolatePose, landmarksOf, poseForView, reachOf } from "./cameraRig"
+import type { CameraPose, SceneLandmarks } from "./cameraRig"
+import { coverageColourOf, coverageLegendOf, sharesOf } from "./coverageOverlay"
+import type { CoverageOverlaySpec, LegendTick } from "./coverageOverlay"
+import { facadeStyleOf, hashOf, paintFacade, paintRoof } from "./facades"
+import type { FacadeStyle } from "./facades"
+import { greenFeatureOf, groundTextureSize, paintGround } from "./groundTexture"
+import { MARK_PX, MarkLayer, TAG_HEIGHT_PX, TagLayer, TrafficLayer, paintDot, paintMarkFill, paintMarkOutline, paintTag } from "./marks"
+import type { ShapeGlyph, TagEntry, TagLook } from "./marks"
+import { PLACE_COLOURS } from "./placeColours"
+import { SkyAndLight, sunDirectionWorld } from "./sky"
 
 /** The colours the scene is drawn with, as the chart theme names them for the scheme the page is in. */
 export interface TwinSceneColours {
@@ -82,6 +91,8 @@ export interface TwinSceneColours {
   readonly ray: string
   readonly pulse: string
   readonly label: string
+  /** The theme the colours come from, for whatever else the scene asks of it. */
+  readonly theme: ChartTheme
 }
 
 /** Greys with no meaning of their own, for a scene built where no scheme is known. */
@@ -99,9 +110,25 @@ export const NEUTRAL_SCENE_COLOURS: TwinSceneColours = {
   ray: "#555555",
   pulse: "#777777",
   label: "#333333",
+  theme: {
+    dark: false,
+    surface: "#ffffff",
+    text: "#333333",
+    mutedText: "#777777",
+    grid: "#cccccc",
+    tooltipBackground: "#ffffff",
+    tooltipBorder: "#333333",
+    palette: ["#555555", "#777777", "#999999", "#aaaaaa", "#bbbbbb", "#cccccc"],
+    primary: "#555555",
+    error: "#555555",
+    errorText: "#ffffff",
+    success: "#777777",
+    successText: "#ffffff",
+    pending: "#999999",
+  },
 }
 
-/** The scene's colours from the chart theme: a node wears its kind's colour, and a blocked way is drawn in the colour of what went wrong. */
+/** The scene's colours from the chart theme: a blocked way is drawn in the colour of what went wrong, and each station takes its colour from the palette. */
 export function sceneColoursOf(theme: ChartTheme): TwinSceneColours {
   return {
     ground: theme.surface,
@@ -111,62 +138,74 @@ export function sceneColoursOf(theme: ChartTheme): TwinSceneColours {
     outline: theme.text,
     station: theme.palette[0],
     terminal: theme.palette[1],
-    monitor: theme.palette[2],
-    jammer: theme.palette[3],
+    monitor: theme.palette[5],
+    jammer: theme.error,
     link: theme.primary,
     ray: theme.error,
     pulse: theme.palette[3],
     label: theme.text,
+    theme,
   }
 }
 
-/** A point of the venue in the scene's axes: the venue's x is the scene's x, its height is the scene's y, and its y — north — is the scene's −z, so that north runs away from a camera at the south. */
-export function worldOf(point: Vec3): Vector3 {
-  return new Vector3(point[0], point[2], -point[1])
+/** A mark that may be captioned, and where it stands, in the venue's metres. */
+export interface SceneMarker {
+  readonly id: string
+  readonly position: Vec3
 }
 
-/** A point of the scene's axes back in the venue's. */
-function venueOf(point: Vector3): Vec3 {
-  return [point.x, -point.z, point.y]
+/** The parts a station is drawn with, as {@link TwinScene3D.stationParts} names them. */
+export type StationPart = "mast" | "panels" | "tag"
+
+/** What the scene draws for a terminal that handed over in the window being shown. */
+export interface HandoverMark {
+  readonly nodeId: string
+  readonly fromId: string | null
+  readonly toId: string
+  /** The words its tag says. */
+  readonly label: string
 }
 
-/** The solids a node's mark takes, other than a station's mast. */
-type ShapeGlyph = Exclude<NodeGlyphShape, "mast">
+/** What the scene draws for a selected terminal whose way is blocked. */
+export interface BlockageMark {
+  readonly nodeId: string
+  readonly blockingObstacleIds: readonly string[]
+  /** The words its tag says. */
+  readonly label: string
+}
 
-const SHAPE_GLYPHS: readonly ShapeGlyph[] = ["dot", "square", "diamond", "lens", "ring", "burst"]
+/** A line as the scene draws it. */
+export interface DrawnAccessLine {
+  readonly terminalId: string
+  readonly stationId: string
+  /** The station's colour, as the page writes it. */
+  readonly colour: string
+  /** The dots of traffic on it, and the way they run. */
+  readonly dots: number
+  readonly direction: "uplink" | "downlink"
+  /** Whether the line is drawn bright: its station or its terminal is the one chosen on the page. */
+  readonly emphasised: boolean
+}
 
-function geometryOf(glyph: ShapeGlyph): BufferGeometry {
-  switch (glyph) {
-    case "square":
-      return new BoxGeometry(0.85, 0.85, 0.85)
-    case "diamond":
-      return new OctahedronGeometry(0.65)
-    case "ring":
-      return new TorusGeometry(0.4, 0.14, 8, 16)
-    case "burst":
-      return new IcosahedronGeometry(0.6, 0)
-    default:
-      return new SphereGeometry(0.5, 12, 8)
-  }
+/** The legend of a coverage field as the scene hands it to a page. */
+export interface CoverageLegend {
+  readonly name: string
+  readonly ticks: readonly LegendTick[]
+  /** Who computed the field, as the page said; empty where it did not say. */
+  readonly source: string
 }
 
 /** How long the ring of a handover takes to spread and fade, in seconds. */
 export const HANDOVER_RING_SECONDS = 1.4
 
-/** How long a pulse of traffic takes to run along a line, in seconds. */
-const LINK_PULSE_SECONDS = 1.6
+/** How long a dot of traffic takes to run along a line, in seconds. */
+const LINK_DOT_SECONDS = 1.6
 
-/** How high above a station its mark, and its caption, stand. */
-const MARKER_HEIGHT_M = 3.2
+/** How high above a station its tag is anchored, in metres. */
+const TAG_LIFT_M = 2.5
 
-/** The steps a grid on the ground may be drawn at, in metres. */
-const GRID_STEPS: readonly number[] = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
-
-/** Where one instance of an instanced solid is drawn, and which node it draws. */
-interface InstanceSlot {
-  readonly mesh: InstancedMesh
-  readonly index: number
-}
+/** The height a tag's picture is painted at, in pixels of the picture; it is drawn `TAG_HEIGHT_PX` high. */
+const TAG_PICTURE_PX = 72
 
 /** A handover's ring as it is drawn, and how old it is. */
 interface DrawnPulse {
@@ -175,27 +214,92 @@ interface DrawnPulse {
   age: number
 }
 
+/** A line that carries traffic, as its dots are run along it. */
+interface ActiveLink {
+  readonly from: Vector3
+  readonly to: Vector3
+  readonly dots: number
+  readonly colour: string
+}
+
 /** What the field `twinId` of an object names: the node or the body the object draws. */
 const idOf = (object: Object3D): string | undefined => {
   const id: unknown = object.userData["twinId"]
   return typeof id === "string" ? id : undefined
 }
 
-/** Disposes of what an object holds: its geometry and its materials, and the picture a caption was drawn into. */
+/**
+ * A canvas to paint a picture on, of the size given, and the painting of it; null where the
+ * browser offers no canvas to paint on, or no two-dimensional drawing to paint with.
+ */
+function paintPicture(width: number, height: number, paint: (drawing: CanvasRenderingContext2D, canvas: HTMLCanvasElement) => void): HTMLCanvasElement | null {
+  try {
+    const canvas = document.createElement("canvas")
+    canvas.width = Math.max(1, Math.round(width))
+    canvas.height = Math.max(1, Math.round(height))
+    const drawing = canvas.getContext("2d")
+    if (drawing === null) {
+      return null
+    }
+    paint(drawing, canvas)
+    return canvas
+  } catch {
+    // No canvas to paint a picture on: the scene draws without it.
+    return null
+  }
+}
+
+/** A picture as a texture the scene reads in the page's own colours; repeated along what it is laid on where `repeat` is set. */
+function textureOf(canvas: HTMLCanvasElement | null, repeat = true): CanvasTexture | null {
+  if (canvas === null) {
+    return null
+  }
+  const texture = new CanvasTexture(canvas)
+  texture.colorSpace = SRGBColorSpace
+  texture.anisotropy = 4
+  if (repeat) {
+    texture.wrapS = RepeatWrapping
+    texture.wrapT = RepeatWrapping
+  }
+  return texture
+}
+
+/** Disposes of what an object holds: its geometry and its materials. */
 function disposeOf(object: Object3D): void {
   if (object instanceof InstancedMesh) {
     // An instanced solid keeps buffers of its own for where and in what colour its instances stand.
     object.dispose()
   }
-  if (object instanceof Mesh || object instanceof Line || object instanceof Points) {
+  if (object instanceof Mesh) {
+    object.geometry.dispose()
+    for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+      material.map?.dispose()
+      material.dispose()
+    }
+  } else if (object instanceof Line) {
     object.geometry.dispose()
     for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
       material.dispose()
     }
-  } else if (object instanceof Sprite) {
-    object.material.map?.dispose()
-    object.material.dispose()
   }
+}
+
+/**
+ * The strings of the place's lists, kept by the lists themselves, so that a window that hands
+ * the same lists back again is not read through a second time.
+ */
+const signatures = new WeakMap<object, string>()
+function signatureOf(value: unknown): string {
+  if (typeof value === "object" && value !== null) {
+    const known = signatures.get(value)
+    if (known !== undefined) {
+      return known
+    }
+    const made = JSON.stringify(value)
+    signatures.set(value, made)
+    return made
+  }
+  return JSON.stringify(value)
 }
 
 /**
@@ -205,12 +309,12 @@ function disposeOf(object: Object3D): void {
  * scene is drawn again whenever this changes, and only then.
  */
 function placeSignature(twin: TwinScene): string {
-  return JSON.stringify([
-    twin.bounds,
-    twin.obstacles.map((obstacle) => [obstacle.id, obstacle.shape, obstacle.position, obstacle.size, obstacle.yawDeg, obstacle.footprint, obstacle.siteLocked]),
-    twin.scenery.map((item) => [item.id, item.kind, item.position, item.size, item.points]),
-    twin.nodes.map((node) => node.id),
-  ])
+  return `${signatureOf(twin.bounds)}|${signatureOf(twin.obstacles)}|${signatureOf(twin.scenery)}|${signatureOf(twin.routes ?? [])}|${twin.nodes.map((node) => node.id).join(",")}`
+}
+
+/** The place's bounds, as the camera's arithmetic keeps them. */
+function boundsOfScene(bounds: TwinScene["bounds"]): { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number } {
+  return { minX: bounds.minX, maxX: bounds.maxX, minY: bounds.minY, maxY: bounds.maxY, minZ: bounds.minZ, maxZ: bounds.maxZ }
 }
 
 /** Lays a ring flat on the ground. */
@@ -219,59 +323,31 @@ function flat(mesh: Mesh): Mesh {
   return mesh
 }
 
-/** The solid of a body of the place, as wide and deep as its footprint and as tall as it is. */
-function obstacleGeometry(obstacle: SceneObstacle): BufferGeometry {
-  const [width, depth, height] = obstacle.size
-  if (obstacle.shape === "polygon") {
-    const shape = new Shape()
-    obstacle.footprint?.forEach(([x, y], index) => {
-      if (index === 0) {
-        shape.moveTo(x, y)
-      } else {
-        shape.lineTo(x, y)
-      }
-    })
-    shape.closePath()
-    const geometry = new ExtrudeGeometry(shape, { depth: height, bevelEnabled: false })
-    geometry.rotateX(-Math.PI / 2)
-    return geometry
-  }
-  if (obstacle.shape === "cylinder") {
-    return new CylinderGeometry(width / 2, width / 2, height, 16)
-  }
-  return new BoxGeometry(width, height, depth)
-}
-
-/** A caption that always faces the camera, drawn once into a picture; none where no canvas can be drawn on. */
-function labelSprite(text: string, colour: string): Sprite {
-  const material = new SpriteMaterial({ transparent: true })
-  try {
-    const canvas = document.createElement("canvas")
-    canvas.width = 256
-    canvas.height = 64
-    const drawing = canvas.getContext("2d")
-    if (drawing !== null) {
-      drawing.fillStyle = colour
-      drawing.font = "28px sans-serif"
-      drawing.textAlign = "center"
-      drawing.textBaseline = "middle"
-      drawing.fillText(text, 128, 32)
-      const texture = new CanvasTexture(canvas)
-      texture.colorSpace = SRGBColorSpace
-      material.map = texture
+/** The kinds of thing the ground carries, in the order they are laid, whether it is painted into one picture or drawn as shapes. */
+export function groundLayersOf(twin: TwinScene): string[] {
+  const kinds = new Set<string>()
+  for (const item of twin.scenery) {
+    if (item.kind === "tree" || item.kind === "label") {
+      continue
     }
-  } catch {
-    // No canvas to draw a caption on: the mark stands without its caption.
+    if (item.kind === "road" && item.size[0] > 0) {
+      kinds.add("pavement")
+    }
+    if (item.kind === "green" && greenFeatureOf(item.name) !== "lawn") {
+      kinds.add(greenFeatureOf(item.name))
+    }
+    kinds.add(item.kind)
   }
-  const sprite = new Sprite(material)
-  sprite.scale.set(6, 1.5, 1)
-  return sprite
-}
-
-/** A mark that may be captioned, and where it stands, in the venue's metres. */
-export interface SceneMarker {
-  readonly id: string
-  readonly position: Vec3
+  if ((twin.routes ?? []).length > 0) {
+    kinds.add("route")
+  }
+  if (twin.scenery.some((item) => item.kind === "tree")) {
+    kinds.add("tree-shadow")
+  }
+  if (twin.obstacles.some((obstacle) => obstacle.size[2] > 0)) {
+    kinds.add("shadow")
+  }
+  return ["ground", ...kinds]
 }
 
 /**
@@ -282,8 +358,10 @@ export class TwinScene3D {
   readonly camera = new PerspectiveCamera(50, 16 / 9, 0.1, 60_000)
 
   readonly #colours: TwinSceneColours
-  /** What stands in the place and what is drawn from one window to the next. */
+  /** What stands in the place: its ground, its buildings and its trees. */
   readonly #place = new Group()
+  /** What is drawn over the place: the marks, the tags, the lines and their traffic. */
+  readonly #overlay = new Group()
   /** The rays drawn through what blocks a node's way, and the rings of handovers. */
   readonly #effects = new Group()
   /** The ring under the selected node. */
@@ -298,36 +376,52 @@ export class TwinScene3D {
   #clock = 0
   #movedByScene = false
   #groundHeight = 0
+  #bounds = { minX: 0, maxX: 1, minY: 0, maxY: 1, minZ: 0, maxZ: 1 }
+  #landmarks: SceneLandmarks = { street: null, river: null }
+  #trafficFlowing = true
 
-  #obstacles: Mesh[] = []
-  #obstacleMaterials: MeshLambertMaterial[] = []
-  /** The place as it was drawn: its bounds, what stands in it and its cast, in a string that changes when any of them does. */
   #placeDrawn = ""
-  #pickables: Object3D[] = []
-  #slots = new Map<string, InstanceSlot>()
-  /** The nodes each instanced solid draws, in the order its instances hold them. */
-  #nodesOfMesh = new Map<InstancedMesh, SceneNodeOfScene[]>()
+  /** The bodies a ray can be asked about that are not boxes: polygons, whose shape only their geometry knows. */
+  #polygonBodies: Mesh[] = []
+  #obstacles: readonly SceneObstacle[] = []
+  #built: BuiltBuildings | null = null
+  #groundTextured = false
+  #groundLayers: readonly string[] = []
+  #sky: SkyAndLight | null = null
+  #shadowFocus = ""
+  #shadowDirty = true
+  #marks: MarkLayer | null = null
+  #tags: TagLayer | null = null
+  #traffic: TrafficLayer | null = null
+  #nodeAt = new Map<string, Vector3>()
+  #nodeColour = new Map<string, string>()
+  #glyphs = new Map<string, NodeGlyphShape>()
+  #stationOrder: readonly string[] = []
   #masts: Group[] = []
   #markers: SceneMarker[] = []
-  #labels: { readonly id: string; readonly sprite: Sprite }[] = []
-  #links: LineSegments | null = null
-  #linkDots: Points | null = null
-  #activeLinks: { readonly from: Vector3; readonly to: Vector3 }[] = []
+  #tagTexts = new Map<string, string>()
+  #tagPictures = new Map<string, { readonly texture: Texture | null; readonly pixels: { readonly width: number; readonly height: number } }>()
+  #stationOn = new Map<string, string | null>()
+  #lines: DrawnAccessLine[] = []
+  #activeLinks: ActiveLink[] = []
   #pulses: DrawnPulse[] = []
-  /** The rays drawn, by the two nodes each joins. */
+  #handoverMarks: HandoverMark[] = []
+  #blockage: BlockageMark | null = null
   #rays = new Map<string, Line>()
   #highlighted: readonly string[] = []
+  #highlights: Object3D[] = []
   #selectionRing: Mesh | null = null
   #occlusionRing: Mesh | null = null
+  #coverage: CoverageOverlaySpec | null = null
+  #coverageMesh: Mesh | null = null
+  #coverageLegend: CoverageLegend | null = null
 
   constructor(twin: TwinScene, colours: TwinSceneColours = NEUTRAL_SCENE_COLOURS) {
     this.#colours = colours
-    this.scene.background = new Color(colours.ground)
-    const sun = new DirectionalLight(0xffffff, 1.4)
-    sun.position.set(1, 2, 1)
-    this.scene.add(new HemisphereLight(0xffffff, 0x737373, 1.6), sun)
-    this.scene.add(this.#place, this.#effects, this.#selection)
-    this.setPose(poseForPreset("overview", twin.bounds))
+    this.scene.add(this.#place, this.#effects, this.#selection, this.#overlay)
+    this.#bounds = boundsOfScene(twin.bounds)
+    this.#landmarks = landmarksOf(twin)
+    this.setPose(poseForView("overview", twin.bounds, null, this.#landmarks))
     this.#build(twin)
     this.update(twin, null)
   }
@@ -343,12 +437,12 @@ export class TwinScene3D {
   setPose(pose: CameraPose): void {
     this.#flight = null
     this.#followedAt = null
-    this.#look(worldOf(pose.position), worldOf(pose.target))
+    this.#look(worldOf(pose.position), worldOf(clampTarget(this.#bounds, pose.target)))
   }
 
   /** Starts a flight from the view the camera is in to another; {@link advance} carries it there. */
   flyTo(pose: CameraPose, seconds: number = FLIGHT_SECONDS): void {
-    this.#flight = { from: this.pose(), to: pose, elapsed: 0, seconds }
+    this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds }
   }
 
   /** Flies to one of the named views of the place; the follow view keeps a node where the camera looks. */
@@ -356,7 +450,14 @@ export class TwinScene3D {
     const followed = twin.nodes.find((node) => node.id === followedId) ?? null
     this.#followedId = preset === "follow" ? followedId : null
     this.#followedAt = null
-    this.flyTo(poseForPreset(preset, twin.bounds, followed?.position ?? null))
+    this.#landmarks = landmarksOf(twin)
+    this.flyTo(poseForView(preset, twin.bounds, followed?.position ?? null, this.#landmarks))
+  }
+
+  /** Flies to the close view of one node, to show a person where it is. */
+  flyToFocus(node: Vec3, twin: TwinScene): void {
+    this.#followedId = null
+    this.flyTo(poseForView("focus", twin.bounds, node, this.#landmarks))
   }
 
   /** Keeps a node where the camera looks as it moves, from the view the camera is in; null follows none. */
@@ -396,6 +497,20 @@ export class TwinScene3D {
   }
 
   /**
+   * Whether anything in the scene is moving of its own accord — a flight, the ring of a
+   * handover, the dots of traffic on the lines — so that a canvas knows to draw the next frame.
+   * A scene where nothing moves is drawn once and then left alone.
+   */
+  isAnimating(): boolean {
+    return this.#flight !== null || this.#pulses.length > 0 || (this.#trafficFlowing && this.#trafficDotCount() > 0)
+  }
+
+  /** Whether the dots of traffic run along the lines. A page may still them, as the reference page lets a person switch its lines off. */
+  setTrafficFlowing(flowing: boolean): void {
+    this.#trafficFlowing = flowing
+  }
+
+  /**
    * Whether the scene moved the camera itself since this was last asked — a flight, a followed
    * node, a view it was put in. A control a person uses to move the camera keeps to the scene
    * when it has, and is kept to when it has not.
@@ -411,24 +526,29 @@ export class TwinScene3D {
     return this.#target.clone()
   }
 
-  /** Takes up the view a control of the camera put it in, without moving the camera. */
+  /** Takes up the view a control of the camera put it in, without moving the camera; the point looked at is kept inside the place. */
   adoptCamera(position: Vector3, target: Vector3): void {
     this.#flight = null
     this.#followedAt = null
+    const kept = worldOf(clampTarget(this.#bounds, venueOf(target)))
     this.camera.position.copy(position)
-    this.#target.copy(target)
-    this.camera.lookAt(target)
+    this.#target.copy(kept)
+    this.camera.lookAt(kept)
     this.camera.updateMatrixWorld()
     this.#movedByScene = false
   }
 
-  /** Brings the camera nearer to what it looks at, or further from it, without moving the point it looks at. */
+  /** Brings the camera nearer to what it looks at, or further from it, without moving the point it looks at, and no nearer or further than its view allows. */
   zoomBy(factor: number): void {
     if (!(factor > 0)) {
       return
     }
-    const offset = this.camera.position.clone().sub(this.#target).divideScalar(factor)
-    this.#look(this.#target.clone().add(offset), this.#target)
+    const offset = this.camera.position.clone().sub(this.#target)
+    // A zoom is a person's own move: from then on the camera is free, within arm's reach of what
+    // it looks at and no further than the whole place twice over.
+    const reach = reachOf(this.#bounds)
+    const distance = Math.min(reach * 3, Math.max(2, offset.length() / factor))
+    this.#look(this.#target.clone().add(offset.setLength(distance)), this.#target)
   }
 
   /** The point of the ground a pixel of the viewport shows, in the venue's metres; null where the pixel shows only the sky. */
@@ -454,19 +574,42 @@ export class TwinScene3D {
 
   // -- asking the scene ------------------------------------------------------------------
 
-  /** The node or body at one pixel of the viewport, by a ray cast from the camera through it; null where there is none. */
+  /**
+   * The node or body at one pixel of the viewport. A node is picked by its mark, which is drawn
+   * over everything at a size in pixels, and a station by the tag that names it as well; a body
+   * is picked by a ray from the camera through the pixel. Null where the pixel shows the sky.
+   */
   pick(pixelX: number, pixelY: number, width: number, height: number): string | null {
+    const near = this.#nodeNear(pixelX, pixelY, width, height)
+    if (near !== null) {
+      return near
+    }
     this.#raycaster.setFromCamera(this.#through(pixelX, pixelY, width, height), this.camera)
-    this.#raycaster.far = Infinity
-    const hit = this.#raycaster.intersectObjects(this.#pickables, false)[0]
-    if (hit === undefined) {
-      return null
+    const hit = this.#raycaster.intersectObjects(this.#polygonBodies, false)[0]
+    const far = hit?.distance ?? Infinity
+    return firstBoxHit(this.#obstacles, this.camera.position, this.#raycaster.ray.direction, far) ?? (hit === undefined ? null : idOf(hit.object) ?? null)
+  }
+
+  /** The node whose mark, or tag, lies at one pixel of the viewport or near it; null where none does. */
+  #nodeNear(pixelX: number, pixelY: number, width: number, height: number): string | null {
+    let best: { readonly id: string; readonly distance: number } | null = null
+    for (const [id, at] of this.#nodeAt) {
+      const [x, y] = this.#pixelOf(at, width, height)
+      const isStation = this.#stationOrder.includes(id)
+      // A station is picked by its mast's top and by the tag that stands a tag's height over it.
+      const dy = isStation ? Math.min(Math.abs(y - pixelY), Math.abs(y - TAG_HEIGHT_PX - 12 - pixelY)) : y - pixelY
+      const distance = Math.hypot(x - pixelX, dy)
+      const reach = isStation ? 16 : 11
+      if (distance <= reach && (best === null || distance < best.distance)) {
+        best = { id, distance }
+      }
     }
-    // An instanced solid is picked as one of its instances: which one is the hit's own answer.
-    if (hit.object instanceof InstancedMesh) {
-      return this.#nodesOfMesh.get(hit.object)?.[hit.instanceId ?? -1]?.id ?? null
-    }
-    return idOf(hit.object) ?? null
+    return best?.id ?? null
+  }
+
+  #pixelOf(at: Vector3, width: number, height: number): readonly [number, number] {
+    const projected = at.clone().project(this.camera)
+    return [((projected.x + 1) / 2) * width, ((1 - projected.y) / 2) * height]
   }
 
   /** The direction from the camera through one pixel of the viewport, as a renderer's own picking takes it. */
@@ -485,7 +628,8 @@ export class TwinScene3D {
       }
       this.#raycaster.set(this.camera.position, towards.normalize())
       this.#raycaster.far = distance - 0.05
-      if (this.#raycaster.intersectObjects(this.#obstacles, false).length > 0) {
+      const byPolygon = this.#raycaster.intersectObjects(this.#polygonBodies, false).length > 0
+      if (byPolygon || firstBoxHit(this.#obstacles, this.camera.position, this.#raycaster.ray.direction, distance - 0.05) !== null) {
         hidden.push(marker.id)
       }
     }
@@ -494,15 +638,12 @@ export class TwinScene3D {
 
   /** The ids of the place's bodies, in the venue's order. */
   obstacleIds(): string[] {
-    return this.#obstacles.map(idOf).filter((id): id is string => id !== undefined)
+    return this.#obstacles.map((obstacle) => obstacle.id)
   }
 
-  /** The ids of every node drawn: the terminals in the order their solids hold them, then the stations. */
+  /** The ids of every node drawn. */
   nodeIds(): string[] {
-    return [
-      ...[...this.#nodesOfMesh.values()].flat().map((node) => node.id),
-      ...this.#masts.map(idOf).filter((id): id is string => id !== undefined),
-    ]
+    return [...this.#nodeAt.keys()]
   }
 
   /** The bodies a drawn ray passes through, which the scene highlights. */
@@ -544,6 +685,182 @@ export class TwinScene3D {
     return this.hiddenMarkerIds(this.#markers)
   }
 
+  // -- what the scene draws, for a page or a test to ask -----------------------------------
+
+  /** The colour a node is drawn in, as the page writes it: its station's, for a terminal. */
+  nodeColourHex(id: string): string | null {
+    return this.#nodeColour.get(id) ?? null
+  }
+
+  /** How wide a node's mark is, in pixels of the page, whatever its distance from the camera; null for a station, which is drawn as a mast. */
+  markDiameterPx(id: string): number | null {
+    const glyph = this.#glyphs.get(id)
+    return glyph === undefined || glyph === "mast" ? null : MARK_PX[glyph]
+  }
+
+  /** The look a building's walls were given, by the building's id; null where there is no such building. */
+  facadeStyleOf(obstacleId: string): FacadeStyle | null {
+    return this.#built?.styleOf.get(obstacleId) ?? null
+  }
+
+  /** How many drawings the walls of every building take: one for each look they were given. */
+  facadeDrawCount(): number {
+    return this.#built?.facades.length ?? 0
+  }
+
+  /** Whether every wall of every building is drawn solid: nothing shows through a building. */
+  buildingsAreSolid(): boolean {
+    return (this.#built?.facades ?? []).every((mesh) => {
+      const material = mesh.material as MeshLambertMaterial
+      return !material.transparent && material.opacity === 1
+    })
+  }
+
+  /** What the ground of the place carries, in the order it was laid: the kinds of its scenery, and the pavement, the routes and the shadows where there are any. */
+  groundLayers(): readonly string[] {
+    return [...this.#groundLayers]
+  }
+
+  /** Whether the ground is one picture painted from the venue's scenery; where no canvas could be painted on, the place is drawn as flat shapes instead, in the same colours. */
+  hasGroundTexture(): boolean {
+    return this.#groundTextured
+  }
+
+  /** The colour the distance fades into, as the page writes it. */
+  fogColourHex(): string | null {
+    return this.#sky?.horizonHex() ?? null
+  }
+
+  /** The colour of the sky straight overhead, as the page writes it. */
+  skyZenithHex(): string | null {
+    return this.#sky?.zenithHex() ?? null
+  }
+
+  /** Whether the sun casts shadows, and whether what stands in the place casts them onto the ground. */
+  sunCastsShadows(): boolean {
+    return this.#sky?.sun.castShadow ?? false
+  }
+
+  /** The body a station's mast stands on — the roof of the building under it — or null where it stands on the ground. */
+  stationStandsOn(stationId: string): string | null {
+    return this.#stationOn.get(stationId) ?? null
+  }
+
+  /** The parts a station is drawn with: its mast, the panels on it, and the tag that names it. */
+  stationParts(stationId: string): readonly StationPart[] {
+    const mast = this.#masts.find((group) => idOf(group) === stationId)
+    if (mast === undefined) {
+      return []
+    }
+    const parts: StationPart[] = ["mast"]
+    if ((mast.getObjectByName("panels")?.children.length ?? 0) > 0) {
+      parts.push("panels")
+    }
+    if (this.#tagTexts.has(`station:${stationId}`)) {
+      parts.push("tag")
+    }
+    return parts
+  }
+
+  /** The words a station's tag names it by; null where no such station is drawn. */
+  stationTagText(stationId: string): string | null {
+    return this.#tagTexts.get(`station:${stationId}`) ?? null
+  }
+
+  /** The words of the tag drawn over one node — its own, or the mark of a handover — or null where it has none. */
+  tagTextOf(nodeId: string): string | null {
+    return this.#tagTexts.get(`node:${nodeId}`) ?? this.#tagTexts.get(`handover:${nodeId}`) ?? null
+  }
+
+  /** The access lines as they are drawn: their colour, their dots and the way these run. */
+  accessLines(): readonly DrawnAccessLine[] {
+    return [...this.#lines]
+  }
+
+  /** How many dots of traffic run along the line of one terminal, and which way they run; null where it has no line. */
+  trafficDotsOf(terminalId: string): { readonly dots: number; readonly direction: "uplink" | "downlink" } | null {
+    const line = this.#lines.find((candidate) => candidate.terminalId === terminalId)
+    return line === undefined ? null : { dots: line.dots, direction: line.direction }
+  }
+
+  /** The marks of handovers drawn now: a ring from the terminal, and a tag saying where it went. */
+  handoverMarks(): readonly HandoverMark[] {
+    return [...this.#handoverMarks]
+  }
+
+  /** The mark of a blockage: for the selected terminal whose way is blocked, the bodies that block it and the tag that says so; null where none is drawn. */
+  blockageMarkOf(nodeId: string): BlockageMark | null {
+    return this.#blockage?.nodeId === nodeId ? this.#blockage : null
+  }
+
+  /** Lays a coverage field over the ground, or takes it away when null. */
+  setCoverage(coverage: CoverageOverlaySpec | null): void {
+    this.#coverage = coverage
+    this.#drawCoverage()
+  }
+
+  /** The legend of the coverage field laid over the ground: what it measures and its ticks; null where none is laid. */
+  coverageLegend(): CoverageLegend | null {
+    return this.#coverageLegend
+  }
+
+  /** Whether a coverage field is laid over the ground. */
+  hasCoverage(): boolean {
+    return this.#coverageMesh !== null
+  }
+
+  /** The colour one point of the coverage field is drawn in, as the page writes it; null where none is laid there. */
+  coverageColourAt(x: number, y: number): string | null {
+    const coverage = this.#coverage
+    if (coverage === null) {
+      return null
+    }
+    const [minX, , minY] = coverage.bounds
+    const column = Math.round((x - minX) / coverage.stepM)
+    const row = Math.round((y - minY) / coverage.stepM)
+    const value = coverage.values[row]?.[column]
+    return value === undefined ? null : coverageColourOf(coverage.scale, value, this.#colours.theme, coverage.mostMbps)
+  }
+
+  /**
+   * Stands each tag over what it names at a size in pixels, for a viewport `heightPx` pixels
+   * high on a screen of `pixelRatio` device pixels to a pixel, and keeps the sky and the fade
+   * about the camera. Called before each frame is drawn.
+   */
+  syncOverlay(heightPx: number, pixelRatio: number): void {
+    this.#tags?.layout(this.camera, heightPx)
+    this.#marks?.sizeInPixels(pixelRatio)
+    this.#traffic?.sizeInPixels(pixelRatio)
+    this.#sky?.follow(this.camera, this.#target, reachOf(this.#bounds))
+  }
+
+  /**
+   * Whether the sun's shadows should be drawn again since this was last asked: they are drawn
+   * once for the place, and again only when the camera has come to look at another stretch of it.
+   */
+  takeShadowDirty(): boolean {
+    const dirty = this.#shadowDirty
+    this.#shadowDirty = false
+    return dirty
+  }
+
+  /** Aims the sun's shadows at the stretch of the place the camera looks at, when it has come to look at a different stretch. */
+  focusShadows(): void {
+    if (this.#sky === null) {
+      return
+    }
+    const reach = reachOf(this.#bounds)
+    const distance = this.camera.position.distanceTo(this.#target)
+    const radius = Math.min(reach * 0.8, Math.max(distance * 1.6, 60))
+    const centre = this.#target.clone().setY(this.#bounds.minZ)
+    const key = `${Math.round(centre.x / (radius * 0.5))}:${Math.round(centre.z / (radius * 0.5))}:${Math.round(radius / 20)}`
+    if (key !== this.#shadowFocus) {
+      this.#shadowFocus = key
+      this.#sky.focus(centre, radius, sunDirectionWorld())
+      this.#shadowDirty = true
+    }
+  }
+
   // -- keeping up with the window --------------------------------------------------------
 
   /** Draws the scene as a window of the run shows it, with the selected node ringed. */
@@ -552,281 +869,513 @@ export class TwinScene3D {
       this.#clearPlace()
       this.#build(twin)
     }
-    const drawnAt = new Map<string, Vector3>()
+    this.#obstacles = twin.obstacles
+    this.#stationOrder = stationOrderOf(twin)
+    this.#nodeAt.clear()
+    this.#nodeColour.clear()
     for (const node of twin.nodes) {
-      drawnAt.set(node.id, worldOf(node.position))
+      this.#nodeAt.set(node.id, worldOf(node.position))
+      this.#nodeColour.set(node.id, nodeColour(node, this.#colours.theme, this.#stationOrder))
     }
-    for (const node of twin.nodes) {
-      const at = drawnAt.get(node.id)
-      if (at === undefined) {
-        continue
-      }
-      const slot = this.#slots.get(node.id)
-      if (slot !== undefined) {
-        this.#scratch.identity().setPosition(at)
-        slot.mesh.setMatrixAt(slot.index, this.#scratch)
-        // A node that is off is drawn in the colour of the ground's grid: pale, and still there.
-        slot.mesh.setColorAt(slot.index, new Color(node.online ? this.#colourOf(node) : this.#colours.grid))
-      }
-      const mast = this.#masts.find((group) => idOf(group) === node.id)
-      if (mast !== undefined) {
-        mast.position.copy(at)
-        mast.traverse((part) => {
-          if (part instanceof Mesh) {
-            ;(part.material as MeshLambertMaterial).opacity = node.online ? 1 : 0.35
-          }
-        })
-      }
-    }
-    for (const mesh of this.#instancedMeshes()) {
-      mesh.instanceMatrix.needsUpdate = true
-      if (mesh.instanceColor !== null) {
-        mesh.instanceColor.needsUpdate = true
-      }
-      mesh.computeBoundingSphere()
-    }
-    this.#markers = twin.nodes
-      .filter((node) => node.kind === "station")
-      .map((node) => ({ id: node.id, position: [node.position[0], node.position[1], node.position[2] + MARKER_HEIGHT_M] }))
-    for (const label of this.#labels) {
-      const marker = this.#markers.find((candidate) => candidate.id === label.id)
-      label.sprite.visible = marker !== undefined
-      if (marker !== undefined) {
-        label.sprite.position.copy(worldOf(marker.position))
-      }
-    }
-    this.#drawLinks(twin, drawnAt)
-    this.#drawRays(twin, drawnAt)
+    const drawnAt = this.#nodeAt
+    this.#drawMasts(twin, drawnAt)
     this.#beginPulses(twin, drawnAt)
+    this.#drawMarks(twin, drawnAt, selectedNodeId)
+    this.#drawLinks(twin, drawnAt, selectedNodeId)
+    this.#drawRays(twin, drawnAt)
     this.#ringSelection(twin, drawnAt, selectedNodeId)
     this.#keepFollowing(drawnAt)
+    this.#runDotsAlongLinks()
     // The scene is asked about before a renderer draws it: where everything stands is settled here.
     this.scene.updateMatrixWorld(true)
-  }
-
-  /** Hides the captions of the marks that a body stands in front of, and shows the rest. */
-  syncMarkerVisibility(): void {
-    const hidden = new Set(this.hiddenMarkerIds(this.#markers))
-    for (const label of this.#labels) {
-      label.sprite.visible = !hidden.has(label.id)
-    }
   }
 
   /** Disposes of everything the scene holds, so that nothing is left for a renderer to keep. */
   dispose(): void {
     this.scene.traverse(disposeOf)
+    this.#marks?.dispose()
+    this.#tags?.dispose()
+    this.#traffic?.dispose()
     this.scene.clear()
+    this.#sky?.dispose()
     this.#forgetThePlace()
   }
 
   // -- building the place ------------------------------------------------------------------
 
-  #colourOf(node: SceneNodeOfScene): string {
-    const byKind: Readonly<Record<SceneNodeOfScene["kind"], string>> = {
-      station: this.#colours.station,
-      terminal: this.#colours.terminal,
-      monitor: this.#colours.monitor,
-      jammer: this.#colours.jammer,
-    }
-    return byKind[node.kind]
-  }
-
-  #instancedMeshes(): InstancedMesh[] {
-    return [...new Set([...this.#slots.values()].map((slot) => slot.mesh))]
-  }
-
   #forgetThePlace(): void {
-    this.#obstacles = []
-    this.#obstacleMaterials = []
     this.#placeDrawn = ""
-    this.#pickables = []
-    this.#slots.clear()
-    this.#nodesOfMesh.clear()
+    this.#polygonBodies = []
+    this.#obstacles = []
+    this.#built = null
+    this.#groundTextured = false
+    this.#groundLayers = []
     this.#masts = []
     this.#markers = []
-    this.#labels = []
-    this.#links = null
-    this.#linkDots = null
+    this.#tagTexts.clear()
+    this.#tagPictures.clear()
+    this.#stationOn.clear()
+    this.#lines = []
     this.#activeLinks = []
     this.#pulses = []
+    this.#handoverMarks = []
+    this.#blockage = null
     this.#rays.clear()
     this.#highlighted = []
+    this.#highlights = []
     this.#selectionRing = null
     this.#occlusionRing = null
+    this.#coverageMesh = null
+    this.#coverageLegend = null
     this.#followedAt = null
+    this.#marks = null
+    this.#tags = null
+    this.#traffic = null
+    this.#nodeAt.clear()
+    this.#nodeColour.clear()
+    this.#glyphs.clear()
   }
 
   #clearPlace(): void {
-    for (const group of [this.#place, this.#effects, this.#selection]) {
+    this.#marks?.dispose()
+    this.#tags?.dispose()
+    this.#traffic?.dispose()
+    for (const group of [this.#place, this.#effects, this.#selection, this.#overlay]) {
       group.traverse(disposeOf)
       group.clear()
     }
+    this.#sky?.dispose()
+    this.#sky = null
     this.#forgetThePlace()
   }
 
   #build(twin: TwinScene): void {
     this.#placeDrawn = placeSignature(twin)
-    this.#groundHeight = twin.bounds.minZ
-    const { minX, maxX, minY, maxY } = twin.bounds
+    const { minX, maxX, minY, maxY, minZ } = twin.bounds
+    this.#bounds = boundsOfScene(twin.bounds)
+    this.#groundHeight = minZ
     const width = Math.max(maxX - minX, 1)
     const depth = Math.max(maxY - minY, 1)
-    const centre = worldOf([(minX + maxX) / 2, (minY + maxY) / 2, 0])
+    const reach = reachOf(twin.bounds)
+    const centre = worldOf([(minX + maxX) / 2, (minY + maxY) / 2, minZ])
+    const colours = PLACE_COLOURS
 
-    const ground = new Mesh(new PlaneGeometry(width, depth), new MeshLambertMaterial({ color: this.#colours.ground }))
+    // The sky, the sun and the distance that fades into the sky.
+    this.#sky = new SkyAndLight(this.scene, colours, reach > 600 ? 4096 : 2048)
+    this.#sky.focus(centre, reach * 0.75, sunDirectionWorld())
+    this.#shadowFocus = ""
+    this.#shadowDirty = true
+
+    // The ground: one picture painted from the venue's own scenery, where a canvas can be painted on.
+    const size = groundTextureSize(twin.bounds)
+    const picture = paintPicture(size.width, size.height, (drawing) => paintGround(drawing, twin, colours, size))
+    const groundTexture = textureOf(picture, false)
+    this.#groundTextured = groundTexture !== null
+    const ground = new Mesh(new PlaneGeometry(width, depth), new MeshLambertMaterial({ color: groundTexture === null ? colours.paving : "#ffffff", map: groundTexture }))
+    ground.name = "ground"
     ground.rotation.x = -Math.PI / 2
     ground.position.copy(centre)
+    ground.receiveShadow = true
     this.#place.add(ground)
-
-    // A grid on the ground, so that the place is measured here as the plan measures it.
-    const step = GRID_STEPS.find((candidate) => Math.min(width, depth) / candidate <= 9) ?? 5000
-    const grid: Vector3[] = []
-    for (let x = Math.ceil(minX / step) * step; x <= maxX; x += step) {
-      grid.push(worldOf([x, minY, 0.01]), worldOf([x, maxY, 0.01]))
+    this.#groundLayers = groundLayersOf(twin)
+    if (!this.#groundTextured) {
+      this.#place.add(this.#buildScenery(twin))
     }
-    for (let y = Math.ceil(minY / step) * step; y <= maxY; y += step) {
-      grid.push(worldOf([minX, y, 0.01]), worldOf([maxX, y, 0.01]))
+
+    // The land beyond the place, which the distance fades into the sky.
+    const beyond = new Mesh(new PlaneGeometry(reach * 12, reach * 12), new MeshLambertMaterial({ color: colours.beyond }))
+    beyond.name = "land-beyond"
+    beyond.rotation.x = -Math.PI / 2
+    beyond.position.copy(centre).setY(minZ - 0.2)
+    this.#place.add(beyond)
+
+    // The buildings: solid, with facades by their material, merged by look.
+    const styles = new Set(twin.obstacles.filter((obstacle) => obstacle.shape !== "cylinder").map((obstacle) => facadeStyleOf(obstacle.material, obstacle.id)))
+    const facades: Partial<Record<FacadeStyle, Texture>> = {}
+    for (const style of styles) {
+      facades[style] = textureOf(paintPicture(256, 256, (drawing) => paintFacade(drawing, style))) ?? undefined
     }
-    this.#place.add(new LineSegments(new BufferGeometry().setFromPoints(grid), new LineBasicMaterial({ color: this.#colours.grid })))
-
-    this.#place.add(this.#buildScenery(twin))
-
-    for (const obstacle of twin.obstacles) {
-      const geometry = obstacleGeometry(obstacle)
-      // A body is drawn translucent: what stands behind it can still be made out.
-      const material = new MeshLambertMaterial({ color: this.#colours.obstacle, transparent: true, opacity: 0.5 })
-      const mesh = new Mesh(geometry, material)
+    const roof = textureOf(paintPicture(256, 256, (drawing) => paintRoof(drawing)))
+    this.#built = buildBuildings(twin.obstacles, { facades, roof }, colours)
+    for (const mesh of this.#built.facades) {
+      this.#place.add(mesh)
+    }
+    for (const mesh of [this.#built.roofs, this.#built.roofFurniture, this.#built.solids]) {
+      if (mesh !== null) {
+        this.#place.add(mesh)
+      }
+    }
+    // A polygon's shape only its geometry knows, so it keeps a body of its own for a ray to be asked about.
+    for (const obstacle of twin.obstacles.filter((candidate) => candidate.shape === "polygon")) {
+      const geometry = polygonBody(obstacle)
+      if (geometry === null) {
+        continue
+      }
+      const style = facadeStyleOf(obstacle.material, obstacle.id)
+      const texture = facades[style]
+      const mesh = new Mesh(geometry.applyMatrix4(placementOf(obstacle)), new MeshLambertMaterial({ color: texture === undefined ? "#d6d3cb" : "#ffffff", map: texture ?? null }))
+      mesh.name = `walls-polygon-${obstacle.id}`
       mesh.userData["twinId"] = obstacle.id
-      mesh.position.copy(worldOf(obstacle.position))
-      if (obstacle.shape !== "polygon") {
-        mesh.rotation.y = (obstacle.yawDeg * Math.PI) / 180
-      }
-      if (obstacle.siteLocked) {
-        mesh.add(new LineSegments(new EdgesGeometry(geometry), new LineBasicMaterial({ color: this.#colours.outline })))
-      }
+      mesh.castShadow = true
+      mesh.receiveShadow = true
       this.#place.add(mesh)
-      this.#obstacles.push(mesh)
-      this.#obstacleMaterials.push(material)
-      this.#pickables.push(mesh)
+      this.#polygonBodies.push(mesh)
+    }
+    // What belongs to a Live Site is outlined: it is looked at and never changed.
+    for (const obstacle of twin.obstacles.filter((candidate) => candidate.siteLocked)) {
+      const outline = this.#outlineOf(obstacle)
+      if (outline !== null) {
+        this.#place.add(outline)
+      }
     }
 
-    // The nodes: terminals as instances of one solid per shape, stations as a mast each.
-    const byShape = new Map<ShapeGlyph, SceneNodeOfScene[]>()
-    for (const node of twin.nodes) {
-      if (node.kind !== "station") {
-        const glyph = glyphOf(node) as ShapeGlyph
-        byShape.set(glyph, [...(byShape.get(glyph) ?? []), node])
-      }
-    }
-    for (const glyph of SHAPE_GLYPHS) {
-      const nodes = byShape.get(glyph) ?? []
-      const mesh = new InstancedMesh(geometryOf(glyph), new MeshLambertMaterial({ color: "#ffffff" }), nodes.length)
-      this.#nodesOfMesh.set(mesh, nodes)
-      nodes.forEach((node, index) => {
-        this.#slots.set(node.id, { mesh, index })
-        this.#scratch.identity().setPosition(worldOf(node.position))
-        mesh.setMatrixAt(index, this.#scratch)
-        mesh.setColorAt(index, new Color(this.#colourOf(node)))
-      })
-      mesh.instanceMatrix.needsUpdate = true
-      this.#place.add(mesh)
-      this.#pickables.push(mesh)
-    }
-    for (const node of twin.nodes.filter((candidate) => candidate.kind === "station")) {
-      const mast = new Group()
-      const material = new MeshLambertMaterial({ color: this.#colours.station, transparent: true })
-      const pole = new Mesh(new CylinderGeometry(0.12, 0.16, 2.4, 8), material)
-      pole.position.y = 1.2
-      const head = new Mesh(new ConeGeometry(0.5, 0.6, 6), material)
-      head.position.y = 2.7
-      mast.add(pole, head)
-      mast.traverse((part) => {
-        part.userData["twinId"] = node.id
-      })
-      this.#place.add(mast)
-      this.#masts.push(mast)
-      this.#pickables.push(...mast.children)
-      const sprite = labelSprite(node.id, this.#colours.label)
-      this.#place.add(sprite)
-      this.#labels.push({ id: node.id, sprite })
-    }
+    this.#place.add(this.#buildTrees(twin))
+
+    // The marks, the tags and the traffic, in a layer over the place.
+    this.#marks = new MarkLayer(
+      (glyph) => textureOf(paintPicture(64, 64, (drawing) => paintMarkOutline(drawing, glyph)), false),
+      (glyph) => textureOf(paintPicture(64, 64, (drawing) => paintMarkFill(drawing, glyph)), false),
+    )
+    this.#tags = new TagLayer()
+    this.#traffic = new TrafficLayer(textureOf(paintPicture(32, 32, (drawing) => paintDot(drawing)), false))
+    this.#overlay.add(this.#marks.group, this.#tags.group, this.#traffic.points)
 
     const ringGeometry = new RingGeometry(0.8, 1, 32)
-    this.#selectionRing = flat(new Mesh(ringGeometry, new MeshBasicMaterial({ color: this.#colours.outline, transparent: true, opacity: 0.9, side: DoubleSide })))
-    this.#occlusionRing = flat(new Mesh(ringGeometry, new MeshBasicMaterial({ color: this.#colours.highlight, transparent: true, opacity: 0.9, side: DoubleSide })))
+    this.#selectionRing = flat(new Mesh(ringGeometry, new MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.95, side: DoubleSide, depthTest: false })))
+    this.#selectionRing.name = "selection-ring"
+    this.#selectionRing.renderOrder = 18
+    this.#occlusionRing = flat(new Mesh(ringGeometry.clone(), new MeshBasicMaterial({ color: this.#colours.highlight, transparent: true, opacity: 0.95, side: DoubleSide, depthTest: false })))
+    this.#occlusionRing.name = "occlusion-ring"
+    this.#occlusionRing.renderOrder = 18
     this.#selection.add(this.#selectionRing, this.#occlusionRing)
+    this.#drawCoverage()
   }
 
+  /** The outline of a body that belongs to a Live Site. */
+  #outlineOf(obstacle: SceneObstacle): LineSegments | null {
+    let geometry: BufferGeometry | null = null
+    if (obstacle.shape === "box") {
+      geometry = new BoxGeometry(obstacle.size[0], obstacle.size[2], obstacle.size[1])
+    } else if (obstacle.shape === "cylinder") {
+      geometry = new CylinderGeometry(obstacle.size[0] / 2, obstacle.size[0] / 2, obstacle.size[2], 16)
+    } else {
+      const body = polygonBody(obstacle)
+      if (body !== null) {
+        geometry = new EdgesGeometry(body, 30)
+        body.dispose()
+        const edges = new LineSegments(geometry, new LineBasicMaterial({ color: this.#colours.outline }))
+        edges.applyMatrix4(placementOf(obstacle))
+        return edges
+      }
+    }
+    if (geometry === null) {
+      return null
+    }
+    const edges = new LineSegments(new EdgesGeometry(geometry), new LineBasicMaterial({ color: this.#colours.outline }))
+    geometry.dispose()
+    edges.applyMatrix4(placementOf(obstacle))
+    edges.name = `live-site-${obstacle.id}`
+    return edges
+  }
+
+  /** The trees of the place: two instanced drawings — a trunk and a canopy — for every tree there is. */
+  #buildTrees(twin: TwinScene): Group {
+    const trees = twin.scenery.filter((item) => item.kind === "tree")
+    const group = new Group()
+    group.name = "trees"
+    if (trees.length === 0) {
+      return group
+    }
+    const trunk = new InstancedMesh(new CylinderGeometry(0.14, 0.2, 1, 6), new MeshLambertMaterial({ color: "#8a6a4b" }), trees.length)
+    const canopy = new InstancedMesh(new IcosahedronGeometry(1, 1), new MeshLambertMaterial({ color: "#ffffff" }), trees.length)
+    trunk.name = "trunks"
+    canopy.name = "canopies"
+    trunk.castShadow = true
+    canopy.castShadow = true
+    const greens = ["#86ad6e", "#7ba263", "#93b77b"]
+    trees.forEach((item, index) => {
+      const height = Math.max(item.size[2], 1)
+      const radius = Math.max(item.size[0] / 2, 0.6)
+      const at = worldOf(item.position)
+      this.#scratch.makeTranslation(at.x, at.y + height * 0.25, at.z).scale(new Vector3(1, height * 0.5, 1))
+      trunk.setMatrixAt(index, this.#scratch)
+      this.#scratch.makeTranslation(at.x, at.y + height * 0.68, at.z).scale(new Vector3(radius, height * 0.42, radius))
+      canopy.setMatrixAt(index, this.#scratch)
+      canopy.setColorAt(index, new Color(greens[hashOf(item.id) % greens.length]))
+    })
+    trunk.instanceMatrix.needsUpdate = true
+    canopy.instanceMatrix.needsUpdate = true
+    if (canopy.instanceColor !== null) {
+      canopy.instanceColor.needsUpdate = true
+    }
+    trunk.computeBoundingSphere()
+    canopy.computeBoundingSphere()
+    group.add(trunk, canopy)
+    return group
+  }
+
+  /** The place's scenery drawn as flat shapes, in the colours the picture of the ground would have painted them: for a browser that offers no canvas. */
   #buildScenery(twin: TwinScene): Group {
     const group = new Group()
+    group.name = "scenery"
+    const colours = PLACE_COLOURS
+    const lift: Readonly<Record<string, number>> = { road: 0.02, green: 0.025, river: 0.03 }
     for (const item of twin.scenery) {
-      if (item.kind === "tree") {
-        const canopyRadius = Math.max(item.size[0] / 2, 0.5)
-        const trunk = new Mesh(new CylinderGeometry(0.1, 0.14, 1, 6), new MeshLambertMaterial({ color: this.#colours.obstacle }))
-        trunk.position.copy(worldOf(item.position)).setY(0.5)
-        const canopy = new Mesh(new SphereGeometry(canopyRadius, 10, 8), new MeshLambertMaterial({ color: this.#colours.terminal }))
-        canopy.position.copy(worldOf(item.position)).setY(canopyRadius + 1)
-        group.add(trunk, canopy)
-      } else if (item.kind === "green") {
-        const lawn = new Mesh(
-          new PlaneGeometry(Math.max(item.size[0], 0.1), Math.max(item.size[1], 0.1)),
-          new MeshLambertMaterial({ color: this.#colours.terminal, transparent: true, opacity: 0.25 }),
-        )
-        lawn.rotation.x = -Math.PI / 2
-        lawn.position.copy(worldOf(item.position)).setY(0.02)
-        group.add(lawn)
-      } else if (item.points.length >= 2) {
-        const points = item.points.map(([x, y]) => worldOf([x, y, 0.03]))
-        group.add(new Line(new BufferGeometry().setFromPoints(points), new LineBasicMaterial({ color: this.#colours.link })))
+      if (item.kind !== "road" && item.kind !== "green" && item.kind !== "river") {
+        continue
       }
+      const colour = item.kind === "road" ? colours.asphalt : item.kind === "river" ? colours.water : colours.lawn
+      const plane = new Mesh(new PlaneGeometry(Math.max(item.size[0], 0.1), Math.max(item.size[1], 0.1)), new MeshLambertMaterial({ color: colour }))
+      plane.rotation.x = -Math.PI / 2
+      plane.position.copy(worldOf(item.position)).setY(this.#groundHeight + (lift[item.kind] ?? 0.02))
+      plane.receiveShadow = true
+      plane.name = `${item.kind}-${item.id}`
+      group.add(plane)
     }
     return group
   }
 
-  #drawLinks(twin: TwinScene, drawnAt: Map<string, Vector3>): void {
-    const lineCount = twin.accessLines.length
-    if (this.#links === null || this.#linkDots === null) {
-      const lines = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: this.#colours.link, transparent: true, opacity: 0.45 }))
-      const dots = new Points(new BufferGeometry(), new PointsMaterial({ color: this.#colours.link, size: 5, sizeAttenuation: false }))
-      lines.frustumCulled = false
-      dots.frustumCulled = false
-      this.#place.add(lines, dots)
-      this.#links = lines
-      this.#linkDots = dots
+  // -- the stations ------------------------------------------------------------------------
+
+  #drawMasts(twin: TwinScene, drawnAt: Map<string, Vector3>): void {
+    const stations = twin.nodes.filter((node) => node.kind === "station")
+    const wanted = new Set(stations.map((node) => node.id))
+    for (const mast of this.#masts) {
+      if (!wanted.has(idOf(mast) ?? "")) {
+        this.#place.remove(mast)
+        mast.traverse(disposeOf)
+      }
     }
-    this.#links.geometry.setAttribute("position", new BufferAttribute(new Float32Array(Math.max(lineCount, 1) * 6), 3))
-    const positions = this.#links.geometry.attributes["position"] as BufferAttribute
-    this.#activeLinks = []
-    twin.accessLines.forEach((line, index) => {
-      const from = drawnAt.get(line.terminalId)
-      const to = drawnAt.get(line.stationId)
-      if (from === undefined || to === undefined) {
-        return
+    this.#masts = this.#masts.filter((mast) => wanted.has(idOf(mast) ?? ""))
+    for (const node of stations) {
+      let mast = this.#masts.find((group) => idOf(group) === node.id)
+      if (mast === undefined) {
+        mast = this.#makeMast(node)
+        this.#masts.push(mast)
+        this.#place.add(mast)
       }
-      positions.setXYZ(index * 2, from.x, from.y, from.z)
-      positions.setXYZ(index * 2 + 1, to.x, to.y, to.z)
-      if (line.active) {
-        this.#activeLinks.push({ from, to })
+      const at = drawnAt.get(node.id)
+      if (at === undefined) {
+        continue
       }
-    })
-    positions.needsUpdate = true
-    this.#links.geometry.setDrawRange(0, lineCount * 2)
-    this.#linkDots.geometry.setAttribute("position", new BufferAttribute(new Float32Array(Math.max(this.#activeLinks.length, 1) * 3), 3))
+      const colour = this.#nodeColour.get(node.id) ?? this.#colours.station
+      // The mast stands on the roof under the station, or on the ground where there is none.
+      const under = bodyUnder(twin.obstacles, at)
+      this.#stationOn.set(node.id, under?.id ?? null)
+      const base = under === null ? this.#bounds.minZ : under.position[2] + under.size[2]
+      const height = Math.max(at.y - base, 0.5)
+      mast.position.set(at.x, base, at.z)
+      const pole = mast.getObjectByName("pole")
+      if (pole instanceof Mesh) {
+        pole.scale.y = height
+        pole.position.y = height / 2
+      }
+      mast.getObjectByName("head")?.position.set(0, height, 0)
+      const foot = mast.getObjectByName("foot")
+      if (foot instanceof Mesh) {
+        foot.visible = under !== null
+      }
+      mast.traverse((part) => {
+        if (part instanceof Mesh && part.name !== "panel") {
+          const material = part.material as MeshLambertMaterial
+          material.color.set(colour)
+          material.opacity = node.online ? 1 : 0.35
+        } else if (part instanceof Mesh) {
+          ;(part.material as MeshLambertMaterial).opacity = node.online ? 1 : 0.35
+        }
+      })
+    }
+    this.#markers = stations.map((node) => ({ id: node.id, position: [node.position[0], node.position[1], node.position[2] + TAG_LIFT_M] }))
   }
 
-  #runDotsAlongLinks(): void {
-    const positions = this.#linkDots?.geometry.attributes["position"] as BufferAttribute | undefined
-    if (positions === undefined) {
+  /** A station's mast: a bolted foot, a pole, and a head of three antenna panels set a third of a turn apart. */
+  #makeMast(node: SceneNode): Group {
+    const mast = new Group()
+    mast.name = `station-${node.id}`
+    mast.userData["twinId"] = node.id
+    const material = new MeshLambertMaterial({ color: this.#colours.station, transparent: true })
+    const foot = new Mesh(new BoxGeometry(1.6, 0.3, 1.6), material)
+    foot.name = "foot"
+    foot.position.y = 0.15
+    const pole = new Mesh(new CylinderGeometry(0.14, 0.2, 1, 8), material)
+    pole.name = "pole"
+    const head = new Group()
+    head.name = "head"
+    const panels = new Group()
+    panels.name = "panels"
+    const panelMaterial = new MeshLambertMaterial({ color: "#eef1f3", transparent: true })
+    for (let index = 0; index < 3; index += 1) {
+      const panel = new Mesh(new BoxGeometry(0.5, 1.5, 0.16), panelMaterial)
+      panel.name = "panel"
+      const angle = (index / 3) * Math.PI * 2
+      panel.position.set(Math.sin(angle) * 0.45, 0.2, Math.cos(angle) * 0.45)
+      panel.rotation.y = angle
+      panel.rotation.x = -0.12
+      panels.add(panel)
+    }
+    head.add(panels)
+    mast.add(foot, pole, head)
+    mast.traverse((part) => {
+      part.userData["twinId"] = node.id
+      part.castShadow = true
+    })
+    return mast
+  }
+
+  // -- the marks and the tags --------------------------------------------------------------
+
+  #drawMarks(twin: TwinScene, drawnAt: Map<string, Vector3>, selectedNodeId: string | null): void {
+    if (this.#marks === null || this.#tags === null) {
       return
     }
-    this.#activeLinks.forEach((link, index) => {
-      // Each pulse sets off a moment after the one before it, and runs the line again and again.
-      const along = (this.#clock / LINK_PULSE_SECONDS + index * 0.37) % 1
-      const at = link.from.clone().lerp(link.to, along)
-      positions.setXYZ(index, at.x, at.y, at.z)
-    })
-    positions.needsUpdate = true
-    this.#linkDots?.geometry.setDrawRange(0, this.#activeLinks.length)
+    this.#glyphs.clear()
+    this.#tagTexts.clear()
+    const marks: { glyph: ShapeGlyph; at: Vector3; colour: Color; shown: boolean }[] = []
+    const tags: TagEntry[] = []
+    const selected = twin.nodes.find((node) => node.id === selectedNodeId) ?? null
+    for (const node of twin.nodes) {
+      const glyph = glyphOf(node)
+      this.#glyphs.set(node.id, glyph)
+      const at = drawnAt.get(node.id)
+      if (at === undefined) {
+        continue
+      }
+      const colour = new Color(this.#nodeColour.get(node.id) ?? "#888888")
+      if (glyph !== "mast") {
+        // The mark floats a little over the node, so that it is not lost in the ground.
+        marks.push({ glyph, at: at.clone().setY(at.y + 0.4), colour: node.online ? colour : new Color(this.#colours.grid), shown: true })
+      }
+      if (node.kind === "station") {
+        this.#tagTexts.set(`station:${node.id}`, node.id)
+        tags.push(this.#tag(`station:${node.id}`, at.clone().setY(at.y + TAG_LIFT_M), { text: node.id, colour: `#${colour.getHexString()}`, kind: "station", selected: node.id === selectedNodeId }))
+        continue
+      }
+      if (node.id === selectedNodeId && selected !== null) {
+        const text = selected.occluded ? `${node.id} · 遮挡` : node.id
+        this.#tagTexts.set(`node:${node.id}`, text)
+        tags.push(this.#tag(`node:${node.id}`, at.clone().setY(at.y + 1.2), { text, colour: `#${colour.getHexString()}`, kind: selected.occluded ? "event" : "terminal", selected: true }))
+      }
+    }
+    for (const handover of this.#handoverMarks) {
+      const at = drawnAt.get(handover.nodeId)
+      const colour = this.#nodeColour.get(handover.toId) ?? this.#colours.pulse
+      if (at !== undefined) {
+        this.#tagTexts.set(`handover:${handover.nodeId}`, handover.label)
+        tags.push(this.#tag(`handover:${handover.nodeId}`, at.clone().setY(at.y + 2.4), { text: handover.label, colour, kind: "event" }))
+      }
+    }
+    this.#marks.set(marks)
+    this.#tags.set(tags)
   }
+
+  /** A tag's picture is painted once for its words and kept while they are the same. */
+  #tag(key: string, anchor: Vector3, look: TagLook): TagEntry {
+    const pictureKey = `${look.kind}|${look.text}|${look.colour}|${look.selected === true}`
+    const known = this.#tagPictures.get(pictureKey)
+    if (known !== undefined) {
+      return { key, anchor, texture: known.texture, pixels: known.pixels }
+    }
+    const canvas = paintPicture(1024, TAG_PICTURE_PX, (drawing, element) => {
+      const size = paintTag(drawing, look, TAG_PICTURE_PX)
+      // The picture is as wide as its words: painting it a second time at that width keeps the words.
+      element.width = size.width
+      paintTag(drawing, look, TAG_PICTURE_PX)
+    })
+    const texture = textureOf(canvas, false)
+    const pixels = { width: ((canvas?.width ?? 200) / TAG_PICTURE_PX) * TAG_HEIGHT_PX, height: TAG_HEIGHT_PX }
+    this.#tagPictures.set(pictureKey, { texture, pixels })
+    return { key, anchor, texture, pixels }
+  }
+
+  // -- the lines and their traffic ---------------------------------------------------------
+
+  #trafficDotCount(): number {
+    return this.#activeLinks.reduce((sum, link) => sum + link.dots, 0)
+  }
+
+  #drawLinks(twin: TwinScene, drawnAt: Map<string, Vector3>, selectedNodeId: string | null): void {
+    const selected = twin.nodes.find((node) => node.id === selectedNodeId) ?? null
+    const emphasisedStation = selected?.kind === "station" ? selected.id : null
+    this.#lines = twin.accessLines.flatMap((line): DrawnAccessLine[] => {
+      if (!drawnAt.has(line.terminalId) || !drawnAt.has(line.stationId)) {
+        return []
+      }
+      return [
+        {
+          terminalId: line.terminalId,
+          stationId: line.stationId,
+          colour: this.#nodeColour.get(line.stationId) ?? this.#colours.link,
+          dots: trafficDotCount(line),
+          direction: line.direction,
+          emphasised: line.stationId === emphasisedStation || line.terminalId === selectedNodeId,
+        },
+      ]
+    })
+    if (this.#links === null || this.#linksBright === null) {
+      const make = (name: string, opacity: number, renderOrder: number): LineSegments => {
+        const lines = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ vertexColors: true, transparent: true, opacity, depthTest: false, fog: false }))
+        lines.name = name
+        lines.frustumCulled = false
+        lines.renderOrder = renderOrder
+        return lines
+      }
+      this.#links = make("access-lines", 0.32, 16)
+      this.#linksBright = make("access-lines-selected", 0.95, 17)
+      this.#overlay.add(this.#links, this.#linksBright)
+    }
+    const fill = (lines: LineSegments, wanted: readonly DrawnAccessLine[]): void => {
+      const positions = new Float32Array(Math.max(wanted.length, 1) * 6)
+      const colours = new Float32Array(Math.max(wanted.length, 1) * 6)
+      wanted.forEach((line, index) => {
+        const from = drawnAt.get(line.terminalId)
+        const to = drawnAt.get(line.stationId)
+        if (from === undefined || to === undefined) {
+          return
+        }
+        positions.set([from.x, from.y + 0.4, from.z, to.x, to.y, to.z], index * 6)
+        const colour = new Color(line.colour)
+        colours.set([colour.r, colour.g, colour.b, colour.r, colour.g, colour.b], index * 6)
+      })
+      lines.geometry.setAttribute("position", new BufferAttribute(positions, 3))
+      lines.geometry.setAttribute("color", new BufferAttribute(colours, 3))
+      lines.geometry.setDrawRange(0, wanted.length * 2)
+    }
+    fill(this.#links, this.#lines.filter((line) => !line.emphasised))
+    fill(this.#linksBright, this.#lines.filter((line) => line.emphasised))
+    this.#activeLinks = []
+    for (const line of this.#lines) {
+      const terminal = drawnAt.get(line.terminalId)
+      const station = drawnAt.get(line.stationId)
+      if (line.dots === 0 || terminal === undefined || station === undefined) {
+        continue
+      }
+      // Uplink runs from the terminal to the station, downlink the other way.
+      this.#activeLinks.push({ from: line.direction === "uplink" ? terminal : station, to: line.direction === "uplink" ? station : terminal, dots: line.dots, colour: line.colour })
+    }
+  }
+
+  #links: LineSegments | null = null
+  #linksBright: LineSegments | null = null
+
+  #runDotsAlongLinks(): void {
+    if (this.#traffic === null) {
+      return
+    }
+    const at: Vector3[] = []
+    const colours: { r: number; g: number; b: number }[] = []
+    for (const link of this.#activeLinks) {
+      const colour = new Color(link.colour)
+      for (let dot = 0; dot < link.dots; dot += 1) {
+        // Each dot sets off a moment after the one before it, and runs the line again and again.
+        const along = (this.#clock / LINK_DOT_SECONDS + dot / link.dots + link.from.x * 0.017) % 1
+        at.push(link.from.clone().lerp(link.to, along))
+        colours.push({ r: colour.r, g: colour.g, b: colour.b })
+      }
+    }
+    this.#traffic.set(this.#trafficFlowing ? at : [], colours)
+  }
+
+  // -- what blocks a way, and what a handover leaves -------------------------------------------
 
   #drawRays(twin: TwinScene, drawnAt: Map<string, Vector3>): void {
     // A ray is told by the two nodes it joins. It is the same ray from one window to the next,
@@ -848,10 +1397,9 @@ export class TwinScene3D {
       const key = `${ray.fromId}>${ray.toId}`
       let line = this.#rays.get(key)
       if (line === undefined) {
-        line = new Line(
-          new BufferGeometry().setFromPoints([from, to]),
-          new LineDashedMaterial({ color: this.#colours.ray, dashSize: 1, gapSize: 0.6 }),
-        )
+        line = new Line(new BufferGeometry().setFromPoints([from, to]), new LineDashedMaterial({ color: this.#colours.ray, dashSize: 1, gapSize: 0.6, depthTest: false }))
+        line.name = `ray-${key}`
+        line.renderOrder = 17
         this.#effects.add(line)
         this.#rays.set(key, line)
       } else {
@@ -864,30 +1412,58 @@ export class TwinScene3D {
       // The dashes are spaced along the ray, so they are laid out again for its new length.
       line.computeLineDistances()
     }
-    // The bodies the ray passes through are drawn in the colour of what blocks the way. This is
-    // read from the window every time: a terminal that moves is behind another building.
+    // The bodies the ray passes through are outlined and tinted in the colour of what blocks
+    // the way. This is read from the window every time: a terminal that moves is behind another
+    // building. The bodies themselves are merged into few drawings, so the mark of a blockage
+    // is a drawing of its own laid over each blocking body.
     this.#highlighted = twin.highlightedObstacleIds
-    this.#obstacles.forEach((mesh, index) => {
-      const material = this.#obstacleMaterials[index]
-      if (material === undefined) {
-        return
+    for (const highlight of this.#highlights) {
+      this.#effects.remove(highlight)
+      disposeOf(highlight)
+    }
+    this.#highlights = []
+    for (const id of this.#highlighted) {
+      const obstacle = twin.obstacles.find((candidate) => candidate.id === id)
+      if (obstacle === undefined) {
+        continue
       }
-      const highlighted = this.#highlighted.includes(idOf(mesh) ?? "")
-      material.color.set(highlighted ? this.#colours.highlight : this.#colours.obstacle)
-      material.opacity = highlighted ? 0.85 : 0.5
-    })
+      const tint = this.#outlineOf(obstacle)
+      if (tint !== null) {
+        ;(tint.material as LineBasicMaterial).color.set(this.#colours.highlight)
+        tint.userData["twinId"] = id
+        tint.name = `blockage-${id}`
+        this.#effects.add(tint)
+        this.#highlights.push(tint)
+      }
+      if (obstacle.shape === "box") {
+        const wash = new Mesh(new BoxGeometry(obstacle.size[0], obstacle.size[2], obstacle.size[1]), new MeshBasicMaterial({ color: this.#colours.highlight, transparent: true, opacity: 0.2, depthWrite: false }))
+        wash.applyMatrix4(placementOf(obstacle))
+        wash.userData["twinId"] = id
+        this.#effects.add(wash)
+        this.#highlights.push(wash)
+      }
+    }
+    const blocked = twin.propagationRays[0]
+    this.#blockage = blocked === undefined ? null : { nodeId: blocked.fromId, blockingObstacleIds: twin.highlightedObstacleIds, label: "遮挡" }
   }
 
   #beginPulses(twin: TwinScene, drawnAt: Map<string, Vector3>): void {
+    this.#handoverMarks = twin.handoverPulses.map((handover) => ({
+      nodeId: handover.nodeId,
+      fromId: handover.fromId,
+      toId: handover.toId,
+      label: `切换 → ${handover.toId}`,
+    }))
     for (const handover of twin.handoverPulses) {
       const at = drawnAt.get(handover.nodeId)
       if (at === undefined || this.#pulses.some((pulse) => pulse.nodeId === handover.nodeId)) {
         continue
       }
-      const mesh = flat(
-        new Mesh(new RingGeometry(0.8, 1, 32), new MeshBasicMaterial({ color: this.#colours.pulse, transparent: true, side: DoubleSide })),
-      )
-      mesh.position.copy(at).setY(0.08)
+      const colour = this.#nodeColour.get(handover.toId) ?? this.#colours.pulse
+      const mesh = flat(new Mesh(new RingGeometry(0.8, 1, 32), new MeshBasicMaterial({ color: colour, transparent: true, side: DoubleSide, depthTest: false })))
+      mesh.name = `handover-${handover.nodeId}`
+      mesh.renderOrder = 17
+      mesh.position.copy(at).setY(this.#groundHeight + 0.08)
       this.#effects.add(mesh)
       this.#pulses.push({ nodeId: handover.nodeId, mesh, age: 0 })
     }
@@ -897,7 +1473,7 @@ export class TwinScene3D {
     for (const pulse of this.#pulses) {
       pulse.age += seconds
       const along = pulse.age / HANDOVER_RING_SECONDS
-      pulse.mesh.scale.setScalar(1 + along * 5)
+      pulse.mesh.scale.setScalar(1 + along * 6)
       ;(pulse.mesh.material as MeshBasicMaterial).opacity = Math.max(0, 0.9 * (1 - along))
     }
     for (const pulse of this.#pulses.filter((candidate) => candidate.age >= HANDOVER_RING_SECONDS)) {
@@ -905,6 +1481,16 @@ export class TwinScene3D {
       disposeOf(pulse.mesh)
     }
     this.#pulses = this.#pulses.filter((pulse) => pulse.age < HANDOVER_RING_SECONDS)
+    if (this.#pulses.length === 0) {
+      // The last ring has faded: the tags that said where each handover went go with it.
+      this.#handoverMarks = []
+      this.#tags?.without("handover:")
+      for (const key of [...this.#tagTexts.keys()]) {
+        if (key.startsWith("handover:")) {
+          this.#tagTexts.delete(key)
+        }
+      }
+    }
   }
 
   #ringSelection(twin: TwinScene, drawnAt: Map<string, Vector3>, selectedNodeId: string | null): void {
@@ -916,14 +1502,17 @@ export class TwinScene3D {
       }
       ring.visible = at !== undefined
       if (at !== undefined) {
-        ring.position.copy(at).setY(0.06)
+        ring.position.set(at.x, this.#groundHeight + 0.06, at.z)
         ring.scale.setScalar(radius)
       }
     }
     place(this.#selectionRing, 1.8)
     place(this.#occlusionRing, 2.6)
+    if (this.#selectionRing !== null && selected !== null) {
+      ;(this.#selectionRing.material as MeshBasicMaterial).color.set(this.#nodeColour.get(selected.id) ?? "#ffffff")
+    }
     if (this.#occlusionRing !== null) {
-      // A dashed look is kept for the plan; here a node behind a building wears a second, wider ring.
+      // A node behind a building wears a second, wider ring in the colour of what went wrong.
       this.#occlusionRing.visible = at !== undefined && selected?.occluded === true
     }
   }
@@ -948,7 +1537,55 @@ export class TwinScene3D {
       this.#look(this.camera.position.add(moved), this.#target.add(moved))
     }
   }
+
+  // -- a coverage field over the ground ------------------------------------------------------
+
+  #drawCoverage(): void {
+    if (this.#coverageMesh !== null) {
+      this.#place.remove(this.#coverageMesh)
+      disposeOf(this.#coverageMesh)
+      this.#coverageMesh = null
+    }
+    this.#coverageLegend = null
+    const coverage = this.#coverage
+    if (coverage === null || coverage.values.length === 0) {
+      return
+    }
+    const rows = coverage.values.length
+    const columns = Math.max(...coverage.values.map((row) => row.length))
+    if (!(columns > 0)) {
+      return
+    }
+    // One pixel of the picture for each point of the grid, in the colour the plan gives that point.
+    const data = new Uint8Array(rows * columns * 4)
+    coverage.values.forEach((row, rowIndex) => {
+      for (let column = 0; column < columns; column += 1) {
+        const value = row[column]
+        const [r, g, b] = value === undefined ? [0, 0, 0] : sharesOf(coverageColourOf(coverage.scale, value, this.#colours.theme, coverage.mostMbps))
+        data.set([r, g, b, value === undefined ? 0 : 255], (rowIndex * columns + column) * 4)
+      }
+    })
+    const texture = new DataTexture(data, columns, rows)
+    texture.colorSpace = SRGBColorSpace
+    texture.magFilter = NearestFilter
+    texture.minFilter = NearestFilter
+    texture.needsUpdate = true
+    const [minX, maxX, minY, maxY] = coverage.bounds
+    // The picture's first row is the grid's southernmost, as the grid's values are; the plane's
+    // near edge is its south, so nothing is turned.
+    const mesh = new Mesh(
+      new PlaneGeometry(Math.max(maxX - minX, coverage.stepM), Math.max(maxY - minY, coverage.stepM)),
+      new MeshLambertMaterial({ map: texture, transparent: true, opacity: 0.62, depthWrite: false }),
+    )
+    mesh.name = "coverage"
+    mesh.rotation.x = -Math.PI / 2
+    mesh.position.set((minX + maxX) / 2 + coverage.stepM / 2, this.#groundHeight + 0.25, -(minY + maxY) / 2 - coverage.stepM / 2)
+    mesh.receiveShadow = true
+    mesh.renderOrder = 5
+    this.#place.add(mesh)
+    this.#coverageMesh = mesh
+    this.#coverageLegend = { ...coverageLegendOf(coverage), source: coverage.source ?? "" }
+  }
 }
 
-/** A node as the scene being drawn lists it. */
-type SceneNodeOfScene = TwinScene["nodes"][number]
+export { worldOf, venueOf }
