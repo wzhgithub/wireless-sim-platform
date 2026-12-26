@@ -1,0 +1,331 @@
+/*
+ * The Constellation View's own styles: the lay of its page, and the controls that float over its
+ * scene as the reference pages float theirs. Every colour is one of the console's design tokens
+ * (`src/index.css`), named here and defined nowhere else: the view adds no token, so it follows
+ * the console's light and dark schemes as every page does. The Three.js scene takes its colours
+ * from the same tokens by name, in `colours.ts`.
+ */
+
+/* The page stacks its blocks as every page does, and takes the room the console gives a twin page. */
+.constellation-page {
+  gap: 16px;
+}
+
+/* The toolbar keeps the page's heading and what it offers on one line where the window allows. */
+.constellation-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+.constellation-toolbar h1 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.constellation-toolbar__summary {
+  margin: 2px 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.constellation-toolbar__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 16px;
+}
+
+/* A labelled field of the toolbar and of the controls over the scene. */
+.constellation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+}
+
+.constellation-field select {
+  height: 2rem;
+  padding: 0 2rem 0 0.625rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-sm);
+  background-color: var(--card);
+  color: var(--foreground);
+  font-size: 0.875rem;
+}
+
+.constellation-views {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.constellation-views button {
+  height: 2rem;
+  padding: 0 0.875rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-sm);
+  background-color: var(--card);
+  color: var(--foreground);
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.constellation-views button:hover {
+  background-color: var(--muted);
+}
+
+.constellation-views__current {
+  align-self: center;
+  padding: 0 0.25rem;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+/* The scene fills the room below the toolbar: most of the window, never less than a useful height. */
+.constellation-stage {
+  position: relative;
+  height: calc(100svh - 16rem);
+  min-height: 26rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--background) 0%, var(--muted) 100%);
+}
+
+.constellation-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.constellation-canvas__drawing {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+/* The labels of the ground's places, put where their marks are drawn by the canvas's script. */
+.constellation-canvas__labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.constellation-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: -0.9rem 0 0 0.6rem;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  color: var(--foreground);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* A control floating over the scene: a translucent card of the console's, kept apart by a hairline. */
+.constellation-hud {
+  position: absolute;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  box-shadow: var(--card-shadow);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  backdrop-filter: blur(8px);
+}
+
+/* The control of time lies along the bottom of the scene. */
+.constellation-hud--time {
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.constellation-hud--time .constellation-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.constellation-hud__play {
+  height: 2rem;
+  min-width: 3.5rem;
+  padding: 0 0.875rem;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-sm);
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.constellation-hud__scrub {
+  flex: 1 1 12rem;
+  min-width: 8rem;
+  accent-color: var(--control);
+}
+
+.constellation-hud__clock {
+  min-width: 3.5rem;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* The legend sits in the top left corner of the scene, over the sky. */
+.constellation-hud--legend {
+  top: 12px;
+  left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+}
+
+.constellation-hud--legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--foreground);
+}
+
+/* A swatch of the legend: the shape of the mark it stands for, in the colour of its token. */
+.constellation-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  flex: none;
+  box-shadow: 0 0 0 1.5px var(--background);
+}
+
+.constellation-swatch--satellite {
+  border-radius: 50%;
+}
+
+.constellation-swatch--station {
+  border-radius: 1px;
+}
+
+.constellation-swatch--park {
+  border-radius: 1px;
+  transform: rotate(45deg) scale(0.85);
+}
+
+.constellation-swatch--beam {
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+  opacity: 0.7;
+}
+
+/* The way to the park's scene waits at the bottom of the scene, above the control of time, while
+ * the view is near the park. */
+.constellation-hud--park {
+  left: 50%;
+  bottom: 76px;
+  transform: translateX(-50%);
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.constellation-hud--park:hover {
+  background: var(--control);
+}
+
+.constellation-hud--unavailable {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--warning-text);
+}
+
+.constellation-failure,
+.constellation-loading {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.constellation-failure {
+  border-color: var(--destructive);
+  color: var(--destructive-text);
+}
+
+.constellation-loading {
+  color: var(--muted-foreground);
+}
+
+/* What is assumed stands beside the scene, in the words of the console. */
+.constellation-notes {
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.constellation-notes h2 {
+  margin: 0 0 4px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.constellation-notes ul {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.constellation-notes li + li {
+  margin-top: 2px;
+}
+
+/* On a narrow window the controls of the scene follow one another, each taking its whole width. */
+@media (max-width: 760px) {
+  .constellation-stage {
+    height: calc(100svh - 22rem);
+  }
+
+  .constellation-hud--time,
+  .constellation-hud--legend {
+    left: 8px;
+    right: 8px;
+  }
+
+  .constellation-hud__scrub {
+    flex-basis: 100%;
+  }
+}
+
+@media print {
+  .constellation-stage {
+    height: 26rem;
+    break-inside: avoid;
+  }
+}
