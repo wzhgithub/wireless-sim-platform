@@ -54,6 +54,13 @@ from wsim.engine_ref.ir_readers import (
     TraceOutOfRange,
     TraceSample,
 )
+from wsim.engine_ref.ntn_link import (
+    NtnLinks,
+    RadioLeg,
+    feeder_station_in_sight,
+    in_band_db,
+    is_satellite,
+)
 from wsim.engine_ref.physics import (
     FADING_PATHS,
     band_of,
@@ -66,6 +73,7 @@ from wsim.engine_ref.physics import (
 from wsim.engine_ref.primitives import (
     DopplerFastFadingPropagation,
     IsotropicAntenna,
+    NtnPropagation,
     PassthroughPropagation,
     build_propagation,
 )
@@ -129,6 +137,13 @@ class ChannelAuthority:
         self._world = world
         environment = world.scenario.environment
         self._propagation = build_propagation(environment.propagation)
+        # The channel of TR 38.811 for the links between the satellites and the ground, when the
+        # scenario's propagation primitive is that one (ADR-0015, N3b).
+        self._ntn: NtnLinks | None = (
+            NtnLinks(world, self._propagation)
+            if isinstance(self._propagation, NtnPropagation)
+            else None
+        )
         self._noise_psd_dbm_hz = noise_psd_dbm_hz(
             environment.ambient_psd_dbm_hz, environment.noise_figure_db
         )
@@ -171,7 +186,47 @@ class ChannelAuthority:
         self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float
     ) -> float:
         """Wanted power at ``dst`` under the environment's synthetic propagation model."""
+        if self._is_ntn_link(src, dst):
+            assert self._ntn is not None
+            return self._ntn.direct_channel_power_dbm(src, dst, at_s)
         return self._link_power(src, dst, self._synthetic_loss(src, dst, at_s), at_s)
+
+    def _is_ntn_link(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> bool:
+        """Whether the pair is a link between a satellite and the ground under the channel of
+        TR 38.811."""
+        return self._ntn is not None and self._ntn.touches_a_satellite(src, dst)
+
+    def satellite_is_fed(self, satellite: InterfaceRuntime, at_s: float) -> bool:
+        """Whether a ``Transparent Payload`` has a ``Feeder Station`` in its sight at ``at_s``: it
+        carries a terminal's traffic only while it does (ADR-0015, "The ground")."""
+        return feeder_station_in_sight(self._world, satellite, at_s)
+
+    def leg_is_up(self, leg: RadioLeg, at_s: float) -> bool:
+        """Whether a leg of a radio path with a satellite at one end can be travelled at ``at_s``.
+
+        Under the channel of TR 38.811 the satellite serves the node on the ground: it stands at
+        or above the constellation's minimum elevation as the node sees it, with the Earth not
+        between them, and inside the pattern of its beams. Under any other model the satellite
+        needs only to be visible to the node, as its view of it says.
+        """
+        if is_satellite(leg.transmitter.node):
+            ground, satellite = leg.receiver, leg.transmitter
+        else:
+            ground, satellite = leg.transmitter, leg.receiver
+        if self._ntn is not None:
+            return self._ntn.serves(ground, satellite, at_s)
+        from wsim.engine_ref.satellites import SatelliteLink
+
+        observed = self._world.satellites.observe(
+            SatelliteLink(
+                ground_node_id=ground.node.node_id,
+                ground_interface_id=ground.interface_id,
+                satellite_node_id=satellite.node.node_id,
+                carrier_hz=ground.center_freq_hz,
+            ),
+            at_s,
+        )
+        return bool(observed["visible"])
 
     def relative_doppler_hz(
         self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float
@@ -275,12 +330,26 @@ class ChannelAuthority:
         return store.loss_at(key, self._world.now)
 
     def wanted_channel(
-        self, src: InterfaceRuntime, dst: InterfaceRuntime, sim_time_s: float
+        self,
+        src: InterfaceRuntime,
+        dst: InterfaceRuntime,
+        sim_time_s: float,
+        *,
+        legs: tuple[RadioLeg, RadioLeg] | None = None,
     ) -> WantedChannel:
-        """The wanted signal and noise floor of a reception at ``dst``, before interference."""
+        """The wanted signal and noise floor of a reception at ``dst``, before interference.
+
+        ``legs`` names the two links of a ``Transparent Payload`` the reception travelled over;
+        under the physical model the channel is then read once, at ``dst``, from both (ADR-0015).
+        A receiver under a measured trace keeps its trace as the authority, as for any link.
+        """
         mode = dst.channel_mode
         thermal = dst.noise_dbm
         if mode is ChannelAuthorityMode.PHYSICAL_MODEL:
+            if legs is not None:
+                if self._ntn is not None:
+                    return self._ntn.path_channel(legs, sim_time_s)
+                return self._lossless_path_channel(legs, sim_time_s)
             return WantedChannel(
                 mode,
                 thermal,
@@ -416,6 +485,12 @@ class ChannelAuthority:
         lows = centers - bandwidths / 2.0
         highs = centers + bandwidths / 2.0
         loss_db = self._synthetic_loss_matrix(distance_m, centers)
+        rx_gain_db = gain_db.T
+        if self._ntn is not None:
+            # The links between the satellites and the ground take the loss of TR 38.811 and the
+            # gain of the satellite's beam, in place of the scenario's antenna for the satellite.
+            rx_gain_db = self._overlay_ntn(loss_db, gain_db, interfaces)
+        # A traced loss is the authority where there is one: it is written over the model's.
         self._apply_traced_losses(loss_db, ids)
         low_hz = np.maximum(lows[:, None], lows[None, :])
         high_hz = np.minimum(highs[:, None], highs[None, :])
@@ -452,12 +527,53 @@ class ChannelAuthority:
                 [self.noise_dbm(bandwidth) for bandwidth in bandwidths], dtype=np.float64
             ),
             coupling_db=gain_db - loss_db,
-            rx_gain_db=np.ascontiguousarray(gain_db.T),
+            rx_gain_db=np.ascontiguousarray(rx_gain_db),
             low_hz=low_hz,
             high_hz=high_hz,
             distance_m=distance_m,
             candidate=candidate,
         )
+
+    def _overlay_ntn(
+        self,
+        loss_db: NDArrayF,
+        gain_db: NDArrayF,
+        interfaces: Sequence[InterfaceRuntime],
+    ) -> NDArrayF:
+        """Write the channel of TR 38.811 over the pairs between a satellite and the ground.
+
+        ``loss_db[src, dst]`` takes the large-scale loss of the link at the source's frequency,
+        ``gain_db[satellite, ground]`` the gain of the satellite's beam on transmit towards the
+        ground node, and the returned receive gains those of its beams on receive. A satellite
+        with the ground node below its horizon or outside its pattern gives an infinite loss.
+        """
+        assert self._ntn is not None
+        now = self._world.now
+        satellites = [index for index, item in enumerate(interfaces) if is_satellite(item.node)]
+        grounds = [index for index, item in enumerate(interfaces) if not is_satellite(item.node)]
+        for row_s in satellites:
+            satellite = interfaces[row_s]
+            for column_g in grounds:
+                ground = interfaces[column_g]
+                loss_db[row_s, column_g] = self._ntn.coupling_loss_db(
+                    ground, satellite, now, frequency_hz=satellite.center_freq_hz
+                )
+                loss_db[column_g, row_s] = self._ntn.coupling_loss_db(
+                    ground, satellite, now, frequency_hz=ground.center_freq_hz
+                )
+                if np.isfinite(loss_db[row_s, column_g]):
+                    gain_db[row_s, column_g] = self._ntn.satellite_gain_db(
+                        ground, satellite, now, receiving=False
+                    )
+        rx_gain_db = gain_db.T.copy()
+        for row_s in satellites:
+            satellite = interfaces[row_s]
+            for column_g in grounds:
+                if np.isfinite(loss_db[column_g, row_s]):
+                    rx_gain_db[column_g, row_s] = self._ntn.satellite_gain_db(
+                        interfaces[column_g], satellite, now, receiving=True
+                    )
+        return np.ascontiguousarray(rx_gain_db)
 
     def pairs_without_loss_authority(
         self, snapshot: CouplingSnapshot
@@ -557,6 +673,10 @@ class ChannelAuthority:
 
     def _synthetic_loss(self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float) -> float:
         """Loss of the environment's synthetic model (``nan`` when there is none)."""
+        if self._is_ntn_link(src, dst):
+            assert self._ntn is not None
+            ground, satellite = (dst, src) if is_satellite(src.node) else (src, dst)
+            return self._ntn.loss_db(ground, satellite, at_s, frequency_hz=src.center_freq_hz)
         model = (
             self._propagation.coupling
             if isinstance(self._propagation, PassthroughPropagation)
@@ -597,6 +717,25 @@ class ChannelAuthority:
             return float("-inf")
         in_band_db = 10.0 * np.log10(overlap / src.bandwidth_hz)
         return float(src.tx_power_dbm + tx_gain_db - path_loss_db + rx_gain_db + in_band_db)
+
+    def _lossless_path_channel(self, legs: tuple[RadioLeg, RadioLeg], at_s: float) -> WantedChannel:
+        """The wanted channel of a ``Transparent Payload`` under a propagation model other than
+        the channel of TR 38.811: the two losses of the path and the gains of the antennas the
+        scenario mounts, the satellite adding nothing of its own."""
+        first, second = legs
+        source, receiver = first.transmitter, second.receiver
+        power_dbm = source.tx_power_dbm
+        for leg in legs:
+            tx_gain_db, rx_gain_db = self._world.gains(leg.transmitter, leg.receiver, at_s)
+            loss_db = self._synthetic_loss(leg.transmitter, leg.receiver, at_s)
+            power_dbm += tx_gain_db - loss_db + rx_gain_db
+            power_dbm += in_band_db(leg.transmitter, leg.receiver)
+        return WantedChannel(
+            ChannelAuthorityMode.PHYSICAL_MODEL,
+            receiver.noise_dbm,
+            rx_power_dbm=float(power_dbm),
+            noise_dbm=receiver.noise_dbm,
+        )
 
     def _trace_link(
         self, src: InterfaceRuntime, dst: InterfaceRuntime

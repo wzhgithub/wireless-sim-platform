@@ -1,0 +1,536 @@
+"""The channel of TR 38.811 in the engine: what a link between a satellite and the ground costs.
+
+:mod:`wsim.engine_ref.ntn_channel` holds the mathematics as pure functions and judges nothing. This
+module reads it for one run: for a ``Satellite Node`` and a node on the ground at one instant it
+gives the loss of the link, the gain of the satellite's antenna towards the ground node, whether
+the satellite serves the ground node, and — for a ``Transparent Payload`` — the wanted channel of
+the whole radio path, judged once at the ground (ADR-0015, "Two payloads, the transparent one
+first" and "Delay and Doppler"; N3b).
+
+Where each figure comes from:
+
+* The loss is that of TR 38.811 clause 6.6: the free space loss at the slant range, the clutter
+  loss when the link is out of line of sight, one value of the shadow fading, the attenuation of
+  the gases, and the rain and the scintillations where the scenario's ``prop.ntn_38_811.v1``
+  switches them on. The state of line of sight follows the probability of Table 6.6.1-1 at the
+  elevation of the instant: one uniform draw per link decides it, so a link turns to line of
+  sight as its satellite rises and keeps it while it stays up. The shadow fading is one unit-normal
+  draw per link, scaled by the deviation the report gives for the elevation of the instant and the
+  state of the link. Both are drawn from a ``DeterministicRng`` of the run, keyed by the link, so
+  the same run draws the same values in whatever order the links are asked for.
+* The band, the satellite antenna and the count of beams are those the constellation's presets
+  name for the link: the service band on a ``Service Link`` and the feeder band on a ``Feeder
+  Link``, the antenna of TR 38.821 Set 1 for the orbit nearest the satellite's altitude, and 19
+  beams in the hexagonal layout of Table 6.1.1.1-4 about the nadir (TR 38.821 Table 6.1.1.1-6).
+* The gain of the satellite towards a node on the ground is that of the beam whose boresight is
+  nearest to it — the beam that serves it — at its angle off that boresight: a node at the centre
+  of a beam gets the beam's greatest gain and one on its half-power contour 3 dB less. A node
+  farther than that from every beam is outside the satellite's pattern, and the satellite does
+  not serve it. The satellite serves a node on the ground while it stands at or above the
+  constellation's minimum elevation as the node sees it, with the Earth not between them, and
+  inside the pattern.
+
+A ``Transparent Payload`` receives on one link and transmits on the other, and its two links are
+one radio path: the wanted channel of a packet sent over it is read at the ground end, once. Its
+signal is the satellite's own transmission on the second link — the power its Radio Interface on
+that link declares, at the gain of its beam towards the receiver, less the loss of that link — and
+its noise is the receiver's own added to the noise the first link carried into the satellite,
+forwarded with the signal: the first link's carrier-to-noise ratio at the satellite, by its G/T,
+sets how much that is. Nothing is adjudicated at the satellite.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import numpy as np
+import numpy.typing as npt
+
+from wsim.contracts import ChannelAuthorityMode, EngineExecutionError, LinkRole
+from wsim.contracts.constellation import FrequencyBand
+from wsim.engine_ref.adjudication import WantedChannel
+from wsim.engine_ref.ntn_channel import (
+    BOLTZMANN_W_PER_K_HZ,
+    Environment,
+    SatelliteParameterSet,
+    atmospheric_gas_attenuation_db,
+    basic_path_loss_db,
+    beam_boresights,
+    beam_gain_db,
+    calibration_orbit_of,
+    free_space_path_loss_db_38_811,
+    ionospheric_scintillation_db,
+    large_scale_parameters,
+    payload_parameters,
+    rain_attenuation_db,
+    total_path_loss_db,
+    tropospheric_scintillation_db,
+)
+from wsim.engine_ref.orbits import SatelliteState, ground_position_m
+from wsim.engine_ref.physics import band_of, band_overlap_hz
+from wsim.engine_ref.primitives import NtnPropagation, OrbitMobility
+from wsim.store.rng import SeededRng
+
+if TYPE_CHECKING:
+    from wsim.engine_ref.world import InterfaceRuntime, NodeRuntime, SimulationWorld
+
+__all__ = [
+    "NtnLinks",
+    "RadioLeg",
+    "feeder_station_in_sight",
+    "in_band_db",
+    "is_satellite",
+]
+
+#: Boltzmann's constant in dBm per kelvin per hertz: ``10·log10(k) + 30``.
+_BOLTZMANN_DBM_PER_K_HZ = 10.0 * math.log10(BOLTZMANN_W_PER_K_HZ) + 30.0
+#: Above this frequency TR 38.811 clause 6.6.5 counts the rain.
+_RAIN_MINIMUM_HZ = 6e9
+#: Below this frequency TR 38.811 clause 6.6.6 counts the ionospheric scintillation alone.
+_SCINTILLATION_CROSSOVER_HZ = 6e9
+#: An angle is at the half-power contour to within this tolerance.
+_AT_CONTOUR_TOLERANCE_DEG = 1e-9
+
+
+def is_satellite(node: NodeRuntime) -> bool:
+    """Whether ``node`` is a ``Satellite Node``: its place is the closed form of an ``Orbit``."""
+    return isinstance(node.mobility, OrbitMobility)
+
+
+@dataclass(frozen=True)
+class RadioLeg:
+    """One leg of a radio path: a transmission from one Radio Interface to another."""
+
+    transmitter: InterfaceRuntime
+    receiver: InterfaceRuntime
+
+
+@dataclass(frozen=True)
+class _Geometry:
+    """A node on the ground as a satellite sees it at one instant."""
+
+    slant_range_m: float
+    elevation_deg: float
+    #: Unit vector from the satellite towards the ground node, in the frame fixed to the Earth.
+    direction: npt.NDArray[np.float64]
+    state: SatelliteState
+
+
+@dataclass(frozen=True)
+class _Pattern:
+    """The beams of a satellite of one altitude in one band, as unit vectors in its own frame:
+    ``x`` along the orbit, ``z`` away from the centre of the Earth, ``y`` their cross product."""
+
+    boresights: npt.NDArray[np.float64]
+    half_power_beamwidth_deg: float
+    tx_max_gain_db: float
+    rx_max_gain_db: float
+    g_over_t_db_per_k: float
+
+
+def feeder_station_in_sight(
+    world: SimulationWorld, satellite: InterfaceRuntime, at_s: float
+) -> bool:
+    """Whether the satellite has a ``Feeder Station`` of the constellation in its sight at
+    ``at_s``: one stands at or above the constellation's minimum elevation as the satellite
+    sees it, with the Earth not between them. A ``Transparent Payload`` with none carries
+    nothing (ADR-0015, "The ground")."""
+    constellation = world.plan.constellation
+    if constellation is None:
+        return False
+    state = world.satellites.satellite_state(satellite.node.node_id, at_s)
+    for station in constellation.feeder_stations:
+        place = ground_position_m(station.latitude_deg, station.longitude_deg)
+        offset = state.position_m - place
+        slant_range = float(np.linalg.norm(offset))
+        up = place / float(np.linalg.norm(place))
+        elevation = math.degrees(
+            math.asin(float(np.clip(float(offset @ up) / slant_range, -1.0, 1.0)))
+        )
+        if elevation >= constellation.min_elevation_deg - _AT_CONTOUR_TOLERANCE_DEG:
+            return True
+    return False
+
+
+class NtnLinks:
+    """What the channel of TR 38.811 gives the links between the satellites of one world and the
+    ground, read from the constellation the world was built under and the parameters of its
+    ``prop.ntn_38_811.v1``."""
+
+    def __init__(self, world: SimulationWorld, model: NtnPropagation) -> None:
+        self._world = world
+        self._model = model
+        from wsim.engine_ref.satellites import ground_origin_of
+
+        self._origin = ground_origin_of(world.scenario)
+        self._min_elevation_deg = (
+            10.0 if world.plan.constellation is None else world.plan.constellation.min_elevation_deg
+        )
+        # The bands are read the first time they are needed: a world builds its channel before
+        # it builds its links.
+        self._bands: dict[tuple[str, str], FrequencyBand] | None = None
+        self._draws: dict[tuple[str, str], tuple[float, float]] = {}
+        self._patterns: dict[tuple[float, FrequencyBand], _Pattern] = {}
+
+    # -- configuration ------------------------------------------------------
+
+    def _read_bands(self) -> dict[tuple[str, str], FrequencyBand]:
+        if self._bands is not None:
+            return self._bands
+        constellation = self._world.plan.constellation
+        bands_of_role = {
+            LinkRole.SERVICE: constellation.service_band if constellation else "S",
+            LinkRole.FEEDER: constellation.feeder_band if constellation else "Ka",
+        }
+        bands: dict[tuple[str, str], FrequencyBand] = {}
+        for link in self._world.logical.links.values():
+            if link.link_role not in bands_of_role:
+                continue
+            for node_id, interface_id in (
+                (link.src_node_id, link.src_interface_id),
+                (link.dst_node_id, link.dst_interface_id),
+            ):
+                if node_id in self._world.nodes and is_satellite(self._world.nodes[node_id]):
+                    bands[(node_id, interface_id)] = bands_of_role[link.link_role]
+        self._bands = bands
+        return bands
+
+    def band_of(self, satellite: InterfaceRuntime) -> FrequencyBand:
+        """The band a satellite's Radio Interface works in: that of the links it is on, and the
+        service band when it is on none."""
+        constellation = self._world.plan.constellation
+        default = constellation.service_band if constellation else "S"
+        return self._read_bands().get((satellite.node.node_id, satellite.interface_id), default)
+
+    def _pattern(self, satellite: InterfaceRuntime, band: FrequencyBand) -> _Pattern:
+        altitude_km = float(satellite.node.mobility.shell.altitude_km)  # type: ignore[union-attr]
+        key = (altitude_km, band)
+        pattern = self._patterns.get(key)
+        if pattern is None:
+            payload = payload_parameters(
+                SatelliteParameterSet.SET_1, calibration_orbit_of(altitude_km), band
+            )
+            uv = beam_boresights(altitude_km, parameter_set=SatelliteParameterSet.SET_1, band=band)
+            pattern = _Pattern(
+                boresights=np.asarray(
+                    np.column_stack(
+                        (uv[:, 0], uv[:, 1], -np.sqrt(1.0 - uv[:, 0] ** 2 - uv[:, 1] ** 2))
+                    ),
+                    dtype=np.float64,
+                ),
+                half_power_beamwidth_deg=payload.hpbw_deg,
+                tx_max_gain_db=payload.tx_max_gain_db,
+                rx_max_gain_db=payload.rx_max_gain_db,
+                g_over_t_db_per_k=payload.g_over_t_db_per_k,
+            )
+            self._patterns[key] = pattern
+        return pattern
+
+    # -- geometry -----------------------------------------------------------
+
+    def _geometry(
+        self, ground: InterfaceRuntime, satellite: InterfaceRuntime, at_s: float
+    ) -> _Geometry:
+        state = self._world.satellites.satellite_state(satellite.node.node_id, at_s)
+        ground_at = self._world.satellites.ground_position_m(ground.node.node_id, at_s)
+        offset = state.position_m - ground_at
+        slant_range = float(np.linalg.norm(offset))
+        up = ground_at / float(np.linalg.norm(ground_at))
+        elevation = math.degrees(
+            math.asin(float(np.clip(float(offset @ up) / slant_range, -1.0, 1.0)))
+        )
+        return _Geometry(
+            slant_range_m=slant_range,
+            elevation_deg=elevation,
+            # From the satellite towards the ground node: the way its beams point.
+            direction=np.asarray(-offset / slant_range, dtype=np.float64),
+            state=state,
+        )
+
+    def _off_axis_deg(
+        self, satellite: InterfaceRuntime, geometry: _Geometry, band: FrequencyBand
+    ) -> tuple[npt.NDArray[np.float64], _Pattern]:
+        """The angle of the ground node off the boresight of every beam of the satellite, and the
+        pattern they make."""
+        pattern = self._pattern(satellite, band)
+        state = geometry.state
+        z_axis = state.position_m / float(np.linalg.norm(state.position_m))
+        # The orbit is circular, so the satellite's velocity is at right angles to its radius:
+        # the axis along the orbit is the velocity itself, wherever the satellite stands.
+        x_axis = state.velocity_mps / float(np.linalg.norm(state.velocity_mps))
+        y_axis = np.cross(z_axis, x_axis)
+        u, v = pattern.boresights[:, 0], pattern.boresights[:, 1]
+        towards = (
+            u[:, None] * x_axis[None, :]
+            + v[:, None] * y_axis[None, :]
+            + pattern.boresights[:, 2, None] * z_axis[None, :]
+        )
+        cosine = np.clip(towards @ geometry.direction, -1.0, 1.0)
+        return np.degrees(np.arccos(cosine)), pattern
+
+    def serves(self, ground: InterfaceRuntime, satellite: InterfaceRuntime, at_s: float) -> bool:
+        """Whether the satellite serves the node of ``ground`` at ``at_s``: it stands at or above
+        the constellation's minimum elevation as the node sees it, with the Earth not between
+        them, and inside the pattern of its beams."""
+        geometry = self._geometry(ground, satellite, at_s)
+        if geometry.elevation_deg < self._min_elevation_deg - _AT_CONTOUR_TOLERANCE_DEG:
+            return False
+        return self._in_pattern(satellite, geometry)
+
+    def _in_pattern(self, satellite: InterfaceRuntime, geometry: _Geometry) -> bool:
+        """Whether the ground node of ``geometry`` lies within the half-power contour of one of
+        the satellite's beams."""
+        off_axis, pattern = self._off_axis_deg(satellite, geometry, self.band_of(satellite))
+        return float(np.min(off_axis)) <= pattern.half_power_beamwidth_deg / 2.0 + (
+            _AT_CONTOUR_TOLERANCE_DEG
+        )
+
+    def _above_horizon_in_pattern(
+        self, ground: InterfaceRuntime, satellite: InterfaceRuntime, at_s: float
+    ) -> _Geometry | None:
+        """The geometry of the link when the channel of the report can be read: the satellite is
+        above the ground node's horizon and the node is inside the pattern of its beams. ``None``
+        otherwise, when the link has no loss but an infinite one."""
+        geometry = self._geometry(ground, satellite, at_s)
+        if geometry.elevation_deg <= 0.0 or not self._in_pattern(satellite, geometry):
+            return None
+        return geometry
+
+    # -- draws ------------------------------------------------------------
+
+    def _draw(self, ground: InterfaceRuntime, satellite: InterfaceRuntime) -> tuple[float, float]:
+        """The two draws of the link, ``(a uniform in [0, 1) for its state of line of sight, a
+        unit-normal for its shadow fading)``, from streams of the run keyed by the link alone."""
+        first, second = sorted((ground.node.node_id, satellite.node.node_id))
+        key = (first, second)
+        drawn = self._draws.get(key)
+        if drawn is None:
+            seed = self._world.seed
+            drawn = (
+                float(SeededRng(seed, f"ntn/line_of_sight/{first}/{second}").random()),
+                float(SeededRng(seed, f"ntn/shadow_fading/{first}/{second}").gauss(0.0, 1.0)),
+            )
+            self._draws[key] = drawn
+        return drawn
+
+    # -- the loss ----------------------------------------------------------
+
+    def in_line_of_sight(
+        self, ground: InterfaceRuntime, satellite: InterfaceRuntime, at_s: float
+    ) -> bool:
+        """Whether the link is in line of sight at ``at_s``, by the probability of TR 38.811
+        Table 6.6.1-1 at the elevation of the instant and the link's own draw."""
+        geometry = self._geometry(ground, satellite, at_s)
+        if not 0.0 <= geometry.elevation_deg <= 90.0:
+            return False
+        probability = large_scale_parameters(
+            Environment(self._model.environment),
+            satellite.center_freq_hz,
+            band=self.band_of(satellite),
+            los=True,
+            elevation_deg=geometry.elevation_deg,
+        ).los_probability
+        return self._draw(ground, satellite)[0] < probability
+
+    def coupling_loss_db(
+        self,
+        ground: InterfaceRuntime,
+        satellite: InterfaceRuntime,
+        at_s: float,
+        *,
+        frequency_hz: float,
+    ) -> float:
+        """The large-scale loss of the link at ``at_s`` for ``frequency_hz``, as the coupling of
+        interference is read: the free space loss and the gases, with no shadowing. Infinite when
+        the satellite has the node below its horizon or outside the pattern of its beams."""
+        geometry = self._above_horizon_in_pattern(ground, satellite, at_s)
+        if geometry is None:
+            return float("inf")
+        self._check_frequency(frequency_hz)
+        return total_path_loss_db(
+            free_space_path_loss_db_38_811(geometry.slant_range_m, frequency_hz),
+            atmospheric_loss_db=atmospheric_gas_attenuation_db(
+                frequency_hz, geometry.elevation_deg
+            ),
+        )
+
+    def loss_db(
+        self,
+        ground: InterfaceRuntime,
+        satellite: InterfaceRuntime,
+        at_s: float,
+        *,
+        frequency_hz: float,
+    ) -> float:
+        """The loss of the link at ``at_s`` for ``frequency_hz``: TR 38.811 clause 6.6 in full,
+        with the state of line of sight and the shadow fading drawn for the link. Infinite when
+        the satellite has the node below its horizon or outside the pattern of its beams."""
+        geometry = self._above_horizon_in_pattern(ground, satellite, at_s)
+        if geometry is None:
+            return float("inf")
+        self._check_frequency(frequency_hz)
+        los = self.in_line_of_sight(ground, satellite, at_s)
+        parameters = large_scale_parameters(
+            Environment(self._model.environment),
+            frequency_hz,
+            band=self.band_of(satellite),
+            los=los,
+            elevation_deg=geometry.elevation_deg,
+        )
+        basic = basic_path_loss_db(
+            geometry.slant_range_m,
+            frequency_hz,
+            clutter_loss_db=parameters.clutter_loss_db,
+            shadow_fading_db=parameters.shadow_fading_std_db * self._draw(ground, satellite)[1],
+        )
+        loss = total_path_loss_db(
+            basic,
+            atmospheric_loss_db=atmospheric_gas_attenuation_db(
+                frequency_hz, geometry.elevation_deg
+            ),
+        )
+        elevation = geometry.elevation_deg
+        if (
+            self._model.rain_rate_mm_h > 0.0
+            and frequency_hz >= _RAIN_MINIMUM_HZ
+            and elevation >= 5.0
+        ):
+            loss += rain_attenuation_db(
+                frequency_hz,
+                elevation,
+                rain_rate_mm_h=self._model.rain_rate_mm_h,
+                latitude_deg=self._origin[0],
+            )
+        if self._model.scintillation:
+            loss += (
+                ionospheric_scintillation_db(frequency_hz, latitude_deg=self._origin[0])
+                if frequency_hz < _SCINTILLATION_CROSSOVER_HZ
+                else tropospheric_scintillation_db(frequency_hz, elevation)
+            )
+        return float(loss)
+
+    def satellite_gain_db(
+        self,
+        ground: InterfaceRuntime,
+        satellite: InterfaceRuntime,
+        at_s: float,
+        *,
+        receiving: bool,
+    ) -> float:
+        """The gain of the satellite's antenna towards the ground node: that of the beam whose
+        boresight is nearest to it, on receive (``receiving``) or on transmit."""
+        geometry = self._geometry(ground, satellite, at_s)
+        off_axis, pattern = self._off_axis_deg(satellite, geometry, self.band_of(satellite))
+        return float(
+            beam_gain_db(
+                float(np.min(off_axis)),
+                max_gain_db=pattern.rx_max_gain_db if receiving else pattern.tx_max_gain_db,
+                half_power_beamwidth_deg=pattern.half_power_beamwidth_deg,
+            )
+        )
+
+    @staticmethod
+    def _check_frequency(frequency_hz: float) -> None:
+        if not 1e9 <= frequency_hz <= 54e9:
+            raise EngineExecutionError(
+                "the channel of TR 38.811 is read at a frequency from 1 to 54 GHz (ITU-R P.676),"
+                f" and a Radio Interface of a satellite link is at {frequency_hz / 1e9:g} GHz",
+                details={"frequency_hz": frequency_hz},
+            )
+
+    # -- a Transparent Payload -------------------------------------------
+
+    def path_channel(self, legs: tuple[RadioLeg, RadioLeg], at_s: float) -> WantedChannel:
+        """The wanted channel of a packet sent over a ``Transparent Payload``: judged once, at
+        the ground end of ``legs``, from the two links.
+
+        The signal is the satellite's transmission on the second link as the ground receiver gets
+        it. Its noise is the receiver's own thermal noise and the noise the first link carried
+        into the satellite, forwarded with the signal: the carrier-to-noise ratio of the first
+        link at the satellite — by the satellite's G/T on that link — sets how much of it there
+        is. The model of the report names the satellite's receiver by its G/T alone.
+        """
+        first, second = legs
+        receiving_satellite, transmitting_satellite = first.receiver, second.transmitter
+        band = self.band_of(receiving_satellite)
+        pattern = self._pattern(receiving_satellite, band)
+        # The first link, as the satellite receives it: a receiver named by its G/T alone has a
+        # unit-gain antenna and the noise temperature its G/T implies (TR 38.821 clause 6.1.3).
+        source = first.transmitter
+        uplink_dbm = (
+            source.tx_power_dbm
+            + self._world.gains(source, receiving_satellite, at_s)[0]
+            + in_band_db(source, receiving_satellite)
+            - self.loss_db(source, receiving_satellite, at_s, frequency_hz=source.center_freq_hz)
+        )
+        satellite_noise_dbm = (
+            _BOLTZMANN_DBM_PER_K_HZ
+            - pattern.g_over_t_db_per_k
+            + 10.0 * math.log10(source.bandwidth_hz)
+        )
+        # The second link, as the ground node receives the satellite's transmission.
+        sender = transmitting_satellite
+        receiver = second.receiver
+        signal_dbm = (
+            sender.tx_power_dbm
+            + self.satellite_gain_db(receiver, sender, at_s, receiving=False)
+            + in_band_db(sender, receiver)
+            - self.loss_db(receiver, sender, at_s, frequency_hz=sender.center_freq_hz)
+            + self._world.gains(sender, receiver, at_s)[1]
+        )
+        thermal = receiver.noise_dbm
+        if not math.isfinite(signal_dbm):
+            return _uniform_channel(receiver, signal_dbm, thermal)
+        forwarded_dbm = signal_dbm - (uplink_dbm - satellite_noise_dbm)
+        noise_dbm = 10.0 * math.log10(10.0 ** (thermal / 10.0) + 10.0 ** (forwarded_dbm / 10.0))
+        return _uniform_channel(receiver, signal_dbm, noise_dbm)
+
+    def touches_a_satellite(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> bool:
+        """Whether one end of the pair is a ``Satellite Node``."""
+        return is_satellite(src.node) or is_satellite(dst.node)
+
+    def direct_channel_power_dbm(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float
+    ) -> float:
+        """The wanted power at ``dst`` of a transmission from ``src`` over one link with a
+        satellite at an end: the budget of the engine with the loss of TR 38.811 and the gain of
+        the satellite's beam in place of the scenario's antenna."""
+        if is_satellite(src.node):
+            tx_gain = self.satellite_gain_db(dst, src, at_s, receiving=False)
+        else:
+            tx_gain = self._world.gains(src, dst, at_s)[0]
+        if is_satellite(dst.node):
+            rx_gain = self.satellite_gain_db(src, dst, at_s, receiving=True)
+        else:
+            rx_gain = self._world.gains(src, dst, at_s)[1]
+        in_band = in_band_db(src, dst)
+        if in_band == float("-inf"):
+            return float("-inf")
+        loss = self.loss_db(src, dst, at_s, frequency_hz=src.center_freq_hz)
+        return float(src.tx_power_dbm + tx_gain + in_band - loss + rx_gain)
+
+
+def in_band_db(transmitter: InterfaceRuntime, receiver: InterfaceRuntime) -> float:
+    """The share of the transmitter's band the receiver accepts, in dB; ``-inf`` when it shares
+    none of it."""
+    low, high = band_of(transmitter.center_freq_hz, transmitter.bandwidth_hz)
+    receiver_low, receiver_high = band_of(receiver.center_freq_hz, receiver.bandwidth_hz)
+    overlap = float(band_overlap_hz(low, high, receiver_low, receiver_high))
+    if overlap <= 0.0:
+        return float("-inf")
+    return 10.0 * math.log10(overlap / transmitter.bandwidth_hz)
+
+
+def _uniform_channel(
+    receiver: InterfaceRuntime, rx_power_dbm: float, noise_dbm: float
+) -> WantedChannel:
+    """The wanted channel of a reception at ``receiver`` under the physical model, from a signal
+    and a noise floor in dBm."""
+    return WantedChannel(
+        ChannelAuthorityMode.PHYSICAL_MODEL,
+        receiver.noise_dbm,
+        rx_power_dbm=rx_power_dbm,
+        noise_dbm=noise_dbm,
+    )

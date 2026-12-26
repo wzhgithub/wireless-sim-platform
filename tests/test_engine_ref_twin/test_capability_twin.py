@@ -51,8 +51,10 @@ NEW_PRIMITIVES = {
     "mob.waypoints.v1": PrimitiveCategory.MOBILITY,
     "prop.doppler_fast_fading.v1": PrimitiveCategory.CHANNEL,
     "mac.prb_ofdma.v1": PrimitiveCategory.MAC,
-    # Satellites (ADR-0015): the mobility of an orbit, built per node from the constellation.
+    # Satellites (ADR-0015): the mobility of an orbit, built per node from the constellation,
+    # and the channel of TR 38.811 between a satellite and the ground.
     "mob.orbit.v1": PrimitiveCategory.MOBILITY,
+    "prop.ntn_38_811.v1": PrimitiveCategory.CHANNEL,
 }
 
 LEGACY_OBSERVABLES = {
@@ -80,6 +82,7 @@ NEW_OBSERVABLES = {
     "satellite_slant_range_m",
     "satellite_one_way_delay_s",
     "satellite_carrier_doppler_shift_hz",
+    "satellite_carrier_doppler_residual_hz",
     "satellite_visible",
 }
 
@@ -139,7 +142,7 @@ def knobs_of() -> dict[str, Any]:
     return {knob.knob_id: knob for knob in reference_capability_manifest().knobs}
 
 
-def test_the_manifest_keeps_its_sixteen_primitives_and_adds_four() -> None:
+def test_the_manifest_keeps_its_sixteen_primitives_and_adds_five() -> None:
     manifest = reference_capability_manifest()
 
     declared = {item.primitive_id: (item.category, item.version) for item in manifest.primitives}
@@ -151,7 +154,7 @@ def test_the_manifest_keeps_its_sixteen_primitives_and_adds_four() -> None:
     assert {value[1] for value in declared.values()} == {"1.0.0"}
 
 
-def test_the_manifest_keeps_its_ten_observables_and_adds_eleven() -> None:
+def test_the_manifest_keeps_its_ten_observables_and_adds_twelve() -> None:
     manifest = reference_capability_manifest()
 
     assert set(manifest.observables) >= LEGACY_OBSERVABLES
@@ -183,6 +186,7 @@ def test_the_new_observables_refuse_values_of_the_wrong_shape() -> None:
         ("satellite_slant_range_m", {"sat-1": 1_815_078.8}, {"sat-1": -1.0}),
         ("satellite_one_way_delay_s", {"sat-1": 0.006054}, {"sat-1": "late"}),
         ("satellite_carrier_doppler_shift_hz", {"sat-1": -43210.5}, {"sat-1": "fast"}),
+        ("satellite_carrier_doppler_residual_hz", {"sat-1": 0.0, "sat-2": -120.5}, {"sat-1": "left"}),
         ("satellite_visible", {"sat-1": True, "sat-2": False}, {"sat-1": "yes"}),
     ):
         validate_against_schema(good, observables[name], subject=f"a {name} of the right shape")

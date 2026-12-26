@@ -371,6 +371,12 @@ def _orbit_of(altitude_km: float) -> str:
     )
 
 
+def calibration_orbit_of(altitude_km: float) -> str:
+    """The orbit of TR 38.821 whose altitude is nearest to ``altitude_km``: the set of satellite
+    parameters an altitude is read from when the report tabulates none for it (N3b)."""
+    return _orbit_of(altitude_km)
+
+
 # ---------------------------------------------------------------------------
 # The satellite parameters of TR 38.821 and its terminals
 # ---------------------------------------------------------------------------

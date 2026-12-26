@@ -12,6 +12,12 @@ interferer stops — or when a Control Knob removes the coupling mid-flight
   (``IMMEDIATE_WITH_CHUNK_SPLIT``) — the interval is closed, which is exactly what splits a
 reception into time chunks.
 
+In a scenario that names a ``Constellation`` every interval is dated where the interference
+arrives at the receiver (ADR-0015, "Delay and Doppler"): it begins when what the interferer
+radiates has travelled the range between the two, it ends a delay after the interferer stops,
+and it is registered only if it arrives while the reception lasts. A scenario on the ground has
+no delay, and its intervals are dated as they always were.
+
 The coupling graph itself is (re)built here: in full after a mobility or trace update, and only
 around the Radio Interfaces a Control Knob has changed otherwise.
 """
@@ -49,6 +55,31 @@ def interval_of(
     )
 
 
+def reached_at(
+    world: SimulationWorld,
+    tx: Transmission,
+    receiver: InterfaceRuntime,
+    radiated_from_s: float,
+) -> float:
+    """When what ``tx`` radiates at ``radiated_from_s`` reaches ``receiver``: the delay of the path
+    from its transmitter to ``receiver`` later. In a scenario that names no ``Constellation`` a
+    signal arrives as it radiates, and this is ``radiated_from_s``."""
+    return radiated_from_s + world.propagation_delay_s(tx.src, receiver, tx.start_s)
+
+
+def _arrives_during(
+    world: SimulationWorld, tx: Transmission, reception: Reception, start_s: float
+) -> bool:
+    """Whether interference from ``tx`` reaching the receiver of ``reception`` from ``start_s``
+    arrives while the reception lasts: it has not stopped arriving before the wanted signal
+    comes, nor started after that signal has passed."""
+    window = reception.transmission
+    return (
+        start_s < window.arrival_end_s
+        and reached_at(world, tx, reception.dst, tx.end_s) > window.arrival_s
+    )
+
+
 def register_transmission(world: SimulationWorld, tx: Transmission) -> None:
     """Couple a transmission that just went on the air into every in-flight reception."""
     for reception in world.receptions:
@@ -56,8 +87,11 @@ def register_transmission(world: SimulationWorld, tx: Transmission) -> None:
             continue
         edge = world.coupling.edge(tx.src.target_id, reception.dst.target_id)
         if edge is not None:
-            start = max(world.now, reception.transmission.start_s)
-            reception.interferers[tx] = interval_of(world, tx, edge, start)
+            start = max(
+                reception.transmission.arrival_s, reached_at(world, tx, reception.dst, world.now)
+            )
+            if _arrives_during(world, tx, reception, start):
+                reception.interferers[tx] = interval_of(world, tx, edge, start)
 
 
 def register_reception(world: SimulationWorld, reception: Reception) -> None:
@@ -70,18 +104,34 @@ def register_reception(world: SimulationWorld, reception: Reception) -> None:
             continue
         edge = world.coupling.edge(tx.src.target_id, dst_id)
         if edge is not None:
-            reception.interferers[tx] = interval_of(world, tx, edge, reception.transmission.start_s)
+            start = max(
+                reception.transmission.arrival_s,
+                reached_at(world, tx, reception.dst, tx.start_s),
+            )
+            if _arrives_during(world, tx, reception, start):
+                reception.interferers[tx] = interval_of(world, tx, edge, start)
 
 
 def end_transmission(world: SimulationWorld, tx: Transmission) -> None:
-    """Take a transmission off the air: close the intervals it causes and drop its reception."""
+    """Take a transmission off the air: close the intervals it causes and drop its reception.
+
+    The interference it causes stops at each receiver when its last radiation reaches it, a
+    delay later. Its reception is dropped with it — unless the signal is still travelling, when
+    the reception ends where the signal arrives and nothing cut the transmission short.
+    """
     for reception in world.receptions:
         interval = reception.interferers.get(tx)
         if interval is not None:
-            reception.interferers[tx] = replace(interval, end_s=world.now)
+            reception.interferers[tx] = replace(
+                interval, end_s=reached_at(world, tx, reception.dst, world.now)
+            )
     if tx in world.active:
         world.active.remove(tx)
-    if tx.reception is not None and tx.reception in world.receptions:
+    if (
+        tx.reception is not None
+        and tx.reception in world.receptions
+        and (tx.finished or not world.delays_propagation)
+    ):
         world.receptions.remove(tx.reception)
 
 
@@ -98,13 +148,20 @@ def resync_receptions(world: SimulationWorld) -> None:
         for tx, interval in list(reception.interferers.items()):
             still_open = math.isinf(interval.end_s)
             if still_open and not world.coupling.has_edge(tx.src.target_id, dst_id):
-                reception.interferers[tx] = replace(interval, end_s=world.now)
+                reception.interferers[tx] = replace(
+                    interval, end_s=reached_at(world, tx, reception.dst, world.now)
+                )
         for tx in world.active:
             if tx is reception.transmission or tx in reception.interferers:
                 continue
             edge = world.coupling.edge(tx.src.target_id, dst_id)
             if edge is not None:
-                reception.interferers[tx] = interval_of(world, tx, edge, world.now)
+                start = max(
+                    reception.transmission.arrival_s,
+                    reached_at(world, tx, reception.dst, world.now),
+                )
+                if _arrives_during(world, tx, reception, start):
+                    reception.interferers[tx] = interval_of(world, tx, edge, start)
 
 
 def channel_busy(world: SimulationWorld, interface: InterfaceRuntime) -> bool:

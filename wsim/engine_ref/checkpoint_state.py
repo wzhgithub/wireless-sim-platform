@@ -8,7 +8,12 @@ on the air, the same event heap and the same generator states.
 
 What is derived — the nodes and Radio Interfaces, the primitives, the channel authority, the
 antenna grids and the fading phasor tables — is rebuilt from the plan and the files and is not
-written to the checkpoint.
+written to the checkpoint. The channel a packet was sent over, where the signal travels, is not
+derived: a ``Control Knob`` may change the state it was read from before the packet is judged, so
+the wanted channel is written with the reception it belongs to.
+
+A transmission that travels carries its delay of propagation, and its arrival and its end are
+events of the queue like any other (ADR-0015, "Delay and Doppler").
 
 What the run produced is not written either, except as counts and sums. A run resumed from a
 checkpoint holds the packet records, the engine events, the ``Physical Resource Block`` allocations
@@ -38,13 +43,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+import numpy.typing as npt
+
 from wsim.contracts import (
+    ChannelAuthorityMode,
     FailureReasonCode,
     PacketLineage,
     ScheduledKnobCommit,
     SchemaValidationError,
     WsimError,
 )
+from wsim.engine_ref.adjudication import WantedChannel
 from wsim.engine_ref.dual_graph import CouplingEdge
 from wsim.engine_ref.knobs import KnobCommitState, PendingKnobCommit
 from wsim.engine_ref.measurements import MeasurementRun, NeighborTable
@@ -70,7 +80,7 @@ if TYPE_CHECKING:
     )
 
 #: What a checkpoint's ``state`` says it is, so that a state written in another layout is refused.
-STATE_FORMAT = "wsim.engine_ref.world/2"
+STATE_FORMAT = "wsim.engine_ref.world/3"
 
 #: Fields of a state in which an infinite number is what the engine computes: an interval with no
 #: end, a signal that is absent. Everywhere else, and everywhere for ``NaN``, such a number
@@ -87,8 +97,20 @@ INFINITE_ALLOWED = frozenset(
         "last_rx_power_dbm",
         "last_noise_dbm",
         "last_interference_dbm",
+        "floor_dbm",
     }
 )
+
+NDArrayF = npt.NDArray[np.float64]
+
+
+def _transmission_events() -> frozenset[str]:
+    """The event kinds whose payload is a transmission, from the world's module, which this module
+    does not import as a whole: the world's handlers are resolved through its readers."""
+    from wsim.engine_ref.world import TRANSMISSION_EVENTS
+
+    return TRANSMISSION_EVENTS
+
 
 # Reference marks, and the event kinds whose payload is a reference of each kind.
 _TX = "$ref:tx"
@@ -251,7 +273,7 @@ def _numbered(
         for jammer in world.jammers:
             tx_ref(jammer.transmission)
         for _time_s, _priority, _sequence, kind, payload in world._queue:
-            if kind == "tx_end":
+            if kind in _transmission_events():
                 tx_ref(payload)
     return transmissions, receptions, tx_ref, rx_ref
 
@@ -427,6 +449,7 @@ def _write_transmission(
         "is_jammer": tx.is_jammer,
         "reception": rx_ref(tx.reception),
         "finished": tx.finished,
+        "delay_s": tx.delay_s,
     }
 
 
@@ -441,7 +464,31 @@ def _write_reception(
         "interferers": [
             [tx_ref(tx), vars(interval)] for tx, interval in reception.interferers.items()
         ],
+        "wanted": _write_wanted(reception.wanted),
     }
+
+
+def _write_wanted(wanted: WantedChannel | None) -> dict[str, Any] | None:
+    """The channel a packet was sent over, as plain data; ``None`` where the signal does not
+    travel and the channel is read where the packet is judged."""
+    if wanted is None:
+        return None
+    return {
+        "mode": wanted.mode.value,
+        "thermal_noise_dbm": wanted.thermal_noise_dbm,
+        "unavailable": wanted.unavailable,
+        "rx_power_dbm": wanted.rx_power_dbm,
+        "noise_dbm": wanted.noise_dbm,
+        "sinr_db": wanted.sinr_db,
+        "floor_dbm": wanted.floor_dbm,
+        "signal_psd": _write_array(wanted.signal_psd_dbm_per_hz),
+        "floor_psd": _write_array(wanted.floor_psd_dbm_per_hz),
+        "psd_edges": _write_array(wanted.psd_bin_edges_hz),
+    }
+
+
+def _write_array(values: NDArrayF | None) -> list[float] | None:
+    return None if values is None else [float(value) for value in values]
 
 
 def _write_pending(pending: PendingKnobCommit) -> dict[str, Any]:
@@ -457,7 +504,7 @@ def _write_event_payload(
     payload: Any,
     tx_ref: Callable[[Transmission | None], dict[str, int] | None],
 ) -> Any:
-    if kind == "tx_end":
+    if kind in _transmission_events():
         return tx_ref(payload)
     if kind in _INTERFACE_EVENTS or kind in _SLOT_TABLE_EVENTS:
         if isinstance(payload, tuple):
@@ -907,6 +954,7 @@ def _read_transmissions(
                 mcs=_whole(_field(table, "mcs"), f"{where}.mcs"),
                 is_jammer=_flag(_field(table, "is_jammer"), f"{where}.is_jammer"),
                 finished=_flag(_field(table, "finished"), f"{where}.finished"),
+                delay_s=_number(_field(table, "delay_s"), f"{where}.delay_s"),
             )
         )
     if on_air > len(transmissions):
@@ -964,6 +1012,7 @@ def _read_receptions(
                 )
             )
         reception.interferers = interferers
+        reception.wanted = _read_wanted(_field(table, "wanted"), f"{where}.wanted")
         receptions.append(reception)
     if len(written_transmissions) != len(transmissions):
         raise _invalid("the transmissions are not all written")
@@ -997,6 +1046,41 @@ def _read_pending(state: Any, where: str) -> PendingKnobCommit:
     )
 
 
+def _read_wanted(state: Any, where: str) -> WantedChannel | None:
+    """The channel a packet was sent over, as it was written; ``None`` where there is none."""
+    if state is None:
+        return None
+    table = _table(state, where)
+    try:
+        mode = ChannelAuthorityMode(_text(_field(table, "mode"), f"{where}.mode"))
+    except ValueError as error:
+        raise _invalid(
+            f"{where} names the mode {state['mode']!r}, which is no authority"
+        ) from error
+    return WantedChannel(
+        mode,
+        _number(_field(table, "thermal_noise_dbm"), f"{where}.thermal_noise_dbm"),
+        unavailable=_flag(_field(table, "unavailable"), f"{where}.unavailable"),
+        rx_power_dbm=_optional_number(_field(table, "rx_power_dbm"), f"{where}.rx_power_dbm"),
+        noise_dbm=_optional_number(_field(table, "noise_dbm"), f"{where}.noise_dbm"),
+        sinr_db=_optional_number(_field(table, "sinr_db"), f"{where}.sinr_db"),
+        floor_dbm=_optional_number(_field(table, "floor_dbm"), f"{where}.floor_dbm"),
+        signal_psd_dbm_per_hz=_read_array(_field(table, "signal_psd"), f"{where}.signal_psd"),
+        floor_psd_dbm_per_hz=_read_array(_field(table, "floor_psd"), f"{where}.floor_psd"),
+        psd_bin_edges_hz=_read_array(_field(table, "psd_edges"), f"{where}.psd_edges"),
+    )
+
+
+def _optional_number(value: Any, where: str) -> float | None:
+    return None if value is None else _number(value, where)
+
+
+def _read_array(state: Any, where: str) -> NDArrayF | None:
+    if state is None:
+        return None
+    return np.asarray([_number(item, where) for item in _list(state, where)], dtype=np.float64)
+
+
 def _read_queue(
     items: list[Any],
     world: SimulationWorld,
@@ -1017,7 +1101,7 @@ def _read_queue(
         if kind not in kinds:
             raise _invalid(f"{where} is of kind {kind!r}, which this engine does not handle")
         payload = entry[4]
-        if kind == "tx_end":
+        if kind in _transmission_events():
             payload = transmissions[_index(payload, _TX, len(transmissions), where)]
         elif kind in _INTERFACE_EVENTS or kind in _SLOT_TABLE_EVENTS:
             payload = _read_interface_event(kind, payload, where, world)

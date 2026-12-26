@@ -50,7 +50,7 @@ from wsim.contracts import (
 )
 from wsim.contracts.twin import HandoverEventRecord, PrbAllocationEntry
 from wsim.engine_ref import measurements, prb, satellites
-from wsim.engine_ref.adjudication import PhyConfig, UnifiedAdjudicationChain
+from wsim.engine_ref.adjudication import PhyConfig, UnifiedAdjudicationChain, WantedChannel
 from wsim.engine_ref.channel import ChannelAuthority
 from wsim.engine_ref.dual_graph import (
     CouplingEdge,
@@ -64,7 +64,7 @@ from wsim.engine_ref.ir_readers import (
     PerLookupTable,
     StreamEvent,
 )
-from wsim.engine_ref.physics import InterfererInterval, unit_vectors
+from wsim.engine_ref.physics import SPEED_OF_LIGHT_MPS, InterfererInterval, unit_vectors
 from wsim.engine_ref.primitives import (
     AntennaModel,
     BarrageWaveform,
@@ -88,13 +88,25 @@ from wsim.store.rng import SeededRng
 
 NDArrayF = npt.NDArray[np.float64]
 
-#: Node roles that forward a packet between their Radio Interfaces.
+#: Node roles that forward a packet between their Radio Interfaces, adjudicating a hop at each.
 FORWARDING_ROLES = (NodeRole.RELAY, NodeRole.GATEWAY)
-# Event priorities inside one timestamp: state changes, completions, starts, arrivals.
+# Event priorities inside one timestamp: state changes, completions, the arrival of a signal,
+# starts, traffic arrivals.
 PRIORITY_STATE = 0
 PRIORITY_COMPLETION = 1
-PRIORITY_START = 2
-PRIORITY_ARRIVAL = 3
+PRIORITY_SIGNAL = 2
+PRIORITY_START = 3
+PRIORITY_ARRIVAL = 4
+
+#: ``event_kind`` of the engine event that traces the arrival of a signal at the Radio Interface
+#: it was sent to, when a scenario names a ``Constellation`` and the signal travels (ADR-0015).
+SIGNAL_ARRIVED_EVENT = "signal_arrived"
+#: Event kinds of the heap: a reception begins where the signal arrives, and ends where its
+#: transmission ends moved by the same delay.
+RX_BEGIN_EVENT = "rx_begin"
+RX_END_EVENT = "rx_end"
+#: The event kinds whose payload is a transmission.
+TRANSMISSION_EVENTS = frozenset({"tx_end", RX_BEGIN_EVENT, RX_END_EVENT})
 
 
 @dataclass(frozen=True)
@@ -188,7 +200,13 @@ class QueuedPacket:
 
 @dataclass(eq=False)
 class Transmission:
-    """One over-the-air emission: a data packet or a jammer waveform."""
+    """One over-the-air emission: a data packet or a jammer waveform.
+
+    ``delay_s`` is the time its signal takes to reach the Radio Interface it is sent to: the range
+    over the speed of light, summed over the legs of a ``Transparent Payload``. It is zero in a
+    scenario that names no ``Constellation``, where a signal arrives as it is sent. The reception
+    it causes begins at ``arrival_s`` and ends at ``arrival_end_s``.
+    """
 
     kind: str  # "data" or "jam"
     src: InterfaceRuntime
@@ -202,11 +220,28 @@ class Transmission:
     #: Set when the transmission was ended before its airtime was over. Its ``tx_end`` event
     #: may still be waiting in the queue, and does nothing when it fires.
     finished: bool = False
+    delay_s: float = 0.0
+
+    @property
+    def arrival_s(self) -> float:
+        """When its signal reaches the Radio Interface it is sent to: its reception begins."""
+        return self.start_s + self.delay_s
+
+    @property
+    def arrival_end_s(self) -> float:
+        """When its signal has passed: the end of its transmission moved by its delay."""
+        return self.end_s + self.delay_s
 
 
 @dataclass(eq=False)
 class Reception:
-    """A receiver's view of one data transmission addressed to it."""
+    """A receiver's view of one data transmission addressed to it.
+
+    In a scenario that names a ``Constellation`` the reception begins when the signal arrives
+    (:attr:`Transmission.arrival_s`), not when it is sent: until then ``mac_failure`` is undecided
+    and ``receives`` is ``False``, and ``wanted`` holds the channel the packet was sent over, as it
+    stood at the departure, for the day it is judged.
+    """
 
     transmission: Transmission
     dst: InterfaceRuntime
@@ -215,6 +250,8 @@ class Reception:
     #: Whether the reception counts towards its receiver being busy.
     receives: bool = False
     interferers: dict[Transmission, InterfererInterval] = field(default_factory=dict)
+    #: The wanted channel at the departure of the transmission, where the signal travels.
+    wanted: WantedChannel | None = None
 
 
 @dataclass
@@ -256,10 +293,18 @@ class NodeRuntime:
     next_hop_overrides: dict[str, str | None] = field(default_factory=dict)
     #: ``Cell Handover`` the node has had: changes of its ``Serving Base Station``.
     handover_count: int = 0
+    #: ``True`` for a ``Satellite Node`` of a constellation whose payload is transparent: it
+    #: forwards a packet to the ground without judging it, and a route may pass through it.
+    transparent_payload: bool = False
 
     @property
     def forwards(self) -> bool:
         return self.role in FORWARDING_ROLES
+
+    @property
+    def is_satellite(self) -> bool:
+        """``True`` for a node whose place is the closed form of an ``Orbit``."""
+        return isinstance(self.mobility, OrbitMobility)
 
     @property
     def in_service(self) -> bool:
@@ -475,6 +520,13 @@ class SimulationWorld:
                 role=profile.role,
                 origin_m=origin_m,
                 mobility=mobility,
+                # A Transparent Payload forwards what it receives to the ground, judged once
+                # there; a Regenerative Payload carries the Base Station (ADR-0015).
+                transparent_payload=(
+                    profile.role is NodeRole.SATELLITE
+                    and self.plan.constellation is not None
+                    and self.plan.constellation.payload == "transparent"
+                ),
             )
             self.nodes[node_id] = node
             for interface_spec in sorted(profile.interfaces, key=lambda item: item.interface_id):
@@ -589,6 +641,22 @@ class SimulationWorld:
         """Distance between two Radio Interfaces at ``at_s`` (now when omitted)."""
         time_s = self.now if at_s is None else at_s
         return float(np.linalg.norm(dst.node.position_at(time_s) - src.node.position_at(time_s)))
+
+    @property
+    def delays_propagation(self) -> bool:
+        """``True`` in a scenario that names a ``Constellation``: there every link carries its
+        delay of propagation, and a reception begins when its signal arrives. A scenario on the
+        ground keeps the engine's present behaviour (ADR-0015, "Delay and Doppler")."""
+        return self.plan.constellation is not None
+
+    def propagation_delay_s(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float | None = None
+    ) -> float:
+        """The time a signal takes from ``src`` to ``dst``: the range between the two at ``at_s``
+        over the speed of light, and zero in a scenario that names no ``Constellation``."""
+        if not self.delays_propagation:
+            return 0.0
+        return self.distance_m(src, dst, at_s) / SPEED_OF_LIGHT_MPS
 
     def gains(
         self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float | None = None
@@ -766,6 +834,14 @@ class SimulationWorld:
         extra.update(measurements.node_view(self, owners))
         extra.update(measurements.neighbor_view(self, owners))
         extra.update(self.satellites.node_view(owners))
+        # The residual of the Carrier Doppler Shift after the terminal's compensation is read
+        # beside the shift: the scenario's parameter, zero unless it sets one (ADR-0015).
+        shift = extra.get("satellite_carrier_doppler_shift_hz")
+        if isinstance(shift, dict):
+            residual = self.scenario.doppler_residual_hz
+            extra["satellite_carrier_doppler_residual_hz"] = {
+                satellite_id: 0.0 if residual is None else residual for satellite_id in shift
+            }
         # The blocks the PRB interfaces of the view allocated in the slot each planned last.
         used, total, share = prb.utilization(interfaces)
         extra.update({"prb_used": used, "prb_total": total, "prb_utilization": share})
@@ -807,6 +883,8 @@ def _handlers() -> dict[str, Callable[[SimulationWorld, Any], None]]:
 
     return {
         "tx_end": mac.on_tx_end,
+        RX_BEGIN_EVENT: mac.on_rx_begin,
+        RX_END_EVENT: mac.on_rx_end,
         "tx_opportunity": mac.on_tx_opportunity,
         "csma_attempt": mac.on_csma_attempt,
         "traffic_arrival": traffic.on_traffic_arrival,

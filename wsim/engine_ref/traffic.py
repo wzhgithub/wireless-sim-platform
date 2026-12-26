@@ -177,7 +177,10 @@ def route(world: SimulationWorld, node: NodeRuntime, dst_node_id: str) -> Any:
             break
 
     def can_forward(node_id: str) -> bool:
-        return world.nodes[node_id].forwards and world.nodes[node_id].in_service
+        # A Transparent Payload forwards a packet to the ground without judging it, so a route
+        # may pass through its satellite; the packet is judged once, where it arrives.
+        node = world.nodes[node_id]
+        return (node.forwards or node.transparent_payload) and node.in_service
 
     def is_active(node_id: str) -> bool:
         return world.nodes[node_id].in_service
@@ -192,6 +195,24 @@ def route(world: SimulationWorld, node: NodeRuntime, dst_node_id: str) -> Any:
         can_forward=can_forward, is_active=is_active, respect_outages=False
     ).get(key)
     return _LINK_OUTAGE if unblocked is not None else _NO_ROUTE
+
+
+def route_or_reason(world: SimulationWorld, node: NodeRuntime, dst_node_id: str) -> Any:
+    """:func:`route` with what blocks the packet named as the failure code its record carries.
+
+    The ``Logical Link`` to go by, or ``NO_ROUTE``, ``UNREGISTERED``, ``NODE_FAILED`` or
+    ``LINK_OUTAGE``.
+    """
+    chosen = route(world, node, dst_node_id)
+    for blocked, reason in (
+        (_NO_ROUTE, FailureReasonCode.NO_ROUTE),
+        (_UNREGISTERED, FailureReasonCode.UNREGISTERED),
+        (_NODE_FAILED, FailureReasonCode.NODE_FAILED),
+        (_LINK_OUTAGE, FailureReasonCode.LINK_OUTAGE),
+    ):
+        if chosen is blocked:
+            return reason
+    return chosen
 
 
 def reroute_queued(world: SimulationWorld, node: NodeRuntime) -> None:

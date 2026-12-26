@@ -243,8 +243,9 @@ def on_prb_grant(world: SimulationWorld, interface: InterfaceRuntime) -> None:
                 continue  # nothing is left for this link: the grant is given up
             reason = mac.pre_tx_failure(world, interface, packet)
             if reason is None:
-                mac.start_data_tx(world, interface, packet)
-                break
+                if mac.start_data_tx(world, interface, packet):
+                    break
+                continue  # its path was down: the attempt is recorded and queued again already
             link = packet.link
             assert link is not None
             traffic.record(

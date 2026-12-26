@@ -428,6 +428,15 @@ class ScenarioSpec(FrozenModel):
     where the venues of the twin are taken to stand (ADR-0015, "The ground"). A satellite scenario
     says so when it uses another place.
     """
+    doppler_residual_hz: float | None = Field(default=None, allow_inf_nan=False)
+    """What remains of the ``Carrier Doppler Shift`` on a ``Service Link`` after the terminal has
+    compensated it, in hertz.
+
+    ``None`` is zero: the terminal compensates the shift exactly. The value is a quantity a
+    ``Control Policy Plugin`` reads beside the shift itself, as the observable
+    ``satellite_carrier_doppler_residual_hz`` (ADR-0015, "Delay and Doppler"); it changes nothing
+    the engine computes.
+    """
 
     @model_serializer(mode="wrap")
     def _leave_out_what_a_scenario_on_the_ground_does_not_name(
@@ -439,6 +448,8 @@ class ScenarioSpec(FrozenModel):
                 written.pop("constellation_ref", None)
             if self.ground_origin is None:
                 written.pop("ground_origin", None)
+            if self.doppler_residual_hz is None:
+                written.pop("doppler_residual_hz", None)
         return written
 
 

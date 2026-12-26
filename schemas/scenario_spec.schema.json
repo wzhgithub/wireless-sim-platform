@@ -848,6 +848,18 @@
       "title": "Data Bindings",
       "type": "array"
     },
+    "doppler_residual_hz": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Doppler Residual Hz"
+    },
     "duration_s": {
       "exclusiveMinimum": 0.0,
       "title": "Duration S",

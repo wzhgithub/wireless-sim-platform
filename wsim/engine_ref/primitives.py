@@ -28,6 +28,9 @@ from wsim.engine_ref.capability import (
     CONTROL_FRAME_DURATION_S,
     DEFAULT_FADING_EXPONENT,
     DEFAULT_WAYPOINT_SPEED_MPS,
+    NTN_DEFAULT_ENVIRONMENT,
+    NTN_ENVIRONMENTS,
+    NTN_PROPAGATION,
     ORBIT_MOBILITY,
     PRB_SCHEDULERS,
 )
@@ -223,11 +226,68 @@ class PassthroughPropagation:
         return np.zeros(shape, dtype=np.float64)
 
 
+@dataclass(frozen=True)
+class NtnPropagation:
+    """``prop.ntn_38_811.v1``: the channel of TR 38.811 between a satellite and the ground.
+
+    A link with a ``Satellite Node`` at one end takes the loss of the report — the free space loss
+    at the slant range, the shadowing and the clutter of its state of line of sight, and the
+    attenuation of the gases; the rain and the scintillations where the scenario switches them on
+    — and the satellite's antenna gives the gain of the beam that serves the ground node. The
+    band, the antenna and the count of beams are those the constellation's preset names for the
+    link; the engine reads them, with the geometry, in :mod:`wsim.engine_ref.ntn_link`.
+
+    A link between two nodes on the ground keeps a log-distance model, with the parameters named
+    ``terrestrial_*`` here: a scenario with the park's own stations on as well as the satellites
+    has both.
+
+    Nothing here judges a packet and nothing is drawn: the state of line of sight and the shadowing
+    are drawn per link from a ``DeterministicRng`` of the run, by the engine.
+    """
+
+    environment: str = NTN_DEFAULT_ENVIRONMENT
+    rain_rate_mm_h: float = 0.0
+    scintillation: bool = False
+    terrestrial_exponent: float = 3.0
+    terrestrial_reference_distance_m: float = 1.0
+    terrestrial_reference_loss_db: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.environment not in NTN_ENVIRONMENTS:
+            raise _refusal(
+                "environment", self.environment, f"must be one of {', '.join(NTN_ENVIRONMENTS)}"
+            )
+        _checked(self.rain_rate_mm_h, "rain_rate_mm_h", at_least=0.0)
+        if not isinstance(self.scintillation, bool):
+            raise _refusal("scintillation", self.scintillation, "must be true or false")
+        _checked(self.terrestrial_exponent, "terrestrial_exponent", at_least=1.0, at_most=6.0)
+        _checked(
+            self.terrestrial_reference_distance_m, "terrestrial_reference_distance_m", above=0.0
+        )
+        if self.terrestrial_reference_loss_db is not None:
+            _checked(self.terrestrial_reference_loss_db, "terrestrial_reference_loss_db")
+
+    @property
+    def terrestrial(self) -> LogDistancePropagation:
+        """The model of a link between two nodes on the ground."""
+        return LogDistancePropagation(
+            exponent=self.terrestrial_exponent,
+            reference_distance_m=self.terrestrial_reference_distance_m,
+            reference_loss_db=self.terrestrial_reference_loss_db,
+        )
+
+    def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
+        """The loss of a link between two nodes on the ground; a link with a satellite at an end
+        is read from the geometry by :mod:`wsim.engine_ref.ntn_link` instead."""
+        return self.terrestrial.path_loss_db(distance_m, frequency_hz)
+
+
 PropagationModel = (
     FreeSpacePropagation
     | LogDistancePropagation
     | PassthroughPropagation
     | DopplerFastFadingPropagation
+    | NtnPropagation
 )
 
 
@@ -619,6 +679,27 @@ def build_propagation(ref: ModelSpecRef) -> PropagationModel:
             ),
             k_factor_db=_checked_parameter(params, "k_factor_db", 6.0),
             coherence_scale=_checked_parameter(params, "coherence_scale", 1.0, above=0.0),
+        )
+    if ref.type == NTN_PROPAGATION:
+        scintillation = params.get("scintillation", False)
+        if not isinstance(scintillation, bool):
+            raise _refusal("scintillation", scintillation, "must be true or false")
+        reference_loss = params.get("terrestrial_reference_loss_db")
+        return NtnPropagation(
+            environment=str(params.get("environment", NTN_DEFAULT_ENVIRONMENT)),
+            rain_rate_mm_h=_checked_parameter(params, "rain_rate_mm_h", 0.0, at_least=0.0),
+            scintillation=scintillation,
+            terrestrial_exponent=_checked_parameter(
+                params, "terrestrial_exponent", 3.0, at_least=1.0, at_most=6.0
+            ),
+            terrestrial_reference_distance_m=_checked_parameter(
+                params, "terrestrial_reference_distance_m", 1.0, above=0.0
+            ),
+            terrestrial_reference_loss_db=(
+                None
+                if reference_loss is None
+                else _checked_parameter(params, "terrestrial_reference_loss_db")
+            ),
         )
     raise _unknown(ref, PrimitiveCategory.CHANNEL)
 
