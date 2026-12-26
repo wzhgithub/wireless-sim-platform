@@ -4,9 +4,10 @@
  * view, and the simulation time — floating over the scene as the reference pages float theirs.
  *
  * This page is the component's one point of attachment. Until the lines are merged it is mounted
- * at a route of its own (`CONSTELLATION_VIEW_PATH`, in the console's page registry); at the merge
- * the Twin Workspace takes the component in, and the page's shell falls away. The way to the
- * park's scene leads to the workbench of today for the same reason (`PARK_SCENE_PATH`).
+ * at a route of its own outside the twin's addresses (`CONSTELLATION_VIEW_PATH`, in the console's
+ * page registry, and in no navigation); at the merge the Twin Workspace takes the component in,
+ * and the page's shell falls away. The way to the park's scene leads to the workbench of today
+ * for the same reason (`PARK_SCENE_PATH`).
  *
  * Every place drawn is the gateway's, from the engine's own mathematics of orbits; the page
  * computes no position. It says so, and says what else is assumed, beside the scene.
@@ -31,8 +32,10 @@ import type {
 import "./constellation.css"
 
 /** The route the page is mounted at for the time being: the point of attachment that moves at
- * the merge, when the Twin Workspace takes the component in. */
-export const CONSTELLATION_VIEW_PATH = "/twin/constellation"
+ * the merge, when the Twin Workspace takes the component in. It stands outside the twin's
+ * addresses and in no navigation, since the layout that lists the twin's pages is rebuilt in the
+ * appearance line; the console's page registry mounts it here, out of the way. */
+export const CONSTELLATION_VIEW_PATH = "/constellation-view"
 
 /**
  * Where the way to the park's scene leads today: the workbench, on the venue of the park. At
@@ -406,7 +409,7 @@ export function ConstellationPage(): ReactElement {
               : `园区的位置是假设的：${formatLatitude(state.view.park.latitude_deg)}、${formatLongitude(state.view.park.longitude_deg)}。`}
           </li>
           {beamsNote !== null && <li>{beamsNote}</li>}
-          <li>波束的覆盖范围只画出园区上空可见的卫星。</li>
+          <li>波束的覆盖范围只画出园区上空可见的卫星：离园区远时，每颗卫星画一圈轮廓；视角靠近园区时，只画出离园区最近的几颗卫星的每个波束，其余卫星的不再画出，以免线条重叠、无法分辨。</li>
         </ul>
       </section>
     </section>

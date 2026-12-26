@@ -18,6 +18,7 @@ import type { ConstellationViewJson } from "./types"
 import { toScene } from "./frame"
 import {
   BEAM_CIRCLE_POINTS,
+  MOST_BEAM_CIRCLES_OVER_PARK,
   NEAR_PARK_KM,
   PARK_MARK_PX,
   SATELLITE_MARK_PX,
@@ -337,9 +338,11 @@ describe("the Constellation View's scene", () => {
       expect(rig.beamReachPoint(vertex).length()).toBeCloseTo(earthRadius, 0)
     }
 
-    // Near the park, every beam of each satellite is drawn: nineteen circles to a satellite.
+    // Near the park, every beam of each satellite drawn is drawn: nineteen circles to a satellite.
     rig.setBeamDetail("beams")
-    expect(rig.beamReachVertexCount()).toBe(satellites * 19 * BEAM_CIRCLE_POINTS * 2)
+    const drawn = rig.satellitesWithBeams().length
+    expect(drawn).toBe(satellites)
+    expect(rig.beamReachVertexCount()).toBe(drawn * 19 * BEAM_CIRCLE_POINTS * 2)
     for (let vertex = 0; vertex < rig.beamReachVertexCount(); vertex += 37) {
       expect(rig.beamReachPoint(vertex).length()).toBeCloseTo(earthRadius, 0)
     }
@@ -347,31 +350,60 @@ describe("the Constellation View's scene", () => {
     // At another instant the same satellites are seen, from elsewhere along their orbit.
     rig.setTime(0)
     expect(rig.satellitesWithBeams()).toContain(OVERHEAD_SATELLITE_ID)
-    expect(rig.beamReachVertexCount()).toBe(satellites * 19 * BEAM_CIRCLE_POINTS * 2)
+    expect(rig.beamReachVertexCount()).toBe(rig.satellitesWithBeams().length * 19 * BEAM_CIRCLE_POINTS * 2)
   })
 
-  it("draws the reach of every beam of every satellite the park sees, however many there are", () => {
-    // Seventy satellites seen at once, thirty-seven beams to a satellite: more of both than the
-    // scene once had room for, when it drew what its buffer held and no more, and cut the last
-    // ring without a word.
+  it("draws every beam of the satellites nearest to the park when the view is near it, and nothing for the others", () => {
+    // Seventy satellites seen at once, thirty-seven beams to a satellite: 2,590 circles over the
+    // park, which cannot be told apart from one another or from the ground. Near the park, every
+    // beam is drawn for the satellites whose point on the ground below them lies nearest to it —
+    // as many as draw no more circles than the view allows — and nothing for the rest: from there
+    // their outlines, one to a satellite, would cover the ground in lines as surely as their beams.
     const satellites = 70
     const beams = 37
     const rig = new ConstellationScene(crowdedViewFixture(satellites, beams), colours)
     const earthRadius = data.earth_radius_m / 1000
+    const park = rig.parkPosition()
+    /** How far the point on the ground below a satellite lies from the park, in kilometres. */
+    const groundDistance = (id: string): number => park.angleTo(rig.satellitePosition(id)!) * earthRadius
 
     rig.setTime(0)
-    expect(rig.satellitesWithBeams()).toHaveLength(satellites)
+    // Far from the park each of the seventy has its one outline.
+    rig.setBeamDetail("footprint")
+    const seen = rig.satellitesWithBeams()
+    expect(seen).toHaveLength(satellites)
+    expect(rig.beamReachVertexCount()).toBe(satellites * BEAM_CIRCLE_POINTS * 2)
 
     rig.setBeamDetail("beams")
-    const vertices = satellites * beams * BEAM_CIRCLE_POINTS * 2
-    expect(rig.beamReachVertexCount()).toBe(vertices)
-    for (let vertex = 0; vertex < vertices; vertex += 211) {
+    const nearest = rig.satellitesWithBeams()
+    const allowed = Math.floor(MOST_BEAM_CIRCLES_OVER_PARK / beams)
+    expect(allowed).toBeGreaterThan(1)
+    expect(allowed).toBeLessThan(satellites)
+    expect(nearest).toHaveLength(allowed)
+    // Every beam of each of them is drawn: no ring is cut.
+    expect(rig.beamReachVertexCount()).toBe(allowed * beams * BEAM_CIRCLE_POINTS * 2)
+    for (let vertex = 0; vertex < rig.beamReachVertexCount(); vertex += 211) {
       expect(rig.beamReachPoint(vertex).length()).toBeCloseTo(earthRadius, 0)
     }
+    // They are the nearest: no satellite left out stands over ground nearer to the park than the
+    // farthest of them does.
+    const leftOut = seen.filter((id) => !nearest.includes(id))
+    expect(leftOut).toHaveLength(satellites - allowed)
+    const farthestDrawn = Math.max(...nearest.map(groundDistance))
+    const nearestLeftOut = Math.min(...leftOut.map(groundDistance))
+    expect(farthestDrawn).toBeLessThanOrEqual(nearestLeftOut)
+  })
 
-    // Far from the park, each of the seventy has its one outline.
-    rig.setBeamDetail("footprint")
-    expect(rig.beamReachVertexCount()).toBe(satellites * BEAM_CIRCLE_POINTS * 2)
+  it("draws every beam of the satellite nearest to the park, however many beams it has", () => {
+    // A satellite's beams are drawn whole or not at all: a pattern with more beams than the
+    // circles the view allows is not cut down to fit, and its satellite is not passed over.
+    const beams = 271
+    const rig = new ConstellationScene(crowdedViewFixture(3, beams), colours)
+
+    rig.setBeamDetail("beams")
+
+    expect(rig.satellitesWithBeams()).toHaveLength(1)
+    expect(rig.beamReachVertexCount()).toBe(beams * BEAM_CIRCLE_POINTS * 2)
   })
 
   it("draws the beams of a satellite as reaching as far on the ground as the outline of its reach", () => {

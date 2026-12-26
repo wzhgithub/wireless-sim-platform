@@ -15,7 +15,7 @@ merged without having been written against the console the appearance line is re
 | The orbits | One line of positions for every orbital plane of every shell (`LineLoop`), as the gateway gives it at the first instant of the span, turned about the Earth's axis by the angle the gateway gives as time moves. |
 | The satellites | A point of a fixed size in pixels of the page (`sizeAttenuation: false`), a disc, so that a satellite is as visible from beyond the highest orbit as from the region of the park. Three.js scales a point's size by the renderer's pixel ratio when it gives it to the graphics card, so the marks are as wide on the page on a screen of several device pixels to one as on any other. |
 | The Feeder Stations and the park | Points of a fixed size in pixels — a square for a station, a diamond for the park — with labels placed where they are drawn, and hidden when the Earth is in the way. |
-| The reach of the beams | The line where each beam's cone meets the ground, drawn for every satellite the park sees at or above the least elevation of its shell's pattern. Near the park (within 2,500 km of it) every beam is drawn; beyond that each satellite's reach is one outline, since from there the nineteen beams of each of a hundred satellites cannot be told apart. The layer can be switched off from the legend. |
+| The reach of the beams | The line where each beam's cone meets the ground, drawn for every satellite the park sees at or above the least elevation of its shell's pattern. Far from the park each satellite's reach is one outline. Near it (the camera within 2,500 km of the park) every beam is drawn for the satellites nearest to the park only — those whose point on the ground below them lies nearest to it, as many as draw no more circles than `MOST_BEAM_CIRCLES_OVER_PARK` (152: eight satellites of nineteen beams, four of thirty-seven) — and nothing for the rest: from there the beams of each of two hundred satellites, or their outlines, cover the ground they are drawn on. A satellite's beams are drawn whole or not at all, so the nearest one is drawn however many it has. The layer can be switched off from the legend. |
 
 Marks of a kind are told apart by shape as well as by colour. Every colour is the value of a
 design token of `web/src/index.css`, read by the token's name (`colours.ts`); the stylesheet of
@@ -77,9 +77,8 @@ ADR-0015 says), the half-power width of a beam and the direction of each beam's 
 
 ## The point of attachment
 
-The component is mounted by one entry of the console's page registry, at a route of its own
-until the lines are merged; at the merge the Twin Workspace takes the component in, and the
-entry moves or goes. The entry is:
+The component is mounted by one entry of the console's page registry (`web/src/pages/registry.tsx`), at
+a route of its own until the lines are merged. The entry is:
 
 ```tsx
 import { CONSTELLATION_VIEW_PATH, ConstellationPage } from "../twin/constellation/ConstellationPage"
@@ -89,29 +88,25 @@ import { CONSTELLATION_VIEW_PATH, ConstellationPage } from "../twin/constellatio
   path: CONSTELLATION_VIEW_PATH,
   title: "星座视图",
   adminOnly: false,
-  inNavigation: true,
+  inNavigation: false,
   element: <ConstellationPage />,
 }
 ```
 
-`CONSTELLATION_VIEW_PATH` is `/twin/constellation`. Its way to the park's scene leads to the
-workbench of today (`PARK_SCENE_PATH`, `/twin/workbench?venue=campus-binjiang`); at the merge
-the workspace takes its place, and that one constant is all that changes.
+`CONSTELLATION_VIEW_PATH` is `/constellation-view`: outside the twin's addresses, and `inNavigation`
+is false, so the side panel does not list it and the console reaches it by its address. Both are
+deliberate. The layout of the console — which pages the side panel lists under the Digital Twin, and
+the test that holds it to that list (`GROUPS` and `TWIN_PAGES` in `web/src/layout/`) — is being rebuilt
+by the appearance line at this moment, and this line does not edit `web/src/layout`. So the view is
+mounted where it needs nothing from the layout, and `web/static` carries it: the build of this
+branch opens `/constellation-view`. The registry's own test holds the entry to this
+(`web/src/pages/registry.test.ts`): the registry lists one page more than it did, the navigation
+lists no entry more, and the nine pages under `/twin` are still nine.
 
-**The entry is not in this branch.** Mounting it needs three lists, two of which are in a
-directory this line may not edit, `web/src/layout`, because the appearance line is rewriting it:
-`GROUPS` in `web/src/layout/ConsoleLayout.tsx`, which says which pages the side panel lists (the
-path `/twin/constellation` joins the Digital Twin's group), and `TWIN_PAGES` in
-`web/src/layout/ConsoleLayout.test.tsx`, which holds the layout to that list (`"星座视图"` joins
-it). The third is this component's to list: the registry's own test names the twin's pages
-(`TWIN_PAGES` in `web/src/pages/registry.test.ts`, whose two counts of nine become ten). The
-lists were left as they are and the gate kept green; whoever mounts the entry adds the page to
-all three, and rebuilds `web/static`.
-
-Until then `web/static` is the build of the sources and carries nothing of the view: nothing
-imports the component, so the build leaves it out, and the console of this branch cannot open
-`/twin/constellation`. The view is seen in a working tree with the three lists changed, which is
-how its photographs are taken; such a tree is not committed.
+At the merge the Twin Workspace takes the component in: the entry then moves to the workspace's own
+route, or goes, and the path joins the Digital Twin's group. Its way to the park's scene leads to the
+workbench of today (`PARK_SCENE_PATH`, `/twin/workbench?venue=campus-binjiang`); at the merge the
+workspace takes its place, and that one constant is all that changes.
 
 ## The files
 
@@ -129,5 +124,8 @@ how its photographs are taken; such a tree is not committed.
 The tests hold the component to what it is for: one mark to a satellite of the data; marks that
 keep their size in pixels; a satellite moved along the data it was given; a camera that changes
 when a view is named; the way to the park's scene offered when the view is near enough; a canvas
-that draws only when something changes; and nothing in the directory loaded from another site,
-no colour that is not a token, and no token added.
+that draws only when something changes; near the park, every beam of the satellites nearest to it
+and nothing for the others, however many the park sees, and the nearest satellite drawn however many
+beams it has; the legend's switch reaching the scene, so that no reach is drawn after it is put off
+and some again after it is put on; and nothing in the directory loaded from another site, no colour
+that is not a token, and no token added.

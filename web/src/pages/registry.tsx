@@ -32,6 +32,7 @@ import {
   TwinRealtimePage,
 } from "./twin/TwinSubpages"
 import { TwinWorkbenchPage } from "./twin/TwinWorkbenchPage"
+import { CONSTELLATION_VIEW_PATH, ConstellationPage } from "../twin/constellation/ConstellationPage"
 import {
   TWIN_ALGORITHMS_PATH,
   TWIN_DATACENTER_PATH,
@@ -173,6 +174,17 @@ export const CONSOLE_PAGES: readonly ConsolePage[] = [
     adminOnly: false,
     inNavigation: true,
     element: <TwinDemosPage />,
+  },
+  // The Constellation View is a component of its own until the lines are merged, and stands at
+  // a route no section of the twin claims: the layout that lists the twin's pages is rebuilt in
+  // the appearance line. It is in no navigation for the same reason — it is reached by its
+  // address — and the Twin Workspace takes it in at the merge.
+  {
+    path: CONSTELLATION_VIEW_PATH,
+    title: "星座视图",
+    adminOnly: false,
+    inNavigation: false,
+    element: <ConstellationPage />,
   },
 ]
 

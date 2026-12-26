@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { SessionProvider } from "../../session/SessionContext"
 import { FakeGateway } from "../../testing/fakeGateway"
 import { listFixture, viewFixture } from "./fixtures"
-import { ConstellationPage } from "./ConstellationPage"
+import { CONSTELLATION_VIEW_PATH, ConstellationPage } from "./ConstellationPage"
 import { PARK_SCENE_PATH } from "./ConstellationPage"
-import { fakeWebGLContext, resetStandIn } from "./webglStandIn"
+import { fakeWebGLContext, resetStandIn, standInOutcomes } from "./webglStandIn"
 
 const WIDTH = 1000
 const HEIGHT = 700
@@ -16,8 +16,8 @@ const browserGetContext = HTMLCanvasElement.prototype.getContext
 
 let gateway: FakeGateway
 
-/** Renders the page as the console mounts it: inside a router and a session. */
-function renderPage(path = "/twin/constellation"): ReturnType<typeof render> {
+/** Renders the page as the console mounts it: inside a router and a session, at its route. */
+function renderPage(path = CONSTELLATION_VIEW_PATH): ReturnType<typeof render> {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <SessionProvider fetch={gateway.fetch}>
@@ -34,6 +34,30 @@ function serveConstellations(): void {
 }
 
 const timeReadout = (): string => screen.getByRole("status", { name: "仿真时间" }).textContent ?? ""
+
+/** How many frames the canvas has drawn, as the standing-in graphics context counts its clears. */
+const framesDrawn = (): number => standInOutcomes().framesCleared
+
+/** How many vertices of the reach of the beams the renderer has asked the card to draw so far. */
+const reachDrawn = (): number =>
+  standInOutcomes()
+    .linesDrawn.filter((draw) => draw.kind === "LINES")
+    .reduce((sum, draw) => sum + draw.vertices, 0)
+
+/** Waits until the canvas has stopped drawing — no frame for a quarter of a second. */
+async function settled(): Promise<void> {
+  let last = -1
+  await waitFor(
+    () => {
+      const now = framesDrawn()
+      if (now !== last) {
+        last = now
+        throw new Error("still drawing")
+      }
+    },
+    { timeout: 3000, interval: 250 },
+  )
+}
 
 beforeEach(() => {
   resetStandIn()
@@ -137,20 +161,30 @@ describe("the Constellation View page", () => {
     })
   })
 
-  it("switches the reach of the beams off and on again from its legend", async () => {
+  it("switches the reach of the beams off and on again from its legend, and the scene follows", async () => {
     serveConstellations()
 
     renderPage()
     await screen.findByRole("region", { name: "星座视图场景" })
+    // A satellite is above the park's horizon at the first instant, so its reach is drawn.
+    await waitFor(() => expect(reachDrawn()).toBeGreaterThan(0))
+    await settled()
+    const shown = { frames: framesDrawn(), reach: reachDrawn() }
 
     const toggle = screen.getByRole("checkbox", { name: "波束的覆盖范围" }) as HTMLInputElement
     expect(toggle.checked).toBe(true)
 
     fireEvent.click(toggle)
     expect(toggle.checked).toBe(false)
+    // The scene drew again once the switch was off, and none of its frames drew the reach.
+    await settled()
+    expect(framesDrawn()).toBeGreaterThan(shown.frames)
+    expect(reachDrawn()).toBe(shown.reach)
 
     fireEvent.click(toggle)
     expect(toggle.checked).toBe(true)
+    // Switched on again, the reach is drawn again.
+    await waitFor(() => expect(reachDrawn()).toBeGreaterThan(shown.reach))
   })
 
   it("says what is assumed: where the park stands, and how wide a beam is drawn", async () => {
@@ -164,6 +198,9 @@ describe("the Constellation View page", () => {
     // once it has arrived: the notes are there before it is.
     expect(await within(notes).findByText(/园区的位置是假设的：北纬 30°、东经 120°/, {}, { timeout: 5000 })).toBeDefined()
     expect(within(notes).getByText(/波束的宽度暂按轨道高度估算/)).toBeDefined()
+    // And what it draws of the beams: every satellite's outline from afar, and near the park only
+    // the nearest satellites' beams, which is what the scene does.
+    expect(within(notes).getByText(/视角靠近园区时，只画出离园区最近的几颗卫星的每个波束/)).toBeDefined()
   })
 
   it("says where the park stands and how many beams a satellite has from the view it was given", async () => {

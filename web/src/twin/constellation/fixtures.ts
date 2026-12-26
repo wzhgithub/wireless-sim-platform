@@ -272,15 +272,29 @@ function latticeAxes(halfAngleDeg: number, ring: number): readonly (readonly [nu
 }
 
 /**
- * A view like {@link viewFixture} whose higher shell carries ``satellites`` satellites, a degree
- * apart on their orbit around the one above the park, and ``beams`` to a satellite: more of both
- * than the park sees in the other view, for a test that the reach of every beam of every
- * satellite is drawn. With three rings the beams are a quarter as wide as the reach is deep, so
- * that the outermost still end at the reach.
+ * The rings of a hexagonal pattern about the nadir that has ``beams`` beams: one at the centre,
+ * six in the first ring and six more in each ring after it, so 19 for two rings, 37 for three and
+ * 271 for nine. A count no such pattern has is refused.
  */
-export function crowdedViewFixture(satellites: number, beams: 19 | 37): ConstellationViewJson {
+function ringsOfBeamCount(beams: number): number {
+  const rings = Math.round((Math.sqrt(12 * beams - 3) - 3) / 6)
+  if (1 + 3 * rings * (rings + 1) !== beams) {
+    throw new RangeError(`no hexagonal pattern of beams has ${beams} of them`)
+  }
+  return rings
+}
+
+/**
+ * A view like {@link viewFixture} whose higher shell carries ``satellites`` satellites, a degree
+ * apart on their orbit around the one above the park, and ``beams`` beams to a satellite: more of
+ * both than the park sees in the other view, for a test of how the beams are drawn when the park
+ * sees many satellites at once. The pattern has as many rings as ``beams`` calls for, and each
+ * beam is narrower the more rings there are, so that the outermost still end at the reach.
+ */
+export function crowdedViewFixture(satellites: number, beams: number): ConstellationViewJson {
   const view = viewFixture()
-  const halfAngle = (halfAngleDegOf(HIGH_ALTITUDE_M) * 3) / (beams === 19 ? 3 : 4)
+  const rings = ringsOfBeamCount(beams)
+  const halfAngle = (halfAngleDegOf(HIGH_ALTITUDE_M) * 3) / (rings + 1)
   return {
     ...view,
     satellites: [
@@ -299,7 +313,7 @@ export function crowdedViewFixture(satellites: number, beams: 19 | 37): Constell
     ],
     beams: [
       view.beams[0]!,
-      { ...view.beams[1]!, beam_count: beams, half_angle_deg: halfAngle, axes: latticeAxes(halfAngle, beams === 19 ? 2 : 3) },
+      { ...view.beams[1]!, beam_count: beams, half_angle_deg: halfAngle, axes: latticeAxes(halfAngle, rings) },
     ],
   }
 }

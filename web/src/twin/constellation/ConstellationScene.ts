@@ -14,7 +14,8 @@
  * satellite is a point of a fixed size in pixels of the page (`marks.ts` says how that survives a
  * screen of several device pixels to one), so it is as visible from beyond the highest orbit as
  * from the region of the park. A beam's reach is the line where its cone meets the ground, drawn
- * for the satellites the park can see above the pattern's least elevation.
+ * for the satellites the park can see above the pattern's least elevation: one outline to each
+ * far from the park, and near it every beam of the nearest of them only (`MOST_BEAM_CIRCLES_OVER_PARK`).
  */
 
 import {
@@ -70,7 +71,17 @@ export const BEAM_CIRCLE_POINTS = 32
  * there the nineteen beams of each of a hundred satellites cannot be told apart. */
 export const BEAM_DETAIL_KM = 2500
 
-/** How the reach of the beams is drawn. */
+/** The most circles of beams drawn over the park at once while the view is near it. Every beam is
+ * drawn for the satellites whose point on the ground below them lies nearest to the park — as
+ * many as draw no more circles than this, eight satellites of nineteen beams — and the rest draw
+ * nothing there: from so near their lines, one outline to a satellite or nineteen, cover the
+ * ground they are drawn on. A satellite's beams are drawn whole or not at all, so the nearest
+ * satellite is drawn however many it has. Far from the park every satellite the park sees keeps
+ * its one outline. */
+export const MOST_BEAM_CIRCLES_OVER_PARK = 152
+
+/** How the reach of the beams is drawn: near the park every beam of the satellites nearest to it
+ * ({@link MOST_BEAM_CIRCLES_OVER_PARK}), or far from it one outline to each satellite it sees. */
 export type BeamDetail = "beams" | "footprint"
 
 /** How far the camera stands from the Earth's centre to see one shell, in radii of that shell's
@@ -260,11 +271,12 @@ export class ConstellationScene {
     return null
   }
 
-  /** The satellites whose beams are drawn on the ground now: the ones the park sees at or above
-   * the least elevation of their shell's pattern. */
+  /** The satellites whose beams are drawn on the ground now, each once: the ones the park sees at
+   * or above the least elevation of their shell's pattern and, near the park, only the nearest of
+   * them ({@link MOST_BEAM_CIRCLES_OVER_PARK}). */
   satellitesWithBeams(): readonly string[] {
     const { index, fraction } = this.sampleAt(this.now)
-    return this.shells.flatMap((shell) => this.seenOf(shell, index, fraction).map((seen) => seen.track.satellite_id))
+    return this.beamsDrawnAt(index, fraction).flatMap((satellites) => satellites.map((seen) => seen.track.satellite_id))
   }
 
   /** How many vertices the reach of the beams is drawn with now, over every shell. */
@@ -289,8 +301,8 @@ export class ConstellationScene {
     throw new RangeError(`the reach of the beams holds no vertex ${vertex}`)
   }
 
-  /** Draws the reach of every beam of a satellite on the ground (``"beams"``), or of each
-   * satellite as one outline (``"footprint"``). */
+  /** Draws the reach of every beam of the satellites nearest to the park (``"beams"``), or of each
+   * satellite the park sees as one outline (``"footprint"``). */
   showBeams(shown: boolean): void {
     for (const shell of this.shells) {
       shell.beams.visible = shown
@@ -302,7 +314,8 @@ export class ConstellationScene {
     return this.beamDetailNow
   }
 
-  /** Chooses how the reach of the beams is drawn: every beam, or one outline to a satellite. */
+  /** Chooses how the reach of the beams is drawn: every beam of the satellites nearest to the
+   * park, or one outline to each satellite the park sees. */
   setBeamDetail(detail: BeamDetail): void {
     if (detail !== this.beamDetailNow) {
       this.beamDetailNow = detail
@@ -747,25 +760,61 @@ export class ConstellationScene {
     shell.beamBuffer = buffer
   }
 
-  /** Draws the reach of the beams of every satellite the park sees, on the ground, in the
-   * colour of each satellite's shell. */
+  /** The satellites whose beams are drawn on the ground at the instant ``index`` and ``fraction``
+   * name, shell by shell: those the park sees at or above the least elevation of its shell's
+   * pattern and, near the park, only the nearest of them. The nearest come first in each shell's
+   * list, and a satellite the park does not see is in none of them. */
+  private beamsDrawnAt(index: number, fraction: number): readonly (readonly SeenSatellite[])[] {
+    const seen = this.shells.map((shell) => this.seenOf(shell, index, fraction))
+    if (this.beamDetailNow !== "beams") {
+      return seen
+    }
+    // Every satellite seen, nearest first by the ground between its point below and the park;
+    // satellites equally near keep the order of the shells and of their place in each.
+    const groundTo = (satellite: SeenSatellite): number =>
+      this.parkPoint.angleTo(satellite.sample.position) * this.earthRadiusKm
+    const order = seen.flatMap((satellites, shell) =>
+      satellites.map((satellite, place) => ({ satellite, shell, distance: groundTo(satellite), place })),
+    )
+    order.sort((one, other) => one.distance - other.distance || one.shell - other.shell || one.place - other.place)
+    const drawn: SeenSatellite[][] = this.shells.map(() => [])
+    let circles = 0
+    for (const { satellite, shell } of order) {
+      const beams = this.shells[shell]?.pattern?.axes.length ?? 0
+      // The nearest satellite is drawn however many beams it has; each one after it fits whole.
+      if (circles > 0 && circles + beams > MOST_BEAM_CIRCLES_OVER_PARK) {
+        break
+      }
+      drawn[shell]!.push(satellite)
+      circles += beams
+    }
+    return drawn
+  }
+
+  /** Draws the reach of the beams of the satellites whose beams are drawn, on the ground, in the
+   * colour of each satellite's shell (`beamsDrawnAt` says which they are). */
   private refreshBeams(): void {
     if (this.beamsDrawnFor === this.now) {
       return
     }
     this.beamsDrawnFor = this.now
     const { index, fraction } = this.sampleAt(this.now)
-    for (const shell of this.shells) {
+    const drawn = this.beamsDrawnAt(index, fraction)
+    for (const [shellIndex, shell] of this.shells.entries()) {
       const pattern = shell.pattern
-      const seen = this.seenOf(shell, index, fraction)
-      this.ensureBeamRoom(shell, seen.length, pattern !== undefined && this.beamDetailNow === "beams" ? pattern.axes.length : 1)
+      const satellites = drawn[shellIndex] ?? []
+      this.ensureBeamRoom(
+        shell,
+        satellites.length,
+        pattern !== undefined && this.beamDetailNow === "beams" ? pattern.axes.length : 1,
+      )
       const buffer = shell.beamBuffer
       let vertex = 0
       if (pattern !== undefined) {
         const halfAngle = (pattern.half_angle_deg * Math.PI) / 180
         const cosHalf = Math.cos(halfAngle)
         const sinHalf = Math.sin(halfAngle)
-        for (const { sample } of seen) {
+        for (const { sample } of satellites) {
           // The satellite's frame: towards the ground, along its motion, and across.
           const down = sample.position.clone().negate().normalize()
           if (this.beamDetailNow === "footprint") {
