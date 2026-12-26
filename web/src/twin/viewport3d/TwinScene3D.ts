@@ -1599,9 +1599,9 @@ export class TwinScene3D {
     // A handover rings once in the window it happened in. The window is known by the time it ends
     // at; when that changes, the rings that faded in the window before are forgotten, and a
     // playback that comes back to a window rings its handovers again.
-    const window = twin.simTimeS ?? null
-    if (window !== this.#ringedWindow) {
-      this.#ringedWindow = window
+    const endsAt = twin.simTimeS ?? null
+    if (endsAt !== this.#ringedWindow) {
+      this.#ringedWindow = endsAt
       this.#fadedRings.clear()
     }
     this.#handoverMarks = twin.handoverPulses
