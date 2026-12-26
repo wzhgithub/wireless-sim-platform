@@ -265,6 +265,12 @@ def greenwich_sidereal_time_deg(julian_date: float) -> float:
     return degrees % 360.0
 
 
+def _column(samples: npt.NDArray[np.float64], axis: int) -> npt.NDArray[np.float64]:
+    """One coordinate of ``samples`` — three numbers for each sample of each satellite, the
+    satellites in the order of the table — as one flat column."""
+    return np.ascontiguousarray(samples[..., axis]).reshape(-1)
+
+
 def _julian_date(instant: datetime) -> tuple[float, float]:
     """The Julian date of ``instant`` — a datetime that knows its zone — as SGP4 takes it: a whole
     day and a fraction of a day.
@@ -285,23 +291,6 @@ def _julian_date(instant: datetime) -> tuple[float, float]:
     return float(whole), float(fraction)
 
 
-def _turn_into_earth_fixed(
-    position_km: list[float], velocity_km_per_s: list[float], sidereal_time_deg: float
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """A place and a velocity SGP4 gave, in metres and metres per second, in the frame fixed to
-    the Earth, which has turned ``sidereal_time_deg`` from the frame they were given in."""
-    angle = math.radians(sidereal_time_deg)
-    cosine, sine = math.cos(angle), math.sin(angle)
-    x_km, y_km, z_km = position_km
-    vx, vy, vz = velocity_km_per_s
-    position = 1000.0 * np.array([cosine * x_km + sine * y_km, cosine * y_km - sine * x_km, z_km])
-    # The frame turns with the Earth, so a point at rest in it moves in the frame SGP4 uses: the
-    # Earth-fixed velocity is SGP4's less the velocity of the ground turning under the satellite.
-    turning = EARTH_ANGULAR_VELOCITY_RADPS * np.array([-position[1], position[0], 0.0])
-    velocity = 1000.0 * np.array([cosine * vx + sine * vy, cosine * vy - sine * vx, vz]) - turning
-    return position, velocity
-
-
 # ---------------------------------------------------------------------------
 # the adapter
 # ---------------------------------------------------------------------------
@@ -313,6 +302,12 @@ class TleEphemerisAdapter:
     ``step_s`` is the time between two samples of a satellite and ``duration_s`` the length of the
     run the ephemeris is made for: a satellite is written at every step from simulation time zero
     to ``duration_s``, both ends included. The defaults suit one pass of a low satellite.
+
+    The memory the import needs follows the size of the table: its samples are gathered in arrays
+    and written once, so a row costs its 64 bytes of numbers — twice that, at the peak, while the
+    columns are laid out — and never a Python object of its own. A finer grid or a longer run
+    multiplies the rows, and ``step_s`` and ``duration_s`` are there to choose both for a
+    catalogue.
     """
 
     kind = DataAssetKind.EPHEMERIS
@@ -357,49 +352,66 @@ class TleEphemerisAdapter:
             canonical_json_bytes(sorted(element.lines for element in elements))
         )
 
-        # Every row is gathered first and ordered afterwards, by node and by time, so that the
-        # order of the snapshot's sets does not reach the file.
-        rows: list[tuple[str, float, npt.NDArray[np.float64], npt.NDArray[np.float64]]] = []
-        catalogue_numbers: list[str] = []
-        for row, element in enumerate(elements):
-            node_id = map_raw_id(
+        # Every satellite's node is named before any orbit is propagated.
+        node_ids = [
+            map_raw_id(
                 element.catalogue_number,
                 binding,
                 binding_field="raw_to_node_id",
                 column="catalogue number",
                 row=row,
             )
-            catalogue_numbers.append(element.catalogue_number)
-            for sample in range(sample_count):
-                sim_time_s = sample * self.step_s
+            for row, element in enumerate(elements)
+        ]
+        # The satellites are propagated in the order of their nodes and each one's samples in the
+        # order of time, so the table is ordered by node and by time and the order of the
+        # snapshot's sets does not reach the file. The samples are gathered in arrays, which hold
+        # the 64 bytes of numbers a row is, and never as a Python object for each row: a catalogue
+        # of the size of Starlink's would otherwise need gigabytes before a byte is written.
+        order = sorted(range(len(elements)), key=node_ids.__getitem__)
+        sim_times_s = [sample * self.step_s for sample in range(sample_count)]
+        positions_m = np.empty((len(elements), sample_count, 3), dtype=np.float64)
+        velocities_mps = np.empty_like(positions_m)
+        for row, index in enumerate(order):
+            element = elements[index]
+            for sample, sim_time_s in enumerate(sim_times_s):
                 position, velocity = self._propagate(
                     element, origin_jd, origin_fraction, sim_time_s - policy.epoch_offset_s
                 )
-                rows.append((node_id, sim_time_s, position, velocity))
-        rows.sort(key=lambda row: (row[0], row[1]))
+                positions_m[row, sample] = position
+                velocities_mps[row, sample] = velocity
 
         audit = {
             "satellites": len(elements),
-            "rows": len(rows),
+            "rows": len(elements) * sample_count,
             "step_s": self.step_s,
             "duration_s": self.duration_s,
             "sample_count": sample_count,
             "epoch_offset_s": policy.epoch_offset_s,
             "time_origin_iso": binding.raw_time_origin_iso,
-            "satellite_numbers": sorted(catalogue_numbers),
-            "node_ids": sorted({node_id for node_id, *_ in rows}),
+            "satellite_numbers": sorted(element.catalogue_number for element in elements),
+            "node_ids": sorted(set(node_ids)),
         }
-        columns: dict[str, list[Any]] = {name: [] for name in EPHEMERIS_COLUMNS}
-        for node_id, sim_time_s, position, velocity in rows:
-            columns["node_id"].append(node_id)
-            columns["sim_time_s"].append(sim_time_s)
-            for name, value in zip(_POSITION_COLUMNS, position, strict=True):
-                columns[name].append(float(value))
-            for name, value in zip(_VELOCITY_COLUMNS, velocity, strict=True):
-                columns[name].append(float(value))
         path = Path(out_dir) / f"{_safe(asset_id)}__{_safe(version)}.parquet"
         write_canonical_parquet(
-            pa.table(columns, schema=EPHEMERIS_SCHEMA),
+            pa.table(
+                {
+                    "node_id": pa.array(
+                        np.repeat([node_ids[index] for index in order], sample_count),
+                        type=pa.string(),
+                    ),
+                    "sim_time_s": np.tile(sim_times_s, len(elements)),
+                    **{
+                        name: _column(positions_m, axis)
+                        for axis, name in enumerate(_POSITION_COLUMNS)
+                    },
+                    **{
+                        name: _column(velocities_mps, axis)
+                        for axis, name in enumerate(_VELOCITY_COLUMNS)
+                    },
+                },
+                schema=EPHEMERIS_SCHEMA,
+            ),
             path,
             metadata={
                 FORMAT_KEY: EPHEMERIS_FORMAT,
@@ -426,15 +438,16 @@ class TleEphemerisAdapter:
                 f"{self.kind.value} asset schema {ASSET_SCHEMA_VERSION}; format {EPHEMERIS_FORMAT}"
                 f" {EPHEMERIS_SCHEMA_VERSION}; from a snapshot of {len(elements)} two-line element"
                 f" sets of digest {snapshot_digest}; propagated by sgp4 {sgp4.__version__};"
-                f" step_s={self.step_s:g}; duration_s={self.duration_s:g}; rows={len(rows)}"
+                f" step_s={self.step_s:g}; duration_s={self.duration_s:g};"
+                f" rows={len(elements) * sample_count}"
             ),
         )
 
     def _propagate(
         self, element: TwoLineElement, origin_jd: float, origin_fraction: float, seconds: float
-    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-        """The satellite's place and velocity ``seconds`` after the time origin, in the frame fixed
-        to the Earth."""
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        """The satellite's place ``seconds`` after the time origin, in metres, and its velocity, in
+        metres per second, in the frame fixed to the Earth."""
         fraction = origin_fraction + seconds / _SECONDS_A_DAY
         error, position_km, velocity_km_per_s = element.satrec.sgp4(origin_jd, fraction)
         if error != 0 or position_km is None:
@@ -447,10 +460,23 @@ class TleEphemerisAdapter:
                     "sgp4_error": error,
                 },
             )
-        return _turn_into_earth_fixed(
-            position_km,
-            velocity_km_per_s,
-            greenwich_sidereal_time_deg(origin_jd + fraction),
+        # SGP4 gives places in a frame that does not turn with the Earth; each is turned into the
+        # Earth-fixed one by the Greenwich sidereal time of its instant.
+        angle = math.radians(greenwich_sidereal_time_deg(origin_jd + fraction))
+        cosine, sine = math.cos(angle), math.sin(angle)
+        x_km, y_km, z_km = position_km
+        vx, vy, vz = velocity_km_per_s
+        x_m, y_m = 1000.0 * (cosine * x_km + sine * y_km), 1000.0 * (cosine * y_km - sine * x_km)
+        # The frame turns with the Earth, so a point at rest in it moves in the frame SGP4 uses:
+        # the Earth-fixed velocity is SGP4's less the velocity of the ground turning under the
+        # satellite, which is the turning of the Earth carried by where the satellite is.
+        return (
+            (x_m, y_m, 1000.0 * z_km),
+            (
+                1000.0 * (cosine * vx + sine * vy) + EARTH_ANGULAR_VELOCITY_RADPS * y_m,
+                1000.0 * (cosine * vy - sine * vx) - EARTH_ANGULAR_VELOCITY_RADPS * x_m,
+                1000.0 * vz,
+            ),
         )
 
 

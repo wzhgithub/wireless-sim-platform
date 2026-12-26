@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import math
+import time
+import tracemalloc
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -462,3 +464,55 @@ def test_the_earth_has_turned_as_much_at_an_instant_as_the_almanacs_say() -> Non
     midnight, fraction = jday(2026, 9, 23, 0, 0, 0.0)
     turned = greenwich_sidereal_time_deg(midnight + fraction)
     assert min(turned, 360.0 - turned) < 2.0
+
+
+# ---------------------------------------------------------------------------
+# What the import costs
+# ---------------------------------------------------------------------------
+
+#: The import's budget, which ADR-0015 asks for ahead of every piece of satellite work: a
+#: catalogue of ``BUDGET_SATELLITES`` satellites on the default grid is imported in under
+#: ``BUDGET_SECONDS`` and, while it runs, Python allocates less than ``BUDGET_MEMORY_BYTES`` at
+#: its peak. The catalogue is the size of the first orbital shell of Starlink; on the default grid
+#: of one second over ten minutes it is 264,440 rows. Measured, the import takes under a second
+#: and allocates 30 MB at its peak; holding every row as Python objects, as it once did, it
+#: allocated 159 MB.
+BUDGET_SATELLITES = 440
+BUDGET_SECONDS = 10.0
+BUDGET_MEMORY_BYTES = 70_000_000
+
+
+def catalogue(count: int) -> tuple[tuple[int, float, float, float, float], ...]:
+    """``count`` satellites as the first orbital shell of Starlink has them: at 550 km and 53°,
+    each on a plane and at a place of its own."""
+    return tuple(
+        (70000 + index, 550_000.0, 53.0, (index * 5.0) % 360.0, (index * 7.3) % 360.0)
+        for index in range(count)
+    )
+
+
+def test_the_import_of_a_catalogue_stays_within_its_budget_of_time_and_memory(
+    tmp_path: Path,
+) -> None:
+    """A row of the table is 64 bytes of numbers. An import that keeps every row as Python
+    objects until the file is written needs several times that for each, and a catalogue of
+    Starlink's whole first generation would need gigabytes; the samples are gathered in arrays
+    instead, and this test holds the import to what that costs."""
+    file = snapshot(tmp_path, *catalogue(BUDGET_SATELLITES))
+    node_ids = {str(70000 + index): f"sat-{index:04d}" for index in range(BUDGET_SATELLITES)}
+
+    started = time.perf_counter()
+    asset = convert(file, tmp_path / "out-timed", raw_to_node_id=node_ids)
+    seconds = time.perf_counter() - started
+    tracemalloc.start()
+    try:
+        convert(file, tmp_path / "out-traced", raw_to_node_id=node_ids)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    table = read_ephemeris_parquet(Path(asset.uri))
+    assert table.table.num_rows == BUDGET_SATELLITES * 601
+    assert len(table.node_ids) == BUDGET_SATELLITES
+    assert seconds < BUDGET_SECONDS, f"the import took {seconds:.2f} s"
+    assert peak < BUDGET_MEMORY_BYTES, f"the import allocated {peak / 1e6:.1f} MB at its peak"
