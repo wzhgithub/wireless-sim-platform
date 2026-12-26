@@ -46,7 +46,9 @@ The routes of the Digital Twin (ADR-0013) are in three modules of their own, eac
 its routes: the twin's venues, scenes, sessions, live edits, playback and analyses
 (``wsim.gateway.twin_routes``, under ``/api/v1/twin``); the Realtime Ingest over HTTP and
 WebSocket (``wsim.gateway.realtime_routes``, under ``/api/v1/realtime``); and the administrator's
-control of the job scheduler (``wsim.gateway.scheduler_routes``, under ``/api/v1/admin``).
+control of the job scheduler (``wsim.gateway.scheduler_routes``, under ``/api/v1/admin``). The
+Constellation View's data (ADR-0015) is in a module of its own too
+(``wsim.gateway.constellation_routes``, under ``/api/v1/constellations``).
 
 Credentials
 -----------
@@ -139,6 +141,7 @@ from wsim.contracts.gateway_api import (
 from wsim.gateway import identity, listings, results
 from wsim.gateway.assets import DEFAULT_MAX_UPLOAD_BYTES, assets_router
 from wsim.gateway.console import add_console, add_security_headers, default_console_directory
+from wsim.gateway.constellation_routes import constellation_router
 from wsim.gateway.realtime_routes import realtime_router
 from wsim.gateway.scheduler_routes import scheduler_router
 from wsim.gateway.service import GatewayService
@@ -313,6 +316,9 @@ def create_gateway_app(
     app.include_router(
         scheduler_router(service, resolve_user=resolve_user, bearer_token=_bearer_token)
     )
+    # The Constellation View (ADR-0015): the places of a constellation's satellites over a span of
+    # time, from the engine's own mathematics of orbits.
+    app.include_router(constellation_router(resolve_user=resolve_user, bearer_token=_bearer_token))
     _guard_documentation(app, service)
     add_security_headers(app)
     add_console(app, default_console_directory() if console_dir is None else Path(console_dir))

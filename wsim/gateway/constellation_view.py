@@ -1,0 +1,476 @@
+"""The data of the Constellation View: where a constellation's satellites, orbits, stations and
+beams are over a span of simulation time, for the console to draw (ADR-0015, "in the twin"; Q21).
+
+Every place here is computed by :mod:`wsim.engine_ref.orbits` and by nothing else, so the view
+cannot disagree with a run: a satellite is drawn where the engine will find it at the same
+simulation time. Positions are in the frame fixed to the Earth, in metres — ``z`` along the
+Earth's axis and ``x`` through the Greenwich meridian — and are answered to the metre, which is
+finer than any view of the Earth can show.
+
+What the route answers
+----------------------
+* the instants sampled: ``from_s``, then every ``step_s`` up to ``to_s``;
+* for every satellite, its position at each of those instants. Between two instants a view
+  interpolates; the step is the view's to choose, and an answer is bounded (``MAX_POSITIONS``) so
+  that a view of the first Starlink generation cannot ask for the impossible;
+* every orbital plane of every shell as one line of positions, drawn as it stands at ``from_s``.
+  A plane turns with the Earth's turning in the frame fixed to the Earth, and nothing else
+  moves it, so ``earth_rotation_rad`` gives the angle to turn a line by at each later instant;
+* the places of the ``Feeder Station`` s and of the park — the park's place is an assumption
+  (``wsim.contracts.constellation.PARK_LATITUDE_DEG``), and the answer says so;
+* the ``Beam`` s of a satellite of each shell: how many there are, how wide each is and where
+  each points, until the task of the channel defines them (see :func:`beam_pattern`).
+
+Everything here is a pure function of the constellation and of the span asked for. Nothing reads
+a clock or a file, so the same request is answered with the same document on every host; a view
+built once is kept in a small cache, as it cannot change.
+"""
+
+from __future__ import annotations
+
+import math
+from functools import lru_cache
+
+from pydantic import Field
+
+from presets_examples.constellations import build_builtin_constellations
+from wsim.contracts.constellation import (
+    PARK_LATITUDE_DEG,
+    PARK_LONGITUDE_DEG,
+    Constellation,
+    FeederStation,
+    FrequencyBand,
+    OrbitalShell,
+    PayloadKind,
+)
+from wsim.contracts.errors import (
+    ResourceNotFoundError,
+    SchemaValidationError,
+    SemanticValidationError,
+)
+from wsim.contracts.twin import TwinFrozenModel
+from wsim.engine_ref.orbits import (
+    EARTH_RADIUS_M,
+    circular_orbit_state,
+    earth_rotation_angle_rad,
+    ground_position_m,
+    orbital_period_s,
+    satellite_state,
+)
+from wsim.engine_ref.physics import NDArrayF
+
+__all__ = [
+    "BEAM_BASIS_ASSUMED",
+    "BEAM_COUNT_DEFAULT",
+    "BEAM_REACH_MIN_ELEVATION_DEG",
+    "BUILTIN_CONSTELLATIONS",
+    "ConstellationSummary",
+    "ConstellationView",
+    "MAX_POSITIONS",
+    "ORBIT_LINE_POINTS",
+    "THE_STEPS_A_VIEW_ASKS_BY",
+    "beam_pattern",
+    "built_in_constellation",
+    "constellation_view",
+    "list_constellations",
+    "satellite_id",
+]
+
+#: How many ``Beam`` s a satellite carries unless a constellation says otherwise: the default of
+#: ADR-0015, as in the evaluation of TR 38.821.
+BEAM_COUNT_DEFAULT = 19
+
+#: The lowest elevation at which a place on the ground is still reached by a satellite's beams:
+#: the reach a shell's altitude gives is drawn down to this angle, until the task of the channel
+#: defines the width of a beam. It is an assumption, and every pattern names it.
+BEAM_REACH_MIN_ELEVATION_DEG = 10.0
+
+#: What a beam pattern's ``basis`` says while its width is the one above: taken from the shell's
+#: altitude alone, and not from a channel model.
+BEAM_BASIS_ASSUMED = "assumed_from_altitude"
+
+#: The most positions one answer holds: a view of thousands of satellites over a long span asks
+#: for a longer step rather than for an answer no browser can take in.
+MAX_POSITIONS = 400_000
+
+#: The steps, in seconds, a view asks by — the ones a person reads on a control of time. The
+#: refusal of an answer that would be too large names the least of these that fits.
+THE_STEPS_A_VIEW_ASKS_BY: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0)
+
+#: How many points draw one orbit.
+ORBIT_LINE_POINTS = 120
+
+#: The constellations the platform ships, by how a run names them.
+BUILTIN_CONSTELLATIONS: dict[str, Constellation] = {
+    constellation.ref: constellation for constellation in build_builtin_constellations()
+}
+
+
+# ---------------------------------------------------------------------------
+# The documents
+# ---------------------------------------------------------------------------
+
+
+class GroundPlace(TwinFrozenModel):
+    """A place on the ground, where it stands on the spherical Earth."""
+
+    place_id: str
+    name: str
+    latitude_deg: float
+    longitude_deg: float
+    position_m: tuple[int, int, int]
+    """In the frame fixed to the Earth, in metres."""
+    assumed: bool = False
+    """Whether the place is an assumption the platform makes rather than a position given to it."""
+
+
+class SatelliteTrack(TwinFrozenModel):
+    """One satellite: where it is at each sampled instant."""
+
+    satellite_id: str
+    shell_id: str
+    plane_index: int
+    satellite_index: int
+    positions_m: tuple[tuple[int, int, int], ...]
+    """One position per instant of ``ConstellationView.times_s``, in the frame fixed to the
+    Earth and in metres."""
+
+
+class OrbitLine(TwinFrozenModel):
+    """One orbital plane of a shell, as the line its satellites travel."""
+
+    shell_id: str
+    plane_index: int
+    points_m: tuple[tuple[int, int, int], ...]
+    """The line as it stands at the first instant of the span; turn it by
+    ``ConstellationView.earth_rotation_rad`` for a later one."""
+
+
+class BeamPattern(TwinFrozenModel):
+    """The ``Beam`` s of a satellite of one shell: how many, how wide, and where each points.
+
+    An axis is a unit vector in the frame of the satellite: ``x`` towards the ground (nadir),
+    ``y`` along the satellite's motion and ``z`` across it. A beam reaches the ground within the
+    cone of ``half_angle_deg`` about its axis. While ``basis`` is
+    :data:`BEAM_BASIS_ASSUMED` the width is drawn from the shell's altitude alone
+    (:func:`beam_pattern`); the task of the channel replaces it with its own.
+    """
+
+    shell_id: str
+    beam_count: int
+    half_angle_deg: float
+    axes: tuple[tuple[float, float, float], ...]
+    basis: str
+    min_elevation_deg: float
+
+
+class ConstellationView(TwinFrozenModel):
+    """What the Constellation View draws of one constellation over one span of time."""
+
+    constellation_ref: str
+    constellation: Constellation
+    earth_radius_m: float
+    from_s: float
+    to_s: float
+    step_s: float
+    times_s: tuple[float, ...]
+    """The instants sampled, from ``from_s`` upwards, each ``step_s`` after the one before."""
+    earth_rotation_rad: tuple[float, ...]
+    """How far the Earth has turned through at each sampled instant."""
+    satellites: tuple[SatelliteTrack, ...]
+    orbits: tuple[OrbitLine, ...]
+    feeder_stations: tuple[GroundPlace, ...]
+    park: GroundPlace
+    """Where the park of the twin is taken to stand: an assumption, and said to be one."""
+    beams: tuple[BeamPattern, ...]
+
+
+class ShellSummary(TwinFrozenModel):
+    """What a view chooses a constellation by, for one of its shells."""
+
+    shell_id: str
+    altitude_km: float
+    inclination_deg: float
+    plane_count: int
+    satellites_per_plane: int
+    satellite_count: int
+    orbit_period_s: float
+    """The time a satellite of the shell takes to go round once, as the engine computes it."""
+
+
+class ConstellationSummary(TwinFrozenModel):
+    """One constellation as the list of them names it."""
+
+    ref: str
+    constellation_id: str
+    version: str
+    name: str
+    description: str = ""
+    payload: PayloadKind
+    service_band: FrequencyBand
+    feeder_band: FrequencyBand
+    satellite_count: int = Field(ge=1)
+    shells: tuple[ShellSummary, ...]
+    feeder_stations: tuple[FeederStation, ...]
+
+
+def _metres(position: NDArrayF) -> tuple[int, int, int]:
+    """A position in metres, to the metre."""
+    return (round(float(position[0])), round(float(position[1])), round(float(position[2])))
+
+
+def satellite_id(shell_id: str, plane_index: int, satellite_index: int) -> str:
+    """How the view names one satellite: its shell, its plane and its place in that plane."""
+    return f"{shell_id}/{plane_index}/{satellite_index}"
+
+
+def list_constellations() -> tuple[ConstellationSummary, ...]:
+    """The constellations the platform ships, in the order it lists them."""
+    return tuple(_summary_of(constellation) for constellation in BUILTIN_CONSTELLATIONS.values())
+
+
+def _summary_of(constellation: Constellation) -> ConstellationSummary:
+    return ConstellationSummary(
+        ref=constellation.ref,
+        constellation_id=constellation.constellation_id,
+        version=constellation.version,
+        name=constellation.name,
+        description=constellation.description,
+        payload=constellation.payload,
+        service_band=constellation.service_band,
+        feeder_band=constellation.feeder_band,
+        satellite_count=constellation.satellite_count,
+        shells=tuple(_shell_summary_of(shell) for shell in constellation.shells),
+        feeder_stations=constellation.feeder_stations,
+    )
+
+
+def _shell_summary_of(shell: OrbitalShell) -> ShellSummary:
+    return ShellSummary(
+        shell_id=shell.shell_id,
+        altitude_km=shell.altitude_km,
+        inclination_deg=shell.inclination_deg,
+        plane_count=shell.plane_count,
+        satellites_per_plane=shell.satellites_per_plane,
+        satellite_count=shell.satellite_count,
+        orbit_period_s=float(orbital_period_s(shell.altitude_km * 1000.0)),
+    )
+
+
+def built_in_constellation(ref: str) -> Constellation:
+    """The shipped constellation a run names as ``ref``, or the typed refusal when there is
+    none."""
+    found = BUILTIN_CONSTELLATIONS.get(ref)
+    if found is None:
+        raise ResourceNotFoundError(
+            f"the platform ships no constellation named {ref}: the ones it ships are"
+            f" {', '.join(BUILTIN_CONSTELLATIONS)}",
+            details={"constellation_ref": ref, "shipped": sorted(BUILTIN_CONSTELLATIONS)},
+        )
+    return found
+
+
+def sampled_times(from_s: float, to_s: float, step_s: float) -> tuple[float, ...]:
+    """The instants from ``from_s`` upwards, each ``step_s`` after the one before, up to ``to_s``;
+    ``to_s`` itself when the span is a whole number of steps.
+
+    A span that holds no instant is a 400 :class:`~wsim.contracts.errors.SchemaValidationError`:
+    one that ends where it begins, one before the start of the simulation, or one sampled at a
+    step that is not positive.
+    """
+    if step_s <= 0.0:
+        raise SchemaValidationError(
+            f"step_s is the time between two instants of the view and is above zero: {step_s}",
+            details={"reason": "step_not_positive", "step_s": step_s},
+        )
+    if from_s < 0.0:
+        raise SchemaValidationError(
+            f"simulation time starts at zero, and from_s is {from_s}",
+            details={"reason": "time_before_the_start", "from_s": from_s},
+        )
+    if to_s <= from_s:
+        raise SchemaValidationError(
+            f"the span of the view ends where it begins: from_s is {from_s} and to_s is {to_s}",
+            details={"reason": "empty_span", "from_s": from_s, "to_s": to_s},
+        )
+    count = math.floor((to_s - from_s) / step_s + 1e-9) + 1
+    return tuple(from_s + index * step_s for index in range(count))
+
+
+def positions_of(constellation: Constellation, times_s: tuple[float, ...]) -> int:
+    """How many positions an answer holds for ``constellation`` over ``times_s``."""
+    return constellation.satellite_count * len(times_s)
+
+
+def least_step_that_fits(constellation: Constellation, from_s: float, to_s: float) -> float | None:
+    """The least of the steps a view asks by whose answer over the span fits
+    :data:`MAX_POSITIONS`; ``None`` when even the longest does not."""
+    for step in THE_STEPS_A_VIEW_ASKS_BY:
+        if positions_of(constellation, sampled_times(from_s, to_s, step)) <= MAX_POSITIONS:
+            return step
+    return None
+
+
+def beam_pattern(shell: OrbitalShell) -> BeamPattern:
+    """The ``Beam`` s of a satellite of ``shell``, until the task of the channel defines them.
+
+    A satellite carries :data:`BEAM_COUNT_DEFAULT` beams in a hexagonal pattern about the
+    nadir: one looking straight down, a ring of six about it and a ring of twelve about those.
+    Their width follows from the shell's altitude alone: together they are drawn as reaching
+    every place on the ground that sees the satellite at
+    :data:`BEAM_REACH_MIN_ELEVATION_DEG` above its horizon or more, and each beam is a cone
+    half as wide as the spacing of the pattern. The task of the channel is to replace this with
+    the width and the directions its antenna model gives, per altitude; the pattern says by its
+    ``basis`` that it is the assumption.
+    """
+    altitude_m = shell.altitude_km * 1000.0
+    radius_m = EARTH_RADIUS_M + altitude_m
+    elevation = math.radians(BEAM_REACH_MIN_ELEVATION_DEG)
+    # The angle at the satellite between the nadir and a place on the ground that sees it at the
+    # least elevation, from the triangle of the satellite, that place and the centre of the Earth.
+    reach = math.degrees(math.asin(EARTH_RADIUS_M * math.cos(elevation) / radius_m))
+    spacing_deg = reach / 3.0
+    spacing = math.tan(math.radians(spacing_deg))
+    axes: list[tuple[float, float, float]] = []
+    # The points of the hexagonal lattice within two steps of its centre: 1, then 6, then 12.
+    for row in range(-2, 3):
+        for column in range(-2, 3):
+            if (abs(row) + abs(column) + abs(row + column)) // 2 > 2:
+                continue
+            along = spacing * (column + row / 2.0)
+            across = spacing * (math.sqrt(3.0) / 2.0) * row
+            length = math.sqrt(1.0 + along * along + across * across)
+            axes.append((1.0 / length, along / length, across / length))
+    # The centre of the pattern first, then the rings outwards.
+    axes.sort(key=lambda axis: axis[1] * axis[1] + axis[2] * axis[2])
+    return BeamPattern(
+        shell_id=shell.shell_id,
+        beam_count=BEAM_COUNT_DEFAULT,
+        half_angle_deg=spacing_deg,
+        axes=tuple(axes),
+        basis=BEAM_BASIS_ASSUMED,
+        min_elevation_deg=BEAM_REACH_MIN_ELEVATION_DEG,
+    )
+
+
+def _orbit_lines(constellation: Constellation, at_s: float) -> tuple[OrbitLine, ...]:
+    lines: list[OrbitLine] = []
+    for shell in constellation.shells:
+        for plane_index in range(shell.plane_count):
+            points = tuple(
+                _metres(
+                    circular_orbit_state(
+                        shell.altitude_km * 1000.0,
+                        shell.inclination_deg,
+                        shell.raan_offset_deg + 360.0 * plane_index / shell.plane_count,
+                        360.0 * point / ORBIT_LINE_POINTS,
+                        at_s,
+                    ).position_m
+                )
+                for point in range(ORBIT_LINE_POINTS)
+            )
+            lines.append(
+                OrbitLine(shell_id=shell.shell_id, plane_index=plane_index, points_m=points)
+            )
+    return tuple(lines)
+
+
+def _satellites(
+    constellation: Constellation, times_s: tuple[float, ...]
+) -> tuple[SatelliteTrack, ...]:
+    tracks: list[SatelliteTrack] = []
+    for shell in constellation.shells:
+        for plane_index in range(shell.plane_count):
+            for satellite_index in range(shell.satellites_per_plane):
+                positions = tuple(
+                    _metres(
+                        satellite_state(shell, plane_index, satellite_index, instant).position_m
+                    )
+                    for instant in times_s
+                )
+                tracks.append(
+                    SatelliteTrack(
+                        satellite_id=satellite_id(shell.shell_id, plane_index, satellite_index),
+                        shell_id=shell.shell_id,
+                        plane_index=plane_index,
+                        satellite_index=satellite_index,
+                        positions_m=positions,
+                    )
+                )
+    return tuple(tracks)
+
+
+def _ground_place(
+    place_id: str, name: str, latitude_deg: float, longitude_deg: float, *, assumed: bool
+) -> GroundPlace:
+    return GroundPlace(
+        place_id=place_id,
+        name=name,
+        latitude_deg=latitude_deg,
+        longitude_deg=longitude_deg,
+        position_m=_metres(ground_position_m(latitude_deg, longitude_deg)),
+        assumed=assumed,
+    )
+
+
+@lru_cache(maxsize=16)
+def constellation_view(
+    constellation: Constellation, from_s: float, to_s: float, step_s: float
+) -> ConstellationView:
+    """The Constellation View's data for ``constellation`` from ``from_s`` to ``to_s``, sampled
+    every ``step_s``.
+
+    An answer that would hold more than :data:`MAX_POSITIONS` is a 422
+    :class:`~wsim.contracts.errors.SemanticValidationError` that names how many positions were
+    asked for and the least step a view asks by whose answer fits. The document is a pure
+    function of its arguments, so a view built once is answered again from the cache.
+    """
+    times_s = sampled_times(from_s, to_s, step_s)
+    positions = positions_of(constellation, times_s)
+    if positions > MAX_POSITIONS:
+        least = least_step_that_fits(constellation, from_s, to_s)
+        raise SemanticValidationError(
+            f"the view would hold {positions} positions over {len(times_s)} instants for"
+            f" {constellation.satellite_count} satellites, and an answer holds at most"
+            f" {MAX_POSITIONS}: ask for a longer step"
+            + (f", {least} seconds or more" if least is not None else "")
+            + ", or for a shorter span",
+            details={
+                "reason": "answer_too_large",
+                "positions": positions,
+                "max_positions": MAX_POSITIONS,
+                "satellites": constellation.satellite_count,
+                "instants": len(times_s),
+                "least_step_s": least,
+            },
+        )
+    return ConstellationView(
+        constellation_ref=constellation.ref,
+        constellation=constellation,
+        earth_radius_m=EARTH_RADIUS_M,
+        from_s=from_s,
+        to_s=to_s,
+        step_s=step_s,
+        times_s=times_s,
+        earth_rotation_rad=tuple(earth_rotation_angle_rad(instant) for instant in times_s),
+        satellites=_satellites(constellation, times_s),
+        orbits=_orbit_lines(constellation, from_s),
+        feeder_stations=tuple(
+            _ground_place(
+                station.station_id,
+                station.name or station.station_id,
+                station.latitude_deg,
+                station.longitude_deg,
+                assumed=False,
+            )
+            for station in constellation.feeder_stations
+        ),
+        park=_ground_place(
+            "park",
+            "园区",
+            PARK_LATITUDE_DEG,
+            PARK_LONGITUDE_DEG,
+            assumed=True,
+        ),
+        beams=tuple(beam_pattern(shell) for shell in constellation.shells),
+    )
