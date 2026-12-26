@@ -28,7 +28,11 @@ import "./users.css"
  * row, the box, the offer and the list are quiet panels one above the other.
  * Beside each other, as on the 访问令牌 page, the list is the wide column — it
  * is what a person comes to see — and the offer that creates a token stands at
- * its right on a wide window, under the list on a narrow one.
+ * its right from a window of 1440px, where the list keeps 736px beside it (the
+ * width the 用户 page sets its own form beside its list from). On a narrower
+ * window the offer follows the list, no wider than it is beside it. A token's
+ * name that is longer than its column has room for folds inside the cell, so
+ * the row's 撤销 is never pushed out of the panel.
  */
 
 export interface UserTokensProps {
@@ -146,6 +150,8 @@ export function UserTokens({ userId, beside = false }: UserTokensProps): ReactEl
       level={level}
       label="创建访问令牌"
       description="创建的令牌用于命令行：请在命令行中通过环境变量 WSIM_GATEWAY_TOKEN 提供令牌。"
+      // Beside the list the offer is its column's width (24rem); under the list it keeps to it.
+      className={beside ? "max-w-96" : undefined}
     >
       <form className="flex min-w-0 flex-col gap-4" onSubmit={(event) => void handleCreate(event)}>
         <LabeledField label="令牌名称">
@@ -197,7 +203,7 @@ export function UserTokens({ userId, beside = false }: UserTokensProps): ReactEl
               <Fragment key={token.token_id}>
                 <tr>
                   <td>
-                    <span className="user-name">{token.name}</span>
+                    <span className="token-name">{token.name}</span>
                   </td>
                   <td className="user-created">{formatTimestamp(token.created_at)}</td>
                   <td className="user-created">
@@ -262,7 +268,7 @@ export function UserTokens({ userId, beside = false }: UserTokensProps): ReactEl
             ) : (
               <tr key={token.token_id}>
                 <td>
-                  <span className="user-name">{token.name}</span>
+                  <span className="token-name">{token.name}</span>
                 </td>
                 <td className="user-created">{formatTimestamp(token.created_at)}</td>
                 <td className="user-created">
@@ -282,7 +288,7 @@ export function UserTokens({ userId, beside = false }: UserTokensProps): ReactEl
 
   if (beside) {
     return (
-      <div className="grid min-w-0 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_24rem]">
+      <div className="grid min-w-0 items-start gap-6 min-[1440px]:grid-cols-[minmax(0,1fr)_24rem]">
         <div className="flex min-w-0 flex-col gap-6">
           {box}
           {list}

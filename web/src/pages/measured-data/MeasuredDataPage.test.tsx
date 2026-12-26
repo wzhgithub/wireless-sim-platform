@@ -414,8 +414,28 @@ describe("the 实测数据 page's upload", () => {
   })
 })
 
+/**
+ * The rule the console's stylesheet gives a table cell that holds a machine's name. The test
+ * runner hands a stylesheet to a test as an empty module, so its text is read from its file.
+ */
+async function codeCellRule(): Promise<string> {
+  const specifier = ["node", "fs"].join(":")
+  const fs = (await import(specifier)) as { readFileSync(path: string, encoding: string): string }
+  const stylesheet = fs.readFileSync("src/index.css", "utf8")
+  const start = stylesheet.indexOf(".console-table td.cell-code {")
+  expect(start).toBeGreaterThanOrEqual(0)
+  return stylesheet.slice(start, stylesheet.indexOf("}", start))
+}
+
+/** The header cells of a table, and the cells of its first row, column by column. */
+function columnsOf(table: HTMLElement): readonly { readonly header: HTMLElement; readonly cell: HTMLElement }[] {
+  const headers = Array.from(table.querySelectorAll<HTMLTableCellElement>("thead th"))
+  const cells = Array.from((table as HTMLTableElement).tBodies[0]!.rows[0]!.cells)
+  return headers.map((header, index) => ({ header, cell: cells[index]! }))
+}
+
 describe("the 实测数据 page's layout", () => {
-  it("leads with the list of assets, and sets the upload form beside it on a wide window", async () => {
+  it("leads with the list of assets, and sets the upload form beside it only where the list keeps room", async () => {
     const gateway = new FakeGateway(fakeUser())
     serveAssets(gateway).answerWith([
       assetSummaryFixture({ asset_id: "asset-trajectory-1", version: "1.0.0", kind: "trajectory_attitude" }),
@@ -426,9 +446,55 @@ describe("the 实测数据 page's layout", () => {
     const upload = screen.getByRole("region", { name: "上传实测数据" })
     // The list comes first…
     expect(table.compareDocumentPosition(upload) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    // …and stands beside the form: the two are the columns of one row, the list the wider one.
+    // …and stands beside the form only from 1536px (`2xl`), where the six columns have 800px
+    // beside the 26rem form. Below it the list has the whole width of the page: beside the form
+    // it had 704px at 1440 and 544px at 1280, which folded a long id onto three lines or pushed
+    // the 操作 column out of the panel.
     expect(upload.previousElementSibling?.contains(table) ?? false).toBe(true)
-    expect(upload.parentElement!.className).toContain("xl:grid-cols-[minmax(0,1fr)_")
+    const columns = upload.parentElement!.className
+    expect(columns).toContain("2xl:grid-cols-[minmax(0,1fr)_26rem]")
+    expect(columns).not.toMatch(/(?:^|\s)xl:grid-cols/)
+  })
+
+  it("keeps the form that follows the list on a narrower window to a measure a form reads well across", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveAssets(gateway).answerWith([])
+    renderPageAt(gateway, "/measured-data")
+
+    const upload = screen.getByRole("region", { name: "上传实测数据" })
+    // Under the list the form is no wider than it needs to be, and takes its column's whole
+    // width again where it stands beside the list.
+    expect(upload.className).toMatch(/(?:^|\s)max-w-3xl(?:\s|$)/)
+    expect(upload.className).toMatch(/(?:^|\s)2xl:max-w-none(?:\s|$)/)
+  })
+
+  it("lets a long id break inside its column, and lets no other column give way, so the table is never wider than its panel", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveAssets(gateway).answerWith([
+      assetSummaryFixture({ asset_id: "high-speed-rail-cabin-07-carriage-2-seat-14a-20261221" }),
+    ])
+    renderPageAt(gateway, "/measured-data")
+
+    const table = await screen.findByRole("table", { name: "实测数据" })
+    const [id, ...others] = columnsOf(table)
+    // An id is one long word: the cell is one the stylesheet lets break wherever it must…
+    expect(id!.cell.classList.contains("cell-code")).toBe(true)
+    expect(await codeCellRule()).toMatch(/overflow-wrap:\s*anywhere/)
+    // …and every other column is only as wide as the one short value it holds, kept on one line,
+    // so that the room the panel has beyond them is the id's. (A header is kept on one line by
+    // the stylesheet's own rule for a table's headers.)
+    expect(id!.header.classList.contains("w-px")).toBe(false)
+    expect(others.map((column) => column.header.textContent)).toEqual([
+      "版本",
+      "类型",
+      "导入时间",
+      "可用于实测 SINR 回放",
+      "操作",
+    ])
+    for (const { header, cell } of others) {
+      expect(header.classList.contains("w-px"), header.textContent ?? "").toBe(true)
+      expect(cell.classList.contains("whitespace-nowrap"), cell.textContent ?? "").toBe(true)
+    }
   })
 
   it("keeps the list first when there is nothing to list yet, so the form never hides it", async () => {

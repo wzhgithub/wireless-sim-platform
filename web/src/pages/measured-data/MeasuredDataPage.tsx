@@ -7,9 +7,14 @@
  * that uploads one raw export and turns it into one of the user's assets.
  *
  * The page leads with the list, which is what a person comes to see. The upload
- * form stands beside it on a wide window, in a column of its own at the right,
- * and under the list on a narrow one — so the form never fills the first screen
- * ahead of the data. It is built from the console's parts: its heading, a panel
+ * form stands beside it only where the list keeps room beside it — from a
+ * window of 1536px — in a column of its own at the right; on a narrower window
+ * it follows the list, no wider than a form reads well across, so the form
+ * never fills the first screen ahead of the data. The list's table is never
+ * wider than its panel: its columns take only the room their one value needs,
+ * and an id too long for the room left breaks inside its cell.
+ *
+ * The page is built from the console's parts: its heading, a panel
  * for the list and its table, a panel for the form with its short fields side by
  * side and its main action at the foot on the right, the fields with their
  * labels, the browser's own drop-down list drawn as the console draws an input,
@@ -78,9 +83,11 @@ export function MeasuredDataPage(): ReactElement {
         title="实测数据"
         description="把一份采集数据导入为您自己的数据资产，以及查看您已导入的实测数据。"
       />
-      {/* The list is the wide column and the form a column of its own at its right on a wide
-          window; the form follows the list on a narrow one. */}
-      <div className="grid min-w-0 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_26rem]">
+      {/* The list has the whole width of the page until the window is wide enough for it to keep
+          room beside the form: from 1536px, where its six columns have 800px beside the 26rem
+          form. Below that it had 704px at 1440 and 544px at 1280, and its table was wider than its
+          panel. The form follows the list on those windows. */}
+      <div className="grid min-w-0 items-start gap-6 2xl:grid-cols-[minmax(0,1fr)_26rem]">
         <div className="flex min-w-0 flex-col gap-6">
           {error !== null && <ErrorNotice error={error} onRetry={() => void load()} />}
           {assets === null && error === null && <LoadingNotice label="正在加载实测数据…" />}
@@ -92,13 +99,18 @@ export function MeasuredDataPage(): ReactElement {
               <DataTable
                 bare
                 caption="实测数据"
+                // Every column but the first is only as wide as the one value it holds, kept on one
+                // line (`w-px` with the header's own rule and the cell's): the room the panel has
+                // beyond them belongs to the id. An id that does not fit breaks inside its cell
+                // (the stylesheet's rule for a machine's name), so the table is never wider than
+                // its panel and 下载 is never pushed out of view.
                 columns={[
                   { label: "编号" },
-                  { label: "版本", className: "w-20" },
-                  { label: "类型", className: "w-36" },
-                  { label: "导入时间", className: "w-40" },
-                  { label: "可用于实测 SINR 回放", className: "w-44" },
-                  { label: "操作", className: "w-20" },
+                  { label: "版本", className: "w-px" },
+                  { label: "类型", className: "w-px" },
+                  { label: "导入时间", className: "w-px" },
+                  { label: "可用于实测 SINR 回放", className: "w-px" },
+                  { label: "操作", className: "w-px" },
                 ]}
               >
                 {assets.map((asset) => (
@@ -119,17 +131,17 @@ function AssetRow({ asset }: { asset: AssetSummaryJson }): ReactElement {
   return (
     <tr>
       <td className="cell-code">{asset.asset_id}</td>
-      <td className="cell-code">{asset.version}</td>
-      <td>
+      <td className="cell-code whitespace-nowrap">{asset.version}</td>
+      <td className="whitespace-nowrap">
         <Badge tone="outline">{adapterOptionOf(asset.kind).label}</Badge>
       </td>
       <td className="whitespace-nowrap">{formatUtcTime(asset.created_at)}</td>
-      <td>
+      <td className="whitespace-nowrap">
         <StatusTag tone={asset.usable_as_measured_sinr_trace ? "success" : "neutral"}>
           {asset.usable_as_measured_sinr_trace ? "是" : "否"}
         </StatusTag>
       </td>
-      <td>
+      <td className="whitespace-nowrap">
         <TextAnchor
           href={assetDownloadPath(asset.asset_id, asset.version)}
           download
@@ -190,6 +202,9 @@ function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
     <Panel
       label="上传实测数据"
       description="上传一份采集数据（原始导出），选好读取它的适配器，导入为你自己的数据资产；导入的数据只归你使用。"
+      // Under the list the form keeps to a measure a form reads well across, instead of
+      // stretching the width of the page; beside the list it is its column's whole width.
+      className="max-w-3xl 2xl:max-w-none"
     >
       {/* The form is one column: its short fields stand side by side where the column has room. */}
       <div className="flex min-w-0 flex-col gap-4">

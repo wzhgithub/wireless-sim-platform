@@ -231,6 +231,11 @@
 
   .console-table td.cell-code {
     @apply font-mono text-xs leading-5;
+    /* A machine's name is one word, and can be a long one (an asset's id, a flow's). It breaks
+     * wherever it must rather than make its table wider than the panel the table sits in: a
+     * column of such names is the one that gives way when the panel has no room for them on one
+     * line, and no action is pushed out of view. */
+    overflow-wrap: anywhere;
   }
 
   .description-list dt {

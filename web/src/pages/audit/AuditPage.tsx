@@ -7,6 +7,7 @@ import { useGatewayClient } from "../../session/SessionContext"
 import {
   AlertNotice,
   Button,
+  Card,
   DataTable,
   DescriptionList,
   LabeledField,
@@ -178,9 +179,9 @@ export function AuditPage({ pageSize = DEFAULT_PAGE_SIZE }: AuditPageProps): Rea
         title="审计记录"
         description="记录按时间倒序显示。审计记录只允许追加，任何人都不能在这里修改或删除记录。"
       />
-      {/* The filters and the records are one card: the two choices and the way to reload on the
-          card's first line, the records under them. */}
-      <div className="min-w-0 overflow-hidden rounded-panel border border-border bg-card shadow-card">
+      {/* The filters and the records are one card — the kit's own — the two choices and the way to
+          reload on the card's first line, the records under them. */}
+      <Card className="flex min-w-0 flex-col overflow-hidden">
         <div className={cn("flex flex-wrap items-end gap-x-4 gap-y-3 px-5 py-3", records.length > 0 && "border-b border-border")}>
           <LabeledField label="操作人" className="audit-filter">
             <SelectBox value={userId} onChange={(event) => setUserId(event.target.value)}>
@@ -229,7 +230,7 @@ export function AuditPage({ pageSize = DEFAULT_PAGE_SIZE }: AuditPageProps): Rea
             ))}
           </DataTable>
         )}
-      </div>
+      </Card>
       {usersFailed && <p className="audit-note">用户名单加载失败，操作人将以其标识显示。</p>}
       {error !== null && (
         <AlertNotice onRetry={retry}>

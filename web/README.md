@@ -122,6 +122,17 @@ this README (which names utilities only to speak of them).
   is as wide as the window up to a measure a table and two short blocks beside each other read well
   across (1600px); a page that draws a scene — the scenario editor, a twin page — is as wide as the
   window.
+- **Tables fit their panel, and a list keeps room beside a form.** A table of records is never
+  wider than the panel it sits in for the sake of one long value. The columns that hold one short
+  value are only as wide as it — `w-px` on the header, the value kept on one line — so the room the
+  panel has beyond them goes to the column of names; a name a machine gave (`cell-code`) breaks
+  wherever it must (`overflow-wrap: anywhere`), and no row's action is pushed out of view. A list
+  shares its row with a form only where it keeps room beside it. From a window of 1440px, where the
+  form is a short one — the 用户 page's form (300px) and the 访问令牌 page's offer (24rem) — and from
+  1536px, where the form is the 实测数据 page's upload form (26rem) and its six columns have 800px
+  beside it. Below those widths the list has the whole width of the page and the form follows it,
+  no wider than a form reads well across (the 实测数据 form 48rem, the offer the 24rem it has
+  beside the list).
 - **Never an empty page.** While the session is being determined, the console says so; while the
   gateway cannot be reached, the layout replaces the page with its notice and a 重试 button, and a
   page renders nothing of its own for that case (its `src/results/RequestStates.tsx` notices render
@@ -182,8 +193,9 @@ it was handed over, so a test can read its parts back.
   plus the account's access tokens below the row.
 - **访问令牌** (`/access-tokens`, any signed-in user): the signed-in user's own access tokens —
   created, shown once (the page names `WSIM_GATEWAY_TOKEN` for the command line), and revoked. The
-  page leads with the list of tokens; the offer that creates one stands beside it on a wide window
-  and under it on a narrow one.
+  page leads with the list of tokens; the offer that creates one stands beside it from a window of
+  1440px and follows it, at the same 24rem, on a narrower one. A token's name too long for its
+  column folds inside the cell, so the 撤销 of its row stays in view.
 - **场景** (`/scenarios`, any signed-in user): the ways to start a scenario — an empty one, one of
   the repository's three examples (shipped with the console as text, since the gateway serves no
   route that lists them), an uploaded YAML/JSON document, or a network generated from parameters —
@@ -259,8 +271,9 @@ it was handed over, so a test can read its parts back.
   table — id, version, kind, when it was ingested, whether a measured SINR trace can use it, and
   the download of its canonical Parquet file on the gateway's own origin — and the form that
   uploads one raw export. The page leads with the list; the form stands beside it in a column of
-  its own on a wide window and under the list on a narrow one, so it never fills the first screen
-  ahead of the data. The form asks for
+  its own from a window of 1536px, and follows the list, 48rem wide, on a narrower window, so it
+  never fills the first screen ahead of the data. An id too long for the room its column has
+  breaks inside its cell, so the table is never wider than its panel. The form asks for
   the file, the adapter (chosen from the gateway's names, each with a
   sentence on what it reads), the asset id and version, the Binding Map as JSON, and optionally an
   alignment policy. The upload is a multipart request, which the JSON-only gateway client cannot

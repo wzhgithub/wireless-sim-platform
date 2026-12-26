@@ -78,6 +78,15 @@
   white-space: nowrap;
 }
 
+/* A token's name is not an account's username: it is a few words a person typed, and a long one
+ * folds inside its column rather than making the table wider than its panel — which pushed the
+ * row's 撤销 out of view. It folds only where its column has no room for it. */
+.token-name {
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
 .user-created {
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
