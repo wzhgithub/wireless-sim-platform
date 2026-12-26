@@ -114,7 +114,9 @@ def single_pass_scenario(
     transmit. The satellite is ``satellite`` or the first of the test constellation, which
     ``phase_offset_deg`` places."""
     builder = ScenarioBuilder("single-pass", duration_s=duration_s)
-    builder.with_propagation(propagation, **(propagation_params or {"exponent": 3.0}))
+    if not propagation_params and propagation == "prop.log_distance.v1":
+        propagation_params = {"exponent": 3.0}
+    builder.with_propagation(propagation, **propagation_params)
     builder.with_profiles(
         profile("terminal", NodeRole.TERMINAL, interface("rf0", ground_band)),
         satellite_profile(band=satellite_band),

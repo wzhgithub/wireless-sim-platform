@@ -30,6 +30,7 @@ Layout
 ``primitives``     the ``Engine Primitive`` implementations
 ``physics``        pure PHY mathematics
 ``orbits``        pure mathematics of orbits: where a satellite is and what a place sees of it
+``satellites``    the Satellite Nodes of a world: built from the constellation, observed, coupled
 """
 
 from wsim.engine_ref.adapter import ReferenceDiscreteEventAdapter

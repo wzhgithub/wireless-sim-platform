@@ -22,14 +22,17 @@ from wsim.contracts import (
     PrimitiveCategory,
     SchemaValidationError,
 )
+from wsim.contracts.constellation import OrbitalShell
 from wsim.engine_ref import physics
 from wsim.engine_ref.capability import (
     CONTROL_FRAME_DURATION_S,
     DEFAULT_FADING_EXPONENT,
     DEFAULT_WAYPOINT_SPEED_MPS,
+    ORBIT_MOBILITY,
     PRB_SCHEDULERS,
 )
 from wsim.engine_ref.ir_readers import AntennaGainGrid
+from wsim.engine_ref.orbits import SatelliteState, local_axes, satellite_state, to_local_frame
 
 NDArrayF = npt.NDArray[np.float64]
 
@@ -380,7 +383,44 @@ class WaypointMobility:
         return np.array(corners[legs % count], dtype=np.float64), still
 
 
-MobilityModel = StaticMobility | LinearMobility | WaypointMobility
+@dataclass(frozen=True)
+class OrbitMobility:
+    """``mob.orbit.v1``: a satellite on its ``Orbit``, where the constellation's shell puts it.
+
+    The satellite is the one at ``satellite_index`` of plane ``plane_index`` of ``shell``. Its
+    place at a simulation time is the closed form of :mod:`wsim.engine_ref.orbits` — nothing is
+    integrated from one instant to the next — given in the frame of the place at ``latitude_deg``
+    and ``longitude_deg``: metres east, north and up, which is the frame the engine reads a node's
+    ``position_m`` in. That place is the origin of the scenario's positions, not the satellite's
+    own: ``origin_m`` is not read, because a satellite has no place of its own to start from.
+    """
+
+    shell: OrbitalShell
+    plane_index: int
+    satellite_index: int
+    latitude_deg: float
+    longitude_deg: float
+
+    def state_at(self, sim_time_s: float) -> SatelliteState:
+        """The satellite in the frame fixed to the Earth at ``sim_time_s``."""
+        return satellite_state(self.shell, self.plane_index, self.satellite_index, sim_time_s)
+
+    def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        del origin_m
+        return to_local_frame(
+            self.state_at(sim_time_s).position_m, self.latitude_deg, self.longitude_deg
+        )
+
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        """The satellite's velocity in the frame fixed to the Earth, read in the frame of the
+        place: east, north and up."""
+        del origin_m
+        east, north, up = local_axes(self.latitude_deg, self.longitude_deg)
+        velocity = self.state_at(sim_time_s).velocity_mps
+        return np.array([velocity @ east, velocity @ north, velocity @ up], dtype=np.float64)
+
+
+MobilityModel = StaticMobility | LinearMobility | WaypointMobility | OrbitMobility
 
 
 # --- Traffic -------------------------------------------------------------------
@@ -629,6 +669,13 @@ def build_mobility(ref: ModelSpecRef) -> MobilityModel:
             ),
             closed_loop=bool(params.get("closed_loop", False)),
             dwell_s=_checked_parameter(params, "dwell_s", 0.0, at_least=0.0),
+        )
+    if ref.type == ORBIT_MOBILITY:
+        raise CapabilityMismatchError(
+            f"'{ORBIT_MOBILITY}' is the mobility of a Satellite Node, which the engine builds for"
+            " each node from the constellation it claims a satellite of, and not from a Node"
+            " Profile alone",
+            details={"model_type": ref.type, "model_version": ref.version},
         )
     raise _unknown(ref, PrimitiveCategory.MOBILITY)
 

@@ -9,8 +9,11 @@ Event handlers live in focused modules, each taking the world as its first argum
 :mod:`~wsim.engine_ref.traffic` (flow packets, routing, lineage accounting),
 :mod:`~wsim.engine_ref.mac` (TDMA and CSMA, transmission start and completion),
 :mod:`~wsim.engine_ref.interference` (``Interference Coupling`` bookkeeping),
-:mod:`~wsim.engine_ref.faults` (jammers, faults, ``DISCRETE_EVENT_STREAM`` events) and
-:mod:`~wsim.engine_ref.knob_runtime` (Control Knob commits).
+:mod:`~wsim.engine_ref.faults` (jammers, faults, ``DISCRETE_EVENT_STREAM`` events),
+:mod:`~wsim.engine_ref.knob_runtime` (Control Knob commits),
+:mod:`~wsim.engine_ref.measurements` (what a node measures of the stations around it) and
+:mod:`~wsim.engine_ref.satellites` (``Satellite Node`` s, what the ground observes of them, and
+when they couple; ADR-0015).
 """
 
 from __future__ import annotations
@@ -46,7 +49,7 @@ from wsim.contracts import (
     TrafficFlowSpec,
 )
 from wsim.contracts.twin import HandoverEventRecord, PrbAllocationEntry
-from wsim.engine_ref import measurements, prb
+from wsim.engine_ref import measurements, prb, satellites
 from wsim.engine_ref.adjudication import PhyConfig, UnifiedAdjudicationChain
 from wsim.engine_ref.channel import ChannelAuthority
 from wsim.engine_ref.dual_graph import (
@@ -68,6 +71,7 @@ from wsim.engine_ref.primitives import (
     CsmaParams,
     LinearMobility,
     MobilityModel,
+    OrbitMobility,
     PrbOfdmaParams,
     PulsedWaveform,
     TdmaParams,
@@ -394,6 +398,9 @@ class SimulationWorld:
         self.logical = LogicalLinkGraph([])
         self.coupling = InterferenceCouplingGraph()
         self.channel: ChannelAuthority
+        #: The ``Satellite Node`` s of the world and what the ground observes of them (see
+        #: :mod:`wsim.engine_ref.satellites`); empty for a scenario on the ground.
+        self.satellites: satellites.SatelliteGeometry
         self.irs = irs
         self._queue: list[tuple[float, int, int, str, Any]] = []
         self._sequence = 0
@@ -406,7 +413,8 @@ class SimulationWorld:
         from wsim.engine_ref import faults, traffic
 
         self._build_nodes()
-        self.channel = ChannelAuthority(self)
+        self.satellites = satellites.SatelliteGeometry(self)
+        self.channel = satellites.channel_authority(self)
         for store in self.irs.trace_stores:
             self.channel.add_trace_store(store)
         for interface in self.interfaces:
@@ -430,7 +438,7 @@ class SimulationWorld:
         faults.build_faults(self)
         faults.build_event_stream(self)
         self._needs_refresh = bool(self.irs.trace_stores) or any(
-            isinstance(node.mobility, (LinearMobility, WaypointMobility))
+            isinstance(node.mobility, (LinearMobility, WaypointMobility, OrbitMobility))
             for node in self.nodes.values()
         )
         self._validate_channel_authority()
@@ -439,6 +447,8 @@ class SimulationWorld:
         interference.refresh_coupling(self, None)
         if self._needs_refresh:
             self.schedule(self.coupling_refresh_interval_s, PRIORITY_STATE, "graph_refresh")
+        if self.satellites.is_sampled:
+            self.schedule(0.0, PRIORITY_STATE, satellites.GEOMETRY_EVENT)
         if self.measurement_interval_s is not None:
             self.schedule(0.0, PRIORITY_STATE, measurements.MEASUREMENT_EVENT)
 
@@ -450,11 +460,21 @@ class SimulationWorld:
         for node_id in sorted(spec.nodes):
             node_spec = spec.nodes[node_id]
             profile = spec.node_profiles[node_spec.profile_id]
+            if profile.role is NodeRole.SATELLITE:
+                # A Satellite Node's place is its orbit's, computed at every instant it is asked
+                # for from the constellation the plan carries (ADR-0015): it starts from nowhere.
+                mobility: MobilityModel = satellites.orbit_mobility(
+                    node_id, node_spec, self.plan.constellation, satellites.ground_origin_of(spec)
+                )
+                origin_m = np.zeros(3, dtype=np.float64)
+            else:
+                mobility = build_mobility(profile.mobility)
+                origin_m = np.asarray(node_spec.position_m, dtype=np.float64)
             node = NodeRuntime(
                 node_id=node_id,
                 role=profile.role,
-                origin_m=np.asarray(node_spec.position_m, dtype=np.float64),
-                mobility=build_mobility(profile.mobility),
+                origin_m=origin_m,
+                mobility=mobility,
             )
             self.nodes[node_id] = node
             for interface_spec in sorted(profile.interfaces, key=lambda item: item.interface_id):
@@ -745,6 +765,7 @@ class SimulationWorld:
         }
         extra.update(measurements.node_view(self, owners))
         extra.update(measurements.neighbor_view(self, owners))
+        extra.update(self.satellites.node_view(owners))
         # The blocks the PRB interfaces of the view allocated in the slot each planned last.
         used, total, share = prb.utilization(interfaces)
         extra.update({"prb_used": used, "prb_total": total, "prb_utilization": share})
@@ -796,6 +817,7 @@ def _handlers() -> dict[str, Callable[[SimulationWorld, Any], None]]:
         "knob_frame": knob_runtime.on_knob_frame,
         "graph_refresh": interference.on_graph_refresh,
         measurements.MEASUREMENT_EVENT: measurements.on_measure,
+        satellites.GEOMETRY_EVENT: satellites.on_geometry_sample,
         prb.SLOT_EVENT: prb.on_prb_slot,
         prb.GRANT_EVENT: prb.on_prb_grant,
     }

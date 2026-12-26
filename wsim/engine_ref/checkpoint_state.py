@@ -100,7 +100,9 @@ _EVENT = "$ref:event"
 _INTERFACE_EVENTS = frozenset({"csma_attempt", PRB_SLOT_EVENT, PRB_GRANT_EVENT})
 _SLOT_TABLE_EVENTS = frozenset({"tx_opportunity"})  # (interface, slot-table epoch)
 _PENDING_EVENTS = frozenset({"knob_due", "knob_frame"})
-_PLAIN_EVENTS = frozenset({"graph_refresh", "neighbor_measurement"})  # no payload
+_PLAIN_EVENTS = frozenset(  # no payload
+    {"graph_refresh", "neighbor_measurement", "satellite_geometry"}
+)
 
 #: Tables of the lineage tracker, by the names it keeps them under. The tracker publishes counts
 #: from them and no way to read or set them; a checkpoint compacts them to what is still needed.
