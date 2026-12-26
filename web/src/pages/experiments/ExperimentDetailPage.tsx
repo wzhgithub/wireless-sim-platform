@@ -52,6 +52,7 @@ import { useIntervalRefresh } from "../jobs/useIntervalRefresh"
 import type { ExperimentDetailJson, ExperimentVariantJson } from "./experimentsApi"
 import {
   COMPARISON_METRICS,
+  comparisonAxisOf,
   comparisonMetricOf,
   experimentStatusLabel,
   fetchExperiment,
@@ -89,18 +90,21 @@ const TONE_OF_VARIANT_STATUS: Readonly<Record<string, Tone>> = {
   cancelled: "neutral",
 }
 
-/** The comparison table's columns, in the order the rows give their cells; the numbers' headers
- * carry the right alignment their right-aligned cells sit under, with the widths the figures ask
- * for, as the listing page's numeric columns do. */
+/** The comparison table's columns, in the order the rows give their cells. The seed, the four
+ * metrics and the action hold one short value each, and are only as wide as it (`w-px` on the
+ * header, the value kept on one line, the numbers' headers right-aligned under their cells); the
+ * status holds a tag or a failed run's reason, as wide as whichever it holds. The swept values have
+ * the room the panel has left, and break wherever they must — so the table is never wider than its
+ * panel, and the row's way to the run stays in view. */
 const VARIANT_COLUMNS: readonly DataTableColumnLike[] = [
   "扫描参数取值",
-  { label: "种子", className: "w-20 text-right" },
+  { label: "种子", className: "w-px text-right" },
   "状态",
-  { label: "送达包数", className: "w-20 text-right" },
-  { label: "送达率", className: "w-20 text-right" },
-  { label: "平均 SINR", className: "w-24 text-right" },
-  { label: "平均时延", className: "w-24 text-right" },
-  "操作",
+  { label: "送达包数", className: "w-px text-right" },
+  { label: "送达率", className: "w-px text-right" },
+  { label: "平均 SINR", className: "w-px text-right" },
+  { label: "平均时延", className: "w-px text-right" },
+  { label: "操作", className: "w-px" },
 ]
 
 /** The page of one experiment. */
@@ -333,6 +337,9 @@ function ComparisonChart({
       chart.palette[5],
     ])
     const numeric = points.every((point) => typeof point.paramValue === "number")
+    // A share of the whole is drawn between none of it and all of it; another metric's axis starts
+    // where its numbers are, not at a zero the data never touches.
+    const axis = comparisonAxisOf(metricKey)
     // The scale starts where the numbers are, not at a zero the data never
     // touches; the axes themselves stay out of the way.
     const xAxis =
@@ -383,6 +390,7 @@ function ComparisonChart({
         axisTick: { show: false },
         splitLine: hairline,
         scale: true,
+        ...(axis ?? {}),
       },
       series: [
         {

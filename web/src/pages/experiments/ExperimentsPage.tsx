@@ -26,18 +26,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement } from "react"
 import { useNavigate } from "react-router-dom"
 import { FileText, FlaskConical, Plus, Activity, CircleCheck, CircleX, Trash2 } from "lucide-react"
-import { Input, TextArea } from "../../ui/kit"
 import { dump, load } from "js-yaml"
 import {
   Button,
   DataTable,
   FileField,
+  FormActions,
+  Input,
   LabeledField,
   PageHeader,
   Panel,
   StatCard,
   StatGrid,
   StatusTag,
+  TextArea,
   TextLink,
 } from "../../ui/kit"
 import type { DataTableColumnLike } from "../../ui/kit"
@@ -66,16 +68,19 @@ export const EXPERIMENTS_PAGE_SIZE = 50
 /** How often the page asks again while an experiment is still running. */
 export const EXPERIMENTS_REFRESH_INTERVAL_MS = 2000
 
-/** The listing's columns, in the order the rows give their cells; the widths keep the
- * times and the counts the room they need instead of stretching every column alike. */
+/** The listing's columns, in the order the rows give their cells. The six that hold one short value
+ * are only as wide as it (`w-px` on the header, the value kept on one line); the experiment's
+ * number has the room the panel has left, and breaks wherever it must when that is not enough for
+ * it on one line — so the table is never wider than its panel, and the row's way to the
+ * experiment stays in view on a narrow window. */
 const EXPERIMENT_COLUMNS: readonly DataTableColumnLike[] = [
   { label: "编号" },
-  { label: "状态", className: "w-28" },
-  { label: "运行数", className: "w-20 text-right" },
-  { label: "成功数", className: "w-20 text-right" },
-  { label: "创建时间", className: "w-44" },
-  { label: "结束时间", className: "w-44" },
-  { label: "操作", className: "w-20" },
+  { label: "状态", className: "w-px" },
+  { label: "运行数", className: "w-px text-right" },
+  { label: "成功数", className: "w-px text-right" },
+  { label: "创建时间", className: "w-px" },
+  { label: "结束时间", className: "w-px" },
+  { label: "操作", className: "w-px" },
 ]
 
 /** The numbers the page counts, in one compact row between its heading and the list: the states
@@ -330,11 +335,12 @@ function ExperimentDocumentCard(): ReactElement {
       </LabeledField>
       {parseError !== null && <p className="form-error">{parseError}</p>}
       {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
-      <div className="form-actions">
+      {/* The form's main action is at its foot, on the right, as every form's is. */}
+      <FormActions>
         <Button loading={submitting} onClick={() => void submit()}>
           提交试验文档
         </Button>
-      </div>
+      </FormActions>
     </Panel>
   )
 }
@@ -574,11 +580,12 @@ function ScenarioSweepCard(): ReactElement {
         </section>
       )}
       {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
-      <div className="form-actions">
+      {/* The form's main action is at its foot, on the right, as every form's is. */}
+      <FormActions>
         <Button loading={submitting} onClick={() => void submit()}>
           提交试验
         </Button>
-      </div>
+      </FormActions>
     </Panel>
   )
 }

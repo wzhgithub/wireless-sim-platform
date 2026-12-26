@@ -154,11 +154,13 @@ export function UsersPage(): ReactElement {
           {users !== null && (
             <DataTable
               caption="用户"
+              // The three short columns are only as wide as the value they hold (`w-px` on the
+              // header): the room they leave goes to the name and to the row's actions.
               columns={[
                 { label: "用户名" },
-                { label: "管理员", className: "w-20" },
-                { label: "状态", className: "w-24" },
-                { label: "创建时间", className: "w-44" },
+                { label: "管理员", className: "w-px" },
+                { label: "状态", className: "w-px" },
+                { label: "创建时间", className: "w-px" },
                 { label: "操作" },
               ]}
             >

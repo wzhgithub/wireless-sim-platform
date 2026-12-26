@@ -1,12 +1,13 @@
 /*
  * The 试验 pages' own styles: the rhythm of the two submission panels' forms,
  * the sweep parameter rows, the preview of the document that will be submitted,
- * the comparison listing's header, and the row of a failed run beside its
- * status. The panels, the tables, the summary cards, the fields (the file field
- * among them) and the notices come from the console's shared parts; what is
- * left here is only what those parts do not carry. Every colour is one of the
- * design system's variables, so the pages read as well on the dark scheme as on
- * the light one.
+ * the comparison listing's header, the column of each table that gives way so
+ * the table is never wider than its panel, and the row of a failed run beside
+ * its status. The panels, the tables, the summary cards, the fields (the file
+ * field among them) and the notices come from the console's shared parts; what
+ * is left here is only what those parts do not carry. Every colour is one of
+ * the design system's variables, so the pages read as well on the dark scheme
+ * as on the light one.
  */
 
 /* Two short fields of one form stand side by side; they stack on a narrow window. */
@@ -20,14 +21,6 @@
   .experiments-page .field-pair {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
-
-.experiments-page .form-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  width: 100%;
 }
 
 /* A sentence under a panel's heading, or where content would be. */
@@ -95,18 +88,44 @@
   white-space: nowrap;
 }
 
-/* The listings' cells keep one line each: a name a machine gave is one token and a time is
- * one word, and when the columns together outgrow the card, the card scrolls the table
- * sideways rather than crushing a column or breaking a name mid-token, as the jobs page's
- * tables do. A failed run's reason alone wraps, within the bounds a reason reads at. */
+/* Below a wide window a time breaks after its date, on two lines, and keeps the width of its
+ * date: the listing's six short columns then leave the number's column the room a number needs on
+ * a window of 720px, where on one line the two of them together pushed the row's way to the
+ * experiment out of view. */
+@media (max-width: 47.99rem) {
+  .experiments-page .experiments-table .cell-time {
+    min-width: 7.5rem;
+    white-space: normal;
+  }
+}
+
+/* The listings' cells keep one line each but the first column of each: a time is one word, and a
+ * count or a state is kept whole. When the columns together outgrow the panel, it is the first
+ * column that gives way — the experiment's number, or a run's swept values, both names a machine
+ * gave — breaking wherever it must; every other column is only as wide as the one value it holds
+ * (the page sets its header to `w-px`), so the table is never wider than its panel, and the row's
+ * way to the record stays in view. A failed run's reason alone wraps, within the bounds a reason
+ * reads at. */
 .experiments-page .experiments-table td,
 .experiments-page .comparison-table td {
   white-space: nowrap;
 }
 
+.experiments-page .experiments-table td:first-child {
+  min-width: 8rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.experiments-page .comparison-table td:first-child {
+  min-width: 8rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .experiments-page .comparison-table .variant-row-error {
   white-space: normal;
-  min-width: 16rem;
+  min-width: 10rem;
   max-width: 30rem;
 }
 

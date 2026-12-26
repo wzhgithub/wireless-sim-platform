@@ -107,8 +107,9 @@ this README (which names utilities only to speak of them).
   leads with (`StatGrid`, `StatCard`, on the tint of what each number says; drawn `inline`, a number
   stands at the end of its name's line — a tally a listing counts, which does not push the list
   down), a table of records and the fields of one record (`DataTable`, `DescriptionList`, which
-  `stacked` reads as a strip: each value under its name), what a form offers at its foot
-  (`FormActions`), the state of a thing in a word and the
+  `stacked` reads as a strip: each value under its name, as many to a line as the window has room
+  for, the fields sharing the whole line they make), what a form offers at its foot (`FormActions`,
+  by which every form of the console places its main action), the state of a thing in a word and the
   word that sorts a thing (`StatusTag`, `Badge`), the button and the fields (`Button`, `Input`,
   `PasswordInput`, `TextArea`, `SelectBox`, `LabeledField`, `CheckField`, `RadioChoice`,
   `FileField`), a choice among a few set side by side (`SegmentedControl`), a dialog over the page
@@ -123,16 +124,21 @@ this README (which names utilities only to speak of them).
   across (1600px); a page that draws a scene — the scenario editor, a twin page — is as wide as the
   window.
 - **Tables fit their panel, and a list keeps room beside a form.** A table of records is never
-  wider than the panel it sits in for the sake of one long value. The columns that hold one short
-  value are only as wide as it — `w-px` on the header, the value kept on one line — so the room the
-  panel has beyond them goes to the column of names; a name a machine gave (`cell-code`) breaks
-  wherever it must (`overflow-wrap: anywhere`), and no row's action is pushed out of view. A list
-  shares its row with a form only where it keeps room beside it. From a window of 1440px, where the
-  form is a short one — the 用户 page's form (300px) and the 访问令牌 page's offer (24rem) — and from
-  1536px, where the form is the 实测数据 page's upload form (26rem) and its six columns have 800px
-  beside it. Below those widths the list has the whole width of the page and the form follows it,
-  no wider than a form reads well across (the 实测数据 form 48rem, the offer the 24rem it has
-  beside the list).
+  wider than the panel it sits in for the sake of one long value, on every page that lists records
+  — 作业, 试验, the comparison of an experiment's runs, 用户, 访问令牌, 实测数据. The columns that
+  hold one short value are only as wide as it — `w-px` on the header, the value kept on one line —
+  so the room the panel has beyond them goes to the column of names (the scenario on 作业, the
+  number on 试验, the swept values of each run on 试验详情); a name a machine gave breaks wherever it
+  must (`cell-code`, and on 作业 `cell-name`: `overflow-wrap: anywhere`), and no row's action is
+  pushed out of view. Below a window of 48rem a time breaks after its date and the actions of a
+  row of the 用户 page fold onto a second line, for the same reason. The one table that may still
+  scroll inside its panel is the comparison of an experiment's runs, below a window of about
+  800px: its eight columns have no column that can give further way. A list shares its row with a
+  form only where it keeps room beside it. From a window of 1440px, where the form is a short one —
+  the 用户 page's form (300px) and the 访问令牌 page's offer (24rem) — and from 1536px, where the
+  form is the 实测数据 page's upload form (26rem) and its six columns have 800px beside it. Below
+  those widths the list has the whole width of the page and the form follows it, no wider than a
+  form reads well across (the 实测数据 form 48rem, the offer the 24rem it has beside the list).
 - **Never an empty page.** While the session is being determined, the console says so; while the
   gateway cannot be reached, the layout replaces the page with its notice and a 重试 button, and a
   page renders nothing of its own for that case (its `src/results/RequestStates.tsx` notices render
@@ -240,7 +246,9 @@ it was handed over, so a test can read its parts back.
   the comparison of its runs — one row per variant with the swept values it got, its seed, its
   status, its main metrics in the shared formatting and the way to the run's page — and a line
   chart of one chosen metric against one chosen sweep parameter (both chosen by the user), drawn
-  with the shared chart figure and readable as a table of the same values beside it. An experiment
+  with the shared chart figure and readable as a table of the same values beside it; the axis of a
+  share, the delivery ratio, runs from none of it to the whole of it, where another metric's starts
+  where its numbers are. An experiment
   whose variants the gateway does not know (one archived without a gateway job) is said to have no
   comparison instead of showing an empty table. Another user's experiment is shown as not found,
   like an unknown one.
