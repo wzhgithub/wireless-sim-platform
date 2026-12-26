@@ -22,6 +22,7 @@ from test_gateway_and_cli.support import make_access_token, make_user
 
 from test_twin_services.conftest import open_service
 from test_twin_services.support import base_run_of, open_small_session, wait_for_job
+from wsim.contracts import ScenarioSpec
 from wsim.gateway import GatewayService, create_gateway_app
 from wsim.gpu_pool import ComputeDevice
 from wsim.store import SqliteArtifactStore
@@ -228,33 +229,49 @@ def test_a_run_made_through_the_gateway_answers_with_the_machine_it_ran_on(
 # --------------------------------------------------------------------------
 
 
-def _job_requiring_sionna_rt() -> dict[str, Any]:
-    """A single-run job of the smallest link, on a scenario that says it requires Sionna RT."""
+def _scenario_requiring_sionna_rt() -> ScenarioSpec:
+    """The smallest link, on a scenario that says it requires Sionna RT."""
     from test_gateway_and_cli.support import plain_link
 
-    scenario = plain_link(duration_s=0.1).model_copy(update={"requires_sionna_rt": True})
-    return {"job_kind": "single_run", "scenario": scenario.model_dump(mode="json")}
+    return plain_link(duration_s=0.1).model_copy(update={"requires_sionna_rt": True})
 
 
-def _refusal_of(client: TestClient) -> tuple[Any, Any]:
+def _jobs_requiring_sionna_rt() -> list[tuple[str, dict[str, Any]]]:
+    """A job of each kind that compiles a scenario, on the scenario that requires Sionna RT."""
+    scenario = _scenario_requiring_sionna_rt().model_dump(mode="json")
+    experiment = {"experiment_id": "requiring-sionna", "scenario": scenario}
+    return [
+        ("single_run", {"job_kind": "single_run", "scenario": scenario}),
+        ("experiment", {"job_kind": "experiment", "experiment": experiment}),
+    ]
+
+
+def _refusal_of(client: TestClient, job: dict[str, Any]) -> tuple[Any, Any]:
     """What the gateway answers to the scenario that requires Sionna RT, at validation and at
-    submission."""
+    submission of ``job``."""
     checked = client.post(
-        "/api/v1/validate", json={"scenario": _job_requiring_sionna_rt()["scenario"]}
+        "/api/v1/validate",
+        json={"scenario": _scenario_requiring_sionna_rt().model_dump(mode="json")},
     )
-    submitted = client.post("/api/v1/jobs", json=_job_requiring_sionna_rt())
+    submitted = client.post("/api/v1/jobs", json=job)
     return checked, submitted
 
 
+@pytest.mark.parametrize(
+    ("job", "payload"),
+    _jobs_requiring_sionna_rt(),
+    ids=lambda value: value if isinstance(value, str) else "",
+)
 def test_a_gateway_on_a_host_without_sionna_rt_refuses_a_scenario_that_requires_it(
-    plain_host: tuple[GatewayService, TestClient],
+    plain_host: tuple[GatewayService, TestClient], job: str, payload: dict[str, Any]
 ) -> None:
     """The scenario requires Sionna RT and the host has none: the gateway refuses it before
-    anything is compiled, with the reason, at validation and at submission alike, and no run is
-    recorded. Nothing of the scenario is traced by the built-in ray caster in its place."""
+    anything is compiled, with the reason, at validation and at submission of a job of either kind
+    alike, and no run is recorded. Nothing of the scenario is traced by the built-in ray caster in
+    its place."""
     service, client = plain_host
 
-    checked, submitted = _refusal_of(client)
+    checked, submitted = _refusal_of(client, payload)
 
     assert checked.status_code == 200
     assert checked.json()["valid"] is False
@@ -282,7 +299,7 @@ def test_a_gateway_on_a_host_with_sionna_rt_runs_a_scenario_that_requires_it(
     install(monkeypatch, FakeSionnaRt())
     _, client = gpu_host
 
-    submitted = client.post("/api/v1/jobs", json=_job_requiring_sionna_rt())
+    submitted = client.post("/api/v1/jobs", json=_jobs_requiring_sionna_rt()[0][1])
 
     assert submitted.status_code == 201, submitted.text
     job = wait_for_job(client, submitted.json()["job_id"])
@@ -301,7 +318,7 @@ def test_the_gateway_judges_the_requirement_by_what_it_was_told_of_its_host(
     monkeypatch.setattr("wsim.gateway.service.detect_compute_device", lambda: NO_GPU)
     service, client = _client_of(store, "dave", sionna_rt=False)
     try:
-        checked, _ = _refusal_of(client)
+        checked, _ = _refusal_of(client, _jobs_requiring_sionna_rt()[0][1])
     finally:
         service.close()
 
