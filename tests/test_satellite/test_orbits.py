@@ -358,6 +358,33 @@ def test_the_steepest_change_at_ten_thousand_km_is_3gpps_to_the_digit_it_prints(
     assert abs(abs(steepest) - rate_hz_per_s) <= 0.5
 
 
+@pytest.mark.parametrize(
+    ("altitude_km", "instantaneous_hz_per_s"), [(600.0, 581.0), (1500.0, 182.0)]
+)
+def test_from_one_instant_to_the_next_the_shift_changes_faster_than_between_two_minutes(
+    altitude_km: float, instantaneous_hz_per_s: float
+) -> None:
+    """Between two samples a minute apart the shift changes at the report's rate; from one
+    instant to the next it changes faster, and fastest where it crosses zero, which for the pole
+    is when the satellite passes over it. ADR-0015 records these rates — 581 Hz/s at 600 km and
+    182 Hz/s at 1,500 km at 2 GHz — and work that depends on how fast the shift changes takes
+    them."""
+    altitude_m = altitude_km * 1000.0
+    rise_deg = math.degrees(math.asin(EARTH_RADIUS_M / (EARTH_RADIUS_M + altitude_m)))
+    over_the_pole_s = (90.0 - rise_deg) / 360.0 * orbital_period_s(altitude_m)
+
+    before = shift_hz_of(
+        circular_orbit_state(altitude_m, 90.0, 0.0, rise_deg, over_the_pole_s - 0.5)
+    )
+    after = shift_hz_of(
+        circular_orbit_state(altitude_m, 90.0, 0.0, rise_deg, over_the_pole_s + 0.5)
+    )
+
+    rate_hz_per_s_of_the_instant = after - before
+    assert rate_hz_per_s_of_the_instant == pytest.approx(-instantaneous_hz_per_s, abs=1.0)
+    assert abs(rate_hz_per_s_of_the_instant) > TR_38_811_DOPPLER[altitude_km][1]
+
+
 def test_the_doppler_shift_is_signed_by_whether_the_range_grows_or_shrinks() -> None:
     assert carrier_doppler_shift_hz(-1000.0, S_BAND_HZ) == pytest.approx(
         1000.0 * S_BAND_HZ / SPEED_OF_LIGHT_MPS
