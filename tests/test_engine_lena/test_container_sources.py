@@ -256,14 +256,18 @@ def test_the_gateway_image_comes_in_two_variants_and_one_build_argument_chooses_
     assert refused is not None and "exit 1" in refused.group(1)  # any other value stops the build
 
 
-def test_only_the_variant_with_the_gpu_stack_gets_the_sionna_extra_and_llvm() -> None:
+def test_only_the_variant_with_the_gpu_stack_gets_the_sionna_extra_and_dr_jit_s_libraries() -> None:
     variants = gateway_variants()
 
     assert variants[CPU] == {"system_packages": "", "extra": ""}  # nothing beyond the platform
     assert variants[GPU]["extra"] == "--extra sionna"
+    packages = set(variants[GPU]["system_packages"].split())
     # Dr.Jit loads the LLVM library to trace on a CPU: version 15 or later (ADR-0016).
-    llvm = re.fullmatch(r"libllvm(\d+)", variants[GPU]["system_packages"])
-    assert llvm is not None and int(llvm.group(1)) >= 15
+    llvm = [package for package in packages if package.startswith("libllvm")]
+    assert len(llvm) == 1 and int(llvm[0].removeprefix("libllvm")) >= 15
+    # Dr.Jit's thread library is linked to libatomic, which the image of Python does not hold:
+    # without it Dr.Jit, and with it Sionna RT, does not import at all.
+    assert "libatomic1" in packages
 
 
 def test_no_variant_of_the_gateway_installs_the_development_tools() -> None:

@@ -15,9 +15,9 @@
 #     docker build -f deploy/Dockerfile -t wsim-gateway:local .
 #
 #   gpu   The variant with the GPU stack: the same packages, the sionna extra of the lock file
-#         (Sionna RT, Mitsuba, Dr.Jit, PyTorch and their CUDA libraries) and the LLVM library
-#         that Dr.Jit needs to trace on a CPU. It is about 3.3 GB more to download than the
-#         other variant.
+#         (Sionna RT, Mitsuba, Dr.Jit, PyTorch and their CUDA libraries) and two libraries of
+#         Debian that Dr.Jit needs: the LLVM library it traces on a CPU with, and libatomic1.
+#         It is about 3.3 GB more to download than the other variant.
 #
 #     docker build -f deploy/Dockerfile --build-arg WSIM_VARIANT=gpu -t wsim-gateway:gpu .
 #
@@ -75,10 +75,12 @@ COPY --from=ghcr.io/astral-sh/uv:python3.12-bookworm-slim /usr/local/bin/uv /usr
 # carries them and carries no copy of the sources.
 #
 # What the variant adds is chosen first, so that the rest is one installation for both. The gpu
-# variant adds two things. The LLVM library of Debian bookworm, version 15, which Dr.Jit loads
-# from the system to trace on a CPU where no GPU does it (Sionna RT works through Dr.Jit); and
-# the sionna extra, which brings Sionna RT, Mitsuba, Dr.Jit, PyTorch and their CUDA libraries.
-# The cpu variant adds nothing.
+# variant adds two things. Two libraries of Debian bookworm that Dr.Jit needs and the image of
+# Python does not hold: the LLVM library, version 15, which Dr.Jit loads to trace on a CPU where
+# no GPU does it (Sionna RT works through Dr.Jit); and libatomic1, which Dr.Jit's thread library
+# is linked to, and without which Dr.Jit does not import at all. And the sionna extra, which
+# brings Sionna RT, Mitsuba, Dr.Jit, PyTorch and their CUDA libraries. The cpu variant adds
+# nothing.
 COPY pyproject.toml uv.lock README.md ./
 COPY wsim ./wsim
 COPY plugins_examples ./plugins_examples
@@ -86,7 +88,7 @@ COPY presets_examples ./presets_examples
 RUN variant="${WSIM_VARIANT}" \
  && case "${variant}" in \
       cpu) system_packages="" extra="" ;; \
-      gpu) system_packages="libllvm15" extra="--extra sionna" ;; \
+      gpu) system_packages="libllvm15 libatomic1" extra="--extra sionna" ;; \
       *) echo "WSIM_VARIANT must be cpu or gpu, not '${variant}'." >&2; exit 1 ;; \
     esac \
  && if [ -n "${system_packages}" ]; then \

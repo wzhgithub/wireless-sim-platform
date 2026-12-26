@@ -81,7 +81,7 @@ bash precheck.sh --registry https://registry.example.com:5000 > precheck-report.
 | 变体 | `WSIM_VARIANT` | 镜像名 | 内容 |
 | --- | --- | --- | --- |
 | 不带 GPU 依赖 | `cpu`（默认，不写这个参数时就是它） | `wsim-gateway:local` | 平台运行所需的 Python 依赖，按锁文件固定的版本安装。不含开发工具（pytest、mypy、ruff），也不含 Sionna RT，覆盖场和信道追踪由内置的射线投射器计算。 |
-| 带 GPU 依赖 | `gpu` | `wsim-gateway:gpu` | 不带 GPU 依赖的变体的全部内容，再加上 Sionna RT、Mitsuba、Dr.Jit、PyTorch 及其 CUDA 库，以及 Dr.Jit 在处理器上计算时需要的 LLVM 库（Debian bookworm 的 `libllvm15`）。在有 NVIDIA GPU 的服务器上，覆盖场和信道追踪由 Sionna RT 计算。 |
+| 带 GPU 依赖 | `gpu` | `wsim-gateway:gpu` | 不带 GPU 依赖的变体的全部内容，再加上 Sionna RT、Mitsuba、Dr.Jit、PyTorch 及其 CUDA 库，以及 Dr.Jit 需要的两个 Debian 系统库：它在处理器上计算时加载的 LLVM 库（`libllvm15`），和它的线程库所链接的 `libatomic1`。在有 NVIDIA GPU 的服务器上，覆盖场和信道追踪由 Sionna RT 计算。 |
 
 两个变体都不需要在镜像里编译任何东西，只需要安装依赖。带 GPU 依赖的变体比另一个多下载约 3.3 GB，构建时间也更长。
 
@@ -106,7 +106,7 @@ docker build -f deploy/Dockerfile \
 
 - GitHub 的镜像仓库（`ghcr.io`，下载依赖管理工具）
 - Python 的软件包索引（下载 Python 依赖）
-- Debian 的软件包服务器（只有带 GPU 依赖的变体需要，用来下载 LLVM 库）
+- Debian 的软件包服务器（只有带 GPU 依赖的变体需要，用来下载 Dr.Jit 需要的两个系统库）
 
 构建完成后，可以把镜像推送到自己的镜像仓库，或者用 `docker save` 和 `docker load` 在服务器之间传递：
 
