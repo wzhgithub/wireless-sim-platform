@@ -1,9 +1,10 @@
 # 部署
 
-把无线仿真平台部署到一台服务器上有两种方式：用 Docker Compose，或者用 Kubernetes。两种方式使用同一个镜像，这个镜像包含网关和网页控制台。镜像有两个变体：不带 GPU 依赖，或者带 GPU 依赖，见[镜像](#镜像)。所有仿真都由平台自带的 Python 仿真引擎运行，它是网关的一部分。
+把无线仿真平台部署到一台服务器上有两种方式：用 Docker Compose，或者用 Kubernetes。两种方式使用同一个镜像，这个镜像包含网关和网页控制台。镜像有两个变体：不带 GPU 依赖，或者带 GPU 依赖，见[镜像](#镜像)。仿真默认由平台自带的 Python 仿真引擎运行，它是网关的一部分。作业也可以指定使用第二个引擎（ns-3 + 5G-LENA），它是另一个镜像，作为独立的服务运行在网关旁边，是否安装由部署时决定，见[第二个引擎作为服务运行](#第二个引擎作为服务运行)。
 
 - [安装前预检](#安装前预检)
 - [镜像](#镜像)
+- [第二个引擎作为服务运行](#第二个引擎作为服务运行)
 - [用 Docker Compose 部署](#用-docker-compose-部署)
 - [用 Kubernetes 部署](#用-kubernetes-部署)
 - [创建第一个管理员](#创建第一个管理员)
@@ -126,11 +127,28 @@ docker build -f deploy/Dockerfile.ns3-lena \
   -t wsim/ns3-lena:5.4 .
 ```
 
-这个镜像只包含引擎的运行器和它链接的库，不含编译工具。目前的 Compose 配置还不启动它。
+这个镜像只包含引擎的运行器、它链接的库，以及下面说的引擎服务，不含编译工具。
+
+### 第二个引擎作为服务运行
+
+第二个引擎不随网关的镜像一起运行。它作为独立的服务（Compose 中名为 `engine` 的服务，Kubernetes 中单独的一个部署）运行在网关旁边，两者之间只共享一个工作目录：
+
+- 网关把每次运行的输入文件写进工作目录，并通过工作目录里的一个套接字文件（`engine.sock`）告诉引擎服务这次运行的目录和随机种子。
+- 引擎服务为每次运行启动一个自己的引擎进程，各个运行的目录、状态和随机数流互相隔离。它可以同时接待多次运行，数量由网关的同时作业数上限决定。
+- 引擎服务不连接任何网络，也不开放端口。网关不需要控制服务器上的容器。
+
+**用 Docker Compose 时**，引擎服务由名为 `engine` 的 profile 选择。不选它，这个服务不会启动，网关照常工作，只有指定第二个引擎的作业会被拒绝（`ENGINE_UNAVAILABLE`）。要启用它，在 `.env` 中把 `engine` 加进 `COMPOSE_PROFILES`，例如 `COMPOSE_PROFILES=cpu,engine`；或者在单条命令上加 `--profile engine`。
+
+两点需要知道：
+
+- 网关和引擎服务必须以同一个用户身份运行，并且把工作目录挂载在相同的路径上。`deploy/compose.yaml` 已经这样设置：两者都使用用户 `10001:10001`，都把数据卷 `wsim-engine-work` 挂载到 `/var/lib/wsim-engine`。在 Kubernetes 上，安装程序生成的配置沿用同样的路径和用户。
+- 套接字文件的路径有长度上限（Linux 上 108 字节，macOS 上 104 字节）。工作目录的路径要短，`/var/lib/wsim-engine` 可以；不要把它放在很深的目录下面。
+
+**用 Kubernetes 时**，引擎服务的配置由安装程序生成，`deploy/kubernetes/gateway.yaml` 目前还不包含它。它需要包含：一个单独的部署，镜像为第二个引擎的镜像，启动参数为 `serve --work-dir /var/lib/wsim-engine`；一个与网关共享的卷，两边都挂载到 `/var/lib/wsim-engine`；网关的启动参数里加上 `--lena-socket /var/lib/wsim-engine/engine.sock --lena-work-dir /var/lib/wsim-engine`；不挂载服务账号令牌；用一条网络策略拒绝全部进出流量；以非 root 用户运行，文件系统只读，去掉全部能力。详细的清单见 ADR-0016。
 
 ## 用 Docker Compose 部署
 
-需要 Docker 和 Docker Compose（v2）。
+需要 Docker 和 Docker Compose。Compose 需要 2.20 或更新的版本：网关对引擎服务的依赖写成了可选，更早的版本不认识这种写法。
 
 1. 把 `.env.example` 复制为 `.env`，按服务器的情况修改：
 
@@ -142,7 +160,7 @@ docker build -f deploy/Dockerfile.ns3-lena \
 
    | 设置 | 默认值 | 含义 |
    | --- | --- | --- |
-   | `COMPOSE_PROFILES` | `cpu` | 运行哪个变体的镜像：`cpu` 是不带 GPU 依赖的变体，`gpu` 是带 GPU 依赖的变体。服务器有 NVIDIA GPU 并装好了 NVIDIA 容器工具包时，把它改为 `gpu` |
+   | `COMPOSE_PROFILES` | `cpu` | 运行哪些服务：`cpu` 是不带 GPU 依赖的变体，`gpu` 是带 GPU 依赖的变体，两者选其一；`engine` 是第二个引擎的服务，需要时加上，用逗号分隔，例如 `cpu,engine`。服务器有 NVIDIA GPU 并装好了 NVIDIA 容器工具包时，把 `cpu` 改为 `gpu` |
    | `WSIM_IMAGE` | 不设置 | 要运行的镜像。不设置时，运行所选变体的镜像（`wsim-gateway:local` 或 `wsim-gateway:gpu`）。只有在使用另一个名字的镜像时才需要设置，例如推送到自己的镜像仓库的镜像；它必须是所选变体的镜像 |
    | `WSIM_PORT` | `8443` | 网页控制台使用的端口 |
    | `WSIM_CONTAINER_NAME` | `wsim-gateway` | 容器在服务器上的名称 |
@@ -150,8 +168,11 @@ docker build -f deploy/Dockerfile.ns3-lena \
    | `WSIM_GPU_WORKER_SLOTS` | `1` | 作业之间共享的 GPU 推理槽位数 |
    | `WSIM_LOG_LEVEL` | `info` | 日志的详细程度 |
    | `WSIM_STORE_VOLUME` | `wsim-store` | 保存数据的数据卷名称 |
+   | `WSIM_ENGINE_IMAGE` | 不设置 | 第二个引擎的镜像。不设置时为 `wsim/ns3-lena:5.4`，即上面构建的镜像。可以写成带摘要的完整引用，例如 `registry.example.com/wsim/ns3-lena:5.4@sha256:...` |
+   | `WSIM_ENGINE_CONTAINER_NAME` | `wsim-engine` | 第二个引擎的容器在服务器上的名称 |
+   | `WSIM_ENGINE_WORK_VOLUME` | `wsim-engine-work` | 网关与第二个引擎交换运行文件的数据卷名称。其中没有需要长期保存的数据 |
 
-   `COMPOSE_PROFILES` 决定 `deploy/compose.yaml` 启动两个服务中的哪一个，两者只差在镜像和 GPU 上：`gateway` 运行不带 GPU 依赖的镜像，不占用任何设备；`gateway-gpu` 运行带 GPU 依赖的镜像，并向服务器申请一块 NVIDIA GPU。没有 `.env` 文件时，Compose 不知道该启动哪一个，会提示 `no service selected`。
+   `COMPOSE_PROFILES` 决定 `deploy/compose.yaml` 启动网关的两个变体中的哪一个，两者只差在镜像和 GPU 上：`gateway` 运行不带 GPU 依赖的镜像，不占用任何设备；`gateway-gpu` 运行带 GPU 依赖的镜像，并向服务器申请一块 NVIDIA GPU。没有 `.env` 文件时，Compose 不知道该启动哪一个，会提示 `no service selected`。
 
    选择带 GPU 依赖的变体时，本文后面各条命令里的 `gateway` 都要换成 `gateway-gpu`，例如 `docker compose -f deploy/compose.yaml exec gateway-gpu ...`。也可以不给 `.env` 里的 `COMPOSE_PROFILES` 改值，而在单条命令上加 `--profile gpu`（或 `--profile cpu`），它只对这一条命令生效。
 
@@ -200,7 +221,7 @@ docker compose -f deploy/compose.yaml down -v       # 停止，并删除全部�
 
 配置文件在 `deploy/kubernetes/gateway.yaml`，它创建了五个资源：命名空间 `wsim`、保存启动参数的配置、保存数据的存储卷声明、网关的部署，以及对外提供访问的服务。
 
-**这份配置还没有在真实的集群里运行过。** 它已通过 Kubernetes 官方资源规范的校验，镜像和启动参数与 Compose 部署使用的完全相同，而 Compose 部署已经完整地运行并验证过。但没有在集群里实际运行过，就意味着集群特有的部分还没有得到检验，例如存储卷的绑定、以普通用户身份运行时的文件权限，以及节点端口的开放。第一次使用时，请先在一个用于测试的命名空间里部署，确认网关正常启动之后，再用于正式环境。
+**这份配置还没有在真实的集群里运行过。** 它已通过 Kubernetes 官方资源规范的校验，镜像和启动参数与 Compose 部署使用的相同，只差指定第二个引擎服务的两个参数（见[第二个引擎作为服务运行](#第二个引擎作为服务运行)），而 Compose 部署已经完整地运行并验证过。但没有在集群里实际运行过，就意味着集群特有的部分还没有得到检验，例如存储卷的绑定、以普通用户身份运行时的文件权限，以及节点端口的开放。第一次使用时，请先在一个用于测试的命名空间里部署，确认网关正常启动之后，再用于正式环境。
 
 1. 让集群能够获取镜像：把镜像推送到集群可以访问的镜像仓库，然后修改配置文件里 `image` 一行的地址。
 
@@ -282,6 +303,10 @@ docker compose -f deploy/compose.yaml cp gateway:/var/lib/wsim/tls/cert.pem ./ws
 **请对这个目录做好备份。** 它包含了平台的所有记录，包括用户、口令的散列值和审计记录。审计记录只能追加，不能修改或删除，所以它是平台操作历史的唯一记录。
 
 ## 常见问题
+
+**提交到第二个引擎的作业被拒绝（`ENGINE_UNAVAILABLE`）**
+
+网关没有连上第二个引擎的服务。用 Docker Compose 时，确认启动时选择了 `engine` 这个 profile（见[第二个引擎作为服务运行](#第二个引擎作为服务运行)），并用 `docker compose -f deploy/compose.yaml ps` 确认 `engine` 容器的状态为 `healthy`。不需要第二个引擎时，这个拒绝是正常的：作业不会被改放到 Python 引擎上运行。
 
 **浏览器提示连接不安全**
 

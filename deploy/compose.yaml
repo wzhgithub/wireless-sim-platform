@@ -1,5 +1,7 @@
 # The wireless simulation platform on one server: the Remote Job Gateway with the Web Console.
-# Every scenario runs on the platform's Python reference engine, inside the gateway's own image.
+# Every scenario runs on the platform's Python reference engine, inside the gateway's own image,
+# unless its job asks for the ns-3 + 5G-LENA engine. That engine is a second image, which runs
+# as a service of its own beside the gateway and is installed only where it is chosen (ADR-0016).
 #
 #   docker compose -f deploy/compose.yaml up -d --build
 #
@@ -24,6 +26,12 @@
 # command. The variant with the GPU stack asks the server for an NVIDIA GPU, which needs the
 # NVIDIA container toolkit; the other asks for no device. The two share every other setting,
 # which is written once below.
+#
+# The ns-3 + 5G-LENA engine is the service `engine`. It runs only when its profile is chosen:
+# add `engine` to COMPOSE_PROFILES, or pass --profile engine to a command. Where it runs, the
+# gateway reaches it on a socket file in a work directory that both mount, and the engine has no
+# network at all. Where it does not run, the gateway still starts: a job that asks for that
+# engine is then refused with ENGINE_UNAVAILABLE.
 
 name: wsim
 
@@ -52,8 +60,25 @@ x-gateway: &gateway
     - ${WSIM_GPU_WORKER_SLOTS:-1}
     - --log-level
     - ${WSIM_LOG_LEVEL:-info}
+    # How the gateway reaches the ns-3 + 5G-LENA engine: as a service, on the socket file in
+    # the work directory both mount. The service is started when its profile is chosen; until
+    # it runs, jobs that ask for the engine are refused with ENGINE_UNAVAILABLE.
+    - --lena-socket
+    - /var/lib/wsim-engine/engine.sock
+    - --lena-work-dir
+    - /var/lib/wsim-engine
   volumes:
     - wsim-store:/var/lib/wsim
+    # The directory the gateway and the engine service exchange the files of a run through.
+    - wsim-engine-work:/var/lib/wsim-engine
+  # The gateway starts after the engine service where the service is chosen. A new work volume
+  # takes the ownership of the directory it is mounted over, and it is the engine's image that
+  # has that directory as the engine user's own. Where the service is not chosen, this waits for
+  # nothing: a dependency that is not required is no error.
+  depends_on:
+    engine:
+      condition: service_started
+      required: false
   healthcheck:
     # Whether the gateway has started is whether it answers on its port. Its health route
     # wants a signed-in user, so the check only asks for the first line of an HTTPS answer.
@@ -79,6 +104,50 @@ x-gateway: &gateway
   # started with.
   security_opt:
     - no-new-privileges:true
+
+# What the engine service is: everything but its image, which is named below.
+x-engine: &engine
+  container_name: ${WSIM_ENGINE_CONTAINER_NAME:-wsim-engine}
+  restart: unless-stopped
+  # No network at all, and no port: the gateway reaches the engine on a socket file in the work
+  # directory, and the engine reaches nothing.
+  network_mode: none
+  # The service of the image's entry point, over the work directory the gateway mounts too.
+  command:
+    - serve
+    - --work-dir
+    - /var/lib/wsim-engine
+  # The user the gateway runs as, so that each reads what the other writes in the work directory.
+  user: "10001:10001"
+  volumes:
+    - wsim-engine-work:/var/lib/wsim-engine
+  # The service writes only into the work directory: its socket file, and the files of a run. It
+  # may not change anything else of its own container, may not gain a privilege it was not
+  # started with, and has no capability at all.
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  healthcheck:
+    # Whether the engine service answers on its socket. It is asked what it is, which starts
+    # no run.
+    test:
+      - CMD
+      - python3
+      - -I
+      - -c
+      - >-
+        import socket;
+        connection = socket.socket(socket.AF_UNIX);
+        connection.settimeout(5);
+        connection.connect("/var/lib/wsim-engine/engine.sock");
+        connection.sendall(b'{"ping": 1}\n');
+        raise SystemExit(0 if b'"ok":true' in connection.recv(4096) else 1)
+    interval: 30s
+    timeout: 10s
+    retries: 3
+    start_period: 10s
 
 services:
   # The gateway without the GPU stack: the image deploy/README.md builds as wsim-gateway:local.
@@ -122,7 +191,26 @@ services:
               capabilities:
                 - gpu
 
+  # The ns-3 + 5G-LENA engine as a service of its own (ADR-0016). It is installed only where it
+  # is chosen: its profile is `engine`, and without that profile this service is not started.
+  engine:
+    <<: *engine
+    profiles:
+      - engine
+    # The image to run: the one deploy/README.md builds, unless WSIM_ENGINE_IMAGE names another,
+    # such as one named by the digest it had when it was built.
+    image: ${WSIM_ENGINE_IMAGE:-wsim/ns3-lena:5.4}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.ns3-lena
+      args:
+        TARGETARCH: amd64
+
 volumes:
   wsim-store:
     # Every run, every user and the certificate: losing it loses the platform's records.
     name: ${WSIM_STORE_VOLUME:-wsim-store}
+  wsim-engine-work:
+    # What the gateway and the engine service exchange the files of one run through. Nothing in
+    # it needs to survive: a run whose gateway went away is submitted again.
+    name: ${WSIM_ENGINE_WORK_VOLUME:-wsim-engine-work}
