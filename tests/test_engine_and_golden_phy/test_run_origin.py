@@ -17,6 +17,7 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -43,11 +44,14 @@ from test_engine_and_golden_phy.support import (
 )
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
+    ArtifactIntegrityError,
     BindingMap,
+    BuildPlan,
     ChannelAuthorityMode,
     CollectedDataAsset,
     DataAssetKind,
     DataBindingEntry,
+    EngineExecutionError,
     MaterializedIrKind,
     PluginBinding,
     RunManifest,
@@ -73,6 +77,8 @@ RTX_5090 = ComputeDevice(
 )
 GEOMETRY = geometry_propagation_manifest()
 SIONNA_RT = sionna_rt_manifest()
+#: A run's record as the platform wrote it before a manifest said who computed its channel: the
+#: fields its model had then, and none of those added since.
 MANIFEST_BEFORE_DATA_ORIGIN: dict[str, Any] = {
     "run_id": "run-before",
     "scenario_id": "smoke-64",
@@ -83,6 +89,8 @@ MANIFEST_BEFORE_DATA_ORIGIN: dict[str, Any] = {
     "cpu_arch": "darwin/arm64",
     "scenario_canonical_digest": "a" * 64,
     "build_plan_digest": "b" * 64,
+    "runner_state": "succeeded",
+    "termination_reason": "completed",
 }
 
 
@@ -110,13 +118,16 @@ def test_a_run_on_a_host_without_a_gpu_records_the_absence_and_succeeds(
     assert manifest.cuda_version is None
 
 
-def test_a_run_asks_the_host_itself_when_it_is_not_told(store: SqliteArtifactStore) -> None:
-    """Without a device given, the runner learns the host's as the inference pool does. Nothing
-    on this machine has a CUDA device, so the run says it has none."""
+def test_a_run_asks_the_host_itself_when_it_is_not_told(
+    store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a device given, the runner learns the host's as the inference pool does. The host
+    is pinned to one with a GPU, so the test says the same wherever it runs."""
+    monkeypatch.setattr("wsim.runtime.runner.detect_compute_device", lambda: RTX_5090)
+
     manifest = run(single_link_plan(store), store)
 
-    assert manifest.gpu_model is None
-    assert manifest.cuda_version is None
+    assert (manifest.gpu_model, manifest.cuda_version) == ("NVIDIA GeForce RTX 5090", "12.8")
 
 
 def test_a_host_that_reports_a_gpu_is_named_in_the_manifest_of_its_runs(
@@ -149,6 +160,43 @@ def test_a_run_that_fails_names_the_host_it_ran_on(store: SqliteArtifactStore) -
     assert kept.runner_state is RunnerState.RUN_FAILED
     assert (kept.gpu_model, kept.cuda_version) == ("NVIDIA GeForce RTX 5090", "12.8")
     assert kept.tracers == ("estimate",)
+
+
+@dataclass
+class EngineThatLosesTheTrace(RecordingEngine):
+    """A recording engine that makes every channel trace handed to it unreadable as it builds the
+    scenario, then fails where it was told to: a trace verified at the start of the run that
+    cannot be read at its end."""
+
+    def prepare(self, build_plan: BuildPlan, ir_paths: dict[str, Path], seed: int) -> None:
+        super().prepare(build_plan, ir_paths, seed)
+        for path in ir_paths.values():
+            path.write_bytes(b"not a parquet file")
+
+
+def test_a_failed_run_whose_traces_cannot_be_read_keeps_its_own_error_and_its_record(
+    store: SqliteArtifactStore,
+) -> None:
+    """The record of a failed run says who computed its channel, which is read from its traces.
+    When a trace cannot be read, the run still ends with its own error and not with the reading,
+    its record is still written — without that part — and a note on the error says why."""
+    plan = traced_link_plan(
+        store, (GEOMETRY, GeometryPropagationMaterializer(), link_params([0.0, 1.0]))
+    )
+    runner = SimulationRunner(compute_device=RTX_5090)
+
+    with pytest.raises(EngineExecutionError, match="engine exploded") as stopped:
+        runner(plan, EngineThatLosesTheTrace(fail_in="step_until"), store)
+
+    cause = stopped.value.__cause__
+    assert any(
+        "the channel traces could not be read" in note for note in getattr(cause, "__notes__", [])
+    )
+    kept = store.get_run_manifest(str(runner.run_id))
+    assert kept.runner_state is RunnerState.RUN_FAILED
+    assert kept.termination_reason.startswith(RunnerState.RUN_FAILED.value + ":")
+    assert kept.tracers == ()
+    assert (kept.gpu_model, kept.cuda_version) == ("NVIDIA GeForce RTX 5090", "12.8")
 
 
 # --------------------------------------------------------------------------
@@ -277,6 +325,24 @@ def test_a_trace_sionna_rt_was_asked_of_but_did_not_compute_names_the_caster_and
     assert manifest.tracer_fallback_reasons == ("sionna_rt_not_installed",)
 
 
+def test_a_scenario_that_switches_sionna_rt_off_names_the_caster_and_no_fallback(
+    store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``use_sionna_rt`` false asks for the built-in ray caster by name, where Sionna RT is
+    installed or not: the run names the caster, and nothing fell back."""
+    install(monkeypatch, FakeSionnaRt())
+
+    plan = traced_link_plan(
+        store,
+        (SIONNA_RT, SionnaRtMaterializer(), {**link_params([0.0, 1.0]), "use_sionna_rt": False}),
+    )
+
+    manifest = run(plan, store)
+
+    assert manifest.tracers == ("builtin_ray_caster",)
+    assert manifest.tracer_fallback_reasons == ()
+
+
 def test_a_run_with_no_channel_trace_is_an_estimate(store: SqliteArtifactStore) -> None:
     """Without a trace the engine computes the channel from its propagation model."""
     manifest = run(single_link_plan(store), store)
@@ -362,11 +428,10 @@ def test_the_store_keeps_the_tracers_of_a_run_in_its_own_columns(
     assert (kept.tracers, kept.tracer_fallback_reasons) == (("builtin_ray_caster",), ())
 
 
-def test_a_store_from_before_data_origin_gains_the_columns_and_keeps_its_runs(
-    tmp_path: Path,
-) -> None:
-    """A database written before this task has no tracer columns: the store adds them when it
-    opens, and a run recorded then reads as it did."""
+def _store_from_before_data_origin(tmp_path: Path) -> Path:
+    """A data directory written before a manifest said who computed its channel: it holds one
+    succeeded run whose record has none of the fields added since, and whose ``runs`` table has
+    no column for them."""
     from wsim.contracts import DB_SCHEMA_PATH
     from wsim.store.sqlite_store import DB_FILENAME
 
@@ -397,6 +462,15 @@ def test_a_store_from_before_data_origin_gains_the_columns_and_keeps_its_runs(
         raw.commit()
         before = {row[1] for row in raw.execute("PRAGMA table_info(runs)")}
     assert not {"tracers", "tracer_fallback_reasons"} & before
+    return store_root
+
+
+def test_a_store_from_before_data_origin_gains_the_columns_and_keeps_its_runs(
+    tmp_path: Path,
+) -> None:
+    """A database written before this task has no tracer columns: the store adds them when it
+    opens, and a run recorded then reads as it did."""
+    store_root = _store_from_before_data_origin(tmp_path)
 
     with SqliteArtifactStore(store_root) as store:
         with closing(sqlite3.connect(store.db_path)) as raw:
@@ -406,6 +480,23 @@ def test_a_store_from_before_data_origin_gains_the_columns_and_keeps_its_runs(
     assert (old.tracers, old.tracer_fallback_reasons) == ((), ())
     with SqliteArtifactStore(store_root) as reopened:
         assert reopened.get_run_manifest("run-before") == old
+
+
+def test_a_run_recorded_before_data_origin_and_made_again_is_the_same_run(tmp_path: Path) -> None:
+    """A run recorded before its manifest said who computed its channel, and made again with the
+    same plan and seed, is the same computation. The record offered now carries fields the kept
+    one lacks, and that is no difference; a record that differs in what the kept one says is
+    still refused, as a second attempt that computed something else."""
+    store_root = _store_from_before_data_origin(tmp_path)
+    again = RunManifest.model_validate(MANIFEST_BEFORE_DATA_ORIGIN)
+
+    with SqliteArtifactStore(store_root) as store:
+        store.save_run_manifest(again)
+        assert store.get_run_manifest("run-before").tracers == ()
+        with pytest.raises(ArtifactIntegrityError) as refused:
+            store.save_run_manifest(again.model_copy(update={"termination_reason": "another"}))
+
+    assert refused.value.details["reason"] == "succeeded_run_immutable"
 
 
 def test_the_run_manifest_schema_shows_the_new_fields_with_their_defaults() -> None:

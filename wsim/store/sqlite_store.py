@@ -133,6 +133,22 @@ def _tuple_text(values: Sequence[Any]) -> str:
     return canonical_json_bytes(list(values)).decode("utf-8")
 
 
+def _says_something_else(manifest: RunManifest, kept_json: str) -> bool:
+    """Whether ``manifest`` says something else than the record whose JSON is ``kept_json``.
+
+    The comparison is over what the record holds. A record written before a field was added to
+    the manifest lacks that field, and a manifest made now carries it at its default: that is
+    the same computation made again, not something else. Every field the record holds is
+    compared, and so is one it holds that the manifest no longer has.
+    """
+    kept = json.loads(kept_json)
+    offered = json.loads(_json_text(manifest))
+    compared = {field: value for field, value in offered.items() if field in kept}
+    return set(kept) != set(compared) or canonical_json_bytes(compared) != canonical_json_bytes(
+        kept
+    )
+
+
 def _guarded[**P, R](
     func: Callable[Concatenate[SqliteArtifactStore, P], R],
 ) -> Callable[Concatenate[SqliteArtifactStore, P], R]:
@@ -978,8 +994,7 @@ class SqliteArtifactStore(ArtifactStore):
                             "reason": "succeeded_run_protected",
                         },
                     )
-                offered = _json_text(manifest)
-                if offered != kept["manifest_json"]:
+                if _says_something_else(manifest, kept["manifest_json"]):
                     raise ArtifactIntegrityError(
                         f"run {manifest.run_id!r} has succeeded and is kept as it was recorded; a"
                         " second attempt computed something else for the same run id",

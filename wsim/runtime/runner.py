@@ -435,8 +435,17 @@ class SimulationRunner(RunSimulator):
         self._lifecycle.move(state)
         if not self._persist_failed_runs or self.run_id is None:
             return
+        try:
+            origin = self._channel_origin(build_plan)
+        except Exception as read_error:  # the run's own failure matters more than its record
+            # The traces were verified when the run started; one that cannot be read now leaves
+            # the record without what it would have said of the channel, and the note says so.
+            error.add_note(
+                f"the channel traces could not be read for the failed-run manifest: {read_error}"
+            )
+            origin = ChannelOrigin(tracers=(), fallback_reasons=())
         manifest = self._skeleton(
-            build_plan, engine_adapter, replay_mode, parent_run_id, experiment_id
+            build_plan, engine_adapter, replay_mode, parent_run_id, experiment_id, origin=origin
         ).model_copy(
             update={
                 "run_id": self.run_id,
@@ -449,6 +458,17 @@ class SimulationRunner(RunSimulator):
         except Exception as persistence_error:  # the run's own failure matters more
             error.add_note(f"the failed-run manifest could not be persisted: {persistence_error}")
 
+    def _channel_origin(self, build_plan: BuildPlan) -> ChannelOrigin:
+        """Who computed the channel traces ``build_plan`` holds, read from the trace files
+        themselves; a run that holds no trace is an estimate."""
+        traces = [
+            self._ir_paths[artifact.ir_id]
+            for artifact in build_plan.materialized_irs
+            if artifact.kind is MaterializedIrKind.CHANNEL_TRACE_TENSOR
+            and artifact.ir_id in self._ir_paths
+        ]
+        return channel_origin(traces)
+
     def _skeleton(
         self,
         build_plan: BuildPlan,
@@ -456,19 +476,15 @@ class SimulationRunner(RunSimulator):
         replay_mode: ReplayMode,
         parent_run_id: str | None,
         experiment_id: str | None,
+        *,
+        origin: ChannelOrigin,
     ) -> RunManifest:
         """The run's manifest before its outcome is written on it.
 
         It says what the run is, and — so that every number of it can show its ``Data Origin``
-        (ADR-0016) — where it ran and who computed the channel traces it used. Both are read
-        where they are found: the GPU from the host, the tracers from the traces themselves.
+        (ADR-0016) — where it ran and who computed the channel traces it used: the GPU read from
+        the host, the tracers given as ``origin``, read from the traces themselves.
         """
-        traces = [
-            self._ir_paths[artifact.ir_id]
-            for artifact in build_plan.materialized_irs
-            if artifact.kind is MaterializedIrKind.CHANNEL_TRACE_TENSOR
-            and artifact.ir_id in self._ir_paths
-        ]
         return _manifest_skeleton(
             build_plan,
             engine_adapter,
@@ -479,7 +495,7 @@ class SimulationRunner(RunSimulator):
             window_ms=self._window_ms,
             gpu_model=self._compute_device.gpu_model,
             cuda_version=self._compute_device.cuda_version,
-            origin=channel_origin(traces),
+            origin=origin,
         )
 
     def _as_domain_error(self, error: BaseException) -> BaseException:
@@ -560,7 +576,12 @@ class SimulationRunner(RunSimulator):
             replay_uri = trace_uri(CONTROL_LOG_CATEGORY, replay_sha)
             checksums[CONTROL_LOG_CATEGORY] = replay_sha
         manifest = self._skeleton(
-            build_plan, engine_adapter, replay_mode, parent_run_id, experiment_id
+            build_plan,
+            engine_adapter,
+            replay_mode,
+            parent_run_id,
+            experiment_id,
+            origin=self._channel_origin(build_plan),
         ).model_copy(
             update={
                 "run_id": self.run_id,

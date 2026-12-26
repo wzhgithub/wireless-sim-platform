@@ -3,9 +3,11 @@
 A trace says who computed it in its own file. The built-in ray caster and the Sionna RT adapter
 (``plugins_examples.geometry_propagation`` and ``plugins_examples.sionna_rt_adapter``) write the
 method under ``wsim.propagation_method``; where Sionna RT was asked of and the built-in caster
-answered in its place, the adapter writes why under ``wsim.sionna_rt_fallback_reason``. A trace
-that names no method is read by its samples: one whose every sample stands on a measurement is a
-measurement, and any other is an estimate by a model.
+answered in its place, the adapter writes why under ``wsim.sionna_rt_fallback_reason``. An
+invocation that switched Sionna RT off asked for the built-in caster by name: the adapter writes
+that same reason then, and it is left out here, since nothing fell back. A trace that names no
+method is read by its samples: one whose every sample stands on a measurement is a measurement,
+and any other is an estimate by a model.
 
 Nothing here computes. A trace is opened and read, never traced again, and what it says of itself
 is copied onto the run's manifest (:class:`wsim.runtime.runner.SimulationRunner`).
@@ -36,6 +38,10 @@ METHOD_KEY = b"wsim.propagation_method"
 #: File-level metadata key under which the Sionna RT adapter says why the built-in caster traced
 #: a trace it was asked of.
 FALLBACK_REASON_KEY = b"wsim.sionna_rt_fallback_reason"
+#: What the adapter writes there when the invocation itself switched Sionna RT off
+#: (``use_sionna_rt`` false, its ``DISABLED``): the built-in caster was asked for, not fallen
+#: back on, so this is not the reason of a fallback.
+_SWITCHED_OFF = b"sionna_rt_disabled"
 
 SIONNA_RT: Tracer = "sionna_rt"
 BUILTIN_RAY_CASTER: Tracer = "builtin_ray_caster"
@@ -77,7 +83,7 @@ def channel_origin(traces: Iterable[Path]) -> ChannelOrigin:
         named = _METHODS[method] if method is not None and method in _METHODS else None
         tracers.add(named or _tracer_of_samples(path))
         reason = metadata.get(FALLBACK_REASON_KEY)
-        if reason is not None:
+        if reason is not None and reason != _SWITCHED_OFF:
             reasons.add(reason.decode("utf-8"))
     if not tracers:
         tracers.add(ESTIMATE)

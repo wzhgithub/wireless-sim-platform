@@ -541,15 +541,16 @@ class RunManifest(FrozenModel):
     """Who computed the channel traces the run used, each once, in alphabetical order.
 
     A run that used no channel trace computes its channel from its propagation model, and
-    says ``estimate``. Empty only on a manifest recorded before this was written.
+    says ``estimate``. Empty only on a manifest recorded before this was written, or on that of
+    a failed run whose traces could not be read, which the run's error says.
     """
     tracer_fallback_reasons: tuple[str, ...] = ()
     """Why a trace the scenario asked of Sionna RT was computed by the built-in ray caster
     instead, each reason once, in alphabetical order; empty when no trace fell back.
 
     The reasons are those of ``plugins_examples.sionna_rt_adapter``: Sionna RT not installed on
-    the host, switched off by the invocation, unable to trace the scene, or finding no path for
-    a link of it.
+    the host, unable to trace the scene, or finding no path for a link of it. An invocation that
+    switched Sionna RT off asked for the built-in ray caster, and is not a fallback.
     """
 
 
