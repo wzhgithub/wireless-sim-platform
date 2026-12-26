@@ -27,6 +27,7 @@ from wsim.contracts import (
     RunManifest,
     SimViewSnapshot,
 )
+from wsim.contracts.errors import WsimError
 from wsim.contracts.ipc import TickBatchRequest
 from wsim.contracts.models import PolicyModelRecord
 from wsim.contracts.protocols import DeterministicRng, ReadOnlyBlackboard
@@ -298,6 +299,21 @@ def test_a_model_policy_that_refuses_its_device_fails_the_batch_and_leaves_no_sl
             pool.submit_batch(request())
         stats = pool.stats()
         assert (stats.active_slots, stats.total_batches_served) == (0, 0)
+        assert pool.model_policies() == {}
+    finally:
+        pool.close()
+
+
+def test_a_policy_declaring_a_digest_that_is_not_a_sha256_is_refused_before_any_batch() -> None:
+    class BadlyDeclared(DevicePolicy):
+        model_sha256 = "the-latest-weights"
+
+    pool = SharedGpuInferencePool(max_slots=1, policies={KEY: BadlyDeclared})
+    try:
+        with pytest.raises(WsimError, match="not the SHA-256") as refused:
+            pool.submit_batch(request())
+        assert refused.value.error_code == "SCHEMA_VALIDATION_ERROR"
+        assert pool.stats().total_batches_served == 0
         assert pool.model_policies() == {}
     finally:
         pool.close()

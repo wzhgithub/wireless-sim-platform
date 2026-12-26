@@ -262,6 +262,9 @@ at all.
   would have had — which is as much as the noise allows.
 - *The record.* The `RunManifest` of a run says, in `model_policies`, which device each such policy
   was handed and the digest of the weights it ran.
+- *What it steers.* An interface is told an MCS from the SINR of its own most recent reception. An
+  interface that only transmits has none to read and is left alone; steering it from what its
+  receiver measured would take the two ends sharing that measurement, which the example does not.
 
 PyTorch is an optional extra, never installed with the core: `uv sync --extra torch`. Without it
 the platform imports none, and the policy computes on the CPU with NumPy.

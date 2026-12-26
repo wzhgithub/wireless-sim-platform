@@ -1637,8 +1637,11 @@ class TickBatchedControlBridge(ControlStepHook):
         the weights when the policy declares one.
 
         A policy the pool serves is reported as the pool handed it. One that runs in process, or
-        in a worker process, is reported on the device of this host. A plan that schedules no such
-        policy gives an empty mapping.
+        in a worker process, is reported on the device of this host. A pool that does not say what
+        it handed — the gateway wraps each job's pool in one that forwards only the serving calls —
+        leaves a pooled policy to be reported on the device of this host too, which is the device
+        the gateway builds its pools on. A plan that schedules no such policy gives an empty
+        mapping.
         """
         from wsim.gpu_pool.model_policy import ModelPolicyBinding, model_sha256_of
 

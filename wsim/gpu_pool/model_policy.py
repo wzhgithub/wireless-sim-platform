@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from wsim.contracts import WsimError
-from wsim.contracts.errors import ArtifactIntegrityError
+from wsim.contracts.errors import SchemaValidationError
 from wsim.gpu_pool.device import ComputeDevice
 
 __all__ = [
@@ -68,6 +68,8 @@ def model_sha256_of(policy: object) -> str | None:
 
     A declared digest is checked to be a SHA-256: a run's manifest records it as what the run
     computed with, and a value that cannot be one would make the record say nothing.
+
+    @raises SchemaValidationError: when the policy declares a digest that is not a SHA-256.
     """
     declared = getattr(policy, "model_sha256", None)
     if declared is None:
@@ -77,7 +79,7 @@ def model_sha256_of(policy: object) -> str | None:
         or len(declared) != 64
         or any(character not in "0123456789abcdef" for character in declared)
     ):
-        raise ArtifactIntegrityError(
+        raise SchemaValidationError(
             f"{type(policy).__name__} declares model_sha256={declared!r}, which is not the SHA-256"
             " of any weights",
             details={"reason": "malformed_model_sha256", "model_sha256": str(declared)},
