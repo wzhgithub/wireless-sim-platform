@@ -244,12 +244,15 @@ class SatelliteGeometry:
         that place."""
         node = self._world.nodes[node_id]
         east, north, up = node.position_at(at_s)
-        return self._origin_m + east * self._east + north * self._north + up * self._up
+        return np.asarray(
+            self._origin_m + east * self._east + north * self._north + up * self._up,
+            dtype=np.float64,
+        )
 
     def ground_velocity_mps(self, node_id: str, at_s: float) -> npt.NDArray[np.float64]:
         """How the node ``node_id`` moves, in the frame fixed to the Earth."""
         east, north, up = self._world.nodes[node_id].velocity_at(at_s)
-        return east * self._east + north * self._north + up * self._up
+        return np.asarray(east * self._east + north * self._north + up * self._up, dtype=np.float64)
 
     def observe(self, link: SatelliteLink, at_s: float) -> dict[str, Any]:
         """What the ground node of ``link`` sees of its satellite at ``at_s``."""
@@ -372,7 +375,10 @@ class SatelliteGeometry:
             sine = np.einsum("gsd,gd->gs", offset, up) / distance
         above = np.degrees(np.arcsin(np.clip(sine, -1.0, 1.0))) >= -_AT_MASK_TOLERANCE_DEG
         # Computed by ground node and satellite; returned by satellite and ground node.
-        return (above & _segments_are_clear(ground_at[:, None, :], satellite_at[None, :, :])).T
+        return np.asarray(
+            (above & _segments_are_clear(ground_at[:, None, :], satellite_at[None, :, :])).T,
+            dtype=np.bool_,
+        )
 
 
 def _segment_is_clear(from_m: npt.ArrayLike, to_m: npt.ArrayLike) -> bool:
@@ -396,7 +402,7 @@ def _segments_are_clear(
     with np.errstate(divide="ignore", invalid="ignore"):
         turn = np.clip(-np.einsum("...d,...d->...", from_m, segment) / length_squared, 0.0, 1.0)
     closest = np.linalg.norm(from_m + turn[..., None] * segment, axis=-1)
-    return closest >= EARTH_RADIUS_M * (1.0 - 1e-9)
+    return np.asarray(closest >= EARTH_RADIUS_M * (1.0 - 1e-9), dtype=np.bool_)
 
 
 def on_geometry_sample(world: SimulationWorld, payload: Any) -> None:
