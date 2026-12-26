@@ -33,8 +33,9 @@ IMAGE_CPU=wsim-gateway:local
 IMAGE_GPU=wsim-gateway:gpu
 
 # 集群能访问的镜像仓库，写主机名和端口，不带 http:// 和路径，例如 registry.internal:5000。
-# 写了之后，镜像名的前面会加上它（例如 registry.internal:5000/wsim-gateway:gpu），由集群的
-# 节点自行获取。留空表示镜像已经导入每个节点。离线服务器请留空。
+# 写了之后，镜像名的前面会加上它（例如 registry.internal:5000/wsim-gateway:gpu），第二个引擎的
+# 镜像（ENGINE_IMAGE）也是这样，由集群的节点自行获取。留空表示镜像已经导入每个节点。离线
+# 服务器请留空。
 REGISTRY=
 
 # 存放镜像文件的目录在这台服务器上的绝对路径，例如 /home/owner/wsim/images。写了之后，

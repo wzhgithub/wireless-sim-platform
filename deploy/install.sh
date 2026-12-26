@@ -489,7 +489,10 @@ read_report() {
     fi
     if report_has "- 集群：可以访问，服务器版本"; then
         CLUSTER_ANSWERS=1
+        # What follows the prefix on the report's line begins with the blank that separates the
+        # two: it is not part of the version.
         CLUSTER_VERSION=$(report_value "- 集群：可以访问，服务器版本")
+        CLUSTER_VERSION=${CLUSTER_VERSION# }
     fi
     report_has "- Docker 守护进程：服务器版本" && DOCKER_ANSWERS=1
     report_has "- Docker Compose 插件：Docker Compose version" && COMPOSE_PRESENT=1
@@ -557,6 +560,9 @@ check_the_driver() {
 TARGET=none
 VARIANT=cpu
 IMAGE=
+#: The engine's image as the objects name it, under the registry when the settings give one;
+#: empty when the engine is not installed.
+ENGINE_IMAGE=
 IMAGES=imported
 CONSOLE_ADDRESS=
 PREVIOUS_IMAGE=
@@ -618,6 +624,10 @@ decide() {
     else
         IMAGE=$(image_name "$S_IMAGE_CPU")
     fi
+    # The engine's image comes from the same place as the gateway's: under the registry the
+    # settings give, the nodes fetch both from it.
+    ENGINE_IMAGE=
+    [ -z "$S_ENGINE_IMAGE" ] || ENGINE_IMAGE=$(image_name "$S_ENGINE_IMAGE")
     IMAGES=imported
     [ -z "$S_REGISTRY" ] || IMAGES=registry
     [ -z "$S_IMAGE_ARCHIVES" ] || IMAGES=archives
@@ -1184,7 +1194,7 @@ EOF
         printf '        - name: engine-work\n          persistentVolumeClaim:\n            claimName: %s\n' "$WORK_CLAIM"
     fi
     render_service
-    [ -z "$S_ENGINE_IMAGE" ] || render_engine
+    [ -z "$S_ENGINE_IMAGE" ] || render_engine "$comment"
 }
 
 probe_command() {
@@ -1291,6 +1301,8 @@ EOF
 }
 
 render_engine() {
+    # render_engine COMMENT: COMMENT says where the image comes from, as for the gateway.
+    local comment=$1
     cat <<EOF
 
 ---
@@ -1347,8 +1359,8 @@ $(template_labels "$ENGINE")
           type: RuntimeDefault
       containers:
         - name: engine
-          # Already imported into each node under exactly this name, digest included.
-          image: $S_ENGINE_IMAGE
+          # $comment
+          image: $ENGINE_IMAGE
           imagePullPolicy: IfNotPresent
           args:
             - --serve
@@ -1477,7 +1489,7 @@ render_compose() {
   engine:
     # The containerized ns-3 + 5G-LENA engine as a service of its own (ADR-0016): on no network,
     # publishing no port, exchanging files with the gateway through the work directory.
-    image: $S_ENGINE_IMAGE
+    image: $ENGINE_IMAGE
     container_name: $ENGINE
     restart: unless-stopped
     network_mode: none
@@ -1577,7 +1589,7 @@ write_record() {
             IMAGES "$IMAGES" \
             REGISTRY "$S_REGISTRY" \
             IMAGE_ARCHIVES "$S_IMAGE_ARCHIVES" \
-            ENGINE_IMAGE "$S_ENGINE_IMAGE" \
+            ENGINE_IMAGE "$ENGINE_IMAGE" \
             PORT "$S_PORT" \
             CONSOLE "$S_CONSOLE" \
             CONSOLE_ADDRESS "$CONSOLE_ADDRESS" \
@@ -1788,7 +1800,9 @@ confirm_running() {
         fail "网关在 $ROLLOUT_TIMEOUT 秒内没有启动起来（$(said)）" "$(next_step_for_the_pod)"
     fi
     say "$OUTPUT"
-    if [ -n "$S_ENGINE_IMAGE" ]; then
+    # The engine that is installed, by the settings of this run or by the record of the
+    # installation (a selfcheck reads it there).
+    if [ -n "$ENGINE_IMAGE" ]; then
         checked "引擎的 Pod 没有启动时，运行 kubectl -n $S_NAMESPACE describe pod <Pod 的名字> 看原因；引擎的工作目录需要一个能提供 ReadWriteMany 卷的存储类别（设置文件里的 ENGINE_WORK_STORAGE_CLASS）。排除之后重新运行" \
             kubectl -n "$S_NAMESPACE" rollout status "deployment/$ENGINE" --timeout=300s
     fi
@@ -2012,7 +2026,7 @@ copy_store() {
         # they stay stopped when the copy fails: the next step says so. A container that mounts
         # the store's volume and runs the gateway's image reads it out into the archive.
         services=(gateway)
-        [ -z "$S_ENGINE_IMAGE" ] || services+=(engine)
+        [ -z "$ENGINE_IMAGE" ] || services+=(engine)
         next="网关的容器已经停止，数据目录没有改动。要先用原来的版本恢复服务，运行 docker compose -f $COMPOSE_FILE start ${services[*]}。确认镜像 $copy_image 在这台服务器上；然后重新运行这条命令"
         checked "$next" docker compose -f "$COMPOSE_FILE" stop "${services[@]}"
         docker run --rm --user root --network none --volume "wsim-store:$STORE_DIR:ro" \
@@ -2054,7 +2068,7 @@ load_record() {
     S_NAMESPACE=$(record_value NAMESPACE)
     IMAGE=$(record_value IMAGE)
     VARIANT=$(record_value VARIANT)
-    S_ENGINE_IMAGE=$(record_value ENGINE_IMAGE)
+    ENGINE_IMAGE=$(record_value ENGINE_IMAGE)
     S_PORT=$(record_value PORT)
 }
 

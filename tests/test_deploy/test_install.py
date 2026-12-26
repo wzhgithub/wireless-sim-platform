@@ -561,6 +561,21 @@ def test_a_server_without_a_gpu_is_installed_with_the_variant_without_it(tmp_pat
     assert not [call for call in rig.calls() if "nvidia-device-plugin" in " ".join(call)]
 
 
+def test_the_record_of_the_installation_gives_the_cluster_version_as_the_precheck_did(
+    tmp_path: Path,
+) -> None:
+    # What the precheck found about the cluster is written into the record of the installation
+    # for the runs that follow (ADR-0016): the server's version as the precheck gave it, with no
+    # blank carried over from the report's line.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+
+    run = rig.install("install", settings=write_settings(rig))
+
+    assert run.status == 0, run.text
+    assert record(rig.output / "install.record")["CLUSTER_VERSION"] == "v1.31.2"
+
+
 def test_an_owner_who_wants_no_gpu_stack_gets_the_variant_without_it_even_with_a_gpu(
     tmp_path: Path,
 ) -> None:
@@ -613,6 +628,8 @@ def test_one_settings_file_gives_the_objects_of_kubernetes_and_the_file_of_compo
     objects = documents(rig.output / "kubernetes.yaml")
     compose = yaml.safe_load((rig.output / "compose.yaml").read_text(encoding="utf-8"))
     image = "registry.internal:5000/wsim-gateway:gpu"
+    # The engine's image comes from the same registry as the gateway's: the nodes fetch both.
+    engine_image = f"registry.internal:5000/wsim/ns3-lena:5.4@{digest}"
     # Both ways run the same image, named with the registry the settings give, and start the
     # gateway with the same certificate and the same engine work directory.
     pod = gateway_pod(objects)
@@ -653,10 +670,56 @@ def test_one_settings_file_gives_the_objects_of_kubernetes_and_the_file_of_compo
     assert base64.b64decode(tls["data"]["tls.key"]) == b"-----BEGIN PRIVATE KEY-----\n"
     installation = record(rig.output / "install.record")
     assert installation["IMAGES"] == "registry"
+    assert installation["ENGINE_IMAGE"] == engine_image
     assert installation["ENGINE_IMAGE_DIGEST"] == digest
+    assert installation["CLUSTER_VERSION"] == "v1.31.2"
     assert installation["INSTALLED"] == "no"
     assert "控制台地址：https://wsim.example.org" in run.text
     assert_never_builds(rig)
+
+
+def test_the_engine_is_installed_under_the_registry_the_settings_name(tmp_path: Path) -> None:
+    # Images come from a registry: the nodes fetch the engine's image from it as they fetch the
+    # gateway's, so it is named under the registry in everything the installer writes.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    image = f"wsim/ns3-lena:5.4@sha256:{'b2' * 32}"
+
+    run = rig.install(
+        "install",
+        "--dry-run",
+        settings=write_settings(rig, REGISTRY="registry.internal:5000", ENGINE_IMAGE=image),
+    )
+
+    assert run.status == 0, run.text
+    named = f"registry.internal:5000/{image}"
+    objects = documents(rig.output / "kubernetes.yaml")
+    engine = object_named(objects, "Deployment", "wsim-engine")["spec"]["template"]["spec"]
+    assert engine["containers"][0]["image"] == named
+    compose = yaml.safe_load((rig.output / "compose.yaml").read_text(encoding="utf-8"))
+    assert compose["services"]["engine"]["image"] == named
+    assert record(rig.output / "install.record")["ENGINE_IMAGE"] == named
+
+
+def test_a_selfcheck_of_an_installation_with_the_engine_waits_for_the_engine_too(
+    tmp_path: Path,
+) -> None:
+    # The record of the installation names the engine; a selfcheck, which reads the record and
+    # not the settings, waits for the engine's rollout as an installation does.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    image = f"wsim/ns3-lena:5.4@sha256:{'e5' * 32}"
+    assert rig.install("install", settings=write_settings(rig, ENGINE_IMAGE=image)).status == 0
+    before = len(rig.calls())
+
+    check = rig.install("selfcheck")
+
+    assert check.status == 0, check.text
+    waited = calls_matching(rig.calls()[before:], "kubectl", *IN_NAMESPACE, "rollout", "status")
+    assert [call[-2] for call in waited] == [
+        "deployment/wsim-gateway",
+        "deployment/wsim-engine",
+    ], waited
 
 
 def test_the_second_engine_is_a_deployment_without_a_network_or_a_service_account_token(
