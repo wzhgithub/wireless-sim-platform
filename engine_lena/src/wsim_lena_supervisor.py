@@ -735,6 +735,8 @@ class Supervisor:
                 raise _Refused("SCHEMA_VALIDATION_ERROR", "a connection opens with one JSON object")
             if request.get("ping") == PROTOCOL_VERSION:
                 self._answer_ping(connection)
+                with contextlib.suppress(OSError):
+                    connection.close()
                 return
             if request.get("open") != PROTOCOL_VERSION:
                 raise _Refused(
