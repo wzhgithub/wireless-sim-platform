@@ -413,3 +413,31 @@ describe("the 实测数据 page's upload", () => {
     expect(within(card).queryByText("导入记录节点位置和姿态随时间变化的数据。")).toBeNull()
   })
 })
+
+describe("the 实测数据 page's layout", () => {
+  it("leads with the list of assets, and sets the upload form beside it on a wide window", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveAssets(gateway).answerWith([
+      assetSummaryFixture({ asset_id: "asset-trajectory-1", version: "1.0.0", kind: "trajectory_attitude" }),
+    ])
+    renderPageAt(gateway, "/measured-data")
+
+    const table = await screen.findByRole("table", { name: "实测数据" })
+    const upload = screen.getByRole("region", { name: "上传实测数据" })
+    // The list comes first…
+    expect(table.compareDocumentPosition(upload) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // …and stands beside the form: the two are the columns of one row, the list the wider one.
+    expect(upload.previousElementSibling?.contains(table) ?? false).toBe(true)
+    expect(upload.parentElement!.className).toContain("xl:grid-cols-[minmax(0,1fr)_")
+  })
+
+  it("keeps the list first when there is nothing to list yet, so the form never hides it", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveAssets(gateway).answerWith([])
+    renderPageAt(gateway, "/measured-data")
+
+    const upload = screen.getByRole("region", { name: "上传实测数据" })
+    expect(await screen.findByRole("heading", { name: "还没有实测数据" })).toBeDefined()
+    expect(upload.previousElementSibling?.textContent).toContain("还没有实测数据")
+  })
+})

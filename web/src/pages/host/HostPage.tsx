@@ -16,9 +16,11 @@ import type { HostStatus } from "./hostApi"
  * seconds, so a user who leaves it open watches the host work. The page leads
  * with the numbers a person opens it for — the jobs the host runs at once, the
  * slots its accelerator shares, the jobs waiting, the jobs it allows at once —
- * as statistic cards with icons, then says what the host is in a panel of
- * labelled values with its state as a tag, what it is doing, and what it allows
- * at the same time. Every number is one the gateway keeps. The platform
+ * on the tint of what each says, directly under the heading. Under them one
+ * card says what the host is, what it is doing and what it allows at the same
+ * time: three short blocks side by side, each a title over its labelled values,
+ * set apart by hairlines, with the host's state as a tag on the card's line.
+ * Every number is one the gateway keeps. The platform
  * measures nothing about the accelerator device itself, and the page says so:
  * no utilisation and no memory is shown, and what the gateway cannot tell (an
  * unnamed GPU model, uncountable slots) reads 未知 rather than an invented
@@ -92,46 +94,49 @@ export function HostPage({ refreshIntervalMs = HOST_REFRESH_INTERVAL_MS }: HostP
             <StatCard label="排队等待" value={String(status.jobs_pending)} icon={<Hourglass />} tone="warning" />
             <StatCard label="作业并发上限" value={String(status.max_job_workers)} icon={<Gauge />} />
           </StatGrid>
-          {/* items-start: each card sizes to its content, so the shorter ones
-              carry no trapped space under their rows. */}
-          <div className="grid items-start gap-6 md:grid-cols-2 xl:grid-cols-3">
-            <Panel label="主机" extra={<WorkStateTag status={status} />}>
-              <DescriptionList
-                className="host-stats"
-                items={[
-                  { label: "主机架构", content: status.host_arch },
-                  { label: "GPU 型号", content: status.gpu_model ?? "未知" },
-                ]}
-              />
-            </Panel>
-            <Panel label="作业">
-              <DescriptionList
-                className="host-stats"
-                items={[
-                  { label: "排队中的作业", content: status.jobs_pending },
-                  { label: "正在运行的作业", content: status.jobs_running },
-                ]}
-              />
-            </Panel>
-            <Panel label="容量">
-              <DescriptionList
-                className="host-stats"
-                items={[
-                  { label: "同时执行的作业数上限", content: status.max_job_workers },
-                  {
-                    label: "GPU 推理槽位",
-                    content: gpuSlotsText(status),
-                  },
-                ]}
-              />
-              <div className="flex flex-col gap-1">
-                <p className="text-xs leading-5 text-muted-foreground">
-                  平台不测量加速器本身的利用率与显存占用，因此这里不显示这些信息。
-                </p>
-                <p className="text-xs leading-5 text-muted-foreground">页面每隔几秒自动刷新一次。</p>
-              </div>
-            </Panel>
-          </div>
+          {/* Three short blocks inside one card: what the host is, what it is doing and what it
+              allows at once, side by side on a wide window and each the width of the card below
+              that, set apart by hairlines. */}
+          <Panel label="主机状态" extra={<WorkStateTag status={status} />} flush>
+            <div className="grid min-w-0 divide-y divide-border md:grid-cols-3 md:divide-x md:divide-y-0">
+              <Panel level={3} label="主机" className="p-5">
+                <DescriptionList
+                  className="host-stats"
+                  items={[
+                    { label: "主机架构", content: status.host_arch },
+                    { label: "GPU 型号", content: status.gpu_model ?? "未知" },
+                  ]}
+                />
+              </Panel>
+              <Panel level={3} label="作业" className="p-5">
+                <DescriptionList
+                  className="host-stats"
+                  items={[
+                    { label: "排队中的作业", content: status.jobs_pending },
+                    { label: "正在运行的作业", content: status.jobs_running },
+                  ]}
+                />
+              </Panel>
+              <Panel level={3} label="容量" className="p-5">
+                <DescriptionList
+                  className="host-stats"
+                  items={[
+                    { label: "同时执行的作业数上限", content: status.max_job_workers },
+                    {
+                      label: "GPU 推理槽位",
+                      content: gpuSlotsText(status),
+                    },
+                  ]}
+                />
+                <div className="flex flex-col gap-1">
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    平台不测量加速器本身的利用率与显存占用，因此这里不显示这些信息。
+                  </p>
+                  <p className="text-xs leading-5 text-muted-foreground">页面每隔几秒自动刷新一次。</p>
+                </div>
+              </Panel>
+            </div>
+          </Panel>
         </>
       )}
     </section>

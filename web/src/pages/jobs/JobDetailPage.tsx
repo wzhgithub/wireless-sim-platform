@@ -139,7 +139,9 @@ function JobSummary({ job }: { job: JobResource }): ReactElement {
     <section aria-label="作业信息" className="flex min-w-0 flex-col gap-4">
       <DescriptionList
         stacked
-        className="xl:grid-cols-[repeat(5,minmax(0,1fr))]"
+        // The job's target is a name a machine gave, the longest of its facts: on a wide window the
+        // four short facts take a fixed share each and the target the room that is left.
+        className="xl:grid-cols-[repeat(4,minmax(0,9rem))_minmax(0,1fr)]"
         items={[
           { label: "类型", content: <Badge tone="outline">{jobKindLabel(job.job_kind)}</Badge> },
           {

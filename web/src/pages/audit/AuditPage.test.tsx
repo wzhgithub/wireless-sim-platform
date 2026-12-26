@@ -263,3 +263,17 @@ describe("the audit page", () => {
     expect(document.querySelector("a[download]")).toBeNull()
   })
 })
+
+describe("the audit page's layout", () => {
+  it("sets its filters over the records, in the same card, with the way to reload at the end of the line", async () => {
+    const { identity } = identityWith()
+    renderAudit(identity)
+
+    const table = await screen.findByRole("table", { name: "审计记录" })
+    const card = table.closest(".shadow-card")
+    expect(card).not.toBeNull()
+    expect(card!.contains(screen.getByLabelText("操作人"))).toBe(true)
+    expect(card!.contains(screen.getByLabelText("操作类型"))).toBe(true)
+    expect(card!.contains(screen.getByRole("button", { name: "重新加载" }))).toBe(true)
+  })
+})

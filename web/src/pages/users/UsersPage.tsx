@@ -10,6 +10,7 @@ import {
   Button,
   CheckField,
   DataTable,
+  FormActions,
   LabeledField,
   PageHeader,
   Panel,
@@ -29,7 +30,8 @@ import "./users.css"
  * actions that reset a password, deactivate or reactivate, grant or revoke the administrator
  * role — each one behind a confirmation that says what it will also do, since
  * resetting a password or deactivating ends that user's sessions and revokes their tokens —
- * and, beneath a row, the account's access tokens. The gateway refuses an
+ * and, beneath a row, the account's access tokens; the form's main action sits
+ * at its foot, on the right. The gateway refuses an
  * administrator who would remove their own role; the page shows that refusal
  * and keeps the account as it was.
  */
@@ -202,15 +204,18 @@ export function UsersPage(): ReactElement {
               onChange={setIsAdmin}
               disabled={creating}
             />
-            <Button type="submit" disabled={creating} className="user-create-submit">
-              {creating ? "正在创建…" : "创建用户"}
-            </Button>
             {formError !== null && (
               <p role="alert" className="form-error">
                 {formError.text}
                 {formError.detail !== null && <span className="error-detail">{formError.detail}</span>}
               </p>
             )}
+            {/* The form's main action is at its foot, on the right. */}
+            <FormActions>
+              <Button type="submit" disabled={creating}>
+                {creating ? "正在创建…" : "创建用户"}
+              </Button>
+            </FormActions>
           </form>
         </Panel>
       </div>

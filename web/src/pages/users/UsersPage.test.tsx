@@ -85,6 +85,14 @@ describe("the users page", () => {
     expect(rowOf("researcher").cells[3]?.textContent).not.toBe("")
   })
 
+  it("sets the form's main action at its foot, on the right", async () => {
+    renderUsers(identityWith().identity)
+    await waitFor(() => expect(rowOf("admin")).toBeDefined())
+
+    const submit = screen.getByRole("button", { name: "创建用户" })
+    expect(submit.parentElement?.className.split(" ")).toEqual(expect.arrayContaining(["justify-end"]))
+  })
+
   it("creates a user and shows them in the table", async () => {
     const user = userEvent.setup()
     const { identity } = identityWith()

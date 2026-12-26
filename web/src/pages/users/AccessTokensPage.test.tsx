@@ -117,3 +117,18 @@ describe("the access-tokens page", () => {
     expect(revoked).toBeDefined()
   })
 })
+
+describe("the access-tokens page's layout", () => {
+  it("leads with the list of tokens, and sets the offer that creates one beside it on a wide window", async () => {
+    renderPage(identityWith().identity)
+
+    const table = await screen.findByRole("table", { name: "访问令牌" })
+    const form = screen.getByLabelText("令牌名称").closest("form")!
+    // The list comes first…
+    expect(table.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // …and stands beside the offer: the two are the columns of one row, the list the wider one.
+    const offer = form.closest("section")!
+    expect(offer.previousElementSibling?.contains(table) ?? false).toBe(true)
+    expect(offer.parentElement!.className).toContain("xl:grid-cols-[minmax(0,1fr)_")
+  })
+})
