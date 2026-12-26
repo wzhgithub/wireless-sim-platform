@@ -217,7 +217,9 @@ const tintOf: Record<StatTone, readonly [ground: string, word: string]> = {
  * One number a page leads with, as the reference pages draw one: its name in a small line, and
  * beneath it the number itself, large, both on the tint of what the number says — or, when it says
  * nothing in particular, on white with the ink. Inline, the number stands at the end of its name's
- * line instead, on the same tint.
+ * line instead, on the same tint; where the two do not fit on one line of a narrow card, the number
+ * takes a line of its own under the name, whole, rather than pushing past the card or cutting the
+ * name to nothing.
  */
 export function StatCard({
   label,
@@ -233,7 +235,7 @@ export function StatCard({
   return (
     <div
       className={cn(
-        inline ? "flex min-w-0 items-center justify-between gap-3 rounded-tile px-3.5 py-2" : "flex min-w-0 flex-col gap-1 rounded-panel p-4",
+        inline ? "flex min-w-0 flex-wrap items-center justify-between gap-x-3 rounded-tile px-3.5 py-2" : "flex min-w-0 flex-col gap-1 rounded-panel p-4",
         !plain && ground,
         plain &&
           (bare
@@ -242,8 +244,8 @@ export function StatCard({
         className,
       )}
     >
-      {/* Inline, the name gives way to the number: it is cut with an ellipsis in a narrow card,
-          and the number stays whole. On its own line, it never shrinks. */}
+      {/* The name is cut with an ellipsis only where it alone is wider than the card; a name beside its
+          number is never cut: the number wraps below first. On its own line, the name never shrinks. */}
       <p
         className={cn(
           "flex min-w-0 items-center gap-1.5 truncate text-field font-medium",
@@ -258,7 +260,7 @@ export function StatCard({
         )}
         {label}
       </p>
-      <p className={cn("text-figure font-heading tracking-[-0.6px] whitespace-nowrap", word)}>{value}</p>
+      <p className={cn("text-figure font-heading tracking-[-0.6px] whitespace-nowrap", inline && "ml-auto shrink-0", word)}>{value}</p>
     </div>
   )
 }
