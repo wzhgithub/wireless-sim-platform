@@ -156,8 +156,9 @@ class StationResourcesResponse(TwinFrozenModel):
     ``prb_granted`` counts the ``Physical Resource Block`` s its scheduler granted and
     ``prb_available`` those of every slot of the run. ``resource_utilisation`` is the share of the
     latter that were granted — the measure of the windowed playback, over the whole run — and
-    ``carrying_efficiency_bytes_per_prb`` the payload the station delivered on its grants divided
-    by their number of blocks: absent when it was granted none.
+    ``carrying_efficiency_bytes_per_prb`` the payload delivered on its grants divided by their
+    number of blocks: what the station sent on the grants of its own queue, and what its terminals
+    sent it on the uplink grants it gave them. It is absent when it was granted none.
     """
 
     node_id: str = Field(min_length=1)

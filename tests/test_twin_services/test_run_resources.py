@@ -231,3 +231,98 @@ def test_the_route_counts_the_handovers_of_a_run(
     ]
     assert len(traced) == 1
     assert body.json()["handover_count"] == len(traced) == 1
+
+
+# -- a station that grants the uplink ----------------------------------------------------------
+
+
+#: A packet of the granted cell: 64 bytes at MCS 0 are on the air for 0.704 ms, 36 of the 50
+#: blocks of a 1 ms slot, so the station grants one packet in each of the 300 slots of the run.
+GRANTING_BLOCKS_PER_PACKET = 36
+GRANTING_PACKET_BYTES = 64
+GRANTING = SLOTS * GRANTING_BLOCKS_PER_PACKET
+GRANTING_PAYLOAD = SLOTS * GRANTING_PACKET_BYTES
+
+
+def granted_scenario() -> Any:
+    """One base station granting its uplink in slots of 50 blocks, to a terminal that sends it one
+    64-byte packet in every slot; the station sends nothing down to it."""
+    builder = ScenarioBuilder("granted-cell", duration_s=DURATION_S)
+    builder.with_profiles(
+        access_profile(
+            "station",
+            NodeRole.GATEWAY,
+            stack="mac.ul_grant.v1",
+            stack_params={"total_prbs": BLOCKS_PER_SLOT, "slot_duration_s": SLOT_S},
+        ),
+        access_profile("terminal", stack="mac.ul_grant.v1", stack_params={}),
+    )
+    builder.with_node("bs", "station", position=(0.0, 0.0, 10.0))
+    builder.with_node("ue", "terminal", position=(30.0, 0.0, 1.5))
+    builder.with_link("ue", "bs")
+    builder.flows["up"] = TrafficFlowSpec(
+        flow_id="up",
+        src_node_id="ue",
+        dst_node_id="bs",
+        model=model("traffic.cbr.v1", rate_pps=RATE_PPS),
+        start_s=0.0,
+        stop_s=DURATION_S,
+        packet_size_bytes=GRANTING_PACKET_BYTES,
+        mcs=0,
+    )
+    return builder.build()
+
+
+@pytest.fixture
+def granted_run(store: SqliteArtifactStore) -> Any:
+    return make_run(store, granted_scenario())
+
+
+def test_a_station_that_grants_the_uplink_is_measured_by_what_its_terminals_sent_it(
+    store: SqliteArtifactStore, granted_run: Any
+) -> None:
+    """The station sends nothing itself. It is granted 300 x 36 of its 300 x 50 blocks, and the
+    payload it delivered is the uplink its terminal sent on them, 300 packets of 64 bytes: its
+    ``Carrying Efficiency`` is that payload over the blocks it granted."""
+    (station,) = resources_of(store, granted_run).values()
+
+    assert (station.prb_granted, station.prb_available) == (GRANTING, AVAILABLE)
+    assert station.prb_granted == 10800 and station.prb_available == 15000
+    assert station.resource_utilisation == pytest.approx(GRANTING / AVAILABLE)
+    assert station.payload_delivered_bytes == GRANTING_PAYLOAD == 19200
+    assert station.carrying_efficiency_bytes_per_prb == pytest.approx(GRANTING_PAYLOAD / GRANTING)
+    # Each window of 100 ms holds 100 slots, each granting 36 of its 50 blocks.
+    frames = (
+        TwinReplayService(store)
+        .get_playback_frames(
+            granted_run.run_id, granted_run, from_idx=0, limit=1000, window_ms=DEFAULT_WINDOW_MS
+        )
+        .frames
+    )
+    assert [frame.stations[0].prb_utilization for frame in frames] == pytest.approx([0.72] * 3)
+
+
+def test_the_analyzer_reports_a_granting_station_s_resources(
+    store: SqliteArtifactStore, granted_run: Any
+) -> None:
+    report = TwinWindowAnalyzer().analyze(granted_run, Path(store.root))
+    (station,) = report["stations"]
+    assert station["prb_granted"] == GRANTING and station["prb_available"] == AVAILABLE
+    assert station["payload_delivered_bytes"] == GRANTING_PAYLOAD
+    assert station["carrying_efficiency_bytes_per_prb"] == pytest.approx(
+        GRANTING_PAYLOAD / GRANTING
+    )
+
+
+def test_the_gateway_carries_a_granting_station_s_resources(as_alice: TestClient) -> None:
+    run_id = run_over_gateway(as_alice, granted_scenario())
+
+    body = as_alice.get(f"/api/v1/twin/runs/{run_id}/resources").json()
+    (station,) = body["stations"]
+    assert station["node_id"] == "bs" and body["handover_count"] == 0
+    assert (station["prb_granted"], station["prb_available"]) == (GRANTING, AVAILABLE)
+    assert station["resource_utilisation"] == pytest.approx(GRANTING / AVAILABLE)
+    assert station["payload_delivered_bytes"] == GRANTING_PAYLOAD
+    assert station["carrying_efficiency_bytes_per_prb"] == pytest.approx(
+        GRANTING_PAYLOAD / GRANTING
+    )

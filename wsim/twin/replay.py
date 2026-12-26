@@ -23,9 +23,10 @@ Beside the windows, a folded run says of each ``Base Station`` over the whole ru
 granted and what it carried (:meth:`AggregatedRun.resources`): the blocks its scheduler granted,
 the blocks it had, the ``Resource Utilisation`` of the one over the other — the same share each
 window's ``prb_utilization`` is, over a longer time — and its ``Carrying Efficiency``, the payload
-it sent that was delivered divided by the blocks it was granted. A station that granted no blocks,
-as one whose access is not scheduled in blocks does not, has no carrying efficiency: there is
-nothing to divide by.
+delivered on its grants divided by the blocks it was granted: what the station sent on the grants
+of its own queue, and what its terminals sent it on the uplink grants it gave them. A station that
+granted no blocks, as one whose access is not scheduled in blocks does not, has no carrying
+efficiency: there is nothing to divide by.
 
 The aggregated windows of a run are kept in memory by :class:`AggregationCache`, under the run and
 the window length, and never past a bound. Two runs share nothing there, and a cache that is
@@ -125,6 +126,9 @@ _NODE_STATE_EVENT = "node_state"
 _JAMMER_STATE_EVENT = "jammer_state"
 
 _PRB_ENTRY_FIELDS = ("slot_index", "node_id", "link_direction", "start_prb", "prb_count")
+#: The MACs by whose slots of ``Physical Resource Block`` s a node is measured: it schedules its
+#: own queue by the first, and grants the uplinks of its terminals by the second.
+_SCHEDULING_MACS = frozenset({"mac.prb_ofdma.v1", "mac.ul_grant.v1"})
 _NODE_PREFIX = "node:"
 
 #: File-level metadata key under which ``plugins_examples.geometry_propagation`` writes what each
@@ -265,7 +269,8 @@ def read_run_traces(manifest: RunManifest, source: ArtifactStore | RunSource | P
 
 def _prb_interfaces(scenario: ScenarioSpec) -> tuple[dict[str, int], dict[str, float]]:
     """The ``Physical Resource Block`` s of a slot, and the length of a slot, by the node that
-    schedules them. Only a node with ``mac.prb_ofdma.v1`` on an interface has either."""
+    schedules them. Only a node with ``mac.prb_ofdma.v1`` or ``mac.ul_grant.v1`` on an interface
+    has either."""
     blocks: dict[str, int] = {}
     slots: dict[str, float] = {}
     for node_id, node in scenario.nodes.items():
@@ -273,7 +278,7 @@ def _prb_interfaces(scenario: ScenarioSpec) -> tuple[dict[str, int], dict[str, f
         if profile is None:
             continue
         for interface in profile.interfaces:
-            if interface.protocol_stack.type == "mac.prb_ofdma.v1":
+            if interface.protocol_stack.type in _SCHEDULING_MACS:
                 params = interface.protocol_stack.params
                 blocks[node_id] = int(params.get("total_prbs", 0))
                 slots[node_id] = float(params.get("slot_duration_s", 0.001))
@@ -326,8 +331,10 @@ class StationResources:
     its blocks that were granted, as each window's is of that window's; the mean of the windows is
     the run's own share only when the run is a whole number of windows of one length, since a run
     that ends inside a window leaves a shorter last one, measured against a whole window's blocks.
-    ``payload_delivered_bytes`` is what the station itself sent and what arrived, on its grants or
-    otherwise: a packet a terminal sent to it is not the station's payload here. The ``Carrying
+    ``payload_delivered_bytes`` is what was delivered on the station's grants: what the station
+    itself sent that arrived, and — when the station grants the uplink of its terminals — what its
+    terminals sent it that arrived, which the station hands on. A packet a terminal sent to a
+    station that does not grant the uplink is not the station's payload. The ``Carrying
     Efficiency`` is that payload divided by the blocks it was granted: ``None`` when it was
     granted none, since there is then nothing to divide by.
     """
@@ -389,6 +396,9 @@ class AggregatedRun:
     """``Physical Resource Block`` s in a slot, by the station whose interface schedules them."""
     traces_prb_slot_s: Mapping[str, float] = field(default_factory=dict)
     """Length of a slot of each such station's interface, in seconds."""
+    granted_uplink: frozenset[str] = frozenset()
+    """The stations whose scheduler granted uplink blocks to terminals, so that the uplink those
+    terminals sent them is the stations' payload."""
 
     @property
     def window_s(self) -> float:
@@ -414,17 +424,22 @@ class AggregatedRun:
 
         The blocks a station granted are those of every ``prb_allocation`` its scheduler traced,
         and the blocks it had are those of every slot of the run: a station that schedules no
-        blocks had none and granted none. The payload is what the station sent that was delivered,
-        counted from its own transmissions: a packet a terminal sent it is not its payload, and a
-        station that only receives, as one whose access it does not schedule does, delivers
-        nothing here even while packets arrive at it.
+        blocks had none and granted none. The payload is what was delivered on its grants: what
+        the station sent that was delivered, counted from its own transmissions, and what the
+        terminals it granted uplink blocks to sent it that was delivered. A station that only
+        receives, and grants nothing, delivers nothing here even while packets arrive at it.
         """
         return tuple(
             StationResources(
                 node_id=node_id,
                 prb_granted=int(round(self.columns["prb_granted"][:, column].sum())),
                 prb_available=_blocks_available(self, node_id),
-                payload_delivered_bytes=int(round(self.columns["downlink_bytes"][:, column].sum())),
+                payload_delivered_bytes=int(round(self.columns["downlink_bytes"][:, column].sum()))
+                + (
+                    int(round(self.columns["uplink_bytes"][:, column].sum()))
+                    if node_id in self.granted_uplink
+                    else 0
+                ),
             )
             for column, node_id in enumerate(self.stations)
         )
@@ -600,6 +615,7 @@ class _Folder:
             columns=c,
             traces_prb_blocks=dict(self.traces.prb_blocks),
             traces_prb_slot_s=dict(self.traces.prb_slot_s),
+            granted_uplink=frozenset(self.granted_uplink),
         )
 
     # -- the packet trace --------------------------------------------------------
@@ -834,6 +850,7 @@ class _Folder:
         c = self.c
         busy: dict[tuple[int, str], set[int]] = {}
         granted: dict[tuple[int, str], int] = {}
+        self.granted_uplink: set[str] = set()
         measurements: dict[str, list[tuple[float, str | None]]] = {}
         online: dict[str, list[tuple[float, bool]]] = {}
         jamming: dict[str, list[tuple[float, bool]]] = {}
@@ -854,6 +871,8 @@ class _Folder:
                 # The event is addressed to the interface that scheduled the slot, as
                 # ``iface:<node>:<interface>``: that is the station whose load it measures.
                 scheduler = event.target_id.removeprefix("iface:").partition(":")[0]
+                if entry.link_direction == "uplink":
+                    self.granted_uplink.add(scheduler)
                 busy.setdefault((window, scheduler), set()).add(entry.slot_index)
                 granted[(window, scheduler)] = granted.get((window, scheduler), 0) + entry.prb_count
                 granted_column = self.station_column.get(scheduler)
