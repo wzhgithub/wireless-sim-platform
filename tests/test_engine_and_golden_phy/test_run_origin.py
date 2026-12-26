@@ -367,7 +367,8 @@ def test_a_store_from_before_data_origin_gains_the_columns_and_keeps_its_runs(
 ) -> None:
     """A database written before this task has no tracer columns: the store adds them when it
     opens, and a run recorded then reads as it did."""
-    from wsim.store.sqlite_store import DB_FILENAME, DB_SCHEMA_PATH
+    from wsim.contracts import DB_SCHEMA_PATH
+    from wsim.store.sqlite_store import DB_FILENAME
 
     store_root = tmp_path / "store"
     store_root.mkdir()
