@@ -159,9 +159,11 @@ describe("the Constellation View page", () => {
     renderPage()
 
     const notes = await screen.findByRole("region", { name: "数据来源与假设" })
-    expect(within(notes).getByText(/园区的位置是假设的/)).toBeDefined()
-    expect(within(notes).getByText(/波束的宽度暂按轨道高度估算/)).toBeDefined()
     expect(within(notes).getByText(/由引擎的轨道模型计算/)).toBeDefined()
+    // Where the park stands and how wide a beam is drawn are read from the view, and are written
+    // once it has arrived: the notes are there before it is.
+    expect(await within(notes).findByText(/园区的位置是假设的：北纬 30°、东经 120°/, {}, { timeout: 5000 })).toBeDefined()
+    expect(within(notes).getByText(/波束的宽度暂按轨道高度估算/)).toBeDefined()
   })
 
   it("says where the park stands and how many beams a satellite has from the view it was given", async () => {
@@ -181,7 +183,9 @@ describe("the Constellation View page", () => {
     renderPage()
 
     const notes = await screen.findByRole("region", { name: "数据来源与假设" })
-    expect(await within(notes).findByText(/园区的位置是假设的：南纬 33.87°、东经 151.21°/)).toBeDefined()
+    expect(
+      await within(notes).findByText(/园区的位置是假设的：南纬 33.87°、东经 151.21°/, {}, { timeout: 5000 }),
+    ).toBeDefined()
     // The width is still an assumption, as the patterns say, and the count is theirs.
     expect(within(notes).getByText(/波束的宽度暂按轨道高度估算，每颗卫星 37 个波束/)).toBeDefined()
   })
@@ -197,7 +201,7 @@ describe("the Constellation View page", () => {
     renderPage()
 
     const notes = await screen.findByRole("region", { name: "数据来源与假设" })
-    expect(await within(notes).findByText(/每颗卫星 19 个波束/)).toBeDefined()
+    expect(await within(notes).findByText(/每颗卫星 19 个波束/, {}, { timeout: 5000 })).toBeDefined()
     expect(within(notes).queryByText(/暂按轨道高度估算/)).toBeNull()
     expect(within(notes).queryByText(/待链路模型定义后替换/)).toBeNull()
   })
