@@ -490,6 +490,11 @@ class SimulationRunOutput(FrozenModel):
     warnings: tuple[str, ...] = ()
 
 
+Tracer = Literal["sionna_rt", "builtin_ray_caster", "measured", "estimate"]
+"""Who computed a channel trace or a ``Coverage Field`` — its ``Data Origin`` (ADR-0016): Sionna
+RT, the built-in ray caster, a measurement, or an estimate by a model."""
+
+
 class RunManifest(FrozenModel):
     run_id: str = Field(min_length=1)
     scenario_id: str = Field(min_length=1)
@@ -530,6 +535,22 @@ class RunManifest(FrozenModel):
     """
     window_ms: int = Field(default=100, gt=0)
     """Length of the statistics windows the playback aggregates a run into, in milliseconds."""
+    # Data Origin (ADR-0016). Every field below has a default, so that a manifest recorded
+    # before it existed reads as it always did.
+    tracers: tuple[Tracer, ...] = ()
+    """Who computed the channel traces the run used, each once, in alphabetical order.
+
+    A run that used no channel trace computes its channel from its propagation model, and
+    says ``estimate``. Empty only on a manifest recorded before this was written.
+    """
+    tracer_fallback_reasons: tuple[str, ...] = ()
+    """Why a trace the scenario asked of Sionna RT was computed by the built-in ray caster
+    instead, each reason once, in alphabetical order; empty when no trace fell back.
+
+    The reasons are those of ``plugins_examples.sionna_rt_adapter``: Sionna RT not installed on
+    the host, switched off by the invocation, unable to trace the scene, or finding no path for
+    a link of it.
+    """
 
 
 class JobRecord(FrozenModel):

@@ -29,6 +29,12 @@ Determinism: nothing recorded in a ``RunManifest`` depends on wall-clock time. T
 derived from the run's inputs, so repeating a run with the same plan, seed, engine and replay
 context addresses the same run record. ``timeout_s`` and :meth:`SimulationRunner.cancel` only
 decide whether a run completes, never what it computes.
+
+What a run says of the machine and of the tool that made it (ADR-0016): the manifest names the
+GPU and the CUDA version of the host, learned through PyTorch as the inference pool learns them
+(:mod:`wsim.gpu_pool.device`) and left empty where the host has none, and who computed the channel
+traces the run used (:mod:`wsim.runtime.origin`). Both are read from the host and from the traces
+at the run's end, whichever way it ends; neither enters the ``run_id``.
 """
 
 from __future__ import annotations
@@ -50,6 +56,7 @@ from wsim.contracts import (
     CapabilityMismatchError,
     ControlReplayEntry,
     EngineBackendKind,
+    MaterializedIrKind,
     ModelSpecRef,
     PluginKind,
     ReplayMode,
@@ -68,6 +75,8 @@ from wsim.contracts.protocols import (
     RunSimulator,
     SimulationEngineAdapter,
 )
+from wsim.gpu_pool import ComputeDevice, detect_compute_device
+from wsim.runtime.origin import ChannelOrigin, channel_origin
 from wsim.runtime.trace import (
     CONTROL_LOG_CATEGORY,
     EVENT_TRACE_CATEGORY,
@@ -191,6 +200,7 @@ class SimulationRunner(RunSimulator):
         persist_failed_runs: bool = True,
         stages: RunStages | None = None,
         should_cancel: Callable[[], bool] | None = None,
+        compute_device: ComputeDevice | None = None,
     ) -> None:
         """
         ``stages`` is told when the engine's phase, the traces' check and the archiving of the
@@ -198,6 +208,10 @@ class SimulationRunner(RunSimulator):
         ``should_cancel`` is asked at the same instants as the run's wall-clock budget, and a
         ``True`` ends the run as :meth:`cancel` would: as one cancelled, which computes nothing
         further.
+
+        ``compute_device`` is the accelerator of the host the manifest names; when none is given
+        the host is asked as the inference pool asks it, and a host without a GPU is recorded as
+        one, never refused.
         """
         if timeout_s is not None and timeout_s <= 0.0:
             raise ValueError("timeout_s must be positive")
@@ -205,10 +219,16 @@ class SimulationRunner(RunSimulator):
         self._persist_failed_runs = persist_failed_runs
         self._stages = stages
         self._should_cancel = should_cancel
+        self._compute_device = (
+            compute_device if compute_device is not None else detect_compute_device()
+        )
         self._lifecycle = RunnerLifecycle()
         self._cancel_requested = False
         self._started_monotonic = 0.0
         self._decisions = 0
+        # The run's verified channel traces, kept from validation for the manifest: a run that
+        # stops before validation ends has no run id, and so no manifest to say anything.
+        self._ir_paths: dict[str, Path] = {}
         self.run_id: str | None = None
         self.manifest: RunManifest | None = None
         self.error: BaseException | None = None
@@ -275,6 +295,9 @@ class SimulationRunner(RunSimulator):
                 experiment_id=experiment_id,
                 parent_run_id=parent_run_id,
             )
+            # Kept for the manifest: who computed the run's channel traces is read from these
+            # files, whichever way the run ends.
+            self._ir_paths = ir_paths
             self.run_id = derive_run_id(
                 build_plan,
                 engine_adapter,
@@ -412,14 +435,8 @@ class SimulationRunner(RunSimulator):
         self._lifecycle.move(state)
         if not self._persist_failed_runs or self.run_id is None:
             return
-        manifest = _manifest_skeleton(
-            build_plan,
-            engine_adapter,
-            replay_mode,
-            parent_run_id,
-            experiment_id,
-            venue_ref=self._venue_ref,
-            window_ms=self._window_ms,
+        manifest = self._skeleton(
+            build_plan, engine_adapter, replay_mode, parent_run_id, experiment_id
         ).model_copy(
             update={
                 "run_id": self.run_id,
@@ -431,6 +448,39 @@ class SimulationRunner(RunSimulator):
             store.save_run_manifest(manifest)
         except Exception as persistence_error:  # the run's own failure matters more
             error.add_note(f"the failed-run manifest could not be persisted: {persistence_error}")
+
+    def _skeleton(
+        self,
+        build_plan: BuildPlan,
+        engine_adapter: SimulationEngineAdapter,
+        replay_mode: ReplayMode,
+        parent_run_id: str | None,
+        experiment_id: str | None,
+    ) -> RunManifest:
+        """The run's manifest before its outcome is written on it.
+
+        It says what the run is, and — so that every number of it can show its ``Data Origin``
+        (ADR-0016) — where it ran and who computed the channel traces it used. Both are read
+        where they are found: the GPU from the host, the tracers from the traces themselves.
+        """
+        traces = [
+            self._ir_paths[artifact.ir_id]
+            for artifact in build_plan.materialized_irs
+            if artifact.kind is MaterializedIrKind.CHANNEL_TRACE_TENSOR
+            and artifact.ir_id in self._ir_paths
+        ]
+        return _manifest_skeleton(
+            build_plan,
+            engine_adapter,
+            replay_mode,
+            parent_run_id,
+            experiment_id,
+            venue_ref=self._venue_ref,
+            window_ms=self._window_ms,
+            gpu_model=self._compute_device.gpu_model,
+            cuda_version=self._compute_device.cuda_version,
+            origin=channel_origin(traces),
+        )
 
     def _as_domain_error(self, error: BaseException) -> BaseException:
         """Wrap a foreign exception so every failure surfaces as a typed ``WsimError``."""
@@ -509,14 +559,8 @@ class SimulationRunner(RunSimulator):
             )
             replay_uri = trace_uri(CONTROL_LOG_CATEGORY, replay_sha)
             checksums[CONTROL_LOG_CATEGORY] = replay_sha
-        manifest = _manifest_skeleton(
-            build_plan,
-            engine_adapter,
-            replay_mode,
-            parent_run_id,
-            experiment_id,
-            venue_ref=self._venue_ref,
-            window_ms=self._window_ms,
+        manifest = self._skeleton(
+            build_plan, engine_adapter, replay_mode, parent_run_id, experiment_id
         ).model_copy(
             update={
                 "run_id": self.run_id,
@@ -553,6 +597,9 @@ def run_simulation(
     Returns the saved ``RunManifest``. A run that stops early raises the typed error that
     stopped it (after the runner has reached its terminal state, persisted the failed run when
     the store holds its plan, and closed the engine and the hook).
+
+    The manifest names the host's own accelerator, as the host reports it; a runner told
+    otherwise is built directly (:class:`SimulationRunner`).
     """
     return SimulationRunner()(
         build_plan,
@@ -802,11 +849,15 @@ def _manifest_skeleton(
     *,
     venue_ref: str | None = None,
     window_ms: int | None = None,
+    gpu_model: str | None = None,
+    cuda_version: str | None = None,
+    origin: ChannelOrigin | None = None,
 ) -> RunManifest:
     from wsim.engine_ref.capability import detect_cpu_arch
 
     manifest = engine_adapter.capability_manifest()
     scenario = build_plan.expanded_scenario
+    channel = ChannelOrigin(tracers=(), fallback_reasons=()) if origin is None else origin
     # Which engine ran the run is the adapter's to say (ADR-0013): the containerized engine
     # declares itself, and an adapter that declares nothing is the reference engine. A job that
     # asked for one engine must never read as one the other ran.
@@ -828,6 +879,8 @@ def _manifest_skeleton(
         engine_capability_api=manifest.engine_capability_api,
         sdk_version=wsim.__version__,
         cpu_arch=cpu_arch,
+        gpu_model=gpu_model,
+        cuda_version=cuda_version,
         replay_mode=replay_mode,
         scenario_canonical_digest=build_plan.scenario_canonical_digest,
         build_plan_digest=build_plan.build_plan_digest,
@@ -844,6 +897,8 @@ def _manifest_skeleton(
         # as it was recorded, so nothing is added to it afterwards.
         venue_ref=venue_ref,
         window_ms=window_ms if window_ms is not None else 100,
+        tracers=channel.tracers,
+        tracer_fallback_reasons=channel.fallback_reasons,
     )
 
 

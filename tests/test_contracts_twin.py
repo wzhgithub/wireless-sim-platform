@@ -329,6 +329,9 @@ def test_a_run_manifest_from_before_the_twin_reads_as_it_did() -> None:
         "engine_backend": "python_ref",
         "venue_ref": None,
         "window_ms": 100,
+        # Data Origin (ADR-0016) came later still: a run from before it says nothing of tracers.
+        "tracers": [],
+        "tracer_fallback_reasons": [],
     }
 
 

@@ -393,6 +393,28 @@
       "title": "Termination Reason",
       "type": "string"
     },
+    "tracer_fallback_reasons": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Tracer Fallback Reasons",
+      "type": "array"
+    },
+    "tracers": {
+      "default": [],
+      "items": {
+        "enum": [
+          "sionna_rt",
+          "builtin_ray_caster",
+          "measured",
+          "estimate"
+        ],
+        "type": "string"
+      },
+      "title": "Tracers",
+      "type": "array"
+    },
     "venue_ref": {
       "anyOf": [
         {

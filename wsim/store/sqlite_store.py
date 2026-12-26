@@ -98,6 +98,14 @@ _TWIN_JOB_COLUMNS: tuple[tuple[str, str], ...] = (
     ("edit_seq", "INTEGER"),
 )
 
+#: Columns Data Origin (ADR-0016) gave a run, each holding one tuple field of the ``RunManifest``
+#: as canonical JSON. A run recorded before the column existed keeps ``NULL`` there and reads
+#: its tracers from its manifest, where they were written all along.
+_DATA_ORIGIN_RUN_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("tracers", "TEXT"),
+    ("tracer_fallback_reasons", "TEXT"),
+)
+
 
 class ExperimentRow(NamedTuple):
     """One row of the experiments table with what became of its runs, for the console's views.
@@ -118,6 +126,11 @@ class ExperimentRow(NamedTuple):
 def _json_text(value: BaseModel | Mapping[str, Any]) -> str:
     """Canonical JSON for storage: key order can never leak into stored content."""
     return canonical_json_bytes(value).decode("utf-8")
+
+
+def _tuple_text(values: Sequence[Any]) -> str:
+    """Canonical JSON of a tuple field, as a column of the store keeps it."""
+    return canonical_json_bytes(list(values)).decode("utf-8")
 
 
 def _guarded[**P, R](
@@ -191,6 +204,7 @@ class SqliteArtifactStore(ArtifactStore):
             conn.executescript(DB_SCHEMA_PATH.read_text(encoding="utf-8"))
             identity.upgrade_schema(conn)
             upgrade_twin_job_columns(conn)
+            upgrade_data_origin_run_columns(conn)
             if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
                 raise WsimError("SQLite refused to enable foreign key enforcement")
         except BaseException:
@@ -976,8 +990,9 @@ class SqliteArtifactStore(ArtifactStore):
                 conn.execute(
                     """INSERT INTO runs (run_id, build_plan_digest, experiment_id, parent_run_id,
                            cpu_arch, gpu_model, cuda_version, replay_mode, status,
-                           termination_reason, confidence_level, manifest_json)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           termination_reason, confidence_level, tracers,
+                           tracer_fallback_reasons, manifest_json)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(run_id) DO UPDATE SET
                            build_plan_digest=excluded.build_plan_digest,
                            experiment_id=excluded.experiment_id,
@@ -989,6 +1004,8 @@ class SqliteArtifactStore(ArtifactStore):
                            status=excluded.status,
                            termination_reason=excluded.termination_reason,
                            confidence_level=excluded.confidence_level,
+                           tracers=excluded.tracers,
+                           tracer_fallback_reasons=excluded.tracer_fallback_reasons,
                            manifest_json=excluded.manifest_json""",
                     (
                         manifest.run_id,
@@ -1002,6 +1019,8 @@ class SqliteArtifactStore(ArtifactStore):
                         manifest.runner_state.value,
                         manifest.termination_reason,
                         manifest.confidence_level.value,
+                        _tuple_text(manifest.tracers),
+                        _tuple_text(manifest.tracer_fallback_reasons),
                         _json_text(manifest),
                     ),
                 )
@@ -1678,6 +1697,18 @@ def upgrade_twin_job_columns(conn: sqlite3.Connection) -> None:
     for name, definition in _TWIN_JOB_COLUMNS:
         if name not in columns:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+
+
+def upgrade_data_origin_run_columns(conn: sqlite3.Connection) -> None:
+    """Give the ``runs`` table the columns Data Origin (ADR-0016) added to a run's record.
+
+    As for the ``jobs`` table above: the schema file only creates missing tables, so a column
+    added to an existing table is added here, on every store open, once.
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+    for name, definition in _DATA_ORIGIN_RUN_COLUMNS:
+        if name not in columns:
+            conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {definition}")
 
 
 def _job_stage_event_from_row(row: sqlite3.Row) -> JobStageEvent:
