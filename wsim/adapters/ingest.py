@@ -20,6 +20,7 @@ import tempfile
 from pathlib import Path
 
 from wsim.adapters.archive_curve import ArchiveCurveAdapter
+from wsim.adapters.ephemeris import TleEphemerisAdapter
 from wsim.adapters.raw import local_path
 from wsim.contracts import (
     ArtifactIntegrityError,
@@ -36,11 +37,13 @@ from wsim.contracts.protocols import ArtifactStore, DataAdapterPlugin
 #: Object-store category that holds every canonical ``Collected Data Asset`` file.
 ASSET_CATEGORY = "assets"
 
-#: The adapter that ingests a raw export of each ``DataAssetKind`` the Digital Twin added. The
-#: four kinds the platform began with are named by ``wsim.cli.main.BUILTIN_ADAPTERS``; an archive
-#: curve, which the comparison of algorithms and of runs is read from, is named here, by its kind.
+#: The adapter that ingests a raw export of each ``DataAssetKind`` added since the platform began.
+#: The four kinds it began with are named by ``wsim.cli.main.BUILTIN_ADAPTERS``. An archive curve,
+#: which the comparison of algorithms and of runs is read from, and an ephemeris, the places of
+#: satellites imported from a snapshot of two-line elements (ADR-0015), are named here, by kind.
 ADAPTERS_BY_KIND: dict[DataAssetKind, type[DataAdapterPlugin]] = {
     DataAssetKind.ARCHIVE_CURVE: ArchiveCurveAdapter,
+    DataAssetKind.EPHEMERIS: TleEphemerisAdapter,
 }
 
 
