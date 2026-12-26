@@ -99,3 +99,36 @@ with SqliteArtifactStore(store_root) as store:
 
 The command line does exactly this: `--preset` registers the bundle file, and `RunExecutor` compiles
 against `official_plugins()`.
+
+## Constellations
+
+Beside the `Scenario Preset` bundles, four `Constellation` documents ship as code in
+`constellations.py` (ADR-0015). A constellation is a document apart from a `ScenarioSpec`, as a
+`Twin Venue` is: it says which satellites there are, and a scenario says what communicates through
+them. Every builder is deterministic code, so a constellation built twice has one digest.
+
+| Constellation | Builder | `Orbital Shell` s (altitude, inclination, planes × satellites to a plane) | Satellites | Bands, service / feeder |
+| --- | --- | --- | --- | --- |
+| `starlink-gen1@1.0.0` | `build_starlink_gen1_constellation` | 550 km, 53°, 72 × 22; 540 km, 53.2°, 72 × 22; 570 km, 70°, 36 × 20; 560 km, 97.6°, 6 × 58 and 4 × 43 | 4,408 | Ku / Ka |
+| `leo-1200@1.0.0` | `build_leo_1200_constellation` | 1,200 km, 60°, 6 × 12 | 72 | S / Ka |
+| `meo-10000@1.0.0` | `build_meo_10000_constellation` | 10,000 km, 55°, 2 × 5 | 10 | S / Ka |
+| `geo@1.0.0` | `build_geo_constellation` | 35,786 km, equatorial, 1 × 1 | 1 | S / Ka |
+
+- **Starlink's first generation** is the four layers it was authorised as. Its fourth layer carries
+  two counts of satellites to a plane, so it is two shells of one altitude and one inclination.
+  Its user link is in Ku band. What is not public is assumed and marked so in the module: the
+  band of its feeder link, the payload, and where the four planes of 43 satellites stand among the
+  six planes of 58.
+- **The other three** stand at the altitudes 3GPP publishes figures for, so that the model's
+  results can be set against TR 38.811 and TR 38.821. They serve in S band, the band of the
+  reports' Doppler figures; a copy with `service_band="Ka"` is the Ka-band case. Their plane counts
+  are assumptions of the preset.
+- **Every preset is transparent** and has one `Feeder Station`, in the city of the park, which is
+  assumed to stand near 30° north and 120° east. To run with other stations, another payload or
+  another band, copy the preset (`model_copy`) and change the copy.
+- **Where each satellite is at the start** follows from the numbers of its shell alone, as
+  `wsim.engine_ref.orbits.initial_phase_deg` says. The geostationary satellite is started over the
+  meridian of the park.
+
+A run names the constellation it was made with in `RunManifest.constellation_ref`, which is what
+`Constellation.ref` gives: `constellation_id@version`.
