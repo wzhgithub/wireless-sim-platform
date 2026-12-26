@@ -1,8 +1,8 @@
 # 基于 ns-3 的 Python-first 无线通信仿真平台 — 需求工程与领域建模文档
 
 > **文档状态**：需求基线（18 项）与扩展性深度评审（13 项，Q1–Q13）已全部闭环，可直接作为首期（Phase 1）架构与工程实现基线  
-> **参考输入**：[基于ns-3的无线通信智能仿真平台总体技术报告.docx](../reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx) ｜ [扩展性深度评审记录](./extensibility-grill.md)  
-> **配套文档**：[GLOSSARY.md](../../GLOSSARY.md) ｜ [ADR 索引](../adr/)（ADR 0001–0009）
+> **参考输入**：[基于ns-3的无线通信智能仿真平台总体技术报告.docx](../reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx) ｜ [扩展性深度评审记录](./extensibility-grill.md) ｜ [外观重构、GPU 一键部署与卫星通信评审记录](./redesign-deploy-ntn-grill.md)  
+> **配套文档**：[GLOSSARY.md](../../GLOSSARY.md) ｜ [ADR 索引](../adr/)（ADR 0001–0016；其中 0010 至 0016 的索引见 2.5 节）
 
 ---
 
@@ -37,6 +37,7 @@
 - 轻量单机/双机本地优先闭环：**100+ 核 x64 + RTX 5090 32 GB** 主力机承载唯一权威 SQLite + 内容寻址本地受控目录 + Parquet + `RunManifest` + 轻量作业网关；**NVIDIA DGX Spark（20 核 ARM64 + Blackwell 128 GB 统一内存）**承载本地 70B 级大模型想定生成、校验调试与超大内存预处理；固化 ns-3 底座提供双架构容器（`linux/arm64` + `linux/amd64`）。
 - 入口优先级：**Python SDK + CLI + 受控大模型工具接口优先**，轻量只读 Web 报告/拓扑回放可选。
   - 更新（2026-12-22）：Web 入口的范围已扩展为可提交仿真、管理用户的网页控制台，不再是只读报告，见 [ADR-0010](../adr/0010-authenticated-web-console-on-the-job-gateway.md)；Python SDK、CLI 与受控工具接口的优先级不变。
+  - 更新（2026-12-26）：双机分工不变，DGX Spark 负责编写想定和开发调试，x86_64 服务器负责运行仿真。有三处已经改变：平台的镜像只为 x86_64 构建；服务器上通过一条命令在 Kubernetes 上完成部署；第二个引擎作为独立的服务运行。见 2.5 节。
 
 **非目标（Out of Scope for Phase 1）**
 - 不支持在 Python 中覆写逐包 PHY/CRC 数学公式或从零编写全新高频 C++ MAC 状态机（需通过内部 `ModelFactory` 走版本化引擎基线升级）。
@@ -78,6 +79,32 @@
 2. `HYBRID_CALIBRATED` — 实测数据与经过标定的物理模型/Sionna-RT/PER 表混合；
 3. `MODEL_ASSUMPTION` — 纯物理模型或未实测标定参数假设下的相对比较；
 4. `EXTRAPOLATED_OR_FALLBACK` — 显式启用了 `clamp` 越界外推、`hold_last` 或 `fallback_model`。
+
+### 2.5 后续评审的决定索引（ADR-0010 至 ADR-0016）
+
+本基线定稿之后，项目又做过三次评审。它们的决定记录在下面几份文档里。这些决定按“只增不改”的方式扩展本基线。与本基线原有表述不一致的地方，以较新的记录为准。
+
+| 范围 | 决定 | 记录 |
+|---|---|---|
+| 网页控制台 | 控制台由远程作业网关提供，用户登录后使用，只走加密连接 | [ADR-0010](../adr/0010-authenticated-web-console-on-the-job-gateway.md) |
+| 仿真引擎 | 只保留 Python 参考引擎，不编译任何东西。后来由 ADR-0013 修订为两个引擎 | [ADR-0011](../adr/0011-one-simulation-engine-the-python-reference-engine.md) |
+| 数字孪生与双引擎 | 平台增加数字孪生。容器化的 ns-3 + 5G-LENA 引擎作为第二个引擎后端，接在同一个接口上 | [ADR-0013](../adr/0013-digital-twin-architecture-dual-engine-and-realtime-idl.md) |
+| 网页控制台的外观 | 以三个参考页面为准。全站采用课题四的视觉语言，数字孪生合并为一个孪生工作区。它取代了 ADR-0012 | [ADR-0014](../adr/0014-the-web-consoles-look-follows-the-three-reference-pages.md) |
+| 卫星通信仿真 | 在 Python 引擎里仿真非地面网络，覆盖低轨、中轨和同步轨道，直到无线接口的定时关系 | [ADR-0015](../adr/0015-satellite-communication-is-simulated-in-the-python-engine.md) |
+| 一键部署 | 在运行 Kubernetes 的 x86_64 + NVIDIA GPU 服务器上，用一条命令完成带 GPU 的部署，包括安装、升级、备份和自检 | [ADR-0016](../adr/0016-the-platform-is-installed-by-one-command-on-kubernetes-with-a-gpu.md) |
+
+与本基线原有表述不一致的地方有三处：
+
+- **镜像只为 x86_64 构建**。本基线写的是双架构（arm64 和 amd64）镜像。现在 DGX Spark 只作为编写想定的机器，不运行平台的镜像。
+- **第二个引擎的运行方式**。ADR-0013 原来规定每次运行启动一个独立的引擎容器。现在引擎作为独立的服务运行，与网关分开。
+- **卫星链路的定时关系由 Python 引擎实现**。本基线把 3GPP 协议栈的保真度交给容器化的引擎。卫星链路是例外。
+
+ADR-0012 已被 ADR-0014 取代，所以没有单列。
+
+两次评审的问答记录如下，其中有已核实的事实、每一题的回答和实施的顺序：
+
+- [扩展性深度评审问答记录](./extensibility-grill.md)（Q1–Q13）
+- [外观重构、GPU 一键部署与卫星通信评审问答](./redesign-deploy-ntn-grill.md)（Q1–Q51）
 
 ---
 

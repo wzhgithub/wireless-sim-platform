@@ -133,7 +133,7 @@ A versioned document that describes a place to simulate, on its own: its bounds,
 _Avoid_: Scene, map, 3D model, world, scenario file
 
 **Base Station (基站)**:
-A `Heterogeneous Node` of role `GATEWAY` or `RELAY` that carries a cell, through which `Terminal Node`s access the network.
+A `Heterogeneous Node` that carries a cell, through which `Terminal Node`s access the network: on the ground one of role `GATEWAY` or `RELAY`, in a constellation a `Regenerative Payload`.
 _Avoid_: gNB, eNB, Node B, access point, cell (for the node)
 
 **Terminal Node (终端节点)**:
@@ -145,7 +145,7 @@ The one `Base Station` through which a `Terminal Node`'s access traffic passes a
 _Avoid_: Parent node, anchor, attached station, serving cell (for the node)
 
 **Cell Handover (小区切换)**:
-The transfer of a `Terminal Node` from one `Serving Base Station` to another at a virtual time, decided by a `Control Policy Plugin` from the terminal's measurements of its neighbouring stations.
+The transfer of a `Terminal Node` from the cell serving it to another at a virtual time. Between cells on the ground it is decided by a `Control Policy Plugin` from the terminal's measurements of its neighbouring cells; between a satellite's moving `Beam`s it follows the terminal's place beneath them. A cell is carried by a `Base Station`, on the ground or on a `Regenerative Payload`, and a satellite's beams are its cells.
 _Avoid_: Handoff, roaming, reassociation, cell reselection
 
 **Physical Resource Block (物理资源块)**:
@@ -171,6 +171,104 @@ _Avoid_: Live feed, telemetry stream, live sync, WebSocket pipe, data feed
 **Twin Snapshot (孪生快照)**:
 The saved state of a twin session at one virtual time: its scene, the moment of the playback, and the view and parameters as they stood, kept to be restored or downloaded later. It is a view of a session, and not a checkpoint of the `Simulation Engine`.
 _Avoid_: Save file, screenshot, view state, checkpoint
+
+**Twin Workspace (孪生工作区)**:
+The part of the `Web Console` given to one `Twin Venue`: its scene fills the screen, and the panels and the timeline beside it read the same `Run` at the same simulation time.
+_Avoid_: Twin pages, twin portal, twin dashboard, control room
+
+**Data Origin (数据来源)**:
+What stands behind a value the `Digital Twin` shows: a configuration, a derivation from geometry, a `Simulation Engine` statistic, a derivation from a `Collected Data Asset`, or a network identity or event. Every `Coverage Field`, link and metric has one, and an estimate is never shown in the place of an exact value.
+_Avoid_: Lineage class, origin tag, data tag
+
+**Calibration (校准)**:
+The correction of a `Coverage Field` by measurements taken at its `Twin Venue`, fitted on part of them. A venue that has not been measured has none, and says so.
+_Avoid_: Bias correction, regression (alone), fitting (alone), tuning
+
+**Hold-out Error (留出误差)**:
+The error of a `Calibration`, in decibels, measured on measured points it was not fitted on. It is what says how far the twin's field may be trusted where nobody measured.
+_Avoid_: Test error, validation error, residual error
+
+### Non-Terrestrial Networks
+
+**Non-Terrestrial Network (非地面网络)**:
+A network in which satellites, and not only `Base Station`s on the ground, stand between `Terminal Node`s and the rest of the network.
+_Avoid_: Space network, satellite network (for the model), NTN network
+
+**Satellite Node (卫星节点)**:
+A `Heterogeneous Node` that moves along an `Orbit` and carries radio traffic between the ground and a `Constellation`, and between satellites over `Inter-Satellite Link`s.
+_Avoid_: Sat, bird, space node, relay satellite
+
+**Orbit (轨道)**:
+The path a `Satellite Node` keeps about the Earth, fixed by its parameters, so that the node's place follows from the simulation time alone.
+_Avoid_: Trajectory (for a satellite), track, path
+
+**Orbital Shell (轨道壳层)**:
+The `Orbit`s of one altitude and one inclination that make up one ring of a `Constellation`, each carrying the same number of `Satellite Node`s.
+_Avoid_: Layer, ring (alone), plane set
+
+**Constellation (星座)**:
+A named set of `Satellite Node`s in one or more `Orbital Shell`s, defined apart from the `ScenarioSpec` that says what communicates through it.
+_Avoid_: Satellite system, fleet, Starlink (for the general concept)
+
+**Ephemeris (星历)**:
+The place of a `Satellite Node` at each simulation time, computed from its `Orbit` or imported as a `Collected Data Asset`.
+_Avoid_: TLE (for the place), orbit data, satellite state
+
+**Service Link (业务链路)**:
+The radio path between a `Satellite Node` and a `Terminal Node`.
+_Avoid_: User link, access link, space link
+
+**Feeder Link (馈电链路)**:
+The radio path between a `Satellite Node` and a `Feeder Station`.
+_Avoid_: Gateway link, ground link, backhaul (for the radio path)
+
+**Feeder Station (信关站)**:
+The station on the ground whose antenna a `Satellite Node` reaches over a `Feeder Link`, and through which a `Constellation` joins the rest of the network.
+_Avoid_: Gateway (alone), earth station, ground station
+
+**Constellation View (星座视图)**:
+The `Digital Twin`'s scene of a `Constellation` about the Earth — its orbits, its satellites, the reach of their beams and the terminals on the ground — from which a `Twin Venue` is reached.
+_Avoid_: Globe view, earth view, satellite map
+
+**Transparent Payload (透明转发)**:
+A `Satellite Node` that only amplifies and forwards what it receives, so that its `Service Link` and `Feeder Link` form one radio path and the `Base Station` stands on the ground.
+_Avoid_: Bent pipe, relaying payload, straight-through payload
+
+**Regenerative Payload (星上再生)**:
+A `Satellite Node` that carries the `Base Station` on board, receives what a terminal sends, and sends it on from the satellite.
+_Avoid_: Onboard gNB (for the concept), processing payload, regenerating payload
+
+**Inter-Satellite Link (星间链路)**:
+The path between two `Satellite Node`s over which traffic passes without reaching the ground. A `Regenerative Payload` uses it; a `Transparent Payload` does not.
+_Avoid_: ISL (alone), laser link, cross-link
+
+**Satellite Handover (卫星切换)**:
+The transfer of a `Terminal Node`'s service from one `Satellite Node` to another. With a `Transparent Payload` the `Serving Base Station` need not change.
+_Avoid_: Beam handover, satellite reselection, space handover
+
+**Beam (波束)**:
+One of the several spot beams of a `Satellite Node`. Each covers a footprint on the ground and forms a cell of its own, with its own `Physical Resource Block`s. A beam is held on the ground or moves with the satellite, as the constellation's preset says; a terminal passes from one beam to another as a `Cell Handover`.
+_Avoid_: Spot beam, spot (alone), coverage cone
+
+**Carrier Doppler Shift (载波多普勒频移)**:
+The signed shift of a carrier's frequency caused by the rate at which a link's range changes. On a `Service Link` the terminal compensates most of it; what remains is the residual.
+_Avoid_: Doppler (alone), Doppler offset, frequency drift
+
+**Doppler Spread (多普勒扩展)**:
+The width of the band over which a terminal's motion spreads what it receives on a terrestrial link. It sets how fast the fading varies and carries no sign.
+_Avoid_: Doppler (alone), fading bandwidth, Doppler bandwidth
+
+**Resource Utilisation (资源块利用率)**:
+The share of a `Base Station`'s `Physical Resource Block`s that were granted, counted as granted whether or not each carried payload.
+_Avoid_: Load, PRB usage, utilisation (alone)
+
+**Carrying Efficiency (承载效率)**:
+The payload a `Base Station` delivered, divided by the `Physical Resource Block`s it was granted.
+_Avoid_: Payload efficiency, PRB efficiency, spectral efficiency
+
+**Load Level (业务量档位)**:
+How a scenario's traffic stands against the capacity of its network: within capacity, at the edge, or over it.
+_Avoid_: Traffic regime, load regime, congestion level
 
 ### Control Plane
 
