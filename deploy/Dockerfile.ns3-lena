@@ -52,13 +52,18 @@ RUN git clone --quiet --depth 1 --branch "${NR_TAG}" https://gitlab.com/cttc-len
 # The runner, built by the build system of ns-3 itself (engine_lena/CMakeLists.txt).
 COPY engine_lena/ ns-3/scratch/wsim-lena-runner/
 
+# Only the runner is built, with the libraries of ns-3 and 5G-LENA it links, under the name the
+# build system of ns-3 gives a program that lives in scratch/<directory>/ with a CMake file of its
+# own: scratch_<directory>_<program>. The script of ns-3 cannot be asked for a program by that
+# name: it takes the path of a program instead, and stops with "Target to build does not exist",
+# which is what an earlier build of this image did.
 RUN cd ns-3 \
  && arch="${TARGETARCH:-$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')}" \
  && test "${arch}" = amd64 -o "${arch}" = arm64 \
  && ./ns3 configure --disable-examples --disable-tests -d release \
       --enable-modules="core;network;internet;applications;point-to-point;mobility;antenna;spectrum;buildings;propagation;config-store;flow-monitor;nr" \
       -- -DWSIM_NS3_VERSION="${NS3_TAG}" -DWSIM_LENA_VERSION="${NR_TAG}" -DWSIM_CPU_ARCH="linux/${arch}" \
- && ./ns3 build scratch_wsim-lena-runner_wsim-lena-runner -j "${JOBS}"
+ && cmake --build cmake-cache --target scratch_wsim-lena-runner_wsim-lena-runner -j "${JOBS}"
 
 FROM ubuntu:24.04 AS runtime
 

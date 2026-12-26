@@ -106,7 +106,15 @@ def test_the_runner_is_built_by_the_build_system_of_ns3_from_the_repository_s_ow
 
     assert "COPY engine_lena/ ns-3/scratch/wsim-lena-runner/" in text
     assert "./ns3 configure" in text
-    assert "./ns3 build scratch_wsim-lena-runner_wsim-lena-runner" in text
+    # Only the runner is built, by the target the build system of ns-3 gives it. The script of
+    # ns-3 cannot be asked for it by that name: it takes the path of a built program instead and
+    # stops ("Target to build does not exist"), which is what an earlier build of this image did.
+    build = next(arguments for keyword, arguments in instructions() if "cmake --build" in arguments)
+    assert (
+        'cmake --build cmake-cache --target scratch_wsim-lena-runner_wsim-lena-runner -j "${JOBS}"'
+        in build
+    )
+    assert "./ns3 build" not in text
     assert "--enable-modules=" in text and ";nr" in text  # only what the engine needs is compiled
     assert "-DWSIM_CPU_ARCH=" in text  # the engine says which architecture it was built for
     # The switches are those the script of ns-3 takes: it has no --no-... switches, and the
