@@ -127,8 +127,12 @@ VENUE_NAME = "滨江科创园"
 #: version of its own, and a store that holds the earlier one keeps it.
 VENUE_VERSION = "2.0.0"
 SCENARIO_ID = VENUE_ID
-#: The scene of the rebuilt park, under a name of its own for the same reason as the version.
-BUNDLE_ID = "campus-binjiang-riverfront"
+#: The scene of the park whose terminals move and are handed from station to station. The store
+#: keeps the name of a scene for the content it was first stored with, as it keeps a version of a
+#: venue, so a scene of the park that changes is shipped under a name of its own: the rebuilt park
+#: with its terminals standing still is ``campus-binjiang-riverfront``, and this one is stored
+#: beside it in a store seeded before the park's terminals moved.
+BUNDLE_ID = "campus-binjiang-handover"
 
 #: The identifier of the reference page's document, and the copy of it shipped beside this module.
 DOCUMENT_ID = "riverfront-v1"
@@ -842,7 +846,7 @@ def build_campus_binjiang_bundle(venue: TwinVenue | None = None) -> TwinSceneBun
     )
     return TwinSceneBundle(
         bundle_id=BUNDLE_ID,
-        name="滨江科创园：滨河园区与五座楼顶基站",
+        name="滨江科创园：行人车辆移动与基站切换",
         description="按参考页面内嵌的场所数据重建的滨江科创园：核心区 63 栋楼，外围 249 栋背景楼，"
         "街道排成 6 × 5 的网格，南面是滨江。144 名行人、32 辆车和 24 路固定监控共 200 个终端："
         "固定监控接入离它最近的楼顶基站；行人和车辆从离它们最近的基站接入，沿路线移动时由引擎"

@@ -10,7 +10,7 @@ The measurement is one function, :func:`measure_scene`, so that a test and the c
 read the same numbers. From the repository's root::
 
     uv run python -m tests.test_e2e_twin.benchmark                     # both scenes, 60 s
-    uv run python -m tests.test_e2e_twin.benchmark --scenes campus-binjiang-riverfront \
+    uv run python -m tests.test_e2e_twin.benchmark --scenes campus-binjiang-handover \
         --duration-s 5
     uv run python -m tests.test_e2e_twin.benchmark --trace-memory --json scale.json
 
@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 
 #: The scene of the campus (滨江科创园) and the preset of the high-speed corridor, by bundle id.
-CAMPUS_SCENE = "campus-binjiang-riverfront"
+CAMPUS_SCENE = "campus-binjiang-handover"
 HIGH_SPEED_SCENE = "high-speed-hetero"
 SCALE_SCENES = (CAMPUS_SCENE, HIGH_SPEED_SCENE)
 

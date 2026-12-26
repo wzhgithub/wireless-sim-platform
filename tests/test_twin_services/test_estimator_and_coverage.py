@@ -208,7 +208,7 @@ def test_an_estimate_answers_well_inside_fifty_milliseconds(bundle_id: str) -> N
 def test_an_edit_on_the_largest_venue_is_estimated_at_once_once_its_paths_are_traced() -> None:
     """The first estimate of the 312-building campus traces a path for every terminal and station;
     an edit that follows retraces none, and answers inside fifty milliseconds."""
-    scene = SCENES["campus-binjiang-riverfront"]
+    scene = SCENES["campus-binjiang-handover"]
     obstacles = VENUES["campus-binjiang"].obstacles
     estimator = LiveEstimator()
     estimator.estimate(scene, obstacles)

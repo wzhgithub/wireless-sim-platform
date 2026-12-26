@@ -199,10 +199,16 @@ levels, chosen against the blocks a station has, and what a station's payload is
 carrying efficiency, which today is what the station itself sent and what arrived — for a station
 of the park, what it handed to the core — and never what the terminals sent it.
 
-The park is version `2.0.0` and its scene is `campus-binjiang-riverfront`. The store keeps a version
-of a venue, and the name of a scene, for the content it was first stored with, so the park rebuilt
-from the page is stored beside the one shipped before it, and a store that holds the earlier one
-still starts. The workbench opens the first scene of its library when its address names none, and in
-such a store that is the earlier park's scene `campus-binjiang`; until the workbench follows the
-`venue` parameter the overview sends, the rebuilt park is chosen by name in the workbench's scene
-picker.
+The park is version `2.0.0`, and the scene of the park whose terminals move and are handed over is
+`campus-binjiang-handover`. The store keeps a version of a venue, and the name of a scene, for the
+content it was first stored with, so a scene of the park that changes is shipped under a name of
+its own: the park rebuilt from the page, its terminals standing still, is
+`campus-binjiang-riverfront`, and the park that moves is stored beside it in a store seeded before
+its terminals moved. (The park shipped before the rebuild is `campus-binjiang`.) Where a store
+already holds another scene under the name of one the platform ships, the gateway keeps the scene
+that is there, writes which scene it could not store under that name and whose scene stands in its
+place — the platform's own, as an earlier build shipped it, or a user's — and starts all the same.
+The workbench opens the first scene of its library when its address names none, and in a store
+that holds the earlier park's scene `campus-binjiang` that is the one it opens; until the
+workbench follows the `venue` parameter the overview sends, the park that moves is chosen by name
+in the workbench's scene picker.

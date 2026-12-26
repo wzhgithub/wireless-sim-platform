@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from presets_examples.venues import build_builtin_catalog
+from presets_examples.venues import build_builtin_catalog, build_campus_binjiang_venue
 from wsim.contracts import ArtifactIntegrityError, TwinVenueRef, sha256_canonical
 from wsim.store import SqliteArtifactStore
 from wsim.store.twin_store import TwinStore, seed_builtin_twin_catalog
@@ -184,6 +184,34 @@ def test_a_store_seeded_before_the_park_was_rebuilt_takes_the_rebuilt_park_besid
     rebuilt = twin.get_venue("campus-binjiang", "2.0.0")
     assert rebuilt.name == "滨江科创园" and len(rebuilt.obstacles) == 312
     assert twin.get_scene_bundle("campus-binjiang").venue.version == "1.0.0"
-    assert twin.get_scene_bundle("campus-binjiang-riverfront").venue == TwinVenueRef(
+    assert twin.get_scene_bundle("campus-binjiang-handover").venue == TwinVenueRef(
         venue_id="campus-binjiang", version="2.0.0", sha256=sha256_canonical(rebuilt)
     )
+
+
+def test_a_store_seeded_before_the_park_moved_takes_the_moving_park_beside_the_earlier_scene(
+    twin: TwinStore,
+) -> None:
+    """The park's scene changed after it was shipped from the reference page: its pedestrians and
+    vehicles walk and drive its routes now, and are handed from station to station. A scene of the
+    library is kept under its name for the content it was first stored with, so the park that
+    moves is shipped under a name of its own. A store that holds the earlier scene is still
+    seeded, and keeps the earlier scene under the earlier name."""
+    rebuilt = build_campus_binjiang_venue()
+    twin.save_venue(rebuilt)
+    earlier = bundle_of(rebuilt, bundle_id="campus-binjiang-riverfront")
+    twin.save_scene_bundle(earlier)
+
+    seed_builtin_twin_catalog(twin)
+
+    assert twin.get_scene_bundle("campus-binjiang-riverfront") == earlier
+    moving = twin.get_scene_bundle("campus-binjiang-handover")
+    assert moving == next(
+        bundle
+        for bundle in build_builtin_catalog().bundles
+        if bundle.venue.venue_id == "campus-binjiang"
+    )
+    assert moving.venue == TwinVenueRef(
+        venue_id="campus-binjiang", version="2.0.0", sha256=sha256_canonical(rebuilt)
+    )
+    assert "handover" in moving.scenario.plugin_bindings

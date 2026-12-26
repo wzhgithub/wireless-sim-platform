@@ -77,7 +77,7 @@ PRIMITIVES_OF_THE_PYTHON_ENGINE = frozenset(
 )
 
 BUNDLE_IDS = (
-    "campus-binjiang-riverfront",
+    "campus-binjiang-handover",
     "campus-small-walk",
     "lab-studio-patrol",
     "factory-demo-agv-inspection",
