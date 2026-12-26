@@ -370,6 +370,14 @@ class ServedGateway:
                 lines.put(line)
 
         threading.Thread(target=pump, daemon=True).start()
+        try:
+            self._wait_until_serving(lines)
+        except BaseException:
+            self.__exit__()  # a gateway that did not start is still a process to end
+            raise
+
+    def _wait_until_serving(self, lines: queue.Queue[str]) -> None:
+        """Read the gateway's own log until it says where it serves."""
         deadline = time.monotonic() + STARTUP_TIMEOUT_S
         while not self.url:
             try:
