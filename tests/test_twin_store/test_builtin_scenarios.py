@@ -46,7 +46,6 @@ from presets_examples.venues.campus_binjiang import (
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
     LinkRole,
-    LoadLevel,
     ModelSpecRef,
     NodeRole,
     ScenarioSpec,
@@ -56,6 +55,7 @@ from wsim.contracts import (
     TwinVenue,
     sha256_canonical,
 )
+from wsim.contracts.enums import LoadLevel
 from wsim.engine_ref import reference_capability_manifest
 from wsim.engine_ref.primitives import build_mobility
 from wsim.scheduler.official import official_plugins

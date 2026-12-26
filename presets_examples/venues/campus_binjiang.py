@@ -102,7 +102,6 @@ from wsim.contracts import (
     ControlScope,
     HeterogeneousNodeSpec,
     LinkRole,
-    LoadLevel,
     LogicalLinkSpec,
     NodeProfile,
     NodeRole,
@@ -123,6 +122,7 @@ from wsim.contracts import (
     VenueSceneryItem,
     sha256_canonical,
 )
+from wsim.contracts.enums import LoadLevel
 from wsim.store import SeededRng
 
 VENUE_ID = "campus-binjiang"

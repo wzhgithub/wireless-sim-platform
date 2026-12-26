@@ -21,7 +21,8 @@ import pytest
 
 from presets_examples.venues import build_campus_binjiang_scenario
 from wsim.compiler import compile_scenario
-from wsim.contracts import FailureReasonCode, LoadLevel, NodeRole, RunManifest
+from wsim.contracts import FailureReasonCode, NodeRole, RunManifest
+from wsim.contracts.enums import LoadLevel
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.runtime.trace import CONTROL_LOG_CATEGORY, EVENT_TRACE_CATEGORY, PACKET_TRACE_CATEGORY
 from wsim.scheduler.executor import RunExecutor

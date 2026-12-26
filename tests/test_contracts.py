@@ -21,7 +21,6 @@ from wsim.contracts import (
     EnvironmentSpec,
     HeterogeneousNodeSpec,
     KnobTargetLevel,
-    LoadLevel,
     MaterializedIrKind,
     ModelSpecRef,
     NodeProfile,
@@ -32,6 +31,7 @@ from wsim.contracts import (
     ScenarioSpec,
     sha256_canonical,
 )
+from wsim.contracts.enums import LoadLevel
 
 SCHEMAS_DIR = Path(__file__).resolve().parents[1] / "schemas"
 

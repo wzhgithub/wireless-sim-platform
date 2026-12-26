@@ -29,7 +29,6 @@ from wsim.contracts import (
     InterferencePruningPolicy,
     JammerSpec,
     LinkRole,
-    LoadLevel,
     LogicalLinkSpec,
     ModelSpecRef,
     NodeProfile,
@@ -42,6 +41,7 @@ from wsim.contracts import (
     VenueRoute,
     VenueSceneryItem,
 )
+from wsim.contracts.enums import LoadLevel
 from wsim.contracts.twin import SceneryKind
 
 #: The only primitive version the Python engine implements.
