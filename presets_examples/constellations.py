@@ -20,6 +20,11 @@ What is assumed, because it is not public, is marked so on the preset that assum
 - The three constellations at the altitudes of 3GPP serve in S band, the band of the report's
   Doppler figures, and feed in Ka band. The reports tabulate Ka band as well: a copy of a preset
   with ``service_band="Ka"`` is the Ka-band case.
+
+The numbers a ``Service Link`` of a preset uses in a band — its frequencies, its antenna, its
+terminal and its count of beams — are had from :func:`service_link_parameters`, with the source of
+every figure and every assumption, so that a result can say what it used. The models and the
+figures come from :mod:`wsim.engine_ref.ntn_channel`; the ``Constellation`` itself is unchanged.
 """
 
 from __future__ import annotations
