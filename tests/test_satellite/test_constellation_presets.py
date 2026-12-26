@@ -28,7 +28,7 @@ from wsim.contracts.constellation import (
 )
 from wsim.engine_ref.orbits import is_visible, satellite_state, to_local_frame
 
-STARLINK_GEN1_LAYERS: list[tuple[float, float, int, int, int]] = [
+STARLINK_GEN1_SHELLS: list[tuple[float, float, int, int, int]] = [
     # altitude km, inclination, planes, satellites to a plane, satellites in all
     (550.0, 53.0, 72, 22, 1584),
     (540.0, 53.2, 72, 22, 1584),
@@ -36,6 +36,17 @@ STARLINK_GEN1_LAYERS: list[tuple[float, float, int, int, int]] = [
     (560.0, 97.6, 6, 58, 348),
     (560.0, 97.6, 4, 43, 172),
 ]
+
+#: How the five ``Orbital Shell`` s of the preset are named: for the altitude and the inclination
+#: each is, and the two of one altitude and one inclination apart. The glossary sets ``layer``
+#: aside for an ``Orbital Shell``, so no id carries it.
+STARLINK_GEN1_SHELL_IDS = (
+    "shell-550-53",
+    "shell-540-53.2",
+    "shell-570-70",
+    "shell-560-97.6-a",
+    "shell-560-97.6-b",
+)
 
 
 def shells_of(constellation: Constellation) -> list[tuple[float, float, int, int, int]]:
@@ -51,13 +62,15 @@ def shells_of(constellation: Constellation) -> list[tuple[float, float, int, int
     ]
 
 
-def test_starlinks_first_generation_is_the_four_layers_it_was_authorised_as() -> None:
+def test_starlinks_first_generation_is_the_four_orbital_shells_it_was_authorised_as() -> None:
     starlink = build_starlink_gen1_constellation()
 
-    assert shells_of(starlink) == STARLINK_GEN1_LAYERS
-    assert sum(layer[4] for layer in STARLINK_GEN1_LAYERS) == starlink.satellite_count == 4408
-    # The four layers the owner named: the fourth carries two counts of satellites to a plane.
-    assert len({(layer[0], layer[1]) for layer in shells_of(starlink)}) == 4
+    assert shells_of(starlink) == STARLINK_GEN1_SHELLS
+    assert tuple(shell.shell_id for shell in starlink.shells) == STARLINK_GEN1_SHELL_IDS
+    assert sum(shell[4] for shell in STARLINK_GEN1_SHELLS) == starlink.satellite_count == 4408
+    # The four orbital shells the owner named: the fourth carries two counts of satellites to a
+    # plane, and so is two shells here.
+    assert len({(shell[0], shell[1]) for shell in shells_of(starlink)}) == 4
     assert (starlink.constellation_id, starlink.version) == ("starlink-gen1", "1.0.0")
     assert starlink.name
 
@@ -75,10 +88,10 @@ def test_starlinks_first_generation_serves_ku_through_a_transparent_payload_and_
     assert starlink.feeder_stations == (PARK_FEEDER_STATION,)
 
 
-def test_the_two_groups_of_the_polar_layer_do_not_share_a_plane() -> None:
-    """The layer at 97.6° is six planes of 58 satellites and four of 43. The filing gives the
-    counts; where the four stand among the six is an assumption of the preset, and it keeps all
-    ten planes apart."""
+def test_the_two_groups_of_the_polar_shell_do_not_share_a_plane() -> None:
+    """The orbital shell at 97.6° is six planes of 58 satellites and four of 43. The filing gives
+    the counts; where the four stand among the six is an assumption of the preset, and it keeps
+    all ten planes apart."""
     starlink = build_starlink_gen1_constellation()
     ascensions = [
         round(shell.raan_offset_deg + 360.0 * plane / shell.plane_count, 6)

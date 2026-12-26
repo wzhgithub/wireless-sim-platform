@@ -114,11 +114,12 @@ them. Every builder is deterministic code, so a constellation built twice has on
 | `meo-10000@1.0.0` | `build_meo_10000_constellation` | 10,000 km, 55°, 2 × 5 | 10 | S / Ka |
 | `geo@1.0.0` | `build_geo_constellation` | 35,786 km, equatorial, 1 × 1 | 1 | S / Ka |
 
-- **Starlink's first generation** is the four layers it was authorised as. Its fourth layer carries
-  two counts of satellites to a plane, so it is two shells of one altitude and one inclination.
-  Its user link is in Ku band. What is not public is assumed and marked so in the module: the
-  band of its feeder link, the payload, and where the four planes of 43 satellites stand among the
-  six planes of 58.
+- **Starlink's first generation** is the four orbital shells it was authorised as. Its fourth
+  carries two counts of satellites to a plane, so it is two `Orbital Shell`s of one altitude and
+  one inclination. Its `Service Link` is in Ku band. What is not public is assumed and marked so
+  in the module: the band of its `Feeder Link`, the payload, and where the four planes of 43
+  satellites stand among the six planes of 58. Its shells are named for what they are:
+  `shell-550-53`, `shell-540-53.2`, `shell-570-70`, `shell-560-97.6-a` and `shell-560-97.6-b`.
 - **The other three** stand at the altitudes 3GPP publishes figures for, so that the model's
   results can be set against TR 38.811 and TR 38.821. They serve in S band, the band of the
   reports' Doppler figures; a copy with `service_band="Ka"` is the Ka-band case. Their plane counts

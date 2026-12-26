@@ -13,10 +13,10 @@ reference.
 
 What is assumed, because it is not public, is marked so on the preset that assumes it:
 
-- Starlink's user link is in Ku band; the band of its feeder link, the payload of its satellites
-  and the right ascensions of the planes of its fourth layer are not public. The preset takes its
-  feeder link to be in Ka band, its payload to be transparent, and the four planes of 43
-  satellites of the fourth layer to stand between the six planes of 58.
+- Starlink's `Service Link` is in Ku band; the band of its `Feeder Link`, the payload of its
+  satellites and the right ascensions of the planes of its fourth orbital shell are not public.
+  The preset takes its `Feeder Link` to be in Ka band, its payload to be transparent, and the
+  four planes of 43 satellites of the fourth orbital shell to stand between the six planes of 58.
 - The three constellations at the altitudes of 3GPP serve in S band, the band of the report's
   Doppler figures, and feed in Ka band. The reports tabulate Ka band as well: a copy of a preset
   with ``service_band="Ka"`` is the Ka-band case.
@@ -53,27 +53,28 @@ def _shell(
 
 
 def build_starlink_gen1_constellation() -> Constellation:
-    """The first generation of Starlink as it was authorised: 4,408 satellites in four layers.
+    """The first generation of Starlink as it was authorised: 4,408 satellites in four orbital
+    shells.
 
-    Three of the layers are each one ``Orbital Shell``. The fourth, at 560 km and 97.6°, carries
-    58 satellites in six of its planes and 43 in the other four, so it is two shells of one
-    altitude and one inclination: the planes of the second group stand at 45° from those of the
-    first, an assumption, which keeps all ten planes apart.
+    Three of the orbital shells are each one ``Orbital Shell``. The fourth, at 560 km and 97.6°,
+    carries 58 satellites in six of its planes and 43 in the other four, so it is two shells of
+    one altitude and one inclination: the planes of the second group stand at 45° from those of
+    the first, an assumption, which keeps all ten planes apart.
     """
     return Constellation(
         constellation_id="starlink-gen1",
         version=_VERSION,
         name="星链第一代（授权轨道）",
-        description="星链第一代星座，按公开授权的四个轨道层建成，共 4,408 颗卫星。",
+        description="星链第一代星座，按公开授权的四个轨道壳层建成，共 4,408 颗卫星。",
         payload="transparent",
         service_band="Ku",
         feeder_band="Ka",
         shells=(
-            _shell("layer-1", 550.0, 53.0, 72, 22),
-            _shell("layer-2", 540.0, 53.2, 72, 22),
-            _shell("layer-3", 570.0, 70.0, 36, 20),
-            _shell("layer-4a", 560.0, 97.6, 6, 58),
-            _shell("layer-4b", 560.0, 97.6, 4, 43, raan_offset_deg=45.0),
+            _shell("shell-550-53", 550.0, 53.0, 72, 22),
+            _shell("shell-540-53.2", 540.0, 53.2, 72, 22),
+            _shell("shell-570-70", 570.0, 70.0, 36, 20),
+            _shell("shell-560-97.6-a", 560.0, 97.6, 6, 58),
+            _shell("shell-560-97.6-b", 560.0, 97.6, 4, 43, raan_offset_deg=45.0),
         ),
     )
 

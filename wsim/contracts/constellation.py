@@ -11,9 +11,9 @@ An ``OrbitalShell`` is one altitude and one inclination: the planes of that orbi
 satellites each plane carries, all alike. How the satellites of a shell are spread over it at the
 start of the simulation follows from the shell's own parameters — the counts of its planes and of
 its satellites to a plane, its phasing factor and its two offsets — and from nothing else; the
-rule itself is mathematics, and is in :mod:`wsim.engine_ref.orbits`. A layer whose planes carry
-different numbers of satellites, as one layer of the first Starlink generation does, is written as
-two shells of the same altitude and inclination.
+rule itself is mathematics, and is in :mod:`wsim.engine_ref.orbits`. One authorised orbital shell
+whose planes carry different numbers of satellites — the fourth of the first Starlink generation
+does — is written as two ``OrbitalShell`` s of the same altitude and inclination.
 
 Every model is frozen, refuses a field it does not declare, and refuses a number that is NaN or
 infinite. A rule that needs more than one field is a validator on its model, so that it holds
