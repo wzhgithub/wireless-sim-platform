@@ -137,7 +137,11 @@ A run names the constellation it was made with in `RunManifest.constellation_ref
 The contracts of a constellation are reached as `wsim.contracts.Constellation`, `OrbitalShell`,
 `FeederStation` and `PARK_FEEDER_STATION`. `schemas/constellation.schema.json` is the same contract
 for a tool outside Python, as the schema of a `Twin Venue` is: each of the four presets above is a
-document that file accepts.
+document that file accepts. As with every exported schema, a rule that reads two fields at once is
+not written in the file — two `Orbital Shell`s or two `Feeder Station`s under one id, or a phasing
+factor that is not below its shell's count of planes. The platform checks those rules when it reads
+the document, so a document the file alone accepts can still be refused by
+`Constellation.model_validate`.
 
 Instead of the analytic orbits, the places of the satellites may come from a snapshot of two-line
 element sets, imported as an `Ephemeris` — a `Collected Data Asset` held by the digest of its
