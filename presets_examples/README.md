@@ -180,6 +180,10 @@ that is a limit of this backhaul and not of the park's access.
 The reference page lists five stations and no core. In the twin's playback the core is listed with
 the five stations, as a sixth `Base Station` with no terminal attached to it, since it is a
 `GATEWAY`: its uplink throughput is the whole park's. That listing follows from the decision above.
+The console is to draw a `GATEWAY` that no terminal is linked to differently from the five
+stations, so that the core does not pass for a sixth station of the park as the reference page
+lists them; that is a task of the line of work that owns the console, and the listing here does
+not wait for it.
 
 The park's stations still show no resource utilisation, so they carry no carrying efficiency and
 the park has no load levels. A park run answers `0` blocks granted and `0` blocks available for
