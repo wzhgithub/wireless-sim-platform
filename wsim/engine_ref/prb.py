@@ -35,6 +35,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from wsim.contracts import NodeRole
 from wsim.contracts.twin import PrbAllocationEntry
 from wsim.engine_ref.measurements import BASE_STATION_ROLES
 from wsim.engine_ref.primitives import PrbOfdmaParams
@@ -96,6 +97,10 @@ class PrbState:
     #: Blocks allocated over the run so far, and slots in which a plan was made.
     allocated_prb_slots: int = 0
     planned_slots: int = 0
+    #: How many cells the interface schedules, each with its own budget of ``total_prbs`` blocks:
+    #: one, or one per ``Beam`` of a ``Satellite Node`` (ADR-0015, "Beams"), set when the world is
+    #: built. A link's cell is the beam its destination stands in.
+    cells: int = 1
 
 
 class LinkQueues:
@@ -216,6 +221,7 @@ def next_slot_start(now_s: float, slot_s: float) -> float:
 def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     """A scheduling slot opened. The interface plans its grants when it is free to send."""
     from wsim.engine_ref import traffic
+    from wsim.engine_ref.world import PRIORITY_START
 
     interface.opportunity_pending = False
     if interface.busy:
@@ -223,6 +229,21 @@ def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
         traffic.schedule_next(world, interface)
         return
     plan_slot(world, interface)
+    state = interface.prb
+    assert state is not None
+    if not state.grants:
+        # Nothing waiting can be sent in this slot — a link whose destination stands in no beam
+        # of the satellite. The next slot is looked at when it opens, and not this one again.
+        params = interface.mac
+        assert isinstance(params, PrbOfdmaParams)
+        world.schedule(
+            next_slot_start(world.now + params.slot_duration_s / 2.0, params.slot_duration_s),
+            PRIORITY_START,
+            SLOT_EVENT,
+            interface,
+        )
+        interface.opportunity_pending = True
+        return
     traffic.schedule_next(world, interface)
 
 
@@ -278,6 +299,8 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
         history.granted_bits = 0
 
     total = params.total_prbs
+    # Each cell — the interface's one, or each beam of a satellite — has its own budget of blocks.
+    used_in_cell: dict[int, int] = {}
     used = 0
     grants: list[PrbGrant] = []
     granted: dict[str, int] = {}  # packets granted so far, per link, in this slot
@@ -292,11 +315,17 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
             # ``count``-th of its line; the first is asked for directly.
             packet = queued_lines.packet(destination, count)
             assert packet.link is not None
+            cell = cell_of(world, interface, packet.link)
+            if cell is None:
+                continue  # the destination stands in no beam of the satellite: nothing carries it
             demand = demand_prbs(world, interface, packet)
-            if used + demand > total:
-                continue  # not enough blocks are left for a whole packet: the link waits
+            if used_in_cell.get(cell, 0) + demand > total:
+                continue  # not enough blocks left in the cell for a whole packet: the link waits
             node_id, direction = granted_node(interface, packet.link)
-            grants.append(PrbGrant(destination, node_id, direction, demand, used))
+            grants.append(
+                PrbGrant(destination, node_id, direction, demand, used_in_cell.get(cell, 0))
+            )
+            used_in_cell[cell] = used_in_cell.get(cell, 0) + demand
             used += demand
             granted[destination] = count + 1
             history = state.history.setdefault(destination, LinkHistory())
@@ -370,20 +399,35 @@ def demand_prbs(world: SimulationWorld, interface: InterfaceRuntime, packet: Que
 def granted_node(interface: InterfaceRuntime, link: LogicalLink) -> tuple[str, str]:
     """The node a grant is given to, and the direction it is sent in.
 
-    A ``Base Station`` sends downlink, to the packet's destination. Anything else sends uplink,
+    A ``Base Station`` sends downlink, to the packet's destination, and so does a ``Satellite
+    Node``, whose beams carry its downlink to the terminals in them. Anything else sends uplink,
     and the blocks are its own.
     """
-    if interface.node.role in BASE_STATION_ROLES:
+    if interface.node.role in BASE_STATION_ROLES or interface.node.role is NodeRole.SATELLITE:
         return link.dst_node_id, "downlink"
     return interface.node.node_id, "uplink"
 
 
+def cell_of(world: SimulationWorld, interface: InterfaceRuntime, link: LogicalLink) -> int | None:
+    """The cell a link's blocks come from: the one cell of an interface that has no beams, or, for
+    a ``Satellite Node``, the index of the ``Beam`` its destination stands in — ``None`` when it
+    stands in none, and the link is given no blocks."""
+    state = interface.prb
+    if state is None or state.cells == 1:
+        return 0
+    beam = world.satellites.beam_of(interface.node.node_id, link.dst_node_id, world.now)
+    return None if beam is None else beam.index
+
+
 def utilization(interfaces: list[InterfaceRuntime]) -> tuple[int, int, float]:
     """``(blocks used, blocks there are, share used)`` of the slot each PRB interface planned
-    last, summed over the PRB interfaces of a view."""
+    last, summed over the PRB interfaces of a view. A satellite's blocks are those of all its
+    beams."""
     used = sum(item.prb.used_prbs for item in interfaces if item.prb is not None)
-    params = [item.mac for item in interfaces if isinstance(item.mac, PrbOfdmaParams)]
-    total = sum(item.total_prbs for item in params)
+    total = 0
+    for item in interfaces:
+        if isinstance(item.mac, PrbOfdmaParams) and item.prb is not None:
+            total += item.mac.total_prbs * item.prb.cells
     return used, total, used / total if total else 0.0
 
 

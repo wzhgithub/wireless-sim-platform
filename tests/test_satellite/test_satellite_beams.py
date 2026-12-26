@@ -375,3 +375,94 @@ def test_a_terminal_sees_the_power_it_receives_from_its_satellite_fall_as_it_lea
     # changes little over a footprint. The power varies by more than half a decibel over the pass
     # and by less than four.
     assert max(received) - min(received) == pytest.approx(2.5, abs=0.8)
+
+
+# ---------------------------------------------------------------------------
+# A beam is a cell with Physical Resource Blocks of its own
+# ---------------------------------------------------------------------------
+
+
+def beam_cell_scenario(*, west_m: float = -27_500.0) -> ScenarioSpec:
+    """A satellite scheduling its downlink with ``mac.prb_ofdma.v1`` over two terminals in two of
+    its beams, 55 km apart across its track, each sent a stream of packets that takes a whole
+    slot's budget of one block. ``west_m`` is where the western terminal stands."""
+    builder = ScenarioBuilder("beam-cells", duration_s=0.2)
+    builder.with_propagation("prop.log_distance.v1", exponent=1.0)
+    builder.with_profiles(
+        profile("terminal", NodeRole.TERMINAL, interface("rf0", S_BAND)),
+        profile(
+            "satellite",
+            NodeRole.SATELLITE,
+            interface(
+                "service",
+                S_BAND,
+                stack="mac.prb_ofdma.v1",
+                stack_params={"scheduler": "rr", "total_prbs": 1},
+            ),
+            mobility="mob.orbit.v1",
+        ),
+    )
+    builder.with_node("ue-east", "terminal", position=(27_500.0, 0.0, 1.5))
+    builder.with_node("ue-west", "terminal", position=(west_m, 0.0, 1.5))
+    builder.nodes["sat-1"] = satellite_node()
+    builder.with_link(
+        "sat-1", "service", "ue-east", "rf0", link_id="down-east", role=LinkRole.SERVICE
+    )
+    builder.with_link(
+        "sat-1", "service", "ue-west", "rf0", link_id="down-west", role=LinkRole.SERVICE
+    )
+    for terminal in ("ue-east", "ue-west"):
+        builder.with_flow(
+            f"to-{terminal}", "sat-1", terminal, rate_pps=1000.0, packet_size_bytes=64, mcs=0
+        )
+    spec = builder.build()
+    return spec.model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+
+
+def test_each_beam_of_a_satellite_has_its_own_resource_blocks() -> None:
+    """Two terminals in two beams of one satellite are each offered the whole budget of a beam. A
+    packet takes a slot's budget of one block, so with one budget for the satellite only one of
+    the two would be sent in a slot; with one per beam, both are, slot after slot."""
+    adapter = prepared(beam_cell_scenario())
+    world = adapter._require_world()
+    east = world.satellites.beam_of("sat-1", "ue-east", 0.0)
+    west = world.satellites.beam_of("sat-1", "ue-west", 0.0)
+    assert east is not None and west is not None and east.index != west.index
+
+    adapter.step_until(0.2)
+
+    grants = [
+        event.payload
+        for event in adapter.collect_trace_events()
+        if event.event_kind == "prb_allocation"
+    ]
+    # Both streams are flowing by the third slot: from then on each slot that carries anything
+    # carries one packet to
+    # each terminal, one block each, from the budget of its own beam.
+    by_slot: dict[int, dict[str, int]] = {}
+    for grant in grants:
+        by_slot.setdefault(grant["slot_index"], {})[grant["node_id"]] = grant["prb_count"]
+    assert by_slot[2] == {"ue-east": 1, "ue-west": 1}
+    assert by_slot[4] == {"ue-east": 1, "ue-west": 1}
+    # The satellite's blocks are those of all its beams.
+    view = adapter.snapshot_views(["iface:sat-1:service"])["iface:sat-1:service"]
+    assert view.extra["prb_total"] == 19
+    assert view.extra["prb_used"] == 2
+
+
+def test_a_terminal_in_no_beam_of_a_satellite_is_granted_none_of_its_blocks() -> None:
+    """A satellite's beams carry what it sends: a terminal standing in none of them is given no
+    blocks, and the blocks of its link's beam go to no one else."""
+    adapter = prepared(beam_cell_scenario(west_m=-300_000.0))  # far outside the footprint
+
+    adapter.step_until(0.2)
+
+    grants = [
+        event.payload
+        for event in adapter.collect_trace_events()
+        if event.event_kind == "prb_allocation"
+    ]
+    assert grants and {grant["node_id"] for grant in grants} == {"ue-east"}
+    results = adapter.collect_results()
+    delivered = {record.dst_node_id for record in results.packet_records if record.delivered_hop}
+    assert delivered == {"ue-east"}

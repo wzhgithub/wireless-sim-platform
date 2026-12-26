@@ -51,9 +51,11 @@ from wsim.contracts.constellation import (
 )
 from wsim.engine_ref.ntn_channel import (
     CALIBRATION_ORBIT_ALTITUDES_KM,
+    X_AT_HALF_POWER,
     SatelliteParameterSet,
     beam_boresights,
     beam_gain_db,
+    bessel_j1,
     payload_parameters,
 )
 from wsim.engine_ref.orbits import SatelliteState
@@ -120,10 +122,26 @@ class BeamLayout:
     def beam_at(self, u: float, v: float) -> BeamPosition | None:
         """The beam the direction ``(u, v)`` of the UV plane stands in, or ``None`` when it stands
         in none: the beam whose boresight is nearest, when that is within a cell's radius."""
-        found = self.beams_at(np.asarray([[u, v]], dtype=np.float64))
-        if found[0][0] < 0:
+        nearest, best = -1, math.inf
+        for index, (u_b, v_b) in enumerate(self.boresights):
+            distance = (u - u_b) ** 2 + (v - v_b) ** 2
+            if distance < best:
+                nearest, best = index, distance
+        if best > self.cell_radius**2 * (1.0 + 1e-12):
             return None
-        return BeamPosition(int(found[0][0]), float(found[1][0]), float(found[2][0]))
+        cosine = float(_direction(u, v) @ _direction(*self.boresights[nearest]))
+        off_axis_deg = math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
+        return BeamPosition(nearest, off_axis_deg, self.gain_towards(off_axis_deg))
+
+    def gain_towards(self, off_axis_deg: float) -> float:
+        """The gain of a beam towards a direction ``off_axis_deg`` from its axis on the downlink,
+        by the pattern of TR 38.811 clause 6.4.1 scaled to the beam's width."""
+        scale = X_AT_HALF_POWER / math.sin(math.radians(self.half_power_beamwidth_deg / 2.0))
+        x = scale * math.sin(math.radians(off_axis_deg))
+        if abs(x) < 1e-6:
+            return self.tx_max_gain_db
+        ratio = bessel_j1(x) / x
+        return self.tx_max_gain_db + 10.0 * math.log10(max(4.0 * ratio * ratio, 1e-30))
 
     def beams_at(self, uv: npt.ArrayLike) -> tuple[npt.NDArray[np.int64], NDArrayF, NDArrayF]:
         """For many directions of the UV plane at once, as rows of ``uv``: ``(index, off-axis angle
@@ -267,3 +285,9 @@ def _directions(uv: npt.ArrayLike) -> NDArrayF:
     points = np.asarray(uv, dtype=np.float64).reshape(-1, 2)
     squared = np.einsum("nd,nd->n", points, points)
     return np.concatenate((points, -np.sqrt(np.maximum(1.0 - squared, 0.0))[:, None]), axis=1)
+
+
+def _direction(u: float, v: float) -> NDArrayF:
+    """The unit vector of the direction ``(u, v)`` of the UV plane in the frame ``(u, v, zenith)``
+    of the satellite."""
+    return np.asarray((u, v, -math.sqrt(max(1.0 - u * u - v * v, 0.0))), dtype=np.float64)

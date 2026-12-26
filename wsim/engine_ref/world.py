@@ -713,7 +713,10 @@ class SimulationWorld:
             interference_edges_evaluated=self.edges_evaluated,
         )
         return SimulationRunOutput(
-            metrics_summary=metrics, packet_records=records, termination_reason="completed"
+            metrics_summary=metrics,
+            packet_records=records,
+            termination_reason="completed",
+            terminal_service=self.satellites.terminal_service_records(),
         )
 
     def coupling_edges(self) -> tuple[CouplingEdge, ...]:

@@ -116,3 +116,13 @@ class PacketLineageTracker:
             for flow_packet_id in self._delivered_at
         )
         return float(1000.0 * sum(delays) / len(self._delivered_at))
+
+    def outcomes_of_flows(self, flow_ids: frozenset[str]) -> tuple[tuple[float, float | None], ...]:
+        """``(generated at, delivered at or ``None``)`` of every flow packet of the flows named,
+        in the order they were generated. A caller measuring one node's traffic names the flows it
+        is an end of and reads their packets from here."""
+        return tuple(
+            (self._generated_at[flow_packet_id], self._delivered_at.get(flow_packet_id))
+            for flow_packet_id, generated_at in self._generated_at.items()
+            if flow_packet_id.split("#", 1)[0] in flow_ids
+        )

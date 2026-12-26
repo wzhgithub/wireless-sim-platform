@@ -69,7 +69,12 @@ import numpy as np
 import numpy.typing as npt
 from pydantic import Field, ValidationError
 
-from wsim.contracts import CapabilityMismatchError, FrozenModel, SchemaValidationError
+from wsim.contracts import (
+    CapabilityMismatchError,
+    FrozenModel,
+    SchemaValidationError,
+    TerminalServiceRecord,
+)
 from wsim.contracts.constellation import PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG, Constellation
 from wsim.contracts.models import GroundOrigin, HeterogeneousNodeSpec
 from wsim.engine_ref.beams import (
@@ -87,6 +92,7 @@ from wsim.engine_ref.ntn_channel import (
     PayloadParameters,
     SatelliteParameterSet,
     TerminalKind,
+    TerminalParameters,
     atmospheric_gas_attenuation_db,
     ionospheric_scintillation_db,
     payload_parameters,
@@ -101,6 +107,7 @@ from wsim.engine_ref.orbits import (
     local_axes,
     one_way_delay_s,
 )
+from wsim.engine_ref.physics import NDArrayF
 from wsim.engine_ref.primitives import OrbitMobility
 
 if TYPE_CHECKING:
@@ -408,7 +415,15 @@ class SatelliteGeometry:
         #: (node, satellite) pairs have been observed exactly: the two costs of the rule above.
         self.sky_scans = 0
         self.pair_samples = 0
+        # A satellite scheduling ``mac.prb_ofdma.v1`` keeps a budget of blocks for each beam.
+        for satellite_id in self._satellites:
+            for interface in world.nodes[satellite_id].interfaces.values():
+                if interface.prb is not None:
+                    interface.prb.cells = self.beam_count
         self._scans: dict[tuple[int, int], tuple[float, tuple[str, ...]]] = {}
+        self._axes: dict[str, tuple[float, tuple[NDArrayF, NDArrayF, NDArrayF]]] = {}
+        self._payloads: dict[str, PayloadParameters] = {}
+        self._terminal: TerminalParameters | None = None
 
     def _read_links(self) -> None:
         """Index, by ground node, the links that join it to a satellite."""
@@ -518,15 +533,30 @@ class SatelliteGeometry:
             constellation.service_band,
         )
 
+    def axes_of(self, satellite_id: str, at_s: float) -> tuple[NDArrayF, NDArrayF, NDArrayF]:
+        """The axes of ``satellite_id``'s UV plane at ``at_s``, kept for the instant: every node
+        observed at the same instant sees the satellite in the same frame."""
+        cached = self._axes.get(satellite_id)
+        if cached is not None and cached[0] == at_s:
+            return cached[1]
+        axes = satellite_axes(self.satellite_state(satellite_id, at_s))
+        if self._axes and next(iter(self._axes.values()))[0] != at_s:
+            self._axes.clear()
+        self._axes[satellite_id] = (at_s, axes)
+        return axes
+
     def beam_of(self, satellite_id: str, ground_node_id: str, at_s: float) -> BeamPosition | None:
         """The ``Beam`` of ``satellite_id`` whose cell holds the node ``ground_node_id`` at
         ``at_s``; ``None`` when the node stands in none of its beams."""
         layout = self.layout_of(satellite_id)
         if layout is None:
             return None
-        state = self.satellite_state(satellite_id, at_s)
-        axes = satellite_axes(state)
-        u, v = uv_coordinates(state.position_m, axes, self.ground_position_m(ground_node_id, at_s))
+        position = self.satellite_state(satellite_id, at_s).position_m
+        ground = self.ground_position_m(ground_node_id, at_s)
+        if not _is_above_the_horizon(position, ground):
+            return None  # the Earth is between the two: a beam cannot hold the node
+        axes = self.axes_of(satellite_id, at_s)
+        u, v = uv_coordinates(position, axes, ground)
         return layout.beam_at(float(u), float(v))
 
     def serving_satellite(self, node_id: str) -> str | None:
@@ -564,6 +594,8 @@ class SatelliteGeometry:
         cached = self._scans.get(cell)
         if cached is not None and cached[0] == at_s:
             return cached[1]
+        if self._scans and next(iter(self._scans.values()))[0] != at_s:
+            self._scans.clear()  # the scans of the instant before are of no use now
         latitude = (cell[0] + 0.5) * SCAN_CELL_DEG
         longitude = (cell[1] + 0.5) * SCAN_CELL_DEG
         centre = ground_position_m(latitude, longitude)
@@ -583,7 +615,7 @@ class SatelliteGeometry:
             for satellite_id, value in zip(ids, elevation, strict=True)
             if value >= self._min_elevation_deg - CANDIDATE_MARGIN_DEG
         )
-        self._scans = {cell: (at_s, found)}  # only the instant being sampled is kept
+        self._scans[cell] = (at_s, found)
         return found
 
     def candidates_of(self, node_id: str, at_s: float) -> tuple[str, ...]:
@@ -617,28 +649,30 @@ class SatelliteGeometry:
         range_rate = float(offset @ closing) / slant_range
         up = ground / float(np.linalg.norm(ground))
         elevation = math.degrees(math.asin(float(np.clip(offset @ up / slant_range, -1.0, 1.0))))
-        in_sight = elevation >= -_AT_MASK_TOLERANCE_DEG and _segment_is_clear(
-            ground, state.position_m
-        )
+        # Above the horizon the Earth never stands between a node and a satellite; below it the
+        # segment is looked at as it always was, for the curves of a pass.
+        in_sight = elevation >= 0.0 or _segment_is_clear(ground, state.position_m)
         layout = self.layout_of(satellite_id)
         beam: BeamPosition | None = None
-        if layout is not None:
-            axes = satellite_axes(state)
-            u, v = uv_coordinates(state.position_m, axes, ground)
+        if layout is not None and elevation >= 0.0:
+            u, v = uv_coordinates(state.position_m, self.axes_of(satellite_id, at_s), ground)
             beam = layout.beam_at(float(u), float(v))
         carrier_hz, bandwidth_hz = self._carrier_hz(ground_node_id)
         power: float | None = None
         if beam is not None and self._constellation is not None and bandwidth_hz > 0.0:
-            payload = self.payload_of(satellite_id)
-            terminal = terminal_parameters(
-                TerminalKind(self._constellation.terminal_in(self._constellation.service_band))
-            )
+            payload = self._payloads.get(satellite_id)
+            if payload is None:
+                payload = self._payloads[satellite_id] = self.payload_of(satellite_id)
+            if self._terminal is None:
+                self._terminal = terminal_parameters(
+                    TerminalKind(self._constellation.terminal_in(self._constellation.service_band))
+                )
             power = received_power_dbm(
                 eirp_density_dbw_per_mhz=payload.eirp_density_dbw_per_mhz,
                 bandwidth_hz=bandwidth_hz,
                 beam_gain_db=beam.gain_db,
                 downlink_hz=BAND_FREQUENCIES[self._constellation.service_band].downlink_hz,
-                terminal_rx_gain_db=terminal.rx_gain_db(
+                terminal_rx_gain_db=self._terminal.rx_gain_db(
                     BAND_FREQUENCIES[self._constellation.service_band].downlink_hz
                 ),
                 slant_range_m=slant_range,
@@ -826,13 +860,17 @@ class SatelliteGeometry:
 
     # -- results ------------------------------------------------------------------
 
-    def terminal_service_records(self) -> list[dict[str, Any]]:
-        """The measures of each node on the ground linked to a satellite, as plain data for the
-        run's results: its share of time with service, its seconds without, its two counts of
-        handovers kept apart, and its traffic."""
+    def terminal_service_records(self) -> tuple[TerminalServiceRecord, ...]:
+        """The measures of each node on the ground linked to a satellite, for the run's results:
+        its share of time with service, its seconds without, its two counts of handovers kept
+        apart, and its traffic over the flows it is an end of."""
         world = self._world
         now = world.now
-        records: list[dict[str, Any]] = []
+        flows_of: dict[str, set[str]] = {}
+        for flow_id, flow in world.scenario.traffic_flows.items():
+            flows_of.setdefault(flow.src_node_id, set()).add(flow_id)
+            flows_of.setdefault(flow.dst_node_id, set()).add(flow_id)
+        records: list[TerminalServiceRecord] = []
         for node_id in sorted(self._service):
             state = self._service[node_id]
             served_s, unserved_s = state.served_s, state.unserved_s
@@ -844,17 +882,34 @@ class SatelliteGeometry:
                 else:
                     unserved_s += now - state.sampled_at_s
             total_s = served_s + unserved_s
+            sent = delivered = 0
+            delay_sum_s = 0.0
+            payload_bytes = 0
+            for flow_id in sorted(flows_of.get(node_id, ())):
+                outcomes = world.tracker.outcomes_of_flows(frozenset({flow_id}))
+                size = world.scenario.traffic_flows[flow_id].packet_size_bytes
+                for generated_at_s, delivered_at_s in outcomes:
+                    sent += 1
+                    if delivered_at_s is not None:
+                        delivered += 1
+                        delay_sum_s += delivered_at_s - generated_at_s
+                        payload_bytes += size
             records.append(
-                {
-                    "node_id": node_id,
-                    "service_share": served_s / total_s if total_s > 0.0 else 0.0,
-                    "served_s": served_s,
-                    "no_service_s": unserved_s,
-                    "beam_handover_count": state.beam_handover_count,
-                    "satellite_handover_count": state.satellite_handover_count,
-                }
+                TerminalServiceRecord(
+                    node_id=node_id,
+                    service_share=served_s / total_s if total_s > 0.0 else 0.0,
+                    served_s=served_s,
+                    no_service_s=unserved_s,
+                    beam_handover_count=state.beam_handover_count,
+                    satellite_handover_count=state.satellite_handover_count,
+                    packets_sent=sent,
+                    packets_delivered=delivered,
+                    loss_ratio=1.0 - delivered / sent if sent else 0.0,
+                    throughput_bps=payload_bytes * 8 / now if now > 0.0 else 0.0,
+                    mean_delay_ms=1000.0 * delay_sum_s / delivered if delivered else None,
+                )
             )
-        return records
+        return tuple(records)
 
     # -- the coupling -------------------------------------------------------------
 
@@ -957,6 +1012,21 @@ class SatelliteGeometry:
                 beam_handover_count=written.beam_handover_count,
                 satellite_handover_count=written.satellite_handover_count,
             )
+
+
+def _is_above_the_horizon(
+    satellite_position_m: npt.NDArray[np.float64], ground_position_m: npt.NDArray[np.float64]
+) -> bool:
+    """Whether a place on the ground stands on the near side of the Earth for a satellite: the
+    angle between the two, seen from the centre of the Earth, is less than a right angle. A ray
+    sent down the nadir leaves the Earth at the point beneath the satellite and would meet the
+    antipode of it behind the Earth, so a place is in a beam only when the satellite sees it."""
+    cosine = float(
+        satellite_position_m
+        @ ground_position_m
+        / (np.linalg.norm(satellite_position_m) * np.linalg.norm(ground_position_m))
+    )
+    return cosine > 0.0
 
 
 def _unsound(message: str) -> SchemaValidationError:

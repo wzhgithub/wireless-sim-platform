@@ -133,12 +133,20 @@ def apply_commit(world: SimulationWorld, pending: PendingKnobCommit) -> None:
     elif commit.knob_id == NEXT_HOP_KNOB:
         node_id = commit.target_id[len("node:") :]
         previous = measurements.serving_station(world, node_id)
+        previous_satellite = world.satellites.serving_satellite(node_id)
         node = world.nodes[node_id]
         value = commit.value
         node.next_hop_overrides[str(value["dst_node_id"])] = value["next_hop_node_id"]
         # A new Serving Base Station is a Cell Handover: counted and traced as it takes effect.
         measurements.note_route_change(
             world, node_id, previous, str(value.get("reason", "routing.next_hop"))
+        )
+        # So, between satellites, a new serving satellite is a Satellite Handover (ADR-0015).
+        world.satellites.note_satellite_handover(
+            node_id,
+            previous_satellite,
+            world.satellites.serving_satellite(node_id),
+            str(value.get("reason", "routing.next_hop")),
         )
         # What the node has not sent yet follows its new next hops.
         traffic.reroute_queued(world, node)

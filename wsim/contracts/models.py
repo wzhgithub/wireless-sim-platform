@@ -577,12 +577,44 @@ class SimulationMetricsSummary(FrozenModel):
     control_fallback_count: int = 0
 
 
+class TerminalServiceRecord(FrozenModel):
+    """The measures of one ``Terminal Node`` in a run over a ``Constellation`` (ADR-0015,
+    "Consequences").
+
+    A terminal has service while the ``Satellite Node`` that serves it is in sight of it — at or
+    above the constellation's minimum elevation, with the Earth not between them. ``service_share``
+    is the share of the run's time it had service, ``served_s`` and ``no_service_s`` the seconds on
+    each side, which add up to the run's duration. Its ``Cell Handover`` s by beam — passages from
+    one ``Beam`` of its satellite to the next, as the beams sweep over it — and its ``Satellite
+    Handover`` s are counted apart, in ``beam_handover_count`` and ``satellite_handover_count``.
+    Its traffic is counted over the flows it is an end of: the packets sent, those that arrived
+    intact at their final destination, the share lost, the rate at which the intact ones arrived
+    (the ``Effective Throughput``) and their mean delay from generation to delivery.
+    """
+
+    node_id: str = Field(min_length=1)
+    service_share: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
+    served_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    no_service_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    beam_handover_count: int = Field(default=0, ge=0)
+    satellite_handover_count: int = Field(default=0, ge=0)
+    packets_sent: int = Field(default=0, ge=0)
+    packets_delivered: int = Field(default=0, ge=0)
+    loss_ratio: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
+    throughput_bps: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    mean_delay_ms: float | None = Field(default=None, allow_inf_nan=False)
+
+
 class SimulationRunOutput(FrozenModel):
     metrics_summary: SimulationMetricsSummary
     packet_records: tuple[PacketEventRecord, ...] = ()
     control_replay_entries: tuple[ControlReplayEntry, ...] = ()
     termination_reason: str = "completed"
     warnings: tuple[str, ...] = ()
+    # Non-Terrestrial Networks (ADR-0015). Empty for a scenario on the ground, so that a run's
+    # results are as they were.
+    terminal_service: tuple[TerminalServiceRecord, ...] = ()
+    """The measures of each terminal linked to a satellite, by node id."""
 
 
 class RunManifest(FrozenModel):

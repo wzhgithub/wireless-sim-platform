@@ -1,0 +1,444 @@
+"""The measures of a run over a constellation: whether a terminal had service, how its handovers
+are counted apart, and its traffic (ADR-0015, "Consequences": "A run over a constellation reports
+measures it did not have before: the share of time a terminal has service, the seconds in which it
+has none, and the count of its changes of beam and of satellite, kept apart").
+
+Everything is read from the run's results and its event trace, at the public seams. The facts the
+tests pin come from the mathematics of orbits: a satellite sets below the constellation's minimum
+elevation at an instant the orbits fix, and from then on the terminal linked to it has no service.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from test_engine_and_golden_phy.support import (
+    ScenarioBuilder,
+    interface,
+    knob_commit,
+    node_target,
+    profile,
+)
+
+from test_satellite.support import (
+    S_BAND,
+    TEST_CONSTELLATION_REF,
+    orbiting_constellation,
+    satellite_node,
+)
+from test_satellite.test_satellite_beams import (
+    SWEEP_PHASE_DEG,
+    sweep_scenario,
+)
+from test_satellite.test_satellite_beams import prepared as prepared_sweep
+from wsim.contracts import LinkRole, NodeRole
+from wsim.contracts.constellation import Constellation
+from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
+from wsim.engine_ref.orbits import is_visible as satellite_is_visible
+from wsim.engine_ref.orbits import satellite_state
+
+PARK = (30.0, 120.0)
+MIN_ELEVATION_DEG = 10.0
+REFRESH_S = 0.1
+#: Where a satellite of the test constellation stands at the start: 13.5° of phase past the park's
+#: zenith, about 2° of elevation above the minimum, so that it sets about 25 s in.
+SETTING_PHASE_DEG = 30.0 + 13.5
+PACKET_BYTES = 64
+
+
+def setting_time_s(constellation: Constellation, duration_s: float) -> float:
+    """When the satellite of ``constellation``'s first shell is last seen from the park at the
+    minimum elevation, by the mathematics of orbits, to a tenth of a second."""
+    last_seen = 0.0
+    for step in range(int(duration_s / REFRESH_S) + 1):
+        at_s = step * REFRESH_S
+        if satellite_is_visible(
+            satellite_state(constellation.shells[0], 0, 0, at_s),
+            *PARK,
+            min_elevation_deg=MIN_ELEVATION_DEG,
+        ):
+            last_seen = at_s
+    return last_seen
+
+
+def two_satellite_constellation() -> Constellation:
+    """Two satellites over the park at the start, in two shells of one satellite each on the park's
+    meridian: ``sat-1`` half a degree of phase behind the zenith, about 55 km south of it, and
+    ``sat-2`` at the zenith. Both are in sight of the park."""
+    return Constellation.model_validate(
+        {
+            "constellation_id": "test-orbit",
+            "version": "1.0.0",
+            "name": "测试星座",
+            "service_band": "S",
+            "feeder_band": "Ka",
+            "shells": [
+                {
+                    "shell_id": "lead",
+                    "altitude_km": 550.0,
+                    "inclination_deg": 90.0,
+                    "plane_count": 1,
+                    "satellites_per_plane": 1,
+                    "raan_offset_deg": 120.0,
+                    "phase_offset_deg": 29.5,
+                },
+                {
+                    "shell_id": "zenith",
+                    "altitude_km": 550.0,
+                    "inclination_deg": 90.0,
+                    "plane_count": 1,
+                    "satellites_per_plane": 1,
+                    "raan_offset_deg": 120.0,
+                    "phase_offset_deg": 30.0,
+                },
+            ],
+        }
+    )
+
+
+def service_scenario(
+    *,
+    duration_s: float,
+    phase_offset_deg: float = SETTING_PHASE_DEG,
+    traffic: bool = False,
+) -> Any:
+    """One terminal at the park linked to the first satellite of the test constellation, sending it
+    packets when ``traffic`` is set."""
+    builder = ScenarioBuilder("service", duration_s=duration_s)
+    # The service link is 550 km long: a loss that grows slowly with distance lets the packets
+    # through, so that the measure's traffic is the flow's and not the channel's.
+    builder.with_propagation("prop.log_distance.v1", exponent=1.0)
+    builder.with_profiles(
+        profile("terminal", NodeRole.TERMINAL, interface("rf0", S_BAND)),
+        profile(
+            "satellite",
+            NodeRole.SATELLITE,
+            interface("service", S_BAND),
+            mobility="mob.orbit.v1",
+        ),
+    )
+    builder.with_node("ue", "terminal", position=(0.0, 0.0, 1.5))
+    builder.nodes["sat-1"] = satellite_node()
+    builder.with_link("ue", "rf0", "sat-1", "service", link_id="service-up", role=LinkRole.SERVICE)
+    if traffic:
+        builder.with_flow(
+            "uplink", "ue", "sat-1", rate_pps=10.0, packet_size_bytes=PACKET_BYTES, mcs=0
+        )
+    spec = builder.build()
+    return spec.model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+
+
+def handover_scenario(*, duration_s: float = 4.0) -> Any:
+    """One terminal at the park linked to two satellites over it, ``sat-1`` and ``sat-2``, in that
+    order, so that ``sat-1`` serves it until a handover names ``sat-2``."""
+    builder = ScenarioBuilder("handover", duration_s=duration_s)
+    builder.with_propagation("prop.free_space.v1")
+    builder.with_profiles(
+        profile("terminal", NodeRole.TERMINAL, interface("rf0", S_BAND)),
+        profile(
+            "satellite",
+            NodeRole.SATELLITE,
+            interface("service", S_BAND),
+            mobility="mob.orbit.v1",
+        ),
+    )
+    builder.with_node("ue", "terminal", position=(0.0, 0.0, 1.5))
+    builder.nodes["sat-1"] = satellite_node("sat-1", shell_id="lead")
+    builder.nodes["sat-2"] = satellite_node("sat-2", shell_id="zenith")
+    builder.with_link("ue", "rf0", "sat-1", "service", link_id="up-1", role=LinkRole.SERVICE)
+    builder.with_link("ue", "rf0", "sat-2", "service", link_id="up-2", role=LinkRole.SERVICE)
+    spec = builder.build()
+    return spec.model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+
+
+def prepared(spec: Any, constellation: Constellation) -> ReferenceDiscreteEventAdapter:
+    from wsim.compiler import compile_scenario
+
+    plan = compile_scenario(
+        spec,
+        reference_capability_manifest(),
+        constellations={(constellation.constellation_id, constellation.version): constellation},
+    )
+    adapter = ReferenceDiscreteEventAdapter()
+    adapter.prepare(plan, {}, spec.base_seed)
+    return adapter
+
+
+def record_of(adapter: ReferenceDiscreteEventAdapter, node_id: str) -> Any:
+    records = {record.node_id: record for record in adapter.collect_results().terminal_service}
+    assert node_id in records, f"the results carry no measure of {node_id}"
+    return records[node_id]
+
+
+def events_of(adapter: ReferenceDiscreteEventAdapter, kind: str) -> list[Any]:
+    return [event for event in adapter.collect_trace_events() if event.event_kind == kind]
+
+
+# ---------------------------------------------------------------------------
+# Service
+# ---------------------------------------------------------------------------
+
+
+def test_a_terminal_that_has_service_for_part_of_a_run_has_the_rest_in_its_seconds_without() -> (
+    None
+):
+    """The terminal is linked to a satellite that sets 25 s into a run of 60 s. Its seconds with
+    service and its seconds without add up to the run's duration, its share of service is the
+    first over the whole, and the service ends when the orbits say the satellite sets."""
+    duration_s = 60.0
+    constellation = orbiting_constellation(phase_offset_deg=SETTING_PHASE_DEG)
+    adapter = prepared(service_scenario(duration_s=duration_s), constellation)
+
+    adapter.step_until(duration_s)
+
+    record = record_of(adapter, "ue")
+    sets_at_s = setting_time_s(constellation, duration_s)
+    assert 20.0 < sets_at_s < 30.0  # about 25 s in, by the orbits
+    assert record.served_s == pytest.approx(sets_at_s + REFRESH_S, abs=REFRESH_S)
+    assert record.no_service_s == pytest.approx(duration_s - record.served_s, abs=1e-9)
+    assert record.served_s + record.no_service_s == pytest.approx(duration_s, abs=1e-9)
+    assert record.service_share == pytest.approx(record.served_s / duration_s, abs=1e-9)
+    assert 0.38 < record.service_share < 0.42
+
+
+def test_a_terminal_whose_satellite_is_overhead_has_service_the_whole_run() -> None:
+    adapter = prepared(
+        service_scenario(duration_s=3.0, phase_offset_deg=30.0), orbiting_constellation()
+    )
+
+    adapter.step_until(3.0)
+
+    record = record_of(adapter, "ue")
+    assert record.service_share == pytest.approx(1.0)
+    assert record.no_service_s == pytest.approx(0.0)
+    assert record.served_s == pytest.approx(3.0)
+
+
+def test_the_run_of_a_scenario_on_the_ground_carries_no_measures_of_service() -> None:
+    from test_engine_and_golden_phy.support import single_link_scenario
+
+    adapter = ReferenceDiscreteEventAdapter()
+    from wsim.compiler import compile_scenario
+
+    adapter.prepare(
+        compile_scenario(single_link_scenario(), reference_capability_manifest()), {}, 42
+    )
+
+    adapter.step_until(1.0)
+
+    assert adapter.collect_results().terminal_service == ()
+
+
+# ---------------------------------------------------------------------------
+# The two counts, kept apart
+# ---------------------------------------------------------------------------
+
+
+def test_a_satellite_handover_is_counted_and_traced_apart_from_a_change_of_beam() -> None:
+    """The terminal is served by ``sat-1``, the first satellite its links name. A
+    ``routing.next_hop`` commit at 1 s names ``sat-2``: that is one ``Satellite Handover``,
+    counted, traced with the reason, and not a ``Cell Handover`` between stations nor a change of
+    beam."""
+    adapter = prepared(handover_scenario(), two_satellite_constellation())
+
+    adapter.step_until(1.5)
+    before = adapter.snapshot_views(["node:ue"])["node:ue"].extra
+    adapter.apply_knob_commit(
+        knob_commit(
+            node_target("ue"),
+            "routing.next_hop",
+            {"dst_node_id": "*", "next_hop_node_id": "sat-2", "reason": "the policy decided"},
+            apply_at_s=1.5,
+        )
+    )
+    adapter.step_until(4.0)
+    after = adapter.snapshot_views(["node:ue"])["node:ue"].extra
+
+    assert before["serving_satellite_node_id"] == "sat-1"
+    assert before["satellite_handover_count"] == 0
+    assert after["serving_satellite_node_id"] == "sat-2"
+    assert after["satellite_handover_count"] == 1
+    assert after["handover_count"] == 0  # no station on the ground changed
+    assert after["beam_handover_count"] >= before["beam_handover_count"]
+    (event,) = events_of(adapter, "satellite_handover")
+    assert event.target_id == "node:ue"
+    assert event.sim_time_s == pytest.approx(1.5, abs=0.011)  # at the next frame boundary
+    assert event.payload["previous_satellite_node_id"] == "sat-1"
+    assert event.payload["target_satellite_node_id"] == "sat-2"
+    assert event.payload["reason"] == "the policy decided"
+    record = record_of(adapter, "ue")
+    assert record.satellite_handover_count == 1
+    assert record.service_share == pytest.approx(1.0)  # both satellites were in sight throughout
+
+
+def test_a_change_of_beam_is_counted_on_its_own_and_never_as_a_change_of_satellite() -> None:
+    """Under the beams of one satellite the terminal changes beam several times; its count of
+    changes of satellite stays at zero."""
+    adapter = prepared_sweep(
+        sweep_scenario(), orbiting_constellation(phase_offset_deg=SWEEP_PHASE_DEG)
+    )
+
+    adapter.step_until(sweep_scenario().duration_s)
+
+    record = record_of(adapter, "ue")
+    assert record.beam_handover_count == 4
+    assert record.satellite_handover_count == 0
+
+
+def test_the_first_satellite_a_terminal_comes_to_is_not_a_handover() -> None:
+    """A terminal linked to no satellite in sight, handed by a commit to one that is, has had no
+    ``Satellite Handover``: it has come to its first satellite. Its seconds without service stop
+    at the commit."""
+    constellation = two_satellite_constellation()
+    adapter = prepared(handover_scenario(), constellation)
+    adapter.step_until(0.5)
+    adapter.apply_knob_commit(
+        knob_commit(
+            node_target("ue"),
+            "routing.next_hop",
+            {"dst_node_id": "*", "next_hop_node_id": None, "reason": "cleared"},
+            apply_at_s=0.5,
+        )
+    )
+    adapter.step_until(1.0)
+
+    assert adapter.snapshot_views(["node:ue"])["node:ue"].extra["satellite_handover_count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Traffic
+# ---------------------------------------------------------------------------
+
+
+def test_the_measure_of_a_terminal_carries_its_throughput_its_delay_and_its_loss() -> None:
+    """The terminal sends ten packets a second to its satellite for 10 s while the satellite is in
+    sight — within the one TDMA slot its interface has in each frame of 50 ms. The measure counts
+    the packets it sent, those that arrived intact, the share lost, the rate at which they arrived
+    and their mean delay; the loss and the delay agree with the run's own account of its packets.
+    """
+    duration_s = 10.0
+    adapter = prepared(
+        service_scenario(duration_s=duration_s, phase_offset_deg=30.0, traffic=True),
+        orbiting_constellation(),
+    )
+
+    adapter.step_until(duration_s)
+
+    record = record_of(adapter, "ue")
+    results = adapter.collect_results()
+    assert record.packets_sent == results.metrics_summary.total_e2e_packets_sent == 100
+    delivered = results.metrics_summary.total_e2e_packets_delivered
+    assert record.packets_delivered == delivered
+    assert delivered > 90
+    assert record.loss_ratio == pytest.approx(1.0 - delivered / 100.0)
+    assert record.throughput_bps == pytest.approx(delivered * PACKET_BYTES * 8 / duration_s)
+    assert record.mean_delay_ms == pytest.approx(results.metrics_summary.mean_e2e_delay_ms)
+
+
+# ---------------------------------------------------------------------------
+# One seed, one result
+# ---------------------------------------------------------------------------
+
+
+def test_two_runs_with_one_seed_give_the_same_results() -> None:
+    def run() -> tuple[Any, list[Any]]:
+        adapter = prepared_sweep(
+            sweep_scenario(), orbiting_constellation(phase_offset_deg=SWEEP_PHASE_DEG)
+        )
+        adapter.step_until(sweep_scenario().duration_s)
+        return adapter.collect_results(), list(adapter.collect_trace_events())
+
+    first_results, first_events = run()
+    again_results, again_events = run()
+
+    assert again_results == first_results
+    assert again_events == first_events
+    assert first_results.terminal_service[0].beam_handover_count == 4
+
+
+# ---------------------------------------------------------------------------
+# A checkpoint
+# ---------------------------------------------------------------------------
+
+
+def test_a_run_resumed_from_a_checkpoint_keeps_its_measures_of_service(
+    tmp_path: Any,
+) -> None:
+    """A checkpoint taken in the middle of the sweep carries the terminal's beam, its seconds of
+    service and its two counts; the resumed run's measures are those of the uninterrupted run,
+    and its changes of beam after the checkpoint are counted on top of those before it."""
+    from wsim.compiler import compile_scenario
+
+    constellation = orbiting_constellation(phase_offset_deg=SWEEP_PHASE_DEG)
+    spec = sweep_scenario()
+    plan = compile_scenario(
+        spec,
+        reference_capability_manifest(),
+        constellations={(constellation.constellation_id, constellation.version): constellation},
+    )
+
+    def fresh() -> ReferenceDiscreteEventAdapter:
+        adapter = ReferenceDiscreteEventAdapter()
+        adapter.prepare(plan, {}, spec.base_seed)
+        return adapter
+
+    whole = fresh()
+    whole.step_until(spec.duration_s)
+    expected = whole.collect_results().terminal_service
+
+    cut = fresh()
+    cut.step_until(9.0)
+    path = tmp_path / "cut.json"
+    _, digest = cut.save_checkpoint(path)
+    before = cut.collect_results().terminal_service
+    resumed = ReferenceDiscreteEventAdapter()
+    resumed.load_checkpoint(path, digest)
+    resumed.prepare(plan, {}, spec.base_seed)
+    assert resumed.collect_results().terminal_service == before
+
+    resumed.step_until(spec.duration_s)
+
+    assert resumed.collect_results().terminal_service == expected
+    assert expected[0].beam_handover_count == 4
+    assert before[0].beam_handover_count < 4
+    assert len(events_of(resumed, "beam_handover")) == 4 - before[0].beam_handover_count
+
+
+def test_a_checkpoint_whose_measures_of_service_are_unsound_is_refused(tmp_path: Any) -> None:
+    """A negative count of seconds, or a field the state does not declare, refuses the checkpoint
+    as a typed error: the engine is left with no run, as before it was given the checkpoint."""
+    import hashlib
+    import json
+
+    from wsim.compiler import compile_scenario
+    from wsim.contracts import SchemaValidationError
+
+    constellation = orbiting_constellation()
+    spec = service_scenario(duration_s=2.0, phase_offset_deg=30.0)
+    plan = compile_scenario(
+        spec,
+        reference_capability_manifest(),
+        constellations={(constellation.constellation_id, constellation.version): constellation},
+    )
+    adapter = ReferenceDiscreteEventAdapter()
+    adapter.prepare(plan, {}, spec.base_seed)
+    adapter.step_until(1.0)
+    path = tmp_path / "cut.json"
+    adapter.save_checkpoint(path)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert document["state"]["satellite_service"]["ue"]["served_s"] == pytest.approx(1.0)
+
+    for unsound in ({"served_s": -1.0}, {"beam_index": 2.5}, {"minutes_of_service": 1}):
+        corrupted = tmp_path / "unsound.json"
+        table = {**document["state"]["satellite_service"]["ue"], **unsound}
+        corrupted.write_text(
+            json.dumps(
+                {**document, "state": {**document["state"], "satellite_service": {"ue": table}}}
+            ),
+            encoding="utf-8",
+        )
+        resumed = ReferenceDiscreteEventAdapter()
+        with pytest.raises(SchemaValidationError):
+            resumed.load_checkpoint(corrupted, hashlib.sha256(corrupted.read_bytes()).hexdigest())
+            resumed.prepare(plan, {}, spec.base_seed)
