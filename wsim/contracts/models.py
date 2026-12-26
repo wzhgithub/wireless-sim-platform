@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from wsim.contracts.enums import (
     ApplyBoundary,
@@ -41,10 +41,6 @@ class FrozenModel(BaseModel):
     """Immutable, strictly validated contract model (forbids unknown fields)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
-
-
-def _is_none(value: Any) -> bool:
-    return value is None
 
 
 def _to_canonical_obj(value: Any) -> Any:
@@ -534,14 +530,25 @@ class RunManifest(FrozenModel):
     """
     window_ms: int = Field(default=100, gt=0)
     """Length of the statistics windows the playback aggregates a run into, in milliseconds."""
-    # Non-terrestrial networks (ADR-0015). The field is left out of what the manifest writes while
-    # it is ``None``, so that a manifest recorded before satellites is written back as it was.
-    constellation_ref: str | None = Field(default=None, exclude_if=_is_none, pattern=r"\S")
+    # Non-Terrestrial Networks (ADR-0015). While it is ``None`` the field is left out of what the
+    # manifest writes — by the serializer below, and not by ``Field(exclude_if=...)``, which only
+    # pydantic 2.12 and later understand where the project declares 2.10 — so that a manifest
+    # recorded before satellites is written back as it was.
+    constellation_ref: str | None = Field(default=None, pattern=r"\S")
     """The ``Constellation`` the run was made with, as ``constellation_id@version``.
 
     ``None`` for a run on the ground. The constellation itself is a document apart from the
     scenario, as a ``Twin Venue`` is, and is not written into the manifest.
     """
+
+    @model_serializer(mode="wrap")
+    def _leave_out_a_constellation_the_run_does_not_name(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> Any:
+        written = handler(self)
+        if self.constellation_ref is None and isinstance(written, dict):
+            written.pop("constellation_ref", None)
+        return written
 
 
 class JobRecord(FrozenModel):
