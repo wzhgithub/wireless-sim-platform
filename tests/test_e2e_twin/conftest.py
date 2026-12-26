@@ -7,12 +7,17 @@ realtime ingest, and puts what the platform ships into the store as it opens. No
 services is doubled: a test drives the routes the Web Console drives.
 
 One gateway serves the tests of one module, as one deployment serves a session of work; each
-test opens what it needs of its own and leaves the scheduler as it found it.
+test opens what it needs of its own and leaves the scheduler as it found it, so that the module's
+tests give the same answers however many times they are run. What a gateway keeps only while it
+runs — the algorithms registered with it, the events a stream has taken in — is made anew by every
+run of a test: a stream is given an id of its own, and a test that registers an algorithm asks for
+``own_gateway``, a gateway of that one test's.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
@@ -63,10 +68,9 @@ class Gateway(NamedTuple):
         return TestClient(self.app, headers={"Authorization": f"{TOKEN_BEARER} {token}"})
 
 
-@pytest.fixture(scope="module")
-def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
-    """A real gateway over a store of its own, shared by the tests of one module."""
-    root = tmp_path_factory.mktemp("e2e-twin") / "store"
+@contextmanager
+def a_gateway(root: Path) -> Iterator[Gateway]:
+    """A real gateway over a store opened under ``root``, closed when the block ends."""
     with SqliteArtifactStore(root) as store:
         service = GatewayService(store)
         try:
@@ -80,6 +84,38 @@ def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
             )
         finally:
             service.close()
+
+
+@pytest.fixture(scope="module")
+def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
+    """A real gateway over a store of its own, shared by the tests of one module."""
+    with a_gateway(tmp_path_factory.mktemp("e2e-twin") / "store") as opened:
+        yield opened
+
+
+@pytest.fixture
+def own_gateway(tmp_path: Path) -> Iterator[Gateway]:
+    """A real gateway of this one test's own, over a store that nothing else has written to.
+
+    For a test that changes what a gateway keeps only while it runs and reads it back as new,
+    such as the algorithms registered with it: the gateway a module shares would hold the change
+    from the test's last run."""
+    with a_gateway(tmp_path / "store") as opened:
+        yield opened
+
+
+@pytest.fixture
+def as_own_alice(own_gateway: Gateway) -> Iterator[TestClient]:
+    """A client presenting the ordinary user's token of the test's own gateway."""
+    with own_gateway.client(own_gateway.alice) as client:
+        yield client
+
+
+@pytest.fixture
+def as_own_admin(own_gateway: Gateway) -> Iterator[TestClient]:
+    """A client presenting the administrator's token of the test's own gateway."""
+    with own_gateway.client(own_gateway.admin) as client:
+        yield client
 
 
 @pytest.fixture

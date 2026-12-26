@@ -7,8 +7,8 @@ Six flows, each made the way the Web Console makes it, with nothing doubled:
 2. a real site with a Live Site connected — the laboratory — whose equipment is read and never
    changed: a change to it is refused and written down, its field is calibrated by a measured
    walk, and the site is found at its factory default;
-3. live data in the Real-Time Event IDL v1: pushed, bound to a node, refused when malformed,
-   delivered to a subscriber, and kept from anyone but its owner;
+3. live data in the Real-Time Event IDL v1: pushed over HTTP and over a WebSocket, bound to a
+   node, refused when malformed, delivered to a subscriber, and kept from anyone but its owner;
 4. the algorithm engines compared, a fourth one registered while the platform runs by an
    Administrator alone, a job's six stages on record, and the scheduler widened, paused and resumed;
 5. the High-Speed Heterogeneous Network preset, and a request for an engine this host cannot run
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import json
 import re
 from collections import Counter
@@ -28,9 +29,11 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketDenialResponse
+from test_twin_services.support import envelope
 
 from plugins_examples.twin_algorithms import MC_FM, RA_CTC, VI_RT
 from wsim.contracts import PluginKind, PluginManifest, TwinSceneBundle, sha256_canonical
+from wsim.realtime import MAX_INGEST_BYTES
 
 from .conftest import CONSOLE_DIRECTORY, Gateway
 from .extra_algorithm import ENTRYPOINT, PLUGIN_ID, PLUGIN_VERSION
@@ -39,7 +42,6 @@ from .support import (
     CAMPUS_SCENE,
     LAB_RUN_S,
     LAB_SCENE,
-    envelope,
     kinematics,
     live_edit,
     open_session,
@@ -84,8 +86,17 @@ CORRIDOR_NODES = {
     "jammer": 10,
 }
 
-#: The stream Alice configures for the campus in the flow of the live data.
-STREAM = "campus-live"
+_streams = itertools.count(1)
+
+
+def stream_id() -> str:
+    """The id of a stream this run of the live-data flow may call its own.
+
+    A stream's events and counts are kept by the gateway that took them, for as long as it runs,
+    and one gateway serves every run of this module's tests: a run that reused an id would begin
+    with the events of the run before it.
+    """
+    return f"campus-live-{next(_streams)}"
 
 
 def shipped_scene(client: TestClient, bundle_id: str) -> TwinSceneBundle:
@@ -117,6 +128,36 @@ def policies_of(answer: Any) -> dict[str, tuple[str, ...]]:
 def _untimed(estimate: dict[str, Any]) -> dict[str, Any]:
     """An estimate without the one field that says how long its route took on this host."""
     return {key: value for key, value in estimate.items() if key != "elapsed_ms"}
+
+
+def newest_record(client: TestClient) -> int:
+    """The id of the audit's newest record, or 0 before it holds any: where a test's own records
+    begin."""
+    newest: list[dict[str, Any]] = client.get("/api/v1/audit", params={"limit": 1}).json()
+    return int(newest[0]["record_id"]) if newest else 0
+
+
+def audit_newer_than(client: TestClient, cursor: int, **filters: str) -> list[dict[str, Any]]:
+    """The audit's records newer than the record ``cursor``, oldest first.
+
+    A listing holds one page of the newest records and pages backwards from there, so what one
+    page holds depends on how many records were written before it: by the rest of the module, and
+    by an earlier run of the same test on the gateway the module shares. A test reads its own
+    records from where they begin instead, whatever lies behind them.
+    """
+    newer: list[dict[str, Any]] = []
+    before: dict[str, int] = {}
+    while True:
+        page: list[dict[str, Any]] = client.get(
+            "/api/v1/audit", params={**filters, "limit": 1000, **before}
+        ).json()
+        for record in page:
+            if record["record_id"] <= cursor:
+                return list(reversed(newer))
+            newer.append(record)
+        if len(page) < 1000:
+            return list(reversed(newer))
+        before = {"before": int(page[-1]["record_id"])}
 
 
 def assert_strictly_secured(answer: Any) -> None:
@@ -290,14 +331,10 @@ def test_a_live_connected_site_is_read_never_changed_calibrated_and_at_its_facto
     session_id = str(open_session(as_alice, scene_run_for(scene, LAB_RUN_S))["session_id"])
     run_id = str(run_from_the_beginning(as_alice, session_id)["result"]["run_id"])
 
-    def refusals_of_alice() -> list[dict[str, Any]]:
-        """The audit's records of Alice's refused attempts, newest first."""
-        records: list[dict[str, Any]] = as_admin.get("/api/v1/audit").json()
-        return [
-            record
-            for record in records
-            if record["user_id"] == gateway.alice.user_id and record["outcome"] == "failure"
-        ]
+    # The audit's records from this point on are this run's own. An earlier run of this test on
+    # the gateway the module shares left refusals of its own before it, and a listing of the
+    # audit holds a page of the newest records only.
+    cursor = newest_record(as_admin)
 
     # What belongs to the site: its two RRUs and its partition. A change to any of them is
     # refused on the route that only estimates, as on the one that queues a recomputation.
@@ -323,7 +360,6 @@ def test_a_live_connected_site_is_read_never_changed_calibrated_and_at_its_facto
             "value": [1.0, 1.0, 1.0],
         },
     )
-    written_before = len(refusals_of_alice())
     for patch in changes:
         for route in ("estimate", "recompute"):
             edit = live_edit(session_id, run_id, 1, 0.5, patch)
@@ -334,9 +370,14 @@ def test_a_live_connected_site_is_read_never_changed_calibrated_and_at_its_facto
             )
             assert body["details"]["reason"] == "live_site_changed"
 
-    refusals = refusals_of_alice()
-    assert len(refusals) - written_before == 2 * len(changes)
-    for record in refusals[: 2 * len(changes)]:
+    refusals = [
+        record
+        for record in audit_newer_than(as_admin, cursor, user_id=gateway.alice.user_id)
+        if record["outcome"] == "failure"
+    ]
+    # Each change was refused on both routes, and each refusal was written down once.
+    assert len(refusals) == 2 * len(changes)
+    for record in refusals:
         assert record["action"] in {"estimate", "recompute"}
         assert record["detail"]["reason"] == "SITE_BOUNDARY_LOCKED"
         assert record["detail"]["venue_id"] == "lab-studio"
@@ -387,22 +428,35 @@ def test_a_live_connected_site_is_read_never_changed_calibrated_and_at_its_facto
 def test_live_events_are_taken_in_bound_delivered_and_kept_from_anyone_but_their_owner(
     as_alice: TestClient, as_bob: TestClient, as_admin: TestClient
 ) -> None:
+    stream = stream_id()
     created = as_alice.post(
         f"{REALTIME}/streams",
         json={
             "config": {
-                "stream_id": STREAM,
+                "stream_id": stream,
                 "binding_map": {"raw_to_node_id": {"VEH-01": "veh-00", "PED-001": "ped-000"}},
             }
         },
     )
     assert created.status_code == 201, created.text
-    pushed_to = f"{REALTIME}/streams/{STREAM}/events"
-    snapshot_at = f"{REALTIME}/streams/{STREAM}/snapshot"
+    pushed_to = f"{REALTIME}/streams/{stream}/events"
+    snapshot_at = f"{REALTIME}/streams/{stream}/snapshot"
+    rejections_at = f"{REALTIME}/streams/{stream}/rejections"
+    events_at = f"{REALTIME}/streams/{stream}/events"
+
+    def taken_in() -> list[int]:
+        """The numbers of the events the stream took in, oldest first."""
+        listed: list[dict[str, Any]] = as_alice.get(events_at).json()
+        return [record["event"]["seq"] for record in listed]
+
+    def refused_reasons() -> list[str]:
+        """Why each event the stream refused was refused, sorted."""
+        refused: list[dict[str, Any]] = as_alice.get(rejections_at).json()
+        return sorted(item["reason"] for item in refused)
 
     batch = {
         "schema_version": "1.0",
-        "stream_id": STREAM,
+        "stream_id": stream,
         "events": [
             kinematics(1, "VEH-01", (10.0, 20.0, 1.5)),
             kinematics(2, "PED-001", (5.0, 5.0, 1.2)),
@@ -433,51 +487,107 @@ def test_live_events_are_taken_in_bound_delivered_and_kept_from_anyone_but_their
     assert _counted(snapshot.json()) == (6, 3, 3)
     # Each event taken in was bound to a node of the campus scene by the stream's Binding Map.
     assert {entity["node_id"] for entity in snapshot.json()["entities"]} == {"veh-00", "ped-000"}
-    taken_in = as_alice.get(f"{REALTIME}/streams/{STREAM}/events").json()
-    assert [record["event"]["seq"] for record in taken_in] == [1, 2, 3]
-    refused = as_alice.get(f"{REALTIME}/streams/{STREAM}/rejections").json()
+    assert taken_in() == [1, 2, 3]
     # A line that is not JSON and an event that cannot be read as an event are both refused as an
     # envelope that is not valid; an event of an object the stream's Binding Map does not name is
     # refused as an unknown object. Nothing of the three reached the stream's entities.
-    assert sorted(item["reason"] for item in refused) == [
-        "invalid_envelope",
-        "invalid_envelope",
-        "unknown_object",
-    ]
+    assert refused_reasons() == ["invalid_envelope", "invalid_envelope", "unknown_object"]
 
     # What arrives later reaches a subscriber as it arrives.
-    with as_alice.websocket_connect(f"{REALTIME}/streams/{STREAM}/subscribe") as subscriber:
+    with as_alice.websocket_connect(f"{REALTIME}/streams/{stream}/subscribe") as subscriber:
         later = as_alice.post(pushed_to, json=[kinematics(6, "VEH-01", (12.0, 20.0, 1.5))])
         assert later.status_code == 200, later.text
         delivered = json.loads(subscriber.receive_text())
-    assert delivered["stream_id"] == STREAM and delivered["node_id"] == "veh-00"
+    assert delivered["stream_id"] == stream and delivered["node_id"] == "veh-00"
     assert delivered["event"]["seq"] == 6 and delivered["status"] == "live"
 
+    # A collector may push over a WebSocket instead of over HTTP. Every frame it sends is
+    # answered over the same socket with what the platform made of it, and what it takes in
+    # reaches the stream exactly as a push over HTTP does: a subscriber is brought it, the
+    # stream's entities and counts hold it, and it is among the events the stream lists.
+    with (
+        as_alice.websocket_connect(f"{REALTIME}/streams/{stream}/subscribe") as subscriber,
+        as_alice.websocket_connect(f"{REALTIME}/streams/{stream}/ingest") as collector,
+    ):
+        collector.send_text(json.dumps(kinematics(7, "VEH-01", (13.0, 20.0, 1.5))))
+        acknowledged = json.loads(collector.receive_text())
+        delivered = json.loads(subscriber.receive_text())
+    assert acknowledged["stream_id"] == stream
+    assert _counted(acknowledged) == (1, 1, 0)
+    assert (acknowledged["stale"], acknowledged["future"], acknowledged["rejections"]) == (
+        0,
+        0,
+        [],
+    )
+    assert delivered["event"]["seq"] == 7 and delivered["status"] == "live"
+    assert delivered["node_id"] == "veh-00"
+    assert _counted(as_alice.get(snapshot_at).json()) == (8, 5, 3)
+    assert taken_in() == [1, 2, 3, 6, 7]
+
+    with as_alice.websocket_connect(f"{REALTIME}/streams/{stream}/ingest") as collector:
+        # A frame that cannot be read is answered as a push over HTTP is: received and refused,
+        # with its reason, and nothing of it reaches the stream's entities.
+        collector.send_text("this frame is not JSON")
+        unreadable = json.loads(collector.receive_text())
+        collector.send_text(json.dumps(off_the_map))
+        not_a_position = json.loads(collector.receive_text())
+
+        # A frame is refused whole, with an error envelope, where nothing of it is read: one
+        # that names another stream than the socket it was sent to, and one larger than a push
+        # may be.
+        another_stream = {
+            "schema_version": "1.0",
+            "stream_id": "another-stream",
+            "events": [kinematics(9, "VEH-01", (15.0, 20.0, 1.5))],
+        }
+        collector.send_text(json.dumps(another_stream))
+        refused_whole = json.loads(collector.receive_text())
+        collector.send_text("x" * (MAX_INGEST_BYTES + 1))
+        too_large = json.loads(collector.receive_text())
+
+    for answer in (unreadable, not_a_position):
+        assert answer["stream_id"] == stream
+        assert _counted(answer) == (1, 0, 1)
+        assert [item["reason"] for item in answer["rejections"]] == ["invalid_envelope"]
+    # Both refused frames are among the stream's refusals, and neither added a live event.
+    assert _counted(as_alice.get(snapshot_at).json()) == (10, 5, 5)
+    assert refused_reasons() == ["invalid_envelope"] * 4 + ["unknown_object"]
+    assert taken_in() == [1, 2, 3, 6, 7]
+
+    for answer, reason in ((refused_whole, "another_stream"), (too_large, "too_many_bytes")):
+        assert set(answer) == {"error_code", "message", "details"}
+        assert answer["error_code"] == "SCHEMA_VALIDATION_ERROR"
+        assert answer["details"]["reason"] == reason
+    assert too_large["details"]["limit_bytes"] == MAX_INGEST_BYTES
+    # Nothing of either was received or counted: the stream stands as the refused frames left it.
+    assert _counted(as_alice.get(snapshot_at).json()) == (10, 5, 5)
+
     # The stream is Alice's. To Bob it does not exist: he cannot read it, nothing he sends to it
-    # is taken in, and a subscription of his is refused before it is accepted.
+    # is taken in, whether over HTTP or over a socket, and a subscription or a push of his over a
+    # socket is refused before the socket is accepted.
     envelope(as_bob.get(snapshot_at), 404, "RESOURCE_NOT_FOUND")
     envelope(
-        as_bob.post(pushed_to, json=[kinematics(7, "VEH-01", (13.0, 20.0, 1.5))]),
+        as_bob.post(pushed_to, json=[kinematics(10, "VEH-01", (16.0, 20.0, 1.5))]),
         404,
         "RESOURCE_NOT_FOUND",
     )
     assert as_bob.get(f"{REALTIME}/streams").json()["streams"] == []
-    with (
-        pytest.raises(WebSocketDenialResponse) as refused_handshake,
-        as_bob.websocket_connect(f"{REALTIME}/streams/{STREAM}/subscribe"),
-    ):
-        pass
-    assert refused_handshake.value.status_code == 404
-    # Seven events reached the stream and four are live: Alice's six, and the one a subscriber
-    # was brought as it arrived. Bob's reached none.
-    assert _counted(as_alice.get(snapshot_at).json()) == (7, 4, 3)
+    for socket in ("subscribe", "ingest"):
+        with (
+            pytest.raises(WebSocketDenialResponse) as refused_handshake,
+            as_bob.websocket_connect(f"{REALTIME}/streams/{stream}/{socket}"),
+        ):
+            pass
+        assert refused_handshake.value.status_code == 404
+    # Ten events reached the stream and five are live, all Alice's; five were refused.
+    assert _counted(as_alice.get(snapshot_at).json()) == (10, 5, 5)
 
     # A poller makes the gateway send requests to an address. It is an Administrator's alone, and
     # never sends them to an address of the host's own network, such as a cloud's metadata service.
     poller = {
         "config": {
             "poller_id": "metadata",
-            "stream_id": STREAM,
+            "stream_id": stream,
             "url": "http://169.254.169.254/latest/meta-data",
             "poll_interval_ms": 250.0,
         }
@@ -500,10 +610,17 @@ def _counted(snapshot: dict[str, Any]) -> tuple[int, int, int]:
 
 
 def test_the_registered_algorithms_are_compared_and_an_administrator_adds_a_fourth(
-    as_alice: TestClient, as_admin: TestClient
+    as_own_alice: TestClient, as_own_admin: TestClient
 ) -> None:
+    """The algorithms registered with the platform, and one more registered while it runs.
+
+    The test has a gateway of its own: an algorithm stays registered with the gateway that took
+    it for as long as that gateway runs, so on the gateway the module shares this test could
+    register its algorithm once only.
+    """
+
     def offered() -> dict[str, dict[str, Any]]:
-        listed = as_alice.get(f"{TWIN}/algorithms").json()["algorithms"]
+        listed = as_own_alice.get(f"{TWIN}/algorithms").json()["algorithms"]
         return {item["algorithm_id"]: item for item in listed}
 
     before = offered()
@@ -512,10 +629,10 @@ def test_the_registered_algorithms_are_compared_and_an_administrator_adds_a_four
         assert before[algorithm_id]["metric_names"] and before[algorithm_id]["param_schema"]
 
     # Each of the three is run through its four steps, and the three are compared on one input.
-    one = as_alice.post(
+    one = as_own_alice.post(
         f"{TWIN}/algorithms/run", json={"algorithm_id": MC_FM, "params": {"samples": 30}}
     )
-    compared = as_alice.post(
+    compared = as_own_alice.post(
         f"{TWIN}/algorithms/compare",
         json={"algorithm_ids": [VI_RT, MC_FM, RA_CTC], "params": {}},
     )
@@ -547,23 +664,23 @@ def test_the_registered_algorithms_are_compared_and_an_administrator_adds_a_four
         dependencies_lock_hash=sha256_canonical({}),
     )
     registration = {"manifest": manifest.model_dump(mode="json")}
-    envelope(as_alice.post(f"{TWIN}/algorithms/register", json=registration), 403, "FORBIDDEN")
+    envelope(as_own_alice.post(f"{TWIN}/algorithms/register", json=registration), 403, "FORBIDDEN")
     assert PLUGIN_ID not in offered()
-    registered = as_admin.post(f"{TWIN}/algorithms/register", json=registration)
+    registered = as_own_admin.post(f"{TWIN}/algorithms/register", json=registration)
     assert registered.status_code == 201, registered.text
     assert registered.json()["algorithm_id"] == PLUGIN_ID
     assert offered()[PLUGIN_ID]["plugin_version"] == PLUGIN_VERSION
 
     # From then on it runs like the others: the same request gives the same result.
     request = {"algorithm_id": PLUGIN_ID, "params": {"points": 1000}}
-    run = as_alice.post(f"{TWIN}/algorithms/run", json=request)
-    again = as_alice.post(f"{TWIN}/algorithms/run", json=request)
+    run = as_own_alice.post(f"{TWIN}/algorithms/run", json=request)
+    again = as_own_alice.post(f"{TWIN}/algorithms/run", json=request)
     assert run.status_code == 200, run.text
     metrics = run.json()["result"]["metrics"]
     assert 0.0 < metrics["covered_share"]["value"] < 1.0
     assert again.json()["result"]["metrics"] == metrics
     envelope(
-        as_alice.post(
+        as_own_alice.post(
             f"{TWIN}/algorithms/run", json={"algorithm_id": PLUGIN_ID, "params": {"nope": 1}}
         ),
         400,
@@ -575,6 +692,7 @@ def test_a_job_leaves_six_stages_on_record_and_an_administrator_holds_the_schedu
     as_alice: TestClient, as_admin: TestClient, gateway: Gateway
 ) -> None:
     before = as_admin.get(SCHEDULER).json()
+    cursor = newest_record(as_admin)
     # The gateway serves the tests of this module: it is left running, and as wide as it was.
     try:
         # An Administrator alone holds the scheduler.
@@ -615,7 +733,7 @@ def test_a_job_leaves_six_stages_on_record_and_an_administrator_holds_the_schedu
     assert after["paused"] is False
     assert after["max_job_workers"] == before["max_job_workers"]
     # Each change made was written down, with what it changed from and to.
-    written = as_admin.get("/api/v1/audit", params={"action": "scheduler_control"}).json()
+    written = audit_newer_than(as_admin, cursor, action="scheduler_control")
     changes = [
         record["detail"]["changes"]
         for record in written

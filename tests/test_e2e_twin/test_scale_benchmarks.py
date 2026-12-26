@@ -7,9 +7,10 @@ base stations and 1,000 terminals) are run on the reference engine through a rea
 Two durations are measured:
 
 * a few seconds of each scene, in every run of the suite. These are real runs of the real engine,
-  short enough that a shared host cannot lose them to a timeout. What they hold is the shape of the
-  playback — its windows, its pages, and what a page holds — which does not depend on how long
-  the scene ran;
+  short enough that a shared host cannot lose them to a timeout, and read in pages of sixty
+  windows, the size the console asks for, so that the route the sixty-second runs read is read
+  here too. What they hold is the shape of the playback — its windows, its page, and what a page
+  holds — which does not depend on how long the scene ran;
 * the sixty seconds each scene ships with, in the two tests marked ``scale_60s``. On the reference
   engine these take minutes — about three and a half for the campus and about a quarter of an hour
   for the corridor on the host they were first measured on — so a run of the suite leaves them out
@@ -39,10 +40,10 @@ from .benchmark import (
     measure_scene,
 )
 
-# How long each scene runs in the suite's own run, in seconds of virtual time, and how many
-# windows a page holds there: few, so that a short run is still read page by page.
-CAMPUS_SHORT_S, CAMPUS_SHORT_PAGE = 2.0, 5
-CORRIDOR_SHORT_S, CORRIDOR_SHORT_PAGE = 1.0, 3
+# How long each scene runs in the suite's own run, in seconds of virtual time. Its windows are
+# read in pages of sixty, as the console reads them; a run this short fits in one page.
+CAMPUS_SHORT_S = 2.0
+CORRIDOR_SHORT_S = 1.0
 
 #: The most a page of sixty windows may hold. A page holds about as much as the scene has nodes:
 #: about 3.5 MiB for the campus and about 19 MiB for the corridor, in windows of 100 ms.
@@ -107,15 +108,13 @@ def assert_pages_are_bounded(
 @pytest.fixture(scope="module")
 def campus_short() -> ScaleBenchmark:
     """The campus run for two seconds of virtual time."""
-    return measure_scene(CAMPUS_SCENE, duration_s=CAMPUS_SHORT_S, page_size=CAMPUS_SHORT_PAGE)
+    return measure_scene(CAMPUS_SCENE, duration_s=CAMPUS_SHORT_S, page_size=PLAYBACK_PAGE)
 
 
 @pytest.fixture(scope="module")
 def corridor_short() -> ScaleBenchmark:
     """The corridor run for one second of virtual time."""
-    return measure_scene(
-        HIGH_SPEED_SCENE, duration_s=CORRIDOR_SHORT_S, page_size=CORRIDOR_SHORT_PAGE
-    )
+    return measure_scene(HIGH_SPEED_SCENE, duration_s=CORRIDOR_SHORT_S, page_size=PLAYBACK_PAGE)
 
 
 def test_the_campus_is_compiled_run_and_played_back_page_by_page(
@@ -131,12 +130,14 @@ def test_the_campus_is_compiled_run_and_played_back_page_by_page(
     assert_played_back_in_windows(measured)
     assert_pages_are_bounded(
         measured,
-        page_size=CAMPUS_SHORT_PAGE,
-        most_mib=CAMPUS_PAGE_MOST_MIB * CAMPUS_SHORT_PAGE / PLAYBACK_PAGE,
+        page_size=PLAYBACK_PAGE,
+        most_mib=CAMPUS_PAGE_MOST_MIB,
         slowest_s=SHORT_RUN_PAGE_LATENCY_BOUND_S,
     )
-    # The run grew the process's memory, and did not grow it without bound.
-    assert 0 < measured.resident_growth_mb < 2048
+    # The run did not grow the process's memory without bound. It may have grown it not at all:
+    # the resident set is read as the process's greatest since it began, which never falls, and an
+    # earlier test in the same process may have taken it to as much.
+    assert 0 <= measured.resident_growth_mb < 2048
 
 
 def test_the_corridor_of_1_100_nodes_is_compiled_run_and_played_back_page_by_page(
@@ -151,11 +152,11 @@ def test_the_corridor_of_1_100_nodes_is_compiled_run_and_played_back_page_by_pag
     assert_played_back_in_windows(measured)
     assert_pages_are_bounded(
         measured,
-        page_size=CORRIDOR_SHORT_PAGE,
-        most_mib=CORRIDOR_PAGE_MOST_MIB * CORRIDOR_SHORT_PAGE / PLAYBACK_PAGE,
+        page_size=PLAYBACK_PAGE,
+        most_mib=CORRIDOR_PAGE_MOST_MIB,
         slowest_s=SHORT_RUN_PAGE_LATENCY_BOUND_S,
     )
-    assert 0 < measured.resident_growth_mb < 8192
+    assert 0 <= measured.resident_growth_mb < 8192
 
 
 @sixty_seconds

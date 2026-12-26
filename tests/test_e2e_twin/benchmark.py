@@ -7,16 +7,22 @@ the engine took, how much memory the process held at its most, and how quickly a
 windowed playback is answered and how large it is.
 
 The measurement is one function, :func:`measure_scene`, so that a test and the command line
-read the same numbers::
+read the same numbers. From the repository's root::
 
     uv run python -m tests.test_e2e_twin.benchmark                     # both scenes, 60 s
     uv run python -m tests.test_e2e_twin.benchmark --scenes campus-binjiang --duration-s 5
     uv run python -m tests.test_e2e_twin.benchmark --trace-memory --json scale.json
 
+The command line stands on the platform's own packages alone, as a deployment does: it takes
+nothing from the helpers of the other test suites, which are importable only under pytest.
+
 ``--trace-memory`` also follows every allocation the interpreter makes (``tracemalloc``), which
 reports the peak of what Python allocated where a process's resident set cannot say so. It
 slows the engine down several times over, so the durations measured beside it are not the
 durations of an untraced run, and a run with it says so in ``memory_was_traced``.
+
+A process's resident set is read as its greatest since the process began (``ru_maxrss``), which
+never falls: measured after an earlier run in the same process, a run can show no growth at all.
 """
 
 from __future__ import annotations
@@ -33,22 +39,31 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from test_gateway_and_cli.support import make_access_token, make_user
 
 from wsim.contracts import EngineBackendKind, NodeRole, TwinSceneBundle
 from wsim.gateway import GatewayService, create_gateway_app
+from wsim.gateway.identity import bootstrap_administrator, create_access_token
 from wsim.store import SqliteArtifactStore
 
 from .support import scene_run_for
+
+if TYPE_CHECKING:
+    # Only the annotations name the test client here, and :func:`_gateway` imports it where a
+    # client is made: its import makes the test client's library print a notice of its own
+    # deprecation, which a request for this command's help need not read.
+    from fastapi.testclient import TestClient
 
 #: The scene of the campus (滨江科创园) and the preset of the high-speed corridor, by bundle id.
 CAMPUS_SCENE = "campus-binjiang"
 HIGH_SPEED_SCENE = "high-speed-hetero"
 SCALE_SCENES = (CAMPUS_SCENE, HIGH_SPEED_SCENE)
+
+#: The administrator whose client measures, on a store of the measurement's own.
+BENCHMARK_ADMINISTRATOR = "scale-benchmark"
+ADMINISTRATOR_PASSWORD = "scale-benchmark's-own-store"
 
 #: How long the two scenes run, in virtual time, as the platform ships them.
 SHIPPED_DURATION_S = 60.0
@@ -88,8 +103,9 @@ class ScaleBenchmark:
     stage_s: dict[str, float]
     """How long each stage of the job pipeline took, as the gateway recorded it."""
     resident_before_mb: float
-    """The process's resident set before the run, and its greatest since the process began."""
+    """The process's resident set before the run, as its greatest since the process began."""
     resident_peak_mb: float
+    """The process's resident set at its greatest by the end of the run."""
     traced_peak_mb: float | None
     """The most the interpreter had allocated at any moment of the run; ``None`` unless traced."""
     memory_was_traced: bool
@@ -108,7 +124,8 @@ class ScaleBenchmark:
 
     @property
     def resident_growth_mb(self) -> float:
-        """How much the run grew the process's resident set at its most."""
+        """How much the run grew the process's resident set at its most: nothing, when an earlier
+        run in the same process had already taken the process to as much."""
         return self.resident_peak_mb - self.resident_before_mb
 
     @property
@@ -136,17 +153,24 @@ class ScaleBenchmark:
 def _gateway() -> Iterator[tuple[GatewayService, TestClient]]:
     """A gateway over a store of its own, on the reference engine and the official plugins, and an
     administrator's client of it — closed when the block ends."""
+    from fastapi.testclient import TestClient
+
     with (
         tempfile.TemporaryDirectory() as scratch,
         SqliteArtifactStore(Path(scratch) / "store") as store,
     ):
-        administrator = make_user(store, username="scale-benchmark", admin=True)
+        administrator = bootstrap_administrator(
+            store, BENCHMARK_ADMINISTRATOR, ADMINISTRATOR_PASSWORD
+        )
+        _, token = create_access_token(
+            store, administrator, administrator.user_id, "scale-benchmark"
+        )
         service = GatewayService(store)
         try:
             application: FastAPI = create_gateway_app(service=service)
             with TestClient(
                 application,
-                headers={"Authorization": f"Bearer {make_access_token(store, administrator)}"},
+                headers={"Authorization": f"Bearer {token}"},
             ) as client:
                 yield service, client
         finally:
@@ -349,7 +373,10 @@ def summary_line(measured: ScaleBenchmark) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     """The command line: measure each scene named and print what its run cost."""
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    parser = argparse.ArgumentParser(
+        prog="uv run python -m tests.test_e2e_twin.benchmark",
+        description=__doc__.split("\n\n", 1)[0],
+    )
     parser.add_argument(
         "--scenes",
         nargs="+",

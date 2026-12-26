@@ -5,6 +5,10 @@ a session on it, queues the run that computes it, follows the job, and asks for 
 scenes are run for a few seconds of virtual time here, since these tests are about the route from
 a venue to what a person reads, and not about scale: ``benchmark.py`` measures the scenes at the
 sixty seconds they ship with.
+
+This module is also read by ``benchmark.py``, which runs from the repository's root as well as
+under pytest, so it imports nothing from the other suites' helpers: those are importable only
+where the test suite has put ``tests/`` on the path.
 """
 
 from __future__ import annotations
@@ -12,17 +16,22 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
-
-from fastapi.testclient import TestClient
-from test_twin_services.support import envelope, wait_for_job
+from typing import TYPE_CHECKING, Any
 
 from wsim.contracts import TwinSceneBundle
 
-__all__ = ["TOKEN_BEARER", "envelope", "wait_for_job"]
+if TYPE_CHECKING:
+    # Only the annotations name the test client. Its import makes the test client's library print
+    # a notice of its own deprecation, which ``benchmark.py`` need not print for a request for
+    # its help; it is imported where a client is made.
+    from fastapi.testclient import TestClient
 
 #: The scheme an access token is presented under.
 TOKEN_BEARER = "Bearer"
+
+#: How long to follow a job before the helper gives up. The flows run scenes for a few seconds of
+#: virtual time; the budget is generous because a shared host is slower still.
+JOB_TIMEOUT_S = 300.0
 
 #: The scenes the platform ships that the flows open, by bundle id.
 CAMPUS_SCENE = "campus-binjiang"
@@ -108,10 +117,12 @@ def kinematics(seq: int, object_id: str, position_m: tuple[float, float, float])
     }
 
 
-def wait_until(condition: Any, *, timeout_s: float = 60.0) -> None:
-    """Wait for ``condition`` to hold, and fail the test when it does not in time."""
-    deadline = time.monotonic() + timeout_s
-    while not condition():
-        if time.monotonic() > deadline:
-            raise AssertionError("the gateway did not reach the expected state in time")
+def wait_for_job(client: TestClient, job_id: str) -> dict[str, Any]:
+    """Follow a job over HTTP until it ends, and return it as JSON."""
+    deadline = time.monotonic() + JOB_TIMEOUT_S
+    while time.monotonic() < deadline:
+        job: dict[str, Any] = client.get(f"/api/v1/jobs/{job_id}").json()
+        if job["status"] in ("succeeded", "failed", "cancelled"):
+            return job
         time.sleep(0.02)
+    raise AssertionError(f"job {job_id} did not finish in {JOB_TIMEOUT_S:g} s")

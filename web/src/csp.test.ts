@@ -29,11 +29,21 @@ async function builtStylesheets(): Promise<string[]> {
  */
 
 describe("the console's build keeps the gateway's security policy", () => {
-  it("serves no inline script: every script tag loads one of the console's own files", () => {
+  it("serves no inline script: every script element loads one of the console's own files and holds no script of its own", () => {
     const scriptTags = builtIndexHtml.match(/<script\b[^>]*>/g) ?? []
     expect(scriptTags.length).toBeGreaterThan(0)
     for (const tag of scriptTags) {
-      expect(tag).toMatch(/\bsrc="/)
+      // The tag's own `src` attribute, naming a path of this origin — not `data-src`, which only
+      // looks like one.
+      expect(tag).toMatch(/(?:^|\s)src="\/[^"]*"/)
+    }
+    // Whatever a script element holds between its tags runs as a script written inside the page,
+    // whatever its `src` says: every script element is closed with nothing in it.
+    const scriptElements = builtIndexHtml.match(/<script\b[^>]*>[\s\S]*?<\/script>/g) ?? []
+    expect(scriptElements.length).toBe(scriptTags.length)
+    for (const element of scriptElements) {
+      const body = element.replace(/^<script\b[^>]*>/, "").replace(/<\/script>$/, "")
+      expect(body).toBe("")
     }
   })
 
@@ -76,6 +86,9 @@ describe("the console's build keeps the gateway's security policy", () => {
       // to this day is a namespace of a document format or the help link of an error message.
       expect(script).not.toMatch(/\b(?:import|fetch|Worker|XMLHttpRequest)\(\s*["'`]https?:/i)
       expect(script).not.toMatch(/\bimport\s*\(?\s*["'`]\/\/[a-z0-9]/i)
+      // A request opened on an address written out to another site, and a socket opened to one.
+      expect(script).not.toMatch(/\.open\(\s*["'`]https?:/i)
+      expect(script).not.toMatch(/\b(?:new\s+)?WebSocket\(\s*["'`](?:wss?:|\/\/)/i)
     }
   })
 })
