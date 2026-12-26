@@ -264,16 +264,25 @@ at all.
   picks that MCS in 91% of cases and keeps 99% of the throughput an oracle knowing the channel
   would have had — which is as much as the noise allows.
 - *The record.* The `RunManifest` of a run says, in `model_policies`, which device each such policy
-  was handed and the digest of the weights it ran.
+  was handed and the digest of the weights it ran. For a policy the inference pool serves, the
+  bridge reads it from the pool itself, so the record names the device the batches were computed
+  on — on a gateway, the pool of the job that ran it.
 - *What it steers.* An interface is told an MCS from the SINR of its own most recent reception. An
   interface that only transmits has none to read and is left alone; steering it from what its
   receiver measured would take the two ends sharing that measurement, which the example does not.
-- *Where it is registered.* Not yet in the platform's default registry: `official_plugins()` in
-  `wsim/scheduler/official.py` does not list its implementation, so `official_manifests()` does not
-  list its manifest either — a manifest offered without its implementation would let a scenario
-  compile and then run with every decision answered by a fallback. A scenario naming it is refused
-  at compile until then. To run it, register its manifest, its class in `control_plugins` and in
-  `pool_policies` on a catalog of your own, as the guide shows in its sixth section.
+- *Where it is registered.* In the platform's default registry, so a scenario binds it by
+  `plugins_examples.trained_mcs` at version `1.0.0` with nothing registered by the host:
+  `official_plugins()` in `wsim/scheduler/official.py` lists `TrainedMcsPolicy` under
+  `control_plugins` — the copy the control bridge keeps to answer its fallbacks — and under
+  `pool_policies` — the factory the `SharedGpuInferencePool` builds on every slot it serves the
+  policy on — and `official_manifests()` offers its manifest for that reason (a manifest offered
+  without its implementation would let a scenario compile and then run with every decision
+  answered by a fallback; a test holds the registry to that). It runs through the inference pool,
+  so wherever it runs there is one: the scheduler builds a pool per experiment from
+  `pool_policies` (`wsim experiment` runs it that way), and the gateway serves each job's batches
+  in a pool of its own on the host's slots. `wsim validate` and `wsim compile` accept a scenario
+  that binds it. `wsim run`, which makes one local run without a pool, refuses it as it refuses
+  every `shared_gpu_pool` policy, saying that a pool is needed.
 
 PyTorch is an optional extra, never installed with the core: `uv sync --extra torch`. Without it
 the platform imports none, and the policy computes on the CPU with NumPy.
@@ -332,9 +341,12 @@ assert report["totals"]["packets_delivered"] <= report["totals"]["packets_sent"]
 The boundary tests of these plugins live in `tests/test_control_and_replay/`
 (`test_reference_plugins.py` for GC-6, `test_gc4_control_loop.py` for GC-4,
 `test_official_preset_plugins.py` for the two preset controllers and the delivery report), those of
-the measured-replay plugin in `tests/test_store_and_materializer/test_measured_replay.py`, and the
-bundles they serve in `tests/test_compiler/test_official_presets.py` and
-`tests/test_gateway_and_cli/test_examples.py`:
+the measured-replay plugin in `tests/test_store_and_materializer/test_measured_replay.py`, those of
+the policy trained beforehand and of its registration in the default registry in
+`tests/test_control_and_replay/test_trained_mcs_policy.py`, and the bundles they serve in
+`tests/test_compiler/test_official_presets.py` and `tests/test_gateway_and_cli/test_examples.py`;
+`tests/test_gateway_and_cli/test_gateway_trained_policy.py` runs a scenario under that policy
+through the gateway:
 
 ```sh
 uv run pytest tests/test_control_and_replay/ tests/test_store_and_materializer/test_measured_replay.py
