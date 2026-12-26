@@ -206,9 +206,9 @@ busy about a tenth. Measured over ten seconds of a run at each level:
 
 | Level | Scene | Factor | What the stations are granted | Delivered to the core |
 | --- | --- | --- | --- | --- |
-| within capacity, the default | `campus-binjiang-handover` | 2 | the busiest station a fifth of its blocks, the others an eighth or less; the terminals' queues stay empty between reports | 99% of the packets |
+| within capacity, the default | `campus-binjiang-handover` | 2 | the busiest station a fifth of its blocks, the others a seventh or less; the terminals' queues stay empty between reports | 99% of the packets |
 | at the edge | `campus-binjiang-handover-at-the-edge` | 5 | the busiest station 94 of every 100 of its blocks, the others half or fewer; its terminals wait a few slots for a grant, and their queues do not grow | 87% |
-| over it | `campus-binjiang-handover-over-capacity` | 12 | every station 95 or more of every 100 of its blocks, and the terminals' queues grow for as long as the run lasts | 47% |
+| over it | `campus-binjiang-handover-over-capacity` | 12 | every station at least 94 of every 100 of its blocks, and the terminals' queues grow for as long as the run lasts | 47% |
 
 The traffic the park was first given — a pedestrian a packet a second, a vehicle three and a
 camera four — left the busiest station granted a tenth of its blocks: the park's traffic was very
@@ -228,8 +228,8 @@ the scene states its level in its scenario's `load_level`.
 Because the cells share one channel, the utilisation rises with the load and the carrying
 efficiency falls. Over the same ten seconds: within capacity each station carries 6.6 to 7.5 bytes
 to a block and one packet in ten is sent again; at the edge the busiest station carries 2.9 bytes
-to a block and the others up to 5.0; over it, the busiest carries under one and the others under
-3.5. The utilisation says how much of the resource was taken; the carrying efficiency says how much
+to a block and the others up to 5.0; over it, the busiest carries under one and the others no more
+than 3.5. The utilisation says how much of the resource was taken; the carrying efficiency says how much
 of what was taken carried a packet through — the two questions Q38 keeps apart. Terminals that
 turned their power down near their station, as a real network's do, would interfere less with the
 cells around them; the engine has no such control yet, and the park's cells are as they stand.
