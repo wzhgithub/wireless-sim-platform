@@ -1997,6 +1997,15 @@ copy_store() {
     [ -z "$PREVIOUS_IMAGE" ] || copy_image=$PREVIOUS_IMAGE
     local archive=$OUTPUT_DIR/backups/wsim-store-$(now).tar next status services
     checked "无法创建存放副本的目录。确认 $OUTPUT_DIR 可以写入之后重新运行" mkdir -p "$OUTPUT_DIR/backups"
+    # A copy is the store entire: the gateway's private key and every user's record of a
+    # password. The directory of the copies is the owner's alone, also one that a run before
+    # left readable by every user, and each copy is written readable by the owner alone,
+    # whatever the permissions this run started with.
+    checked "无法把存放副本的目录 $OUTPUT_DIR/backups 改成只有当前用户可以读取。确认这个目录属于当前用户之后重新运行；必要时删除它，安装程序会重新创建它" \
+        chmod 700 "$OUTPUT_DIR/backups"
+    local mask
+    mask=$(umask)
+    umask 077
     if [ "$TARGET" = kubernetes ]; then
         # The gateway is stopped first, so that the store is copied as it lies, and it stays
         # stopped when the copy fails: the next step says so, and how the version that is still
@@ -2040,6 +2049,7 @@ copy_store() {
             checked "$next" docker compose -f "$COMPOSE_FILE" start "${services[@]}"
         fi
     fi
+    umask "$mask"
     say "数据目录的副本：$archive"
 }
 

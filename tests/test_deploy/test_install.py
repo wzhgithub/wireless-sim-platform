@@ -20,6 +20,7 @@ import json
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -231,13 +232,17 @@ class Installer(precheck.Rig):
         cwd: Path | None = None,
         python: str | None = None,
         paths: dict[str, str] | None = None,
+        umask: int | None = None,
     ) -> Run:
         """Run the installer once, with nothing on its PATH but the stubs and the system's tools.
 
         ``installer`` and ``cwd`` let the installer be run the way its README tells the owner to
         run it: by its own name, from the directory that holds it. ``python`` makes a program the
         installer gives to python in the gateway's container run for real by that interpreter,
-        with the paths inside the container given their counterparts by ``paths``.
+        with the paths inside the container given their counterparts by ``paths``. ``umask`` is
+        the mask of permissions the run starts with, where a test cares what the installer
+        decides on its own. The run has no controlling terminal whatever the terminal pytest
+        itself was started from: whether the installer can ask a question is the test's to say.
         """
         command = [precheck.BASH, str(installer), *arguments, "--output", str(self.output)]
         if settings is not None:
@@ -258,6 +263,9 @@ class Installer(precheck.Rig):
             environment["PRECHECK_STUB_PATHS"] = " ".join(
                 f"{inside}={here}" for inside, here in (paths or {}).items()
             )
+        options: dict[str, Any] = {"start_new_session": True}
+        if umask is not None:
+            options["umask"] = umask
         result = subprocess.run(
             command,
             env=environment,
@@ -268,6 +276,7 @@ class Installer(precheck.Rig):
             stdin=subprocess.DEVNULL,
             timeout=180,
             check=False,
+            **options,
         )
         return Run(result)
 
@@ -1368,6 +1377,47 @@ def test_the_store_is_copied_under_docker_compose_for_a_backup_and_an_upgrade(
     upgrade_asked = [" ".join(call) for call in rig.calls()[after_backup:] if call[0] == "docker"]
     assert not [call for call in upgrade_asked if " start " in call], upgrade_asked
     assert upgrade_asked.index(f"{compose} up -d --wait") > upgrade_asked.index(copying)
+
+
+def permissions(path: Path) -> int:
+    """The permission bits of a file or directory, as ``chmod`` writes them."""
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_the_copies_of_the_store_are_readable_by_the_owner_alone(tmp_path: Path) -> None:
+    # A copy of the store is the store entire: the gateway's private key, and every user's
+    # record of a password. The directory of the copies and each copy in it are the owner's
+    # alone, whatever permissions the run started with; a directory that a run before left
+    # readable by every user is made the owner's alone too.
+    rig = Installer(tmp_path)
+    server_with_compose(rig)
+    settings = write_settings(rig)
+    assert rig.install("install", settings=settings, password=GIVEN_PASSWORD).status == 0
+    compose = ["compose", "-f", str(rig.output / "compose.yaml")]
+    rig.stub("docker", [*compose, "stop"], "")
+    rig.stub("docker", [*compose, "start"], "")
+    rig.stub("docker", ["run"], TAR_STREAM)
+    rig.stub(
+        "docker",
+        [*compose, "exec", "-T", "gateway", "wsim", "gateway", "create-administrator"],
+        "",
+        status=1,
+        error=ADMINISTRATOR_EXISTS,
+    )
+    backups = rig.output / "backups"
+    backups.mkdir()
+    backups.chmod(0o777)
+
+    backup = rig.install("backup", umask=0)
+    upgrade = rig.install("upgrade", settings=settings, umask=0)
+
+    assert backup.status == 0, backup.text
+    assert upgrade.status == 0, upgrade.text
+    assert permissions(backups) == 0o700, oct(permissions(backups))
+    for run in (backup, upgrade):
+        written = Path(run.text.split("数据目录的副本：", 1)[1].splitlines()[0])
+        assert written.parent == backups
+        assert permissions(written) == 0o600, (written, oct(permissions(written)))
 
 
 def test_under_docker_compose_a_run_without_the_administrators_password_does_not_sign_in(
