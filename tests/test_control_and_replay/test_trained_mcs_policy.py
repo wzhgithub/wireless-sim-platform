@@ -51,6 +51,7 @@ from wsim.contracts import (
     PluginKind,
     ResourceNotFoundError,
     SimViewSnapshot,
+    WsimError,
 )
 from wsim.contracts.models import PolicyModelRecord
 from wsim.gpu_pool import ComputeDevice, SharedGpuInferencePool, model_compute_device
@@ -243,7 +244,37 @@ def test_a_manifest_declares_what_the_policy_reads_writes_and_needs() -> None:
     assert manifest.writes_knobs == (MCS_KNOB,) and manifest.requires_knobs == (MCS_KNOB,)
     assert manifest.requires_observables == OBSERVABLES
     assert manifest.config_schema.get("additionalProperties") is False  # nothing to configure
-    assert KEY in official_manifests()
+
+
+def test_the_platforms_own_registry_offers_no_control_policy_it_cannot_run() -> None:
+    """A manifest offered without the implementation that runs it lets a scenario compile and then
+    finish with every decision answered by a fallback action: a run that looks done and was never
+    controlled. The registry the command line, the scheduler and the gateway share therefore
+    offers a control policy's manifest only together with its implementation — in
+    ``control_plugins`` always, and in ``pool_policies`` too when the policy runs through the
+    inference pool."""
+    from wsim.scheduler import official_plugins
+
+    catalog = official_plugins()
+    offered = [
+        manifest
+        for manifest in catalog.manifests.values()
+        if manifest.kind is PluginKind.CONTROL_POLICY
+    ]
+    unbuildable = sorted(
+        f"{manifest.plugin_id}@{manifest.version}"
+        for manifest in offered
+        if (manifest.plugin_id, manifest.version) not in catalog.control_plugins
+    )
+    unpooled = sorted(
+        f"{manifest.plugin_id}@{manifest.version}"
+        for manifest in offered
+        if manifest.isolation is ExecutionIsolation.SHARED_GPU_POOL
+        and (manifest.plugin_id, manifest.version) not in catalog.pool_policies
+    )
+
+    assert (unbuildable, unpooled) == ([], [])
+    assert offered, "the registry offers control policies: the check above is not an empty one"
 
 
 def test_the_weights_document_says_what_it_was_trained_for() -> None:
@@ -317,6 +348,63 @@ def test_two_runs_under_the_trained_policy_take_the_same_decisions(store: Any) -
 
     assert [time for time, _ in decisions] == [0.0, 0.1, 0.2]  # something was decided at all
     assert decisions == run_once(42)
+
+
+def test_under_the_platforms_own_registry_a_scenario_naming_the_shipped_policy_is_refused(
+    store: Any,
+) -> None:
+    """The shipped policy reaches the command line, the scheduler and the gateway through the
+    platform's own registry, which does not run it yet: its implementation is to be registered in
+    ``wsim/scheduler/official.py`` together with its manifest. Until then a scenario that names it
+    is refused when it is compiled, on every one of those paths alike — never compiled and then run
+    to completion with each of its decisions answered by a fallback. When the registration is made,
+    this gives way to its opposite: the run is controlled, with no fallback and a record of the
+    model."""
+    from wsim.scheduler import RunExecutor
+
+    with pytest.raises(WsimError, match="trained_mcs") as refused:
+        RunExecutor().compile(scenario_under(trained_mcs_manifest(), seed=42), store)
+
+    assert isinstance(refused.value, ResourceNotFoundError)  # no such plugin, says the registry
+    assert refused.value.details["plugin_id"] == TRAINED_MCS
+    assert KEY not in official_manifests()  # the manifest is offered only once it can be run
+
+
+def test_the_shipped_policy_runs_through_the_executor_once_a_catalog_registers_it(
+    store: Any,
+) -> None:
+    """What the platform's own registry will do for the shipped policy once it registers it, and
+    what a catalog of the host does for it meanwhile (the guide shows how): the run is controlled
+    throughout — every batch served by the pool, none answered by a fallback — and its manifest
+    records the model and the device."""
+    from dataclasses import replace
+
+    from wsim.scheduler import RunExecutor, official_plugins
+
+    base = official_plugins()
+    executor = RunExecutor(
+        plugins=replace(
+            base,
+            manifests={**base.manifests, KEY: trained_mcs_manifest()},
+            control_plugins={**base.control_plugins, KEY: TrainedMcsPolicy},
+            pool_policies={**base.pool_policies, KEY: TrainedMcsPolicy},
+        )
+    )
+    plan = executor.compile(scenario_under(trained_mcs_manifest(), seed=42), store)
+    pool = SharedGpuInferencePool(max_slots=1, policies={KEY: TrainedMcsPolicy})
+    try:
+        run = executor.execute_run(plan, store, gpu_pool=pool)
+    finally:
+        pool.close()
+
+    handed = model_compute_device()
+    assert run.manifest.metrics_summary.control_fallback_count == 0
+    assert pool.stats().total_batches_served == 3  # one per decision: 0.0 s, 0.1 s, 0.2 s
+    assert run.manifest.model_policies == {
+        f"{TRAINED_MCS}@1.0.0": PolicyModelRecord(
+            device=handed.device, backend=handed.backend, model_sha256=SHIPPED_WEIGHTS_SHA256
+        )
+    }
 
 
 def test_a_host_without_the_extra_runs_the_platform_and_the_policy_on_the_cpu_with_numpy() -> None:

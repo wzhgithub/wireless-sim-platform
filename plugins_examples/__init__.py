@@ -79,6 +79,13 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
     # scenario's plugins. They are official plugins — ``wsim.scheduler.official_plugins`` holds
     # them under ``algorithm_plugins`` — and their manifests are built by ``virt_rt_manifest``,
     # ``mc_fm_manifest`` and ``ra_ctc_manifest``.
+    #
+    # Neither is the policy trained beforehand (``plugins_examples.trained_mcs``, ADR-0016) — not
+    # until ``official_plugins`` can run it. A manifest offered without its implementation lets a
+    # scenario bind the policy, compile, and then finish with every decision answered by a fallback
+    # action; so its manifest, ``trained_mcs_manifest``, is offered here together with its
+    # implementation there, or not at all. A host that runs it meanwhile registers both in a
+    # catalog of its own (``docs/guide/接入自己的模型.md``).
     for builder in (
         vendor_telemetry_manifest,
         # A replayed asset is written as the Materialized IR kind its binding names — a loss trace
@@ -103,14 +110,7 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
         sionna_rt_manifest,
         # ... and the analyzer that folds a run into statistics windows for its playback.
         twin_window_analyzer_manifest,
-        # Batched AI inference (ADR-0016): the policy trained beforehand, whose batch is run on
-        # the device the host has.
-        trained_mcs_manifest,
     ):
-        # among these: no scenario binds an algorithm, so its manifest is not stored with a
-        # scenario's plugins. They are official plugins — ``wsim.scheduler.official_plugins`` holds
-        # them under ``algorithm_plugins`` — and their manifests are built by ``virt_rt_manifest``,
-        # ``mc_fm_manifest`` and ``ra_ctc_manifest``.
         manifest = builder()
         manifests[(manifest.plugin_id, manifest.version)] = manifest
     return manifests
