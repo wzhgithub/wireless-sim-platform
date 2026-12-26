@@ -23,12 +23,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 import { ArrowLeftRight, FilePlus2, FileUp, RefreshCw, Swords, Waypoints, Workflow } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
-import { Input, LabeledField, Panel, TextArea } from "../../ui/kit"
 import { useNavigate } from "react-router-dom"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import { LoadingNotice } from "../../results/RequestStates"
 import { useGatewayClient } from "../../session/SessionContext"
-import { AlertNotice, Button, CheckField, EmptyState, FileField, PageHeader, StatusTag } from "../../ui/kit"
+import {
+  AlertNotice,
+  Button,
+  Card as KitCard,
+  CheckField,
+  EmptyState,
+  FileField,
+  Input,
+  LabeledField,
+  PageHeader,
+  Panel,
+  StatusTag,
+  TextArea,
+} from "../../ui/kit"
 import { cn } from "../../lib/utils"
 import { Card, NumberField, SelectField, SubCard, TextField, readTextFile } from "./controls"
 import { EnvironmentSection, JammerSection } from "./environmentPanel"
@@ -74,9 +86,10 @@ function parseShippedBundles(): KnownBundle[] {
 /**
  * One way to begin, as a card in the reference pages' manner: a mark on the
  * accent's tint, its name in the heading type, one sentence on it, and what it
- * offers to do at its foot on the right. It is a named region, which the tests
- * address. Its colour is the design system's alone: the mark's tile is the
- * accent's tint, as a panel's mark is.
+ * offers to do at its foot on the right. It is the console's own card — the
+ * kit's, named apart from the editor's own card of a panel — and a named
+ * region, which the tests address. Its colour is the design
+ * system's alone: the mark's tile is the accent's tint, as a panel's mark is.
  */
 function StartCard({
   label,
@@ -99,9 +112,10 @@ function StartCard({
 }): ReactElement {
   const Icon = icon
   return (
-    <section
+    <KitCard
+      role="region"
       aria-label={label}
-      className={cn("flex min-w-0 flex-col gap-3 rounded-panel border border-border bg-card p-4 shadow-card", className)}
+      className={cn("flex min-w-0 flex-col gap-3 p-4", className)}
     >
       <div className="flex min-w-0 flex-col gap-2">
         <span
@@ -124,7 +138,7 @@ function StartCard({
           {footer}
         </div>
       )}
-    </section>
+    </KitCard>
   )
 }
 

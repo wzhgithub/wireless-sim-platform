@@ -16,10 +16,10 @@
  * submitted, has the gateway validate the scenario first, and submits it. A
  * refusal shows its reason; a success takes the user to the experiment's page.
  *
- * The page is built from the console's shared parts: a header, a table of the
- * records, and two named panels for the two ways of submitting. The panel with
- * a mark before its name is built here of the kit's card, for the kit's panel
- * carries no mark of its own.
+ * The page is built from the console's shared parts: a heading, a table of the
+ * records, and two named panels for the two ways of submitting, each with its
+ * mark before its name; what each form offers at its foot is placed by the
+ * kit's own part for a form's actions, as every form's is.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
