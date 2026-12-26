@@ -25,7 +25,60 @@ describe("the scene the viewports draw", () => {
     // Terminal 4 hands over to the second station in window 120.
     expect(scene.nodes.find((node) => node.id === HANDOVER.terminal)?.servingId).toBe(HANDOVER.to)
     expect(moved?.rsrpDbm).toBeTypeOf("number")
-    expect(scene.accessLines).toContainEqual({ terminalId: terminalId(1), stationId: stationId(1), active: true })
+    expect(scene.accessLines).toContainEqual(expect.objectContaining({ terminalId: terminalId(1), stationId: stationId(1), active: true }))
+  })
+
+  it("says of each access line which way its traffic runs and how much of it carries", () => {
+    // The run's windows say how much a terminal carried, but not which way: the line is then
+    // drawn as the plan has always drawn it, towards the station, at that rate.
+    const scene = buildTwinScene({ venue, meta, frame: playbackFrameFixture(0, { stationCount: 2, terminalCount: 4 }), selectedNodeId: null })
+    const first = scene.nodes.find((node) => node.id === terminalId(1))
+    if (first === undefined) {
+      throw new Error("no terminal")
+    }
+    expect(scene.accessLines[0]).toEqual({
+      terminalId: terminalId(1),
+      stationId: stationId(1),
+      active: true,
+      direction: "uplink",
+      uplinkMbps: first.throughputMbps,
+      downlinkMbps: 0,
+    })
+
+    // A page that knows the flows of the scenario says which way each terminal's traffic runs.
+    const both = buildTwinScene({
+      venue,
+      meta,
+      frame: playbackFrameFixture(0, { stationCount: 2, terminalCount: 4 }),
+      selectedNodeId: null,
+      linkTraffic: { [terminalId(1)]: { uplinkMbps: 0, downlinkMbps: 2.5 }, [terminalId(2)]: { uplinkMbps: 1, downlinkMbps: 4 } },
+    })
+    expect(both.accessLines[0]).toMatchObject({ direction: "downlink", uplinkMbps: 0, downlinkMbps: 2.5 })
+    // Where both ways carry something, the line is drawn by the way that carries more.
+    expect(both.accessLines[1]).toMatchObject({ direction: "downlink", uplinkMbps: 1, downlinkMbps: 4 })
+    expect(both.accessLines[2]).toMatchObject({ terminalId: terminalId(3), direction: "uplink" })
+  })
+
+  it("carries what a building is made of, and the turn and the attributes of what is drawn in the place", () => {
+    const scene = buildTwinScene({ venue, meta, frame: null, selectedNodeId: null })
+
+    expect(scene.obstacles.map((obstacle) => [obstacle.id, obstacle.material])).toEqual([
+      ["bldg-a", "concrete"],
+      ["bldg-b", "metal"],
+      ["rru-pole", "steel"],
+    ])
+    expect(scene.scenery.find((item) => item.id === "road-1")).toMatchObject({ kind: "road", rotationDeg: [0, 0, 0], attributes: {} })
+  })
+
+  it("carries the routes of the venue and the time of the window being shown", () => {
+    const routes = [
+      { route_id: "walk-1", name: "步行环线 1", waypoints_m: [[1, 1, 0], [9, 1, 0], [9, 5, 0]] as const, closed_loop: true, default_speed_mps: 1.2 },
+    ]
+    const withRoutes = buildTwinScene({ venue: venueFixture({ routes }), meta, frame: null, selectedNodeId: null })
+    expect(withRoutes.routes).toEqual([{ id: "walk-1", name: "步行环线 1", points: [[1, 1, 0], [9, 1, 0], [9, 5, 0]], closedLoop: true }])
+
+    expect(withRoutes.simTimeS).toBeNull()
+    expect(buildTwinScene({ venue, meta, frame: playbackFrameFixture(120, { stationCount: 2, terminalCount: 4 }), selectedNodeId: null }).simTimeS).toBeCloseTo(12.1, 6)
   })
 
   it("draws a line from each terminal to the station serving it, and marks the ones carrying traffic", () => {

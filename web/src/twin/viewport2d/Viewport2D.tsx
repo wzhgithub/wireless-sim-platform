@@ -20,6 +20,7 @@ import type { ReactElement, ReactNode } from "react"
 import { useChartTheme } from "../../ui/chartTheme"
 import { cn } from "../../lib/utils"
 import type { CameraRequest } from "../shared/cameraPresets"
+import { stationOrderOf } from "../shared/nodeGlyphs"
 import { readoutText } from "../shared/sceneReadout"
 import type { HoverReadout } from "../shared/sceneReadout"
 import type { TwinScene } from "../shared/twinScene"
@@ -106,6 +107,8 @@ export function Viewport2D({
   className,
 }: Viewport2DProps): ReactElement {
   const theme = useChartTheme()
+  // A station's colour is its place among the stations; every shape that draws by it is told them.
+  const stationOrder = stationOrderOf(scene)
   const host = useRef<HTMLDivElement | null>(null)
   const svg = useRef<SVGSVGElement | null>(null)
   const size = useElementSize(host)
@@ -285,18 +288,20 @@ export function Viewport2D({
             {scene.accessLines.map((line) => {
               const from = nodeOf(line.terminalId)
               const to = nodeOf(line.stationId)
-              return from !== undefined && to !== undefined ? <AccessLineMark key={`${line.terminalId}>${line.stationId}`} line={line} from={from} to={to} /> : null
+              return from !== undefined && to !== undefined ? (
+                <AccessLineMark key={`${line.terminalId}>${line.stationId}`} line={line} from={from} to={to} stationOrder={stationOrder} />
+              ) : null
             })}
           </g>
           <g data-layer="handover-pulses">
             {scene.handoverPulses.map((pulse) => {
               const at = nodeOf(pulse.nodeId)
-              return at !== undefined ? <HandoverRing key={pulse.nodeId} pulse={pulse} at={at} scale={view.scale} /> : null
+              return at !== undefined ? <HandoverRing key={pulse.nodeId} pulse={pulse} at={at} scale={view.scale} stationOrder={stationOrder} /> : null
             })}
           </g>
           <g data-layer="nodes">
             {scene.nodes.map((node) => (
-              <NodeGlyph key={node.id} node={node} selected={node.id === selectedNodeId} scale={view.scale} />
+              <NodeGlyph key={node.id} node={node} selected={node.id === selectedNodeId} scale={view.scale} stationOrder={stationOrder} />
             ))}
           </g>
           <g data-layer="overlay">{children}</g>

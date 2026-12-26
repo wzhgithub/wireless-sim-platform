@@ -10,6 +10,7 @@
  */
 
 import type {
+  LinkDirection,
   PlaybackFrameJson,
   PlaybackMetaJson,
   PlaybackNodeInfoJson,
@@ -57,6 +58,8 @@ export interface SceneObstacle {
   readonly yawDeg: number
   readonly footprint: ReadonlyArray<readonly [number, number]> | null
   readonly siteLocked: boolean
+  /** What the body is made of, as the venue names it: `concrete`, `metal`, `wood`, `glass`. */
+  readonly material: string
 }
 
 /** Something drawn in a venue that a radio wave ignores. */
@@ -66,7 +69,25 @@ export interface SceneScenery {
   readonly name: string
   readonly position: Vec3
   readonly size: Vec3
+  /** The item's turn, in degrees about the venue's x, y and z axes. */
+  readonly rotationDeg: Vec3
   readonly points: ReadonlyArray<readonly [number, number]>
+  /** What the venue says of the item in its own words, such as a road's `lanes`. */
+  readonly attributes: Readonly<Record<string, string>>
+}
+
+/** A named path in the place that a node can be told to follow. */
+export interface SceneRoute {
+  readonly id: string
+  readonly name: string
+  readonly points: ReadonlyArray<Vec3>
+  readonly closedLoop: boolean
+}
+
+/** How much traffic a terminal carried in the window being shown, each way. */
+export interface LinkTraffic {
+  readonly uplinkMbps: number
+  readonly downlinkMbps: number
 }
 
 /** The line from a terminal to the station serving it. */
@@ -75,6 +96,10 @@ export interface AccessLine {
   readonly stationId: string
   /** Data arrived intact over the line in the window being shown. */
   readonly active: boolean
+  /** The way most of the line's traffic ran, which the traffic on the line is drawn running. */
+  readonly direction: LinkDirection
+  readonly uplinkMbps: number
+  readonly downlinkMbps: number
 }
 
 /** The way a radio wave takes from one node to another, and what stands on it. */
@@ -185,6 +210,10 @@ export interface TwinScene {
   /** The obstacles a drawn ray passes through, which the viewports highlight. */
   readonly highlightedObstacleIds: readonly string[]
   readonly handoverPulses: readonly HandoverPulse[]
+  /** The named paths of the venue, for the eye alone; none where a page made a scene of its own without them. */
+  readonly routes?: readonly SceneRoute[]
+  /** The simulation time the window being shown ends at; null before the first window, and where it is not known. */
+  readonly simTimeS?: number | null
 }
 
 export interface TwinSceneInput {
@@ -192,6 +221,12 @@ export interface TwinSceneInput {
   readonly meta: PlaybackMetaJson | null
   readonly frame: PlaybackFrameJson | null
   readonly selectedNodeId: string | null
+  /**
+   * How much each terminal's traffic ran each way over the window, by the terminal's id, as a
+   * page that knows the scenario's Traffic Flows can say. A terminal not named here is taken to
+   * have sent what the window says it carried, towards its station.
+   */
+  readonly linkTraffic?: Readonly<Record<string, LinkTraffic>>
 }
 
 /** How a node of the scenario is shown: a Base Station carries a cell; the rest are told apart by their role. */
@@ -224,11 +259,12 @@ function castOf(meta: PlaybackMetaJson | null, frame: PlaybackFrameJson | null):
  * The scene of one window of a run in a venue. Before the first frame the nodes stand where
  * the run's cast lists them; in a window they stand where that window shows them.
  */
-export function buildTwinScene({ venue, meta, frame, selectedNodeId }: TwinSceneInput): TwinScene {
+export function buildTwinScene({ venue, meta, frame, selectedNodeId, linkTraffic }: TwinSceneInput): TwinScene {
   const terminalSamples = new Map<string, TerminalWindowSampleJson>(
     (frame?.terminals ?? []).map((sample) => [sample.node_id, sample]),
   )
   const stationSamples = new Map((frame?.stations ?? []).map((sample) => [sample.node_id, sample]))
+  const trafficOf = linkTraffic ?? {}
   const lockedNodes = new Set(venue?.site_boundary.locked_node_ids ?? [])
   const lockedObstacles = new Set(venue?.site_boundary.locked_obstacle_ids ?? [])
 
@@ -272,6 +308,7 @@ export function buildTwinScene({ venue, meta, frame, selectedNodeId }: TwinScene
       yawDeg: obstacle.rotation_deg[2],
       footprint: obstacle.footprint_m,
       siteLocked: lockedObstacles.has(obstacle.obstacle_id),
+      material: obstacle.material,
     })),
     scenery: (venue?.scenery ?? []).map((item) => ({
       id: item.scenery_id,
@@ -279,14 +316,29 @@ export function buildTwinScene({ venue, meta, frame, selectedNodeId }: TwinScene
       name: item.name,
       position: item.position_m,
       size: item.size_m,
+      rotationDeg: item.rotation_deg,
       points: item.points_m,
+      attributes: item.attributes,
     })),
     nodes,
-    accessLines: nodes.flatMap((node) =>
-      node.kind === "terminal" && node.servingId !== null
-        ? [{ terminalId: node.id, stationId: node.servingId, active: node.throughputMbps > 0 }]
-        : [],
-    ),
+    accessLines: nodes.flatMap((node) => {
+      if (node.kind !== "terminal" || node.servingId === null) {
+        return []
+      }
+      const carried = trafficOf[node.id]
+      const uplinkMbps = carried?.uplinkMbps ?? (node.throughputMbps > 0 ? node.throughputMbps : 0)
+      const downlinkMbps = carried?.downlinkMbps ?? 0
+      return [
+        {
+          terminalId: node.id,
+          stationId: node.servingId,
+          active: uplinkMbps + downlinkMbps > 0,
+          direction: downlinkMbps > uplinkMbps ? "downlink" : "uplink",
+          uplinkMbps,
+          downlinkMbps,
+        },
+      ]
+    }),
     propagationRays,
     highlightedObstacleIds: propagationRays.flatMap((ray) => ray.throughObstacleIds),
     handoverPulses: (frame?.handovers ?? []).map((handover) => ({
@@ -295,6 +347,13 @@ export function buildTwinScene({ venue, meta, frame, selectedNodeId }: TwinScene
       toId: handover.target_station_id,
       simTimeS: handover.sim_time_s,
     })),
+    routes: (venue?.routes ?? []).map((route) => ({
+      id: route.route_id,
+      name: route.name,
+      points: route.waypoints_m,
+      closedLoop: route.closed_loop,
+    })),
+    simTimeS: frame?.stop_s ?? null,
   }
 }
 

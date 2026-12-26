@@ -12,8 +12,19 @@
 
 import type { ReactElement } from "react"
 import { useChartTheme } from "../../ui/chartTheme"
+import type { ChartTheme } from "../../ui/chartTheme"
 import type { AccessLine, HandoverPulse, PropagationRay, SceneNode, SceneObstacle, SceneScenery } from "../shared/twinScene"
-import { glyphOf, nodeColour, nodeRadiusMetres } from "../shared/nodeGlyphs"
+import { glyphOf, nodeColour, nodeRadiusMetres, stationColourAt, trafficDotCount } from "../shared/nodeGlyphs"
+import { TRAFFIC_DOT_SECONDS } from "../shared/nodeGlyphs"
+
+/** The stations of the scene in the order their colours are given out; passed to each shape that needs a station's colour. */
+export type StationOrder = readonly string[]
+
+/** The colour of the station an id names, by its place among the stations; null where it is not among them. */
+function colourOfStation(stationId: string, order: StationOrder, theme: ChartTheme): string | null {
+  const index = order.indexOf(stationId)
+  return index < 0 ? null : stationColourAt(index, theme)
+}
 
 /** The outline of a jammer's mark: a burst of eight spikes round a centre. */
 function burstPath(x: number, y: number, radius: number): string {
@@ -123,27 +134,53 @@ export function SceneryShape({ item }: { readonly item: SceneScenery }): ReactEl
   )
 }
 
-/** The line from a terminal to the station serving it, with a pulse where traffic flows. */
-export function AccessLineMark({ line, from, to }: { readonly line: AccessLine; readonly from: SceneNode; readonly to: SceneNode }): ReactElement {
+/**
+ * The line from a terminal to the station serving it, in the station's colour, with dots
+ * running along it where traffic flows: towards the station for uplink, away from it for
+ * downlink, and as many of them as the traffic's rate. The dots are an illustration of the
+ * traffic, not a count of its packets.
+ */
+export function AccessLineMark({
+  line,
+  from,
+  to,
+  stationOrder = [],
+}: {
+  readonly line: AccessLine
+  readonly from: SceneNode
+  readonly to: SceneNode
+  readonly stationOrder?: StationOrder
+}): ReactElement {
   const theme = useChartTheme()
+  const colour = colourOfStation(line.stationId, stationOrder, theme) ?? theme.primary
+  // Traffic runs from the sender to the receiver.
+  const [start, end] = line.direction === "uplink" ? [from, to] : [to, from]
+  const path = `M ${start.position[0]} ${start.position[1]} L ${end.position[0]} ${end.position[1]}`
+  const dots = trafficDotCount(line)
   return (
     <line
       data-access-line={`${line.terminalId}>${line.stationId}`}
+      data-direction={line.direction}
       x1={from.position[0]}
       y1={from.position[1]}
       x2={to.position[0]}
       y2={to.position[1]}
-      stroke={theme.primary}
+      stroke={colour}
       strokeOpacity={line.active ? 0.55 : 0.18}
       strokeWidth={line.active ? 1.5 : 1}
       {...outline}
     >
-      {line.active && (
-        <circle r={2.5} fill={theme.primary}>
-          <animateMotion dur="1.6s" repeatCount="indefinite" path={`M ${from.position[0]} ${from.position[1]} L ${to.position[0]} ${to.position[1]}`} />
-          <animate attributeName="r" values="0;2.5;0" dur="1.6s" repeatCount="indefinite" />
+      {Array.from({ length: dots }, (_, index) => (
+        <circle key={index} data-traffic-dot={`${line.terminalId}>${line.stationId}`} r={2.5} fill={colour}>
+          <animateMotion
+            dur={`${TRAFFIC_DOT_SECONDS}s`}
+            begin={`${-(index / dots) * TRAFFIC_DOT_SECONDS}s`}
+            repeatCount="indefinite"
+            path={path}
+          />
+          <animate attributeName="r" values="0;2.5;0" dur={`${TRAFFIC_DOT_SECONDS}s`} begin={`${-(index / dots) * TRAFFIC_DOT_SECONDS}s`} repeatCount="indefinite" />
         </circle>
-      )}
+      ))}
     </line>
   )
 }
@@ -166,13 +203,32 @@ export function PropagationRayMark({ ray, from, to }: { readonly ray: Propagatio
   )
 }
 
-/** A Cell Handover: a ring that spreads from the terminal that handed over, again and again. */
-export function HandoverRing({ pulse, at, scale }: { readonly pulse: HandoverPulse; readonly at: SceneNode; readonly scale: number }): ReactElement {
+/** A Cell Handover: a ring that spreads from the terminal that handed over, in the colour of the station it came to. */
+export function HandoverRing({
+  pulse,
+  at,
+  scale,
+  stationOrder = [],
+}: {
+  readonly pulse: HandoverPulse
+  readonly at: SceneNode
+  readonly scale: number
+  readonly stationOrder?: StationOrder
+}): ReactElement {
   const theme = useChartTheme()
   const radius = nodeRadiusMetres(at, scale)
   const [x, y] = at.position
   return (
-    <circle data-handover-of={pulse.nodeId} cx={x} cy={y} fill="none" stroke={theme.palette[3]} strokeWidth={2} {...outline}>
+    <circle
+      data-handover-of={pulse.nodeId}
+      data-handover-to={pulse.toId}
+      cx={x}
+      cy={y}
+      fill="none"
+      stroke={colourOfStation(pulse.toId, stationOrder, theme) ?? theme.palette[3]}
+      strokeWidth={2}
+      {...outline}
+    >
       <animate attributeName="r" values={`${radius};${radius * 5}`} dur="1.4s" repeatCount="indefinite" />
       <animate attributeName="stroke-opacity" values="0.9;0" dur="1.4s" repeatCount="indefinite" />
     </circle>
@@ -180,9 +236,19 @@ export function HandoverRing({ pulse, at, scale }: { readonly pulse: HandoverPul
 }
 
 /** A node's mark. */
-export function NodeGlyph({ node, selected, scale }: { readonly node: SceneNode; readonly selected: boolean; readonly scale: number }): ReactElement {
+export function NodeGlyph({
+  node,
+  selected,
+  scale,
+  stationOrder = [],
+}: {
+  readonly node: SceneNode
+  readonly selected: boolean
+  readonly scale: number
+  readonly stationOrder?: StationOrder
+}): ReactElement {
   const theme = useChartTheme()
-  const colour = nodeColour(node, theme)
+  const colour = nodeColour(node, theme, stationOrder)
   const [x, y] = node.position
   const r = nodeRadiusMetres(node, scale)
   const common = {
