@@ -186,9 +186,9 @@ def test_every_station_of_the_park_has_a_resource_utilisation_and_a_carrying_eff
     level_runs: dict[LoadLevel, ParkRun],
 ) -> None:
     """Each station's utilisation is its blocks granted over its blocks available, and its carrying
-    efficiency the uplink its terminals sent it that arrived, over the blocks it granted: a
-    number no greater than the bytes of a packet over the blocks of its grant, since a grant
-    carries one packet."""
+    efficiency the uplink its terminals sent it that it handed on to the core, over the blocks it
+    granted: a number no greater than the bytes of a packet over the blocks of its grant, since a
+    grant carries one packet."""
     packet_bytes = 64
     blocks_per_grant = 8
     for run in level_runs.values():

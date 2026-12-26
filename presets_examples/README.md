@@ -219,9 +219,10 @@ that can rise. The edge is where the busiest station's blocks run out; over it, 
 
 For each station, a run of the park reports its `Resource Utilisation` — the blocks it granted
 over the blocks of every slot of the run — and its `Carrying Efficiency`: the payload its terminals
-sent it that arrived, divided by the blocks it granted, in bytes to a block. A grant carries one
-packet of 64 bytes on 8 blocks, so the most a station can carry is 8 bytes to a block. The core,
-which grants nothing, has no carrying efficiency. Both are read over
+sent it that the station handed on to the core and that arrived there, divided by the blocks it
+granted, in bytes to a block. A grant carries one packet of 64 bytes on 8 blocks, so the most a
+station can carry is 8 bytes to a block. The core, which grants nothing, has no carrying
+efficiency. Both are read over
 `GET /api/v1/twin/runs/{run_id}/resources`, beside the count of the run's `Cell Handover`s, and
 the scene states its level in its scenario's `load_level`.
 
