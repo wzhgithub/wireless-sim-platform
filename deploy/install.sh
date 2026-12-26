@@ -1446,7 +1446,7 @@ record_value() {
 
 write_record() {
     # What was installed and what the precheck found about the machine and the cluster, for the
-    # runs that follow to read (ADR-0016).
+    # runs that follow to read (ADR-0016). It is written to the standard output.
     local installed=$1 plugin=unknown toolkit=unknown
     if [ "$GPU_NODES" -gt 0 ] && [ -z "$PLUGIN_PROBLEM" ]; then plugin=running; fi
     if [ -n "$PLUGIN_PROBLEM" ]; then plugin=missing; fi
@@ -1476,7 +1476,7 @@ write_record() {
             CLUSTER_VERSION "$CLUSTER_VERSION" \
             ADMINISTRATOR "$S_ADMIN_USERNAME"
         printf 'ENGINE_IMAGE_DIGEST=%s\n' "${S_ENGINE_IMAGE##*@}"
-    } >"$RECORD"
+    }
 }
 
 # ---- Applying, and waiting for the gateway -------------------------------------------------------------
@@ -1897,13 +1897,20 @@ command_install() {
     fi
     if [ "$SUBCOMMAND" = upgrade ]; then
         UPGRADE=1
+        require_record
         PREVIOUS_IMAGE=$(record_value IMAGE)
         copy_store 0
     fi
     set_exec
     render_everything
     if [ "$DRY_RUN" -eq 1 ]; then
-        write_record no
+        # What a dry run writes is kept apart from the record of an installation that stands, so
+        # that upgrade, backup and selfcheck still find it.
+        if [ -f "$RECORD" ] && [ "$(record_value INSTALLED)" = yes ]; then
+            write_record no >"$OUTPUT_DIR/install.dry-run.record"
+        else
+            write_record no >"$RECORD"
+        fi
         say ""
         say "这是 --dry-run：配置文件已经写出，没有向集群应用任何东西，也没有启动任何东西。"
         say "安装之后的控制台地址：$CONSOLE_ADDRESS"
@@ -1915,7 +1922,7 @@ command_install() {
     create_administrator
     register_presets
     confirm_gpu
-    write_record yes
+    write_record yes >"$RECORD"
     print_done
 }
 

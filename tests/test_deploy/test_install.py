@@ -890,6 +890,36 @@ def test_a_failure_says_what_failed_and_what_to_do_next(tmp_path: Path) -> None:
     assert not (rig.output / "administrator.secret.yaml").exists()
 
 
+def test_an_upgrade_without_an_installation_record_changes_nothing(tmp_path: Path) -> None:
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+
+    run = rig.install("upgrade", settings=write_settings(rig))
+
+    assert run.status != 0, run.text
+    assert "安装记录" in run.text
+    assert rig.changing_calls() == [], rig.changing_calls()
+
+
+def test_a_dry_run_leaves_the_record_of_the_installation_as_it_is(tmp_path: Path) -> None:
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    settings = write_settings(rig)
+    assert rig.install("install", settings=settings).status == 0
+    installed = len(rig.calls())
+
+    run = rig.install("install", "--dry-run", settings=settings)
+
+    assert run.status == 0, run.text
+    # What a dry run writes is kept apart from the record of the installation, so that upgrade,
+    # backup and selfcheck still find a platform that was installed.
+    assert record(rig.output / "install.record")["INSTALLED"] == "yes"
+    assert record(rig.output / "install.dry-run.record")["INSTALLED"] == "no"
+    assert not [
+        call for call in rig.calls()[installed:] if CHANGING_COMMANDS.intersection(call[1:])
+    ]
+
+
 def test_restore_backup_and_selfcheck_have_their_entrances_in_the_one_command(
     tmp_path: Path,
 ) -> None:
