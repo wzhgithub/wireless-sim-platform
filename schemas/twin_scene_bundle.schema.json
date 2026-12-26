@@ -1,0 +1,991 @@
+{
+  "$defs": {
+    "BindingMap": {
+      "additionalProperties": false,
+      "properties": {
+        "raw_time_origin_iso": {
+          "default": "",
+          "title": "Raw Time Origin Iso",
+          "type": "string"
+        },
+        "raw_to_interface_id": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Raw To Interface Id",
+          "type": "object"
+        },
+        "raw_to_node_id": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Raw To Node Id",
+          "type": "object"
+        }
+      },
+      "title": "BindingMap",
+      "type": "object"
+    },
+    "ChannelAuthorityMode": {
+      "enum": [
+        "physical_model",
+        "measured_loss_trace",
+        "measured_sinr_trace"
+      ],
+      "title": "ChannelAuthorityMode",
+      "type": "string"
+    },
+    "ControlScope": {
+      "additionalProperties": false,
+      "description": "Explicit target scope expanded statically during BuildPlan compilation.",
+      "properties": {
+        "all_nodes": {
+          "default": false,
+          "title": "All Nodes",
+          "type": "boolean"
+        },
+        "interface_refs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/InterfaceTargetRef"
+          },
+          "title": "Interface Refs",
+          "type": "array"
+        },
+        "node_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Node Ids",
+          "type": "array"
+        },
+        "roles": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/NodeRole"
+          },
+          "title": "Roles",
+          "type": "array"
+        },
+        "subnet_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Subnet Ids",
+          "type": "array"
+        }
+      },
+      "title": "ControlScope",
+      "type": "object"
+    },
+    "DataAlignmentPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch_offset_s": {
+          "default": 0.0,
+          "title": "Epoch Offset S",
+          "type": "number"
+        },
+        "gap_policy": {
+          "$ref": "#/$defs/GapPolicy",
+          "default": "fail_fast"
+        },
+        "out_of_range_policy": {
+          "$ref": "#/$defs/OutOfRangePolicy",
+          "default": "fail_fast"
+        },
+        "resample": {
+          "$ref": "#/$defs/ResampleRule",
+          "default": "step_hold"
+        }
+      },
+      "title": "DataAlignmentPolicy",
+      "type": "object"
+    },
+    "DataBindingEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "alignment": {
+          "$ref": "#/$defs/DataAlignmentPolicy"
+        },
+        "asset_id": {
+          "minLength": 1,
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "asset_version": {
+          "minLength": 1,
+          "title": "Asset Version",
+          "type": "string"
+        },
+        "binding_map": {
+          "$ref": "#/$defs/BindingMap"
+        }
+      },
+      "required": [
+        "asset_id",
+        "asset_version"
+      ],
+      "title": "DataBindingEntry",
+      "type": "object"
+    },
+    "EnvironmentSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "ambient_psd_dbm_hz": {
+          "default": -174.0,
+          "title": "Ambient Psd Dbm Hz",
+          "type": "number"
+        },
+        "noise_figure_db": {
+          "default": 5.0,
+          "title": "Noise Figure Db",
+          "type": "number"
+        },
+        "propagation": {
+          "$ref": "#/$defs/ModelSpecRef"
+        }
+      },
+      "required": [
+        "propagation"
+      ],
+      "title": "EnvironmentSpec",
+      "type": "object"
+    },
+    "FaultSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "fault_id": {
+          "minLength": 1,
+          "title": "Fault Id",
+          "type": "string"
+        },
+        "rule": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "target_scope": {
+          "$ref": "#/$defs/ControlScope"
+        }
+      },
+      "required": [
+        "fault_id",
+        "target_scope",
+        "rule"
+      ],
+      "title": "FaultSpec",
+      "type": "object"
+    },
+    "GapPolicy": {
+      "enum": [
+        "fail_fast",
+        "hold_last",
+        "mark_unavailable",
+        "fallback_model"
+      ],
+      "title": "GapPolicy",
+      "type": "string"
+    },
+    "HeterogeneousNodeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Metadata",
+          "type": "object"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "position_m": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position M",
+          "type": "array"
+        },
+        "profile_id": {
+          "minLength": 1,
+          "title": "Profile Id",
+          "type": "string"
+        },
+        "subnet_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Subnet Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "node_id",
+        "profile_id"
+      ],
+      "title": "HeterogeneousNodeSpec",
+      "type": "object"
+    },
+    "InterfaceTargetRef": {
+      "additionalProperties": false,
+      "properties": {
+        "interface_id": {
+          "minLength": 1,
+          "title": "Interface Id",
+          "type": "string"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "interface_id"
+      ],
+      "title": "InterfaceTargetRef",
+      "type": "object"
+    },
+    "InterferencePruningPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "max_distance_m": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Distance M"
+        },
+        "min_i_over_n_db": {
+          "default": -10.0,
+          "title": "Min I Over N Db",
+          "type": "number"
+        },
+        "min_rx_interference_dbm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Rx Interference Dbm"
+        },
+        "require_band_overlap": {
+          "default": true,
+          "title": "Require Band Overlap",
+          "type": "boolean"
+        }
+      },
+      "title": "InterferencePruningPolicy",
+      "type": "object"
+    },
+    "JammerSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "interface_id": {
+          "minLength": 1,
+          "title": "Interface Id",
+          "type": "string"
+        },
+        "jammer_id": {
+          "minLength": 1,
+          "title": "Jammer Id",
+          "type": "string"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "start_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Start S",
+          "type": "number"
+        },
+        "stop_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stop S"
+        },
+        "waveform": {
+          "$ref": "#/$defs/ModelSpecRef"
+        }
+      },
+      "required": [
+        "jammer_id",
+        "node_id",
+        "interface_id",
+        "waveform"
+      ],
+      "title": "JammerSpec",
+      "type": "object"
+    },
+    "LinkRole": {
+      "enum": [
+        "access",
+        "relay",
+        "backup",
+        "backbone"
+      ],
+      "title": "LinkRole",
+      "type": "string"
+    },
+    "LogicalLinkSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "dst_interface_id": {
+          "minLength": 1,
+          "title": "Dst Interface Id",
+          "type": "string"
+        },
+        "dst_node_id": {
+          "minLength": 1,
+          "title": "Dst Node Id",
+          "type": "string"
+        },
+        "link_id": {
+          "minLength": 1,
+          "title": "Link Id",
+          "type": "string"
+        },
+        "link_role": {
+          "$ref": "#/$defs/LinkRole",
+          "default": "access"
+        },
+        "src_interface_id": {
+          "minLength": 1,
+          "title": "Src Interface Id",
+          "type": "string"
+        },
+        "src_node_id": {
+          "minLength": 1,
+          "title": "Src Node Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "link_id",
+        "src_node_id",
+        "src_interface_id",
+        "dst_node_id",
+        "dst_interface_id"
+      ],
+      "title": "LogicalLinkSpec",
+      "type": "object"
+    },
+    "ModelSpecRef": {
+      "additionalProperties": false,
+      "description": "Unified model slot pointing to an Engine Primitive or a Materialized Plugin.",
+      "properties": {
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "type": {
+          "minLength": 1,
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "version"
+      ],
+      "title": "ModelSpecRef",
+      "type": "object"
+    },
+    "NodeProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "interfaces": {
+          "items": {
+            "$ref": "#/$defs/RadioInterfaceSpec"
+          },
+          "minItems": 1,
+          "title": "Interfaces",
+          "type": "array"
+        },
+        "mobility": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "profile_id": {
+          "minLength": 1,
+          "title": "Profile Id",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/NodeRole"
+        }
+      },
+      "required": [
+        "profile_id",
+        "role",
+        "mobility",
+        "interfaces"
+      ],
+      "title": "NodeProfile",
+      "type": "object"
+    },
+    "NodeRole": {
+      "enum": [
+        "terminal",
+        "relay",
+        "gateway",
+        "passive_monitor",
+        "jammer"
+      ],
+      "title": "NodeRole",
+      "type": "string"
+    },
+    "OutOfRangePolicy": {
+      "enum": [
+        "fail_fast",
+        "clamp_unscaled"
+      ],
+      "title": "OutOfRangePolicy",
+      "type": "string"
+    },
+    "OutputLevel": {
+      "enum": [
+        "summary",
+        "sampled_trace",
+        "diagnostic_full"
+      ],
+      "title": "OutputLevel",
+      "type": "string"
+    },
+    "PluginBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "instance_id": {
+          "minLength": 1,
+          "title": "Instance Id",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "plugin_id": {
+          "minLength": 1,
+          "title": "Plugin Id",
+          "type": "string"
+        },
+        "plugin_version": {
+          "minLength": 1,
+          "title": "Plugin Version",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/ControlScope"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TriggerPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "instance_id",
+        "plugin_id",
+        "plugin_version"
+      ],
+      "title": "PluginBinding",
+      "type": "object"
+    },
+    "PresetRef": {
+      "additionalProperties": false,
+      "properties": {
+        "preset_id": {
+          "minLength": 1,
+          "title": "Preset Id",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "preset_id",
+        "version"
+      ],
+      "title": "PresetRef",
+      "type": "object"
+    },
+    "RadioInterfaceSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "antenna": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "band_center_hz": {
+          "exclusiveMinimum": 0,
+          "title": "Band Center Hz",
+          "type": "number"
+        },
+        "bandwidth_hz": {
+          "exclusiveMinimum": 0,
+          "title": "Bandwidth Hz",
+          "type": "number"
+        },
+        "channel_mode": {
+          "$ref": "#/$defs/ChannelAuthorityMode",
+          "default": "physical_model"
+        },
+        "extra_protocol_stacks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ModelSpecRef"
+          },
+          "title": "Extra Protocol Stacks",
+          "type": "array"
+        },
+        "interface_id": {
+          "minLength": 1,
+          "title": "Interface Id",
+          "type": "string"
+        },
+        "per_table_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Per Table Ref"
+        },
+        "protocol_stack": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "tx_power_dbm": {
+          "title": "Tx Power Dbm",
+          "type": "number"
+        }
+      },
+      "required": [
+        "interface_id",
+        "band_center_hz",
+        "bandwidth_hz",
+        "tx_power_dbm",
+        "antenna",
+        "protocol_stack"
+      ],
+      "title": "RadioInterfaceSpec",
+      "type": "object"
+    },
+    "ResampleRule": {
+      "enum": [
+        "step_hold",
+        "linear",
+        "nearest"
+      ],
+      "title": "ResampleRule",
+      "type": "string"
+    },
+    "ScenarioSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "base_seed": {
+          "default": 42,
+          "title": "Base Seed",
+          "type": "integer"
+        },
+        "data_bindings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DataBindingEntry"
+          },
+          "title": "Data Bindings",
+          "type": "array"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "environment": {
+          "$ref": "#/$defs/EnvironmentSpec"
+        },
+        "faults": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FaultSpec"
+          },
+          "title": "Faults",
+          "type": "object"
+        },
+        "interference_pruning": {
+          "$ref": "#/$defs/InterferencePruningPolicy"
+        },
+        "jammers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JammerSpec"
+          },
+          "title": "Jammers",
+          "type": "object"
+        },
+        "logical_links": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LogicalLinkSpec"
+          },
+          "title": "Logical Links",
+          "type": "object"
+        },
+        "node_profiles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NodeProfile"
+          },
+          "title": "Node Profiles",
+          "type": "object"
+        },
+        "nodes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HeterogeneousNodeSpec"
+          },
+          "title": "Nodes",
+          "type": "object"
+        },
+        "output_level": {
+          "$ref": "#/$defs/OutputLevel",
+          "default": "sampled_trace"
+        },
+        "plugin_bindings": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PluginBinding"
+          },
+          "title": "Plugin Bindings",
+          "type": "object"
+        },
+        "preset_refs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PresetRef"
+          },
+          "title": "Preset Refs",
+          "type": "array"
+        },
+        "remove_ids": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Remove Ids",
+          "type": "object"
+        },
+        "scenario_id": {
+          "minLength": 1,
+          "title": "Scenario Id",
+          "type": "string"
+        },
+        "traffic_flows": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TrafficFlowSpec"
+          },
+          "title": "Traffic Flows",
+          "type": "object"
+        },
+        "version": {
+          "default": "1.0.0",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scenario_id",
+        "duration_s",
+        "environment"
+      ],
+      "title": "ScenarioSpec",
+      "type": "object"
+    },
+    "TimelineAction": {
+      "additionalProperties": false,
+      "description": "One timed intervention in a scene: a node moved, a base station switched, interference\ninjected, or a sample taken, at one virtual time.",
+      "properties": {
+        "action_id": {
+          "minLength": 1,
+          "title": "Action Id",
+          "type": "string"
+        },
+        "at_s": {
+          "minimum": 0,
+          "title": "At S",
+          "type": "number"
+        },
+        "kind": {
+          "enum": [
+            "move",
+            "station_switch",
+            "interference",
+            "sample"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "target_id": {
+          "minLength": 1,
+          "title": "Target Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action_id",
+        "kind",
+        "at_s",
+        "target_id"
+      ],
+      "title": "TimelineAction",
+      "type": "object"
+    },
+    "TrafficFlowSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "dst_node_id": {
+          "minLength": 1,
+          "title": "Dst Node Id",
+          "type": "string"
+        },
+        "flow_id": {
+          "minLength": 1,
+          "title": "Flow Id",
+          "type": "string"
+        },
+        "mcs": {
+          "default": 2,
+          "minimum": 0,
+          "title": "Mcs",
+          "type": "integer"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelSpecRef"
+        },
+        "packet_size_bytes": {
+          "default": 512,
+          "exclusiveMinimum": 0,
+          "title": "Packet Size Bytes",
+          "type": "integer"
+        },
+        "src_node_id": {
+          "minLength": 1,
+          "title": "Src Node Id",
+          "type": "string"
+        },
+        "start_s": {
+          "minimum": 0.0,
+          "title": "Start S",
+          "type": "number"
+        },
+        "stop_s": {
+          "exclusiveMinimum": 0.0,
+          "title": "Stop S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "flow_id",
+        "src_node_id",
+        "dst_node_id",
+        "model",
+        "start_s",
+        "stop_s"
+      ],
+      "title": "TrafficFlowSpec",
+      "type": "object"
+    },
+    "TriggerKind": {
+      "enum": [
+        "periodic",
+        "frame_boundary",
+        "windowed_event"
+      ],
+      "title": "TriggerKind",
+      "type": "string"
+    },
+    "TriggerPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "event_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Kind"
+        },
+        "interval_ms": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interval Ms"
+        },
+        "kind": {
+          "$ref": "#/$defs/TriggerKind"
+        },
+        "min_cooldown_ms": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Cooldown Ms"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "TriggerPolicy",
+      "type": "object"
+    },
+    "TwinVenueRef": {
+      "additionalProperties": false,
+      "description": "One version of a ``TwinVenue``, by the digest of its content.",
+      "properties": {
+        "sha256": {
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "venue_id": {
+          "minLength": 1,
+          "title": "Venue Id",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "venue_id",
+        "version",
+        "sha256"
+      ],
+      "title": "TwinVenueRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A twin configuration: one version of a venue, the scenario run in it, a script of timed\nactions and the ``Binding Map``. It is what a twin session holds and what the scene library\nsaves, under the canonical digest of its content.\n\nThe boundary of the ``Live Site`` is not part of a scene. It is in the venue the scene names,\nin ``TwinVenue.site_boundary``, and nowhere else: what is locked is a property of the place,\nnot of one experiment made in it. Whatever enforces the boundary — the gateway first of all —\nreads it from the stored version of that venue and never from a scene. A scene that was saved,\nor imported, with fewer locks or none therefore changes nothing about what may not be changed.\n\nEvery node a timeline action names is a node of the scenario, and no action is scheduled after\nthe scenario ends.",
+  "properties": {
+    "binding_map": {
+      "$ref": "#/$defs/BindingMap"
+    },
+    "bundle_id": {
+      "minLength": 1,
+      "title": "Bundle Id",
+      "type": "string"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "name": {
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "scenario": {
+      "$ref": "#/$defs/ScenarioSpec"
+    },
+    "timeline_actions": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/TimelineAction"
+      },
+      "title": "Timeline Actions",
+      "type": "array"
+    },
+    "venue": {
+      "$ref": "#/$defs/TwinVenueRef"
+    }
+  },
+  "required": [
+    "bundle_id",
+    "name",
+    "venue",
+    "scenario"
+  ],
+  "title": "TwinSceneBundle",
+  "type": "object"
+}

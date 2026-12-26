@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
 
+from wsim.adapters import ADAPTERS_BY_KIND, adapter_for
 from wsim.contracts import (
     BindingMap,
     DataAlignmentPolicy,
@@ -159,7 +160,8 @@ def _adapter(name: str) -> DataAdapterPlugin:
     """The data adapter ``name`` names, from the same registry ``wsim ingest`` chooses from.
 
     The platform's own adapters first (the registry :data:`wsim.cli.main.BUILTIN_ADAPTERS`
-    holds), then the official plugins' registered data adapters. An unknown name is a 404
+    holds), then the adapter of a ``DataAssetKind`` the Digital Twin added, as an archive
+    curve, then the official plugins' registered data adapters. An unknown name is a 404
     that lists what the gateway does know.
     """
     # Imported here, not at module level: wsim.cli.main imports wsim.gateway, so importing
@@ -169,13 +171,19 @@ def _adapter(name: str) -> DataAdapterPlugin:
     built_in = BUILTIN_ADAPTERS.get(name)
     if built_in is not None:
         return built_in()
+    if name in {kind.value for kind in ADAPTERS_BY_KIND}:
+        return adapter_for(name)
     registered = official_plugins().data_adapters.get(name)
     if registered is None:
         raise ResourceNotFoundError(
             f"unknown data adapter {name!r}",
             details={
                 "adapter": name,
-                "known": [*BUILTIN_ADAPTERS, *sorted(official_plugins().data_adapters)],
+                "known": [
+                    *BUILTIN_ADAPTERS,
+                    *sorted(kind.value for kind in ADAPTERS_BY_KIND),
+                    *sorted(official_plugins().data_adapters),
+                ],
             },
         )
     return registered

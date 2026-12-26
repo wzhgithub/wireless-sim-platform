@@ -1,0 +1,316 @@
+/**
+ * The scene the two viewports draw: one reading of a venue, a run's cast and the window being
+ * shown, in the venue's own metres. The 3D viewport and the 2D floorplan are drawn from the same
+ * scene, so an object stands at the same place in both, is picked by the same id in both, and is
+ * highlighted for the same reason in both.
+ *
+ * Nothing here knows how to draw. {@link buildTwinScene} says what is where and what is true of
+ * it — which station serves a terminal, which buildings block a selected terminal's way, where a
+ * handover has just happened — and a viewport says how to show that.
+ */
+
+import type {
+  PlaybackFrameJson,
+  PlaybackMetaJson,
+  PlaybackNodeInfoJson,
+  TerminalWindowSampleJson,
+  TwinVenueJson,
+  Vec3,
+} from "../api/types"
+
+export type SceneNodeKind = "station" | "terminal" | "monitor" | "jammer"
+
+/** A node of the scenario as the viewports show it. */
+export interface SceneNode {
+  readonly id: string
+  readonly kind: SceneNodeKind
+  /** A terminal's type in its own words, as `pedestrian` or `agv`; empty for anything else. */
+  readonly terminalType: string
+  readonly position: Vec3
+  /** The station serving this node, for a terminal; null while it is served by none. */
+  readonly servingId: string | null
+  /** Whether the node is on in the window being shown. */
+  readonly online: boolean
+  /** The node belongs to a Live Site: it is looked at and never changed. */
+  readonly siteLocked: boolean
+  /** A building stands between the node and the station serving it. */
+  readonly occluded: boolean
+  readonly occludingObstacleIds: readonly string[]
+  readonly rsrpDbm: number | null
+  readonly sinrDb: number | null
+  /** A terminal's Effective Throughput over the window, in Mbit/s. */
+  readonly throughputMbps: number
+  /** A station's share of its Physical Resource Blocks in use over the window; null for a terminal. */
+  readonly prbUtilization: number | null
+  /** How many terminals a station serves over the window; null for a terminal. */
+  readonly attachedTerminals: number | null
+}
+
+/** A body a radio wave may have to pass through. */
+export interface SceneObstacle {
+  readonly id: string
+  readonly name: string
+  readonly shape: "box" | "polygon" | "cylinder"
+  readonly position: Vec3
+  readonly size: Vec3
+  /** The body's turn about the vertical axis, in degrees. */
+  readonly yawDeg: number
+  readonly footprint: ReadonlyArray<readonly [number, number]> | null
+  readonly siteLocked: boolean
+}
+
+/** Something drawn in a venue that a radio wave ignores. */
+export interface SceneScenery {
+  readonly id: string
+  readonly kind: "road" | "river" | "green" | "tree" | "label"
+  readonly name: string
+  readonly position: Vec3
+  readonly size: Vec3
+  readonly points: ReadonlyArray<readonly [number, number]>
+}
+
+/** The line from a terminal to the station serving it. */
+export interface AccessLine {
+  readonly terminalId: string
+  readonly stationId: string
+  /** Data arrived intact over the line in the window being shown. */
+  readonly active: boolean
+}
+
+/** The way a radio wave takes from one node to another, and what stands on it. */
+export interface PropagationRay {
+  readonly fromId: string
+  readonly toId: string
+  readonly throughObstacleIds: readonly string[]
+}
+
+/** A Cell Handover in the window being shown, at the terminal that handed over. */
+export interface HandoverPulse {
+  readonly nodeId: string
+  readonly fromId: string | null
+  readonly toId: string
+  readonly simTimeS: number
+}
+
+// -- the words a readout uses ----------------------------------------------------------
+
+/** A terminal's type in a word, in Chinese; a type the console has no word for is named as it was given. */
+export function terminalTypeWord(terminalType: string): string {
+  const words: Readonly<Record<string, string>> = {
+    base_station: "基站",
+    pedestrian: "行人终端",
+    vehicle: "车载终端",
+    uav: "无人机",
+    fixed_camera: "固定摄像头",
+    camera: "摄像头",
+    robot_dog: "机器狗",
+    agv: "AGV",
+    forklift: "叉车",
+    fixed: "固定终端",
+    relay: "中继",
+    passive_monitor: "监测节点",
+    jammer: "干扰机",
+  }
+  if (terminalType === "") {
+    return "终端"
+  }
+  return words[terminalType] ?? terminalType
+}
+
+/** A node's kind in a word, when its type does not say more. */
+export function nodeKindWord(kind: SceneNodeKind): string {
+  const words: Readonly<Record<SceneNodeKind, string>> = {
+    station: "基站",
+    terminal: "终端",
+    monitor: "监测节点",
+    jammer: "干扰机",
+  }
+  return words[kind]
+}
+
+/** What a number of decibels, or of decibel-milliwatts, reads as; nothing measured reads as a dash. */
+function readDb(value: number | null): string {
+  return value === null ? "—" : value.toFixed(1)
+}
+
+/** One line on a node: what it is, who serves it, and what it measured in the window being shown. */
+export function describeSceneNode(node: SceneNode): string {
+  const parts: string[] = []
+  if (node.kind === "station") {
+    parts.push(`基站 ${node.id}`)
+    parts.push(node.online ? "在线" : "离线")
+    if (node.attachedTerminals !== null) {
+      parts.push(`接入 ${node.attachedTerminals} 个终端`)
+    }
+    if (node.prbUtilization !== null) {
+      parts.push(`PRB 负载 ${(node.prbUtilization * 100).toFixed(0)}%`)
+    }
+  } else {
+    const what = node.kind === "terminal" ? terminalTypeWord(node.terminalType) : nodeKindWord(node.kind)
+    parts.push(`${what} ${node.id}`)
+    if (node.servingId !== null) {
+      parts.push(`服务基站 ${node.servingId}`)
+    }
+    parts.push(`RSRP ${readDb(node.rsrpDbm)} dBm`)
+    parts.push(`SINR ${readDb(node.sinrDb)} dB`)
+    parts.push(`吞吐 ${node.throughputMbps.toFixed(2)} Mbit/s`)
+    if (node.occluded) {
+      parts.push("被遮挡")
+    }
+  }
+  if (node.siteLocked) {
+    parts.push("现场设备")
+  }
+  return parts.join(" · ")
+}
+
+/** The extent of a place in metres. */
+export interface SceneBounds {
+  readonly minX: number
+  readonly maxX: number
+  readonly minY: number
+  readonly maxY: number
+  readonly minZ: number
+  readonly maxZ: number
+}
+
+export interface TwinScene {
+  readonly bounds: SceneBounds
+  readonly obstacles: readonly SceneObstacle[]
+  readonly scenery: readonly SceneScenery[]
+  readonly nodes: readonly SceneNode[]
+  readonly accessLines: readonly AccessLine[]
+  /** The rays drawn for the selected node, when buildings stand on its way. */
+  readonly propagationRays: readonly PropagationRay[]
+  /** The obstacles a drawn ray passes through, which the viewports highlight. */
+  readonly highlightedObstacleIds: readonly string[]
+  readonly handoverPulses: readonly HandoverPulse[]
+}
+
+export interface TwinSceneInput {
+  readonly venue: TwinVenueJson | null
+  readonly meta: PlaybackMetaJson | null
+  readonly frame: PlaybackFrameJson | null
+  readonly selectedNodeId: string | null
+}
+
+/** How a node of the scenario is shown: a Base Station carries a cell; the rest are told apart by their role. */
+function kindOf(role: PlaybackNodeInfoJson["role"]): SceneNodeKind {
+  if (role === "gateway" || role === "relay") {
+    return "station"
+  }
+  return role === "jammer" ? "jammer" : role === "passive_monitor" ? "monitor" : "terminal"
+}
+
+/** The cast of the run as it is listed before the first frame, or as the first frame names it. */
+function castOf(meta: PlaybackMetaJson | null, frame: PlaybackFrameJson | null): readonly PlaybackNodeInfoJson[] {
+  if (meta !== null && meta.nodes.length > 0) {
+    return meta.nodes
+  }
+  const fromSamples = (sample: { readonly node_id: string }, role: PlaybackNodeInfoJson["role"]): PlaybackNodeInfoJson => ({
+    node_id: sample.node_id,
+    role,
+    terminal_type: "",
+    position_m: [0, 0, 0],
+    serving_node_id: null,
+  })
+  return [
+    ...(frame?.stations ?? []).map((station) => fromSamples(station, "gateway")),
+    ...(frame?.terminals ?? []).map((terminal) => fromSamples(terminal, "terminal")),
+  ]
+}
+
+/**
+ * The scene of one window of a run in a venue. Before the first frame the nodes stand where
+ * the run's cast lists them; in a window they stand where that window shows them.
+ */
+export function buildTwinScene({ venue, meta, frame, selectedNodeId }: TwinSceneInput): TwinScene {
+  const terminalSamples = new Map<string, TerminalWindowSampleJson>(
+    (frame?.terminals ?? []).map((sample) => [sample.node_id, sample]),
+  )
+  const stationSamples = new Map((frame?.stations ?? []).map((sample) => [sample.node_id, sample]))
+  const lockedNodes = new Set(venue?.site_boundary.locked_node_ids ?? [])
+  const lockedObstacles = new Set(venue?.site_boundary.locked_obstacle_ids ?? [])
+
+  const nodes: SceneNode[] = castOf(meta, frame).map((info) => {
+    const kind = kindOf(info.role)
+    const terminal = terminalSamples.get(info.node_id)
+    const station = stationSamples.get(info.node_id)
+    const shown = terminal?.position_m ?? info.position_m
+    return {
+      id: info.node_id,
+      kind,
+      terminalType: kind === "terminal" ? info.terminal_type : "",
+      position: shown,
+      servingId: terminal?.serving_node_id ?? info.serving_node_id,
+      online: station?.online ?? true,
+      siteLocked: lockedNodes.has(info.node_id),
+      occluded: terminal?.occluded ?? false,
+      occludingObstacleIds: terminal?.occluding_obstacle_ids ?? [],
+      rsrpDbm: terminal?.rsrp_dbm ?? null,
+      sinrDb: terminal?.sinr_db ?? null,
+      throughputMbps: terminal?.effective_throughput_mbps ?? 0,
+      prbUtilization: station?.prb_utilization ?? null,
+      attachedTerminals: station?.attached_terminals ?? null,
+    }
+  })
+
+  const selected = nodes.find((node) => node.id === selectedNodeId) ?? null
+  const propagationRays: PropagationRay[] =
+    selected !== null && selected.occluded && selected.servingId !== null
+      ? [{ fromId: selected.id, toId: selected.servingId, throughObstacleIds: selected.occludingObstacleIds }]
+      : []
+
+  return {
+    bounds: boundsOf(venue, nodes),
+    obstacles: (venue?.obstacles ?? []).map((obstacle) => ({
+      id: obstacle.obstacle_id,
+      name: obstacle.name,
+      shape: obstacle.shape,
+      position: obstacle.position_m,
+      size: obstacle.size_m,
+      yawDeg: obstacle.rotation_deg[2],
+      footprint: obstacle.footprint_m,
+      siteLocked: lockedObstacles.has(obstacle.obstacle_id),
+    })),
+    scenery: (venue?.scenery ?? []).map((item) => ({
+      id: item.scenery_id,
+      kind: item.kind,
+      name: item.name,
+      position: item.position_m,
+      size: item.size_m,
+      points: item.points_m,
+    })),
+    nodes,
+    accessLines: nodes.flatMap((node) =>
+      node.kind === "terminal" && node.servingId !== null
+        ? [{ terminalId: node.id, stationId: node.servingId, active: node.throughputMbps > 0 }]
+        : [],
+    ),
+    propagationRays,
+    highlightedObstacleIds: propagationRays.flatMap((ray) => ray.throughObstacleIds),
+    handoverPulses: (frame?.handovers ?? []).map((handover) => ({
+      nodeId: handover.node_id,
+      fromId: handover.previous_station_id,
+      toId: handover.target_station_id,
+      simTimeS: handover.sim_time_s,
+    })),
+  }
+}
+
+/** Where the place is: the venue's own bounds, or as much of the plane as the nodes occupy when the run had no venue. */
+function boundsOf(venue: TwinVenueJson | null, nodes: readonly SceneNode[]): SceneBounds {
+  if (venue !== null) {
+    const [minX, maxX, minY, maxY, minZ, maxZ] = venue.bounds_m
+    return { minX, maxX, minY, maxY, minZ, maxZ }
+  }
+  const xs = nodes.map((node) => node.position[0])
+  const ys = nodes.map((node) => node.position[1])
+  const zs = nodes.map((node) => node.position[2])
+  const room = (values: readonly number[], fallback: number): readonly [number, number] =>
+    values.length === 0 ? [-fallback, fallback] : [Math.min(...values) - fallback, Math.max(...values) + fallback]
+  const [minX, maxX] = room(xs, 5)
+  const [minY, maxY] = room(ys, 5)
+  const [minZ, maxZ] = room(zs, 1)
+  return { minX, maxX, minY, maxY, minZ, maxZ }
+}

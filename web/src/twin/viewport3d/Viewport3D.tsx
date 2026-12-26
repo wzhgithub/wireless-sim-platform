@@ -1,0 +1,202 @@
+/**
+ * The viewport a twin page shows a place in (features 2 and 7–18): the 3D scene where the browser
+ * can draw it, and the plan where it cannot — or where a person chooses the plan. Both are drawn
+ * from the same scene, pick the same nodes and answer the same views, so that nothing a page does
+ * depends on which of the two is on screen.
+ *
+ * Over the view sit its controls ({@link ViewportHUD}): the four named views, the compass, zoom,
+ * reset, full screen, a second small view and the way to swap it with the main one. The camera is
+ * the page's ({@link CameraControls}): the page's keys and the controls on the viewport ask the
+ * same thing of it.
+ *
+ * Three.js is the console's own build of it. Nothing here is loaded from another site.
+ */
+
+import { useEffect, useMemo, useRef, useState } from "react"
+import type { ReactElement } from "react"
+import { useChartTheme } from "../../ui/chartTheme"
+import { cn } from "../../lib/utils"
+import type { CameraRequest } from "../shared/cameraPresets"
+import { readoutText } from "../shared/sceneReadout"
+import type { HoverReadout } from "../shared/sceneReadout"
+import type { TwinScene } from "../shared/twinScene"
+import { Viewport2D } from "../viewport2d/Viewport2D"
+import { fitView, zoomAt } from "../viewport2d/projection"
+import type { PlanView } from "../viewport2d/projection"
+import { useElementSize } from "../viewport2d/useElementSize"
+import type { CameraControls } from "./cameraControls"
+import { SceneCanvas } from "./SceneCanvas"
+import type { SceneCanvasHandle } from "./SceneCanvas"
+import { sceneColoursOf } from "./TwinScene3D"
+import { ViewportHUD } from "./ViewportHUD"
+import { knowsWebGL } from "./webgl"
+
+export interface Viewport3DProps {
+  readonly scene: TwinScene
+  readonly selectedNodeId: string | null
+  /** A click on a node, or on the ground with none near it (which clears the choice). */
+  readonly onSelect: (nodeId: string | null) => void
+  /** The page's camera: which view was last asked for, and which node is followed. */
+  readonly camera: CameraControls
+  /** A picture drawn under the place in the plan, from the console's own origin. */
+  readonly basemapUri?: string | null
+  readonly className?: string
+}
+
+/** The second view, when one is shown, always looks at the whole place until it is swapped with the main one. */
+const SECONDARY_ORDER: CameraRequest = { preset: "overview", serial: 0 }
+
+type ViewportSlot = "main" | "inset"
+
+/** The place in three dimensions, or as a plan; with the controls that work it. */
+export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri = null, className }: Viewport3DProps): ReactElement {
+  const theme = useChartTheme()
+  const colours = useMemo(() => sceneColoursOf(theme), [theme])
+  // The scene is drawn in three dimensions wherever the browser knows WebGL, and the plan is
+  // drawn instead where it does not, where it will not give a context, or where a person asks
+  // for the plan. No graphics context is opened here: each canvas drawn on opens its own.
+  const [webgl, setWebgl] = useState(knowsWebGL)
+  const [pipShown, setPipShown] = useState(false)
+  const [swapped, setSwapped] = useState(false)
+  const [viewOf, setViewOf] = useState<Record<ViewportSlot, PlanView | null>>({ main: null, inset: null })
+  const [hover, setHover] = useState<HoverReadout | null>(null)
+  const [fullscreen, setFullscreen] = useState(false)
+  // Where the camera is looking; a plan keeps the place's north up, so it reads nothing until the scene is drawn.
+  const [azimuthDeg, setAzimuthDeg] = useState(0)
+  const host = useRef<HTMLDivElement | null>(null)
+  const room = useElementSize(host)
+  const canvasOf = useRef<Record<ViewportSlot, SceneCanvasHandle | null>>({ main: null, inset: null })
+
+  // Which view each slot shows: the one the page asked for, and the whole place.
+  const mainOrder = swapped ? SECONDARY_ORDER : camera.order
+  const insetOrder = swapped ? camera.order : SECONDARY_ORDER
+  const followed = camera.followedNodeId
+  const mainFollowed = swapped ? null : followed
+  const insetFollowed = swapped ? followed : null
+  const active: ViewportSlot = swapped ? "inset" : "main"
+
+  useEffect(() => {
+    const onFullscreenChange = (): void => setFullscreen(document.fullscreenElement !== null)
+    document.addEventListener("fullscreenchange", onFullscreenChange)
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange)
+  }, [])
+
+  const whole = fitView(scene.bounds, room.width, room.height)
+  const zoom = (factor: number): void => {
+    if (webgl) {
+      canvasOf.current[active]?.zoomBy(factor)
+      return
+    }
+    // The buttons zoom the view about its middle: there is no pointer to zoom about.
+    const current = viewOf[active] ?? whole
+    const zoomed = zoomAt(current, factor, room.width / 2, room.height / 2, room.width, room.height)
+    setViewOf((views) => ({ ...views, [active]: zoomed }))
+  }
+
+  const toggleFullscreen = (): void => {
+    const element = host.current
+    if (element === null) {
+      return
+    }
+    if (document.fullscreenElement === undefined) {
+      return
+    }
+    if (document.fullscreenElement === null) {
+      void element.requestFullscreen?.().catch(() => setFullscreen(false))
+    } else {
+      void document.exitFullscreen().catch(() => setFullscreen(true))
+    }
+  }
+
+  const drawWebgl = (slot: ViewportSlot, order: CameraRequest, followedNodeId: string | null): ReactElement => (
+    <SceneCanvas
+      ref={(handle) => {
+        canvasOf.current[slot] = handle
+      }}
+      scene={scene}
+      selectedNodeId={selectedNodeId}
+      order={order}
+      followedNodeId={followedNodeId}
+      colours={colours}
+      onSelect={onSelect}
+      onHover={setHover}
+      onUnavailable={() => setWebgl(false)}
+      onAzimuth={setAzimuthDeg}
+    />
+  )
+
+  const drawPlan = (slot: ViewportSlot, order: CameraRequest, followedNodeId: string | null): ReactElement => (
+    <Viewport2D
+      scene={scene}
+      selectedNodeId={selectedNodeId}
+      onSelect={onSelect}
+      view={viewOf[slot] ?? undefined}
+      onViewChange={(view) => setViewOf((views) => ({ ...views, [slot]: view }))}
+      cameraRequest={order}
+      followedNodeId={followedNodeId}
+      basemapUri={basemapUri}
+      onHover={setHover}
+      className="h-full w-full border-0"
+    />
+  )
+
+  const slotContent = (role: ViewportSlot): ReactElement =>
+    role === "main"
+      ? webgl
+        ? drawWebgl("main", mainOrder, mainFollowed)
+        : drawPlan("main", mainOrder, mainFollowed)
+      : webgl
+        ? drawWebgl("inset", insetOrder, insetFollowed)
+        : drawPlan("inset", insetOrder, insetFollowed)
+
+  return (
+    <section
+      ref={host}
+      aria-label="三维场景视图"
+      data-mode={webgl ? "webgl" : "compat"}
+      className={cn("relative min-h-96 min-w-0 overflow-hidden", fullscreen && "h-screen", className)}
+    >
+      <div data-viewport-role="main" className="absolute inset-0">
+        {slotContent("main")}
+      </div>
+      {pipShown && (
+        <div
+          data-viewport-role="inset"
+          className="absolute right-3 bottom-12 z-10 h-40 w-60 overflow-hidden rounded-lg border border-border bg-card shadow-card"
+        >
+          {slotContent("inset")}
+        </div>
+      )}
+      <ViewportHUD
+        azimuthDeg={azimuthDeg}
+        compat={!webgl}
+        pipShown={pipShown}
+        onPreset={camera.takePreset}
+        onZoom={zoom}
+        onReset={camera.reset}
+        onTogglePip={() => setPipShown((shown) => !shown)}
+        onSwapPip={() => setSwapped((isSwapped) => !isSwapped)}
+        onToggleCompat={(compat) => setWebgl(!compat)}
+        fullscreen={fullscreen}
+        onToggleFullscreen={toggleFullscreen}
+      />
+      <p
+        role="status"
+        aria-label="视图状态"
+        className="pointer-events-none absolute bottom-2 left-3 max-w-[60%] rounded-md bg-card/85 px-2 py-1 text-xs leading-5 text-muted-foreground"
+      >
+        {webgl ? "拖动旋转视角，右键拖动平移，滚轮缩放；点击节点查看详情。" : "此环境没有 WebGL，已切换到二维兼容视图：拖动平移，滚轮缩放，点击节点查看详情。"}
+      </p>
+      {webgl && (
+        <p
+          role="status"
+          aria-label="悬停读数"
+          className="pointer-events-none absolute top-2 left-3 mt-7 max-w-[50%] rounded-md bg-card/85 px-2 py-1 text-xs leading-5 text-foreground"
+        >
+          {readoutText(hover, scene)}
+        </p>
+      )}
+    </section>
+  )
+}
+

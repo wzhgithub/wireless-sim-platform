@@ -18,7 +18,7 @@ no clock and draw no random numbers.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -303,6 +303,17 @@ class InterferenceCouplingGraph:
             edge_count=self.edge_count,
             pairs_evaluated=evaluated,
         )
+
+    def replace_edges(self, edges: Iterable[CouplingEdge]) -> None:
+        """Make ``edges`` the whole graph, in the order given.
+
+        This is how a checkpoint puts back the graph a run had: the edges carry the couplings
+        computed at the last refresh, which a recomputation at another instant would not give.
+        """
+        self._into.clear()
+        self._out_of.clear()
+        for edge in edges:
+            self._insert(edge)
 
     def _insert(self, edge: CouplingEdge) -> None:
         self._into.setdefault(edge.dst_id, {})[edge.src_id] = edge

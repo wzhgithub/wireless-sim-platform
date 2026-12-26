@@ -1,0 +1,285 @@
+{
+  "$defs": {
+    "AlgorithmBenchmarkInput": {
+      "additionalProperties": false,
+      "description": "What an algorithm is run on: the data of a run, of a venue, or a dataset named by its\ndigest, and the seed to run it from.",
+      "properties": {
+        "dataset_sha256": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dataset Sha256"
+        },
+        "dataset_uri": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dataset Uri"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "seed": {
+          "default": 42,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "venue_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Venue Id"
+        }
+      },
+      "title": "AlgorithmBenchmarkInput",
+      "type": "object"
+    },
+    "AlgorithmCurve": {
+      "additionalProperties": false,
+      "description": "One line of a benchmark chart: its values, and where they come from.",
+      "properties": {
+        "label": {
+          "default": "",
+          "title": "Label",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "measured",
+            "modelled",
+            "archived"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "unit": {
+          "default": "",
+          "title": "Unit",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "values",
+        "origin"
+      ],
+      "title": "AlgorithmCurve",
+      "type": "object"
+    },
+    "AlgorithmMetric": {
+      "additionalProperties": false,
+      "description": "One number of an algorithm's result, and where it comes from: measured on this host,\nmodelled by the algorithm's own script, or taken from an archived curve.",
+      "properties": {
+        "origin": {
+          "enum": [
+            "measured",
+            "modelled",
+            "archived"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "unit": {
+          "default": "",
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "value",
+        "origin"
+      ],
+      "title": "AlgorithmMetric",
+      "type": "object"
+    },
+    "AlgorithmPipelineStep": {
+      "additionalProperties": false,
+      "description": "One step of an algorithm's pipeline: what it was given, what it produced and how long it\ntook, each by digest where there is one.",
+      "properties": {
+        "elapsed_ms": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Elapsed Ms",
+          "type": "number"
+        },
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "input_sha256": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Sha256"
+        },
+        "label": {
+          "default": "",
+          "title": "Label",
+          "type": "string"
+        },
+        "output_sha256": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Sha256"
+        },
+        "status": {
+          "default": "succeeded",
+          "enum": [
+            "succeeded",
+            "failed",
+            "skipped"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "step_id": {
+          "minLength": 1,
+          "title": "Step Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step_id",
+        "index"
+      ],
+      "title": "AlgorithmPipelineStep",
+      "type": "object"
+    },
+    "ConfidenceLevel": {
+      "enum": [
+        "measured_replay",
+        "hybrid_calibrated",
+        "model_assumption",
+        "extrapolated_or_fallback"
+      ],
+      "title": "ConfidenceLevel",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What one algorithm made of one input. Every number says whether it was measured or\nmodelled, and ``provenance`` says where the algorithm's implementation comes from.",
+  "properties": {
+    "algorithm_id": {
+      "minLength": 1,
+      "title": "Algorithm Id",
+      "type": "string"
+    },
+    "algorithm_version": {
+      "minLength": 1,
+      "title": "Algorithm Version",
+      "type": "string"
+    },
+    "confidence_level": {
+      "$ref": "#/$defs/ConfidenceLevel",
+      "default": "model_assumption"
+    },
+    "curves": {
+      "additionalProperties": {
+        "$ref": "#/$defs/AlgorithmCurve"
+      },
+      "title": "Curves",
+      "type": "object"
+    },
+    "elapsed_ms": {
+      "default": 0.0,
+      "minimum": 0,
+      "title": "Elapsed Ms",
+      "type": "number"
+    },
+    "input": {
+      "$ref": "#/$defs/AlgorithmBenchmarkInput"
+    },
+    "metrics": {
+      "additionalProperties": {
+        "$ref": "#/$defs/AlgorithmMetric"
+      },
+      "title": "Metrics",
+      "type": "object"
+    },
+    "params": {
+      "additionalProperties": true,
+      "title": "Params",
+      "type": "object"
+    },
+    "pipeline": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AlgorithmPipelineStep"
+      },
+      "title": "Pipeline",
+      "type": "array"
+    },
+    "provenance": {
+      "default": "",
+      "title": "Provenance",
+      "type": "string"
+    }
+  },
+  "required": [
+    "algorithm_id",
+    "algorithm_version"
+  ],
+  "title": "AlgorithmBenchmarkResult",
+  "type": "object"
+}

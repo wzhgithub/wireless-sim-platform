@@ -44,6 +44,7 @@ from wsim.contracts import (
     OutOfRangePolicy,
     ResampleRule,
 )
+from wsim.engine_ref import physics
 from wsim.engine_ref.adjudication import WantedChannel
 from wsim.engine_ref.dual_graph import CouplingSnapshot
 from wsim.engine_ref.ir_readers import (
@@ -54,13 +55,16 @@ from wsim.engine_ref.ir_readers import (
     TraceSample,
 )
 from wsim.engine_ref.physics import (
+    FADING_PATHS,
     band_of,
     band_overlap_hz,
+    fading_phasors,
     linear_to_db,
     noise_power_dbm,
     noise_psd_dbm_hz,
 )
 from wsim.engine_ref.primitives import (
+    DopplerFastFadingPropagation,
     IsotropicAntenna,
     PassthroughPropagation,
     build_propagation,
@@ -129,6 +133,8 @@ class ChannelAuthority:
             environment.ambient_psd_dbm_hz, environment.noise_figure_db
         )
         self._trace_stores: list[ChannelTraceStore] = []
+        #: Phasor tables of the fast fading, by directed link: derived from the seed, never drawn.
+        self._phasors: dict[tuple[str, str], npt.NDArray[np.complex128]] = {}
         kinds = {asset.asset_id: asset.kind for asset in world.plan.resolved_assets}
         self._policies: dict[str, DataAlignmentPolicy] = {
             interface.target_id: resolve_runtime_policy(
@@ -166,6 +172,99 @@ class ChannelAuthority:
     ) -> float:
         """Wanted power at ``dst`` under the environment's synthetic propagation model."""
         return self._link_power(src, dst, self._synthetic_loss(src, dst, at_s), at_s)
+
+    def relative_doppler_hz(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float
+    ) -> float:
+        """Maximum Doppler shift of the link ``src -> dst``: how fast its ends close, times the
+        transmitter's frequency over the speed of light."""
+        closing = float(np.linalg.norm(src.node.velocity_at(at_s) - dst.node.velocity_at(at_s)))
+        return float(physics.doppler_shift_hz(closing, src.center_freq_hz))
+
+    def wanted_power_matrix(
+        self,
+        sources: Sequence[InterfaceRuntime],
+        receivers: Sequence[InterfaceRuntime],
+        at_s: float,
+    ) -> NDArrayF:
+        """Power in dBm each of ``receivers`` gets from each of ``sources``, as
+        ``[source, receiver]``.
+
+        Every entry is the wanted power of a reception under the same budget :meth:`wanted_channel`
+        gives a packet: transmit power, both antenna gains, the synthetic loss (with its fast
+        fading) or the traced one in its place, and the share of the source's band the receiver
+        accepts. A pair with no band in common, or no loss authority, is ``-inf``.
+        """
+        count_src, count_rx = len(sources), len(receivers)
+        power = np.full((count_src, count_rx), float("-inf"), dtype=np.float64)
+        if not count_src or not count_rx:
+            return power
+        source_at = np.asarray([item.node.position_at(at_s) for item in sources], dtype=np.float64)
+        receiver_at = np.asarray(
+            [item.node.position_at(at_s) for item in receivers], dtype=np.float64
+        )
+        offsets = receiver_at[None, :, :] - source_at[:, None, :]
+        distance_m = np.linalg.norm(offsets, axis=-1)
+        tx_gain = np.zeros((count_src, count_rx), dtype=np.float64)
+        rx_gain = np.zeros((count_src, count_rx), dtype=np.float64)
+        for index, source in enumerate(sources):
+            if not isinstance(source.antenna, IsotropicAntenna):
+                tx_gain[index, :] = source.antenna.gain_db(
+                    source.pointing_az_deg,
+                    source.pointing_el_deg,
+                    unit_vectors_rows(offsets[index]),
+                )
+        for index, receiver in enumerate(receivers):
+            if not isinstance(receiver.antenna, IsotropicAntenna):
+                rx_gain[:, index] = receiver.antenna.gain_db(
+                    receiver.pointing_az_deg,
+                    receiver.pointing_el_deg,
+                    unit_vectors_rows(-offsets[:, index, :]),
+                )
+        centers = np.asarray([item.center_freq_hz for item in sources], dtype=np.float64)
+        bandwidths = np.asarray([item.bandwidth_hz for item in sources], dtype=np.float64)
+        loss_db = np.array(self._synthetic_loss_matrix(distance_m, centers), dtype=np.float64)
+        self._overlay_traced_losses(loss_db, sources, receivers)
+        loss_db += self._fading_matrix(sources, receivers, at_s)
+        receiver_centers = np.asarray([item.center_freq_hz for item in receivers], dtype=np.float64)
+        receiver_bandwidths = np.asarray(
+            [item.bandwidth_hz for item in receivers], dtype=np.float64
+        )
+        source_low, source_high = centers - bandwidths / 2.0, centers + bandwidths / 2.0
+        receiver_low = receiver_centers - receiver_bandwidths / 2.0
+        receiver_high = receiver_centers + receiver_bandwidths / 2.0
+        overlap = band_overlap_hz(
+            source_low[:, None], source_high[:, None], receiver_low[None, :], receiver_high[None, :]
+        )
+        heard = (overlap > 0.0) & np.isfinite(loss_db)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            in_band = 10.0 * np.log10(np.where(heard, overlap, np.nan) / bandwidths[:, None])
+            budget = (
+                np.asarray([item.tx_power_dbm for item in sources], dtype=np.float64)[:, None]
+                + tx_gain
+                - loss_db
+                + rx_gain
+                + in_band
+            )
+        power[heard] = budget[heard]
+        for column, receiver in enumerate(receivers):
+            if receiver.channel_mode is ChannelAuthorityMode.PHYSICAL_MODEL:
+                continue
+            # Where a trace is the authority for what the receiver gets (ADR-0006), no budget
+            # of this matrix speaks for it: each entry is taken from the trace, as a packet's
+            # wanted channel would be. A pair the trace does not measure is simply not heard.
+            for row, source in enumerate(sources):
+                power[row, column] = self._traced_power_dbm(source, receiver, at_s)
+        return power
+
+    def _traced_power_dbm(self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float) -> float:
+        """Wanted power at a ``MEASURED_*`` receiver from ``src``, or ``-inf`` when the trace
+        gives none at ``at_s``."""
+        try:
+            level = self.wanted_channel(src, dst, at_s).rx_power_dbm
+        except (DataGapError, OutOfRangeError):
+            return float("-inf")
+        return float("-inf") if level is None else float(level)
 
     def traced_loss_db(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> float | None:
         """Measured coupling loss ``(src -> dst)`` at the current time, when the trace covers it."""
@@ -327,11 +426,16 @@ class ChannelAuthority:
         owners = np.asarray(
             [node_index[interface.node.node_id] for interface in interfaces], dtype=np.intp
         )
+        # A node the ``node.enabled`` knob switched off neither emits nor receives. (A node in
+        # outage keeps its couplings: a fault declares no graph dirty, and a reception at such a
+        # node is refused before it starts.)
         may_transmit = np.asarray(
-            [interface.may_transmit for interface in interfaces], dtype=np.bool_
+            [interface.may_transmit and interface.node.enabled for interface in interfaces],
+            dtype=np.bool_,
         )
         can_receive = np.asarray(
-            [interface.can_receive for interface in interfaces], dtype=np.bool_
+            [interface.can_receive and interface.node.enabled for interface in interfaces],
+            dtype=np.bool_,
         )
         candidate = (
             may_transmit[:, None]
@@ -374,6 +478,70 @@ class ChannelAuthority:
             self._propagation.path_loss_db(distance_m, centers_hz[:, None]), dtype=np.float64
         )
 
+    def _fading_matrix(
+        self,
+        sources: Sequence[InterfaceRuntime],
+        receivers: Sequence[InterfaceRuntime],
+        at_s: float,
+    ) -> NDArrayF:
+        """Fast-fading loss in dB of every ``(source, receiver)`` pair; zeros without fading."""
+        model = self._propagation
+        if not isinstance(model, DopplerFastFadingPropagation):
+            return np.zeros((len(sources), len(receivers)), dtype=np.float64)
+        tables = np.empty((len(sources), len(receivers), FADING_PATHS), dtype=np.complex128)
+        for row, source in enumerate(sources):
+            for column, receiver in enumerate(receivers):
+                tables[row, column] = self._phasor_table(source, receiver)
+        source_speed = np.asarray(
+            [item.node.velocity_at(at_s) for item in sources], dtype=np.float64
+        )
+        receiver_speed = np.asarray(
+            [item.node.velocity_at(at_s) for item in receivers], dtype=np.float64
+        )
+        closing = np.linalg.norm(source_speed[:, None, :] - receiver_speed[None, :, :], axis=-1)
+        centers = np.asarray([item.center_freq_hz for item in sources], dtype=np.float64)
+        fading = model.fading_db(tables, physics.doppler_shift_hz(closing, centers[:, None]), at_s)
+        return np.asarray(fading, dtype=np.float64)
+
+    def _overlay_traced_losses(
+        self,
+        loss_db: NDArrayF,
+        sources: Sequence[InterfaceRuntime],
+        receivers: Sequence[InterfaceRuntime],
+    ) -> None:
+        """Put the traced loss of every covered pair of ``sources x receivers`` in place of the
+        synthetic one."""
+        rows_of = {item.target_id: index for index, item in enumerate(sources)}
+        columns_of = {item.target_id: index for index, item in enumerate(receivers)}
+        for store in self._trace_stores:
+            for key in store.link_keys:
+                loss = store.loss_at(key, self._world.now)
+                if loss is None:
+                    continue
+                rows = [
+                    rows_of[item.target_id]
+                    for item in self._world.interface_indices(key[0], key[1])
+                    if item.target_id in rows_of
+                ]
+                columns = [
+                    columns_of[item.target_id]
+                    for item in self._world.interface_indices(key[2], key[3])
+                    if item.target_id in columns_of
+                ]
+                if rows and columns:
+                    loss_db[np.ix_(rows, columns)] = loss
+
+    def _phasor_table(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime
+    ) -> npt.NDArray[np.complex128]:
+        """The fading phasors of the directed link ``src -> dst``, derived from the run's seed."""
+        key = (src.target_id, dst.target_id)
+        table = self._phasors.get(key)
+        if table is None:
+            table = fading_phasors(self._world.seed, *key)
+            self._phasors[key] = table
+        return table
+
     def _apply_traced_losses(self, loss_db: NDArrayF, ids: tuple[str, ...]) -> None:
         index = {target_id: position for position, target_id in enumerate(ids)}
         for store in self._trace_stores:
@@ -396,12 +564,22 @@ class ChannelAuthority:
         )
         if model is None:
             return float("nan")
-        return float(
+        loss = float(
             np.asarray(
                 model.path_loss_db(self._world.distance_m(src, dst, at_s), src.center_freq_hz),
                 dtype=np.float64,
             )
         )
+        if isinstance(model, DopplerFastFadingPropagation):
+            # The fast fading of a wanted link is taken at the instant asked for.
+            loss += float(
+                model.fading_db(
+                    self._phasor_table(src, dst),
+                    self.relative_doppler_hz(src, dst, at_s),
+                    at_s,
+                )
+            )
+        return loss
 
     def _link_power(
         self,

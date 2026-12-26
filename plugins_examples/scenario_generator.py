@@ -239,10 +239,15 @@ class MeshScenarioGenerator:
             place(relay_id, "mesh-relay", *relay_xy[relay_id], 25.0, "alpha", "core")
 
         # Alpha terminals: a ring around each relay, linked to it and to their ring neighbour.
+        # Up to ten clusters of ten terminals, a terminal is ``a{cluster}{index}``: ``a10`` is the
+        # first terminal of the second cluster. Beyond that the two numbers would run together —
+        # ``a115`` would be the sixteenth terminal of the first cluster and the sixth of the
+        # eleventh — so an underscore keeps them apart: ``a13_7``.
+        separator = "_" if clusters > 10 or per_cluster > 10 else ""
         alpha_sources: list[str] = []
         for cluster, relay_id in enumerate(relay_ids):
             center_x, center_y = relay_xy[relay_id]
-            ring = [f"a{cluster}{index}" for index in range(per_cluster)]
+            ring = [f"a{cluster}{separator}{index}" for index in range(per_cluster)]
             alpha_sources.append(ring[0])
             for index, terminal in enumerate(ring):
                 angle = 2.0 * math.pi * index / per_cluster
@@ -255,14 +260,15 @@ class MeshScenarioGenerator:
                     "alpha",
                 )
                 link(f"{terminal}-up", terminal, "rf0", relay_id, "rf0", LinkRole.ACCESS)
-                link(
-                    f"{terminal}-ring",
-                    terminal,
-                    "rf0",
-                    ring[(index + 1) % per_cluster],
-                    "rf0",
-                    LinkRole.BACKUP,
-                )
+                if per_cluster > 1:  # a terminal alone on its ring is not its own backup
+                    link(
+                        f"{terminal}-ring",
+                        terminal,
+                        "rf0",
+                        ring[(index + 1) % per_cluster],
+                        "rf0",
+                        LinkRole.BACKUP,
+                    )
 
         # Bravo terminals: rings around the gateways, one link each.
         bravo = [f"b{index:02d}" for index in range(int(settings["bravo_terminals"]))]
@@ -279,14 +285,16 @@ class MeshScenarioGenerator:
                 "bravo",
             )
             link(f"{gateway_id}-{terminal}", gateway_id, "rf0", terminal, "rf0", LinkRole.ACCESS)
-            link(
-                f"{terminal}-ring",
-                terminal,
-                "rf0",
-                bravo[_ring_neighbour(index, bravo, gateways)],
-                "rf0",
-                LinkRole.BACKUP,
-            )
+            neighbour = _ring_neighbour(index, bravo, gateways)
+            if neighbour != index:  # the only terminal behind its gateway has no ring neighbour
+                link(
+                    f"{terminal}-ring",
+                    terminal,
+                    "rf0",
+                    bravo[neighbour],
+                    "rf0",
+                    LinkRole.BACKUP,
+                )
 
         # Backhaul: every relay reaches every gateway; the gateways form a backbone.
         for relay_id in relay_ids:

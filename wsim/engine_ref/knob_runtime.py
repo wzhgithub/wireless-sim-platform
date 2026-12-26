@@ -25,18 +25,20 @@ from wsim.contracts import (
     ScheduledKnobCommit,
     SemanticValidationError,
 )
-from wsim.engine_ref import interference
+from wsim.engine_ref import interference, measurements, prb, traffic
 from wsim.engine_ref.capability import (
     CENTER_FREQ_KNOB,
     CONTROL_FRAME_DURATION_S,
     JAMMER_ENABLED_KNOB,
     MCS_KNOB,
     NEXT_HOP_KNOB,
+    NODE_ENABLED_KNOB,
     POINTING_KNOB,
+    PRB_SCHEDULER_KNOB,
     SLOT_TABLE_KNOB,
     TX_POWER_KNOB,
 )
-from wsim.engine_ref.faults import sync_jammer
+from wsim.engine_ref.faults import set_node_enabled, sync_jammer
 from wsim.engine_ref.knobs import (
     KnobCommitState,
     PendingKnobCommit,
@@ -44,7 +46,7 @@ from wsim.engine_ref.knobs import (
     next_frame_boundary,
     validate_knob_commit,
 )
-from wsim.engine_ref.primitives import TdmaParams
+from wsim.engine_ref.primitives import PrbOfdmaParams, TdmaParams
 from wsim.engine_ref.world import PRIORITY_STATE, InterfaceRuntime, SimulationWorld
 
 
@@ -126,10 +128,20 @@ def apply_commit(world: SimulationWorld, pending: PendingKnobCommit) -> None:
     if commit.knob_id == SLOT_TABLE_KNOB:
         for interface in targets:
             _check_slot_table(interface, commit.value)
-    if commit.knob_id == NEXT_HOP_KNOB:
-        node = world.nodes[commit.target_id[len("node:") :]]
+    if commit.knob_id == NODE_ENABLED_KNOB:
+        set_node_enabled(world, commit.target_id[len("node:") :], bool(commit.value))
+    elif commit.knob_id == NEXT_HOP_KNOB:
+        node_id = commit.target_id[len("node:") :]
+        previous = measurements.serving_station(world, node_id)
+        node = world.nodes[node_id]
         value = commit.value
         node.next_hop_overrides[str(value["dst_node_id"])] = value["next_hop_node_id"]
+        # A new Serving Base Station is a Cell Handover: counted and traced as it takes effect.
+        measurements.note_route_change(
+            world, node_id, previous, str(value.get("reason", "routing.next_hop"))
+        )
+        # What the node has not sent yet follows its new next hops.
+        traffic.reroute_queued(world, node)
     for interface in targets:
         _write_knob(world, interface, commit.knob_id, commit.value)
     dirty = dirty_graphs_of(commit, spec)
@@ -138,6 +150,7 @@ def apply_commit(world: SimulationWorld, pending: PendingKnobCommit) -> None:
         interference.resync_receptions(world)
     if DirtyGraphKind.LOGICAL_GRAPH in dirty:
         world.logical.mark_dirty()
+    world.touch()
     pending.applied_at_s = world.now
     world.emit(
         "knob_commit_applied",
@@ -155,6 +168,8 @@ def _frame_duration_of(world: SimulationWorld, targets: list[InterfaceRuntime]) 
     """TDMA frame of the target; the control frame when the target mounts no TDMA MAC."""
     for interface in targets:
         if isinstance(interface.mac, TdmaParams):
+            return interface.mac.frame_duration_s
+        if isinstance(interface.mac, PrbOfdmaParams):
             return interface.mac.frame_duration_s
     return CONTROL_FRAME_DURATION_S
 
@@ -190,6 +205,14 @@ def _write_knob(
         )
         interface.tx_slots = tuple(sorted(int(slot) for slot in value["tx_slots"]))
         interface.slot_table_epoch += 1
+    elif knob_id == PRB_SCHEDULER_KNOB:
+        if not isinstance(interface.mac, PrbOfdmaParams):
+            raise ResourceNotFoundError(
+                f"mac.prb_scheduler targets Radio Interface '{interface.target_id}', which mounts"
+                " no mac.prb_ofdma.v1 MAC",
+                details={"target_id": interface.target_id},
+            )
+        prb.set_scheduler(interface, str(value))
     elif knob_id == JAMMER_ENABLED_KNOB:
         if interface.jammer is None:
             raise ResourceNotFoundError(

@@ -1,0 +1,85 @@
+# The image of the containerized ns-3 + 5G-LENA engine (ADR-0013).
+#
+# This is a second image, beside the image of the gateway, which holds Python packages only. It
+# is built in two stages: ns-3 and 5G-LENA are compiled in a builder image, and the image the
+# platform runs holds the runner and the C++ runtime and nothing else. The platform starts one
+# container from it for each run, with no network, a read-only root filesystem, no capabilities,
+# and the run's directory mounted (wsim/engine_lena/backend.py).
+#
+# Build it from the root of the repository, which is the context of the build:
+#
+#     docker build -f deploy/Dockerfile.ns3-lena -t wsim/ns3-lena:5.4 .
+#
+# With a builder that has no BuildKit, name the architecture of the image explicitly:
+#
+#     docker build -f deploy/Dockerfile.ns3-lena --build-arg TARGETARCH=amd64 -t wsim/ns3-lena:5.4 .
+#
+# ns-3 and 5G-LENA are both under the GNU General Public License, version 2. The process boundary
+# keeps that license out of the platform, which talks to the engine over a pipe and shares files
+# with it (ADR-0013).
+
+FROM ubuntu:24.04 AS build
+
+# The architecture of the image, amd64 or arm64. BuildKit sets TARGETARCH by itself; a builder
+# without it needs the build argument, and without either the builder's own is used.
+ARG TARGETARCH
+# The releases of ns-3 and 5G-LENA, and the commits they must be at.
+ARG NS3_TAG=ns-3.49
+ARG NR_TAG=v5.4
+ARG NS3_COMMIT=418210e8914e9f6bcb5cddbcc94a2cecb7853b68
+ARG NR_COMMIT=d69b728da75e9be36a2f25f9e141106fef78ecf6
+ARG JOBS=2
+
+ENV DEBIAN_FRONTEND=noninteractive
+# What the build of ns-3 needs (its release notes: g++ 11.1 or clang++ 17 or later, CMake 3.25
+# or later, Python 3.10 or later). Ubuntu 24.04 has g++ 13, CMake 3.28 and Python 3.12.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates python3 \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt
+
+# ns-3 at the commit of its release. A commit is content-addressed, so a source that is not
+# exactly what was pinned stops the build here.
+RUN git clone --quiet --depth 1 --branch "${NS3_TAG}" https://gitlab.com/nsnam/ns-3-dev.git ns-3 \
+ && test "$(git -C ns-3 rev-parse HEAD)" = "${NS3_COMMIT}"
+
+# 5G-LENA, where its own instructions put it: among the modules of ns-3.
+RUN git clone --quiet --depth 1 --branch "${NR_TAG}" https://gitlab.com/cttc-lena/nr.git ns-3/contrib/nr \
+ && test "$(git -C ns-3/contrib/nr rev-parse HEAD)" = "${NR_COMMIT}"
+
+# The runner, built by the build system of ns-3 itself (engine_lena/CMakeLists.txt).
+COPY engine_lena/ ns-3/scratch/wsim-lena-runner/
+
+RUN cd ns-3 \
+ && arch="${TARGETARCH:-$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')}" \
+ && test "${arch}" = amd64 -o "${arch}" = arm64 \
+ && ./ns3 configure --disable-examples --disable-tests -d release \
+      --enable-modules="core;network;internet;applications;point-to-point;mobility;antenna;spectrum;buildings;propagation;config-store;flow-monitor;nr" \
+      -- -DWSIM_NS3_VERSION="${NS3_TAG}" -DWSIM_LENA_VERSION="${NR_TAG}" -DWSIM_CPU_ARCH="linux/${arch}" \
+ && ./ns3 build scratch_wsim-lena-runner_wsim-lena-runner -j "${JOBS}"
+
+FROM ubuntu:24.04 AS runtime
+
+LABEL org.opencontainers.image.title="wsim ns-3 + 5G-LENA engine" \
+      org.opencontainers.image.description="The containerized ns-3 + 5G-LENA engine of the wireless simulation platform" \
+      org.opencontainers.image.licenses="GPL-2.0-only"
+
+# The C++ runtime the runner needs, and a user that is not root to run it. No build tool, no
+# package cache and nothing of ns-3's source comes into this image: the platform starts the
+# runner directly, through the entry point below, and never through a shell.
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libstdc++6 \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin wsim \
+ && mkdir -p /work/in /work/out \
+ && chown -R wsim:wsim /work
+
+COPY --from=build /opt/ns-3/build/wsim-lena-runner/wsim-lena-runner /usr/local/bin/wsim-lena-runner
+
+USER wsim
+WORKDIR /work
+
+# The platform gives the runner its arguments after the image: --serve --work-dir /work --seed <n>.
+ENTRYPOINT ["/usr/local/bin/wsim-lena-runner"]

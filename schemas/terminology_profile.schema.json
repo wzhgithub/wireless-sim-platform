@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "description": "A named vocabulary: for each canonical term, what a subject's own words call it.\n\n``User`` means the person signed in to the platform, in every vocabulary. No other term has\na label with ``用户`` anywhere in it, or with the word ``user`` standing on its own, however\nthe word is cased or however wide its letters are written: those belong to ``User`` alone. A\n``Terminal Node`` is therefore never called a user. Where a subject's document calls a\nwalking terminal ``步行用户``, its label says what the thing is, as ``步行终端``.\n\nA term is kept under the key that ``term_key`` gives it, and a label is kept in the Unicode\nnormal form NFKC without format characters. Two spellings of one term are refused rather than\nkept as two, since the second would replace the first.",
+  "properties": {
+    "aliases": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "title": "Aliases",
+      "type": "object"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "name": {
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "profile_id": {
+      "minLength": 1,
+      "title": "Profile Id",
+      "type": "string"
+    },
+    "version": {
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "profile_id",
+    "version",
+    "name"
+  ],
+  "title": "TerminologyProfile",
+  "type": "object"
+}

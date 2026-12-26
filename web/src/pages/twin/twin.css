@@ -1,0 +1,59 @@
+/*
+ * The twin pages' own styles: what the console's shared parts do not carry. The panels, the
+ * tables, the badges, the fields and the notices come from those parts; what is left here is the
+ * lay of a twin page — a view with the panels about it — and the room each part takes. Every
+ * colour is one of the design system's variables, so the pages read as well on the dark scheme
+ * as on the light one.
+ */
+
+/* A twin page stacks its blocks as every page does, and lets its blocks be narrowed. */
+.twin-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+/* The place where a run is played back: the view and what works it on one side, the panels read
+ * beside it on the other. On a window too narrow for both, the panels follow the view. */
+.twin-playground {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (min-width: 1280px) {
+  .twin-playground {
+    grid-template-columns: minmax(0, 3fr) minmax(20rem, 2fr);
+  }
+
+  /* The panels stay in reach as the view is scrolled. */
+  .twin-playground > .twin-playground-side {
+    position: sticky;
+    top: 5rem;
+    max-height: calc(100vh - 6rem);
+    overflow-y: auto;
+  }
+}
+
+.twin-playground > * {
+  min-width: 0;
+}
+
+/* The view of the place keeps a useful height on any window. */
+.twin-playground-viewport {
+  min-height: 26rem;
+}
+
+/* A list of terminals is as tall as a dozen rows; the rest of the list is scrolled. */
+.twin-terminal-list > [role="list"] {
+  height: 22rem;
+}
+
+/* The numbers of a chart's table and of a window's rows line up under one another. */
+.twin-page .console-table td.cell-number,
+.twin-page .console-table th.cell-number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

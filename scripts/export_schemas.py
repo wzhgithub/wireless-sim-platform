@@ -21,6 +21,14 @@ from wsim.contracts.models import (
     ScenarioPreset,
     ScenarioSpec,
 )
+from wsim.contracts.realtime import RealtimeEventBatch
+from wsim.contracts.twin import (
+    AlgorithmBenchmarkResult,
+    PlaybackFrame,
+    TerminologyProfile,
+    TwinSceneBundle,
+    TwinVenue,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS_DIR = ROOT / "schemas"
@@ -37,6 +45,13 @@ EXPORT_TARGETS: dict[str, type[BaseModel]] = {
     "experiment_spec.schema.json": ExperimentSpec,
     "tick_batch_request.schema.json": TickBatchRequest,
     "tick_batch_response.schema.json": TickBatchResponse,
+    # The Digital Twin (ADR-0013)
+    "twin_venue.schema.json": TwinVenue,
+    "twin_scene_bundle.schema.json": TwinSceneBundle,
+    "realtime_event_batch.schema.json": RealtimeEventBatch,
+    "playback_frame.schema.json": PlaybackFrame,
+    "algorithm_benchmark_result.schema.json": AlgorithmBenchmarkResult,
+    "terminology_profile.schema.json": TerminologyProfile,
 }
 
 

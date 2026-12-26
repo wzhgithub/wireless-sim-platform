@@ -1,0 +1,275 @@
+/**
+ * The canvas the 3D viewport draws on: a WebGL renderer, the control a person turns, pans and
+ * zooms the camera with, and the loop that carries a flight and the animations on frame by frame
+ * (features 7, 8, 9, 13, 14 and 73).
+ *
+ * The scene and its camera are {@link TwinScene3D}'s; this component adds what needs a page: a
+ * renderer for the canvas, an orbit control for the pointer, and the picking that turns a click
+ * into a node and a hover into a readout. The scene and the control move one camera between
+ * them: when the scene moves it — a flight, a followed node — the control keeps to where the
+ * scene is looking, and when the person pans, the scene takes up the view the control reached.
+ *
+ * The renderer and the control are the console's own build of Three.js. Nothing is loaded for
+ * them. The canvas is this component's own, and the graphics context is opened for it only when
+ * it is drawn on — never before, and never for a view that is not on screen. When the canvas
+ * goes away, the scene, the renderer and that context are let go: a browser keeps a limited
+ * number of contexts, and one held by a view nobody sees is one taken from the next.
+ */
+
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react"
+import type { ReactElement } from "react"
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js"
+import { WebGLRenderer } from "three"
+import type { CameraRequest } from "../shared/cameraPresets"
+import type { HoverReadout } from "../shared/sceneReadout"
+import type { TwinScene } from "../shared/twinScene"
+import { useElementSize } from "../viewport2d/useElementSize"
+import { azimuthOf, focusPose } from "./cameraRig"
+import { TwinScene3D } from "./TwinScene3D"
+import type { TwinSceneColours } from "./TwinScene3D"
+
+/** What a page asks of the canvas directly. */
+export interface SceneCanvasHandle {
+  /** Brings the camera nearer to what it looks at (a factor above 1) or further from it. */
+  zoomBy(factor: number): void
+}
+
+export interface SceneCanvasProps {
+  readonly scene: TwinScene
+  readonly selectedNodeId: string | null
+  readonly order: CameraRequest
+  readonly followedNodeId: string | null
+  readonly colours: TwinSceneColours
+  readonly onSelect: (nodeId: string | null) => void
+  /** What is under the pointer, or null when the pointer has left the canvas. */
+  readonly onHover: (readout: HoverReadout | null) => void
+  /** The browser would not let the scene be drawn here. */
+  readonly onUnavailable: () => void
+  /** Told which way the camera is looking, in degrees clockwise from the place's north, when that changes. */
+  readonly onAzimuth?: (degrees: number) => void
+}
+
+/** How far the pointer must move before a press is a turn of the camera and not a click. */
+const CLICK_TOLERANCE_PX = 4
+
+/** The sharpest the canvas is drawn, in device pixels to a CSS pixel. */
+const MOST_PIXEL_RATIO = 2
+
+/**
+ * The canvases whose graphics context was given up. A browser does not give a canvas that
+ * context back, so such a canvas is never drawn on again: when the drawing resumes on one — as
+ * it does when the console's strict mode mounts, unmounts and mounts a view in development — a
+ * new canvas takes its place first.
+ */
+const spentCanvases = new WeakSet<HTMLCanvasElement>()
+
+/**
+ * Draws the scene on a canvas of its own with WebGL.
+ */
+export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(function SceneCanvas(
+  { scene, selectedNodeId, order, followedNodeId, colours, onSelect, onHover, onUnavailable, onAzimuth },
+  ref,
+): ReactElement {
+  const host = useRef<HTMLDivElement | null>(null)
+  const canvas = useRef<HTMLCanvasElement | null>(null)
+  const renderer = useRef<WebGLRenderer | null>(null)
+  // The scene is made when the canvas is first drawn on and let go when it stops being, with the
+  // renderer it was drawn by: the two live and end together.
+  const [rig, setRig] = useState<TwinScene3D | null>(null)
+  const rigRef = useRef<TwinScene3D | null>(null)
+  rigRef.current = rig
+  const size = useElementSize(host)
+
+  // The canvas's listeners outlive a render, and ask for the page's latest answers.
+  const latest = useRef({ scene, selectedNodeId, onSelect, onHover, onAzimuth, onUnavailable })
+  latest.current = { scene, selectedNodeId, onSelect, onHover, onAzimuth, onUnavailable }
+
+  useImperativeHandle(ref, () => ({ zoomBy: (factor: number) => rigRef.current?.zoomBy(factor) }), [])
+
+  useEffect(() => {
+    rig?.update(scene, selectedNodeId)
+  }, [rig, scene, selectedNodeId])
+
+  const orderedSerial = order.serial
+  useEffect(() => {
+    if (rig === null) {
+      return
+    }
+    if (order.preset === "focus") {
+      const node = scene.nodes.find((candidate) => candidate.id === order.nodeId)
+      if (node !== undefined) {
+        rig.flyTo(focusPose(node.position, scene.bounds))
+      }
+      return
+    }
+    rig.flyToPreset(order.preset, scene, followedNodeId)
+    // A view is taken when it is asked for; what follows is no concern of this effect.
+  }, [rig, orderedSerial])
+
+  const followed = followedNodeId
+  useEffect(() => {
+    rig?.follow(followed, scene)
+  }, [rig, followed])
+
+  useEffect(() => {
+    let element = canvas.current
+    if (element === null) {
+      return
+    }
+    if (spentCanvases.has(element)) {
+      const fresh = element.cloneNode(false) as HTMLCanvasElement
+      element.replaceWith(fresh)
+      canvas.current = fresh
+      element = fresh
+    }
+    // Ask this canvas for a WebGL context before constructing Three's renderer: on a browser that
+    // exposes WebGL globals without a usable GPU context (such as headless --disable-gpu),
+    // `new WebGLRenderer` logs multiple console errors before throwing. Checking here keeps the
+    // exact same one-context-per-canvas lifecycle while falling back to the 2D plan silently.
+    const contextAttrs: WebGLContextAttributes = { alpha: false, antialias: true }
+    let context: WebGLRenderingContext | WebGL2RenderingContext | null
+    try {
+      context = (element.getContext("webgl2", contextAttrs) ??
+        element.getContext("webgl", contextAttrs)) as WebGLRenderingContext | WebGL2RenderingContext | null
+    } catch {
+      context = null
+    }
+    if (context === null) {
+      latest.current.onUnavailable()
+      return
+    }
+    let drawing: WebGLRenderer
+    try {
+      drawing = new WebGLRenderer({ canvas: element, context, antialias: true })
+    } catch {
+      // No context to draw with, or one the renderer cannot work with: the viewport draws the plan.
+      latest.current.onUnavailable()
+      return
+    }
+    const drawingRef = drawing
+    const drawn = new TwinScene3D(latest.current.scene, colours)
+    drawn.update(latest.current.scene, latest.current.selectedNodeId)
+    drawing.setPixelRatio(Math.min(window.devicePixelRatio || 1, MOST_PIXEL_RATIO))
+    renderer.current = drawing
+    setRig(drawn)
+
+    const control = new OrbitControls(drawn.camera, element)
+    control.enableDamping = true
+    control.dampingFactor = 0.08
+    // The camera does not go under the ground.
+    control.maxPolarAngle = Math.PI / 2 - 0.02
+    control.zoomSpeed = 1.1
+
+    const onContextLost = (event: Event): void => {
+      // The context is not restored by default: let the viewport know, and draw the plan instead.
+      event.preventDefault()
+      latest.current.onUnavailable()
+    }
+    element.addEventListener("webglcontextlost", onContextLost)
+
+    const pixelOf = (event: PointerEvent): readonly [number, number] => {
+      const rect = element.getBoundingClientRect()
+      return [event.clientX - rect.left, event.clientY - rect.top]
+    }
+    const readOut = (event: PointerEvent): void => {
+      const [x, y] = pixelOf(event)
+      const rect = element.getBoundingClientRect()
+      const twin = latest.current.scene
+      const hit = drawn.pick(x, y, rect.width, rect.height)
+      const ground = drawn.groundPointAt(x, y, rect.width, rect.height)
+      if (ground === null) {
+        latest.current.onHover(null)
+        return
+      }
+      latest.current.onHover({
+        x: ground[0],
+        y: ground[1],
+        nodeId: hit !== null && twin.nodes.some((node) => node.id === hit) ? hit : null,
+        obstacleId: hit !== null && twin.obstacles.some((obstacle) => obstacle.id === hit) ? hit : null,
+      })
+    }
+    let press: { readonly x: number; readonly y: number } | null = null
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.button === 0) {
+        press = { x: event.clientX, y: event.clientY }
+      }
+    }
+    const onPointerUp = (event: PointerEvent): void => {
+      const held = press
+      press = null
+      if (held === null || Math.hypot(event.clientX - held.x, event.clientY - held.y) > CLICK_TOLERANCE_PX) {
+        return
+      }
+      const [x, y] = pixelOf(event)
+      const rect = element.getBoundingClientRect()
+      latest.current.onSelect(drawn.pick(x, y, rect.width, rect.height))
+    }
+    const onPointerLeave = (): void => latest.current.onHover(null)
+    element.addEventListener("pointerdown", onPointerDown)
+    element.addEventListener("pointerup", onPointerUp)
+    element.addEventListener("pointermove", readOut)
+    element.addEventListener("pointerleave", onPointerLeave)
+
+    let frame = 0
+    let previous = performance.now()
+    // The compass reads the whole degrees; it is told only when what it reads changes.
+    let lastBearing = Number.NaN
+    const tick = (now: number): void => {
+      const seconds = Math.min(0.1, Math.max(0, (now - previous) / 1000))
+      previous = now
+      drawn.advance(seconds)
+      // The scene moved the camera: the control keeps to where the scene is looking.
+      if (drawn.takeCameraMoved()) {
+        control.target.copy(drawn.targetWorld())
+      }
+      control.update()
+      if (!control.target.equals(drawn.targetWorld())) {
+        // The person panned: the scene takes up the view the control reached.
+        drawn.adoptCamera(drawn.camera.position, control.target)
+      }
+      drawn.syncMarkerVisibility()
+      const bearing = Math.round(azimuthOf(drawn.pose()))
+      if (bearing !== lastBearing) {
+        lastBearing = bearing
+        latest.current.onAzimuth?.(bearing)
+      }
+      drawingRef.render(drawn.scene, drawn.camera)
+      // The view is drawn for as long as it is on screen; the frame asked for here is the one
+      // taken back when it leaves it.
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+
+    return () => {
+      cancelAnimationFrame(frame)
+      element.removeEventListener("webglcontextlost", onContextLost)
+      element.removeEventListener("pointerdown", onPointerDown)
+      element.removeEventListener("pointerup", onPointerUp)
+      element.removeEventListener("pointermove", readOut)
+      element.removeEventListener("pointerleave", onPointerLeave)
+      control.dispose()
+      // Everything the canvas held is let go: the scene, the renderer, and the graphics context
+      // the renderer opened for the canvas, which the browser may then give to another.
+      drawn.dispose()
+      drawingRef.dispose()
+      drawingRef.forceContextLoss()
+      renderer.current = null
+      spentCanvases.add(element)
+    }
+    // The renderer, the scene and the control are made once for the canvas, in the colours of the
+    // scheme it is drawn in; what the page answers is read as it changes.
+  }, [colours])
+
+  const width = size.width
+  const height = size.height
+  useEffect(() => {
+    renderer.current?.setSize(width, height, false)
+    rig?.resize(width, height)
+  }, [rig, width, height])
+
+  return (
+    <div ref={host} className="h-full w-full">
+      <canvas ref={canvas} className="block h-full w-full touch-none" />
+    </div>
+  )
+})

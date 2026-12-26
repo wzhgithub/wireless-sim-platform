@@ -18,9 +18,9 @@ from __future__ import annotations
 import heapq
 import math
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -45,6 +45,8 @@ from wsim.contracts import (
     SimViewSnapshot,
     TrafficFlowSpec,
 )
+from wsim.contracts.twin import HandoverEventRecord, PrbAllocationEntry
+from wsim.engine_ref import measurements, prb
 from wsim.engine_ref.adjudication import PhyConfig, UnifiedAdjudicationChain
 from wsim.engine_ref.channel import ChannelAuthority
 from wsim.engine_ref.dual_graph import (
@@ -66,10 +68,12 @@ from wsim.engine_ref.primitives import (
     CsmaParams,
     LinearMobility,
     MobilityModel,
+    PrbOfdmaParams,
     PulsedWaveform,
     TdmaParams,
     TrafficModel,
     TxOnlyParams,
+    WaypointMobility,
     build_antenna,
     build_mac,
     build_mobility,
@@ -97,6 +101,70 @@ class LoadedIrs:
     per_tables: dict[str, PerLookupTable] = field(default_factory=dict)
     trace_stores: tuple[ChannelTraceStore, ...] = ()
     events: tuple[StreamEvent, ...] = ()
+
+
+class PacketStore(Protocol):
+    """What the engine needs of a Radio Interface's packets waiting for transmission.
+
+    Packets join at the end and are taken in the order they queued. Most interfaces keep a list;
+    one that schedules ``Physical Resource Blocks`` keeps :class:`~wsim.engine_ref.prb.LinkQueues`,
+    which also hands out the first packet of one link without walking the rest.
+    """
+
+    def append(self, packet: QueuedPacket) -> None: ...
+
+    def pop(self, index: int = 0) -> QueuedPacket: ...
+
+    def clear(self) -> None: ...
+
+    def extend(self, packets: Iterable[QueuedPacket]) -> None: ...
+
+    def __len__(self) -> int: ...
+
+    def __iter__(self) -> Iterator[QueuedPacket]: ...
+
+
+@dataclass
+class RunTally:
+    """What a run produced before the checkpoint it was resumed from, counted.
+
+    A run resumed from a checkpoint holds the packet records and engine events it made from the
+    checkpoint on; the checkpoint keeps what came before as counts and sums, so that the results
+    of the resumed run still describe the whole run without carrying its whole history.
+    """
+
+    packet_records: int = 0
+    engine_events: int = 0
+    failure_reasons: dict[str, int] = field(default_factory=dict)
+    sinr_sum_db: float = 0.0
+    sinr_count: int = 0
+    packets_generated: int = 0
+    packets_delivered: int = 0
+    hop_successes: int = 0
+    #: Sum over the delivered flow packets of the time from generation to delivery, in seconds.
+    latency_sum_s: float = 0.0
+    handovers: int = 0
+    prb_allocations: int = 0
+
+    @property
+    def is_empty(self) -> bool:
+        """True of the tally of a run that was never resumed: it counts nothing."""
+        return not (
+            self.packet_records
+            or self.engine_events
+            or self.failure_reasons
+            or self.sinr_count
+            or self.packets_generated
+            or self.packets_delivered
+            or self.hop_successes
+            or self.handovers
+            or self.prb_allocations
+        )
+
+
+def _packet_list() -> list[QueuedPacket]:
+    """An empty queue of waiting packets: a list, for every interface that is not a PRB one."""
+    return []
 
 
 @dataclass
@@ -127,6 +195,9 @@ class Transmission:
     mcs: int = 0
     is_jammer: bool = False
     reception: Reception | None = None
+    #: Set when the transmission was ended before its airtime was over. Its ``tx_end`` event
+    #: may still be waiting in the queue, and does nothing when it fires.
+    finished: bool = False
 
 
 @dataclass(eq=False)
@@ -174,15 +245,29 @@ class NodeRuntime:
     mobility: MobilityModel
     interfaces: dict[str, InterfaceRuntime] = field(default_factory=dict)
     failed: bool = False
-    #: ``routing.next_hop`` overrides: final destination -> next-hop node (``None``: cleared).
+    #: ``node.enabled``: ``False`` keeps the node out of service, as a fault does.
+    enabled: bool = True
+    #: ``routing.next_hop`` overrides: final destination (or ``"*"`` for every destination) ->
+    #: next-hop node (``None``: cleared).
     next_hop_overrides: dict[str, str | None] = field(default_factory=dict)
+    #: ``Cell Handover`` the node has had: changes of its ``Serving Base Station``.
+    handover_count: int = 0
 
     @property
     def forwards(self) -> bool:
         return self.role in FORWARDING_ROLES
 
+    @property
+    def in_service(self) -> bool:
+        """``False`` while a fault or the ``node.enabled`` knob keeps the node out of service."""
+        return not self.failed and self.enabled
+
     def position_at(self, sim_time_s: float) -> NDArrayF:
         return self.mobility.position_m(self.origin_m, sim_time_s)
+
+    def velocity_at(self, sim_time_s: float) -> NDArrayF:
+        """The node's velocity vector at ``sim_time_s``, in metres per second."""
+        return self.mobility.velocity_at(self.origin_m, sim_time_s)
 
 
 @dataclass
@@ -193,7 +278,7 @@ class InterfaceRuntime:
     interface_id: str
     spec: RadioInterfaceSpec
     antenna: AntennaModel
-    mac: TdmaParams | CsmaParams | TxOnlyParams
+    mac: TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams
     channel_mode: ChannelAuthorityMode
     center_freq_hz: float
     tx_power_dbm: float
@@ -211,7 +296,7 @@ class InterfaceRuntime:
     policy: DataAlignmentPolicy = field(default_factory=DataAlignmentPolicy)
     jammer: JammerRuntime | None = None
     # run state
-    queue: list[QueuedPacket] = field(default_factory=list)
+    queue: PacketStore = field(default_factory=_packet_list)
     current_tx: Transmission | None = None
     receptions: int = 0
     opportunity_pending: bool = False
@@ -220,6 +305,8 @@ class InterfaceRuntime:
     slot_table_epoch: int = 0
     busy_wait_s: float = 0.0
     rng: SeededRng | None = None
+    #: Scheduler state of an interface mounting ``mac.prb_ofdma.v1``; ``None`` on every other.
+    prb: prb.PrbState | None = None
     # observability of the most recent adjudication
     last_sinr_db: float | None = None
     last_interference_dbm: float | None = None
@@ -253,7 +340,7 @@ class InterfaceRuntime:
 
     @property
     def max_tx_attempts(self) -> int:
-        if isinstance(self.mac, (TdmaParams, CsmaParams)):
+        if isinstance(self.mac, (TdmaParams, CsmaParams, PrbOfdmaParams)):
             return self.mac.max_tx_attempts
         return 1
 
@@ -270,6 +357,7 @@ class SimulationWorld:
         phy: PhyConfig,
         knobs: dict[str, ControlKnobSpec],
         coupling_refresh_interval_s: float,
+        measurement_interval_s: float | None = None,
     ) -> None:
         self.plan = plan
         self.scenario: ScenarioSpec = plan.expanded_scenario
@@ -277,6 +365,19 @@ class SimulationWorld:
         self.seed = seed
         self.knobs = knobs
         self.coupling_refresh_interval_s = coupling_refresh_interval_s
+        #: Period of the neighbour measurements, or ``None`` to measure on demand.
+        self.measurement_interval_s = measurement_interval_s
+        #: The neighbour measurements taken so far (see :mod:`wsim.engine_ref.measurements`).
+        self.measurements = measurements.MeasurementRun()
+        #: Bumped whenever a Control Knob or a node's service state changes, so that nothing
+        #: derived from the state (a measurement) outlives the state it was derived from.
+        self.state_epoch = 0
+        #: What the run produced before the checkpoint it was resumed from; nothing otherwise.
+        self.resume_tally = RunTally()
+        #: Every ``Cell Handover`` of the run, in virtual-time order.
+        self.handovers: list[HandoverEventRecord] = []
+        #: Every PRB allocation of the run, in slot order.
+        self.prb_allocations: list[PrbAllocationEntry] = []
         self.now = 0.0
         self.tracker = PacketLineageTracker()
         self.records: list[PacketEventRecord] = []
@@ -329,7 +430,8 @@ class SimulationWorld:
         faults.build_faults(self)
         faults.build_event_stream(self)
         self._needs_refresh = bool(self.irs.trace_stores) or any(
-            isinstance(node.mobility, LinearMobility) for node in self.nodes.values()
+            isinstance(node.mobility, (LinearMobility, WaypointMobility))
+            for node in self.nodes.values()
         )
         self._validate_channel_authority()
         from wsim.engine_ref import interference
@@ -337,6 +439,8 @@ class SimulationWorld:
         interference.refresh_coupling(self, None)
         if self._needs_refresh:
             self.schedule(self.coupling_refresh_interval_s, PRIORITY_STATE, "graph_refresh")
+        if self.measurement_interval_s is not None:
+            self.schedule(0.0, PRIORITY_STATE, measurements.MEASUREMENT_EVENT)
 
     def _build_nodes(self) -> None:
         spec = self.scenario
@@ -384,6 +488,8 @@ class SimulationWorld:
                         details={"per_table_ref": reference, "target_id": interface.target_id},
                     )
                 interface.per_table = table
+                if isinstance(interface.mac, PrbOfdmaParams):
+                    prb.attach(interface)
                 node.interfaces[interface.interface_id] = interface
         self.interfaces = sorted(
             (item for node in self.nodes.values() for item in node.interfaces.values()),
@@ -538,27 +644,51 @@ class SimulationWorld:
     def emit(self, event_kind: str, target_id: str, **payload: Any) -> None:
         self.events.append(TraceEvent(self.now, event_kind, target_id, payload))
 
+    def touch(self) -> None:
+        """Note that state a Control Policy reads through its views has changed."""
+        self.state_epoch += 1
+
     # -- results -------------------------------------------------------------
 
     def results(self) -> SimulationRunOutput:
-        """The run's output: metrics plus every packet record in canonical order."""
+        """The run's output: metrics plus every packet record in canonical order.
+
+        The records are those the run made itself. For a run resumed from a checkpoint they start
+        at the checkpoint, while the metrics count the whole run: the records are summed with what
+        the checkpoint kept of the part before it (:attr:`resume_tally`).
+        """
         records = tuple(sorted(self.records, key=packet_record_order))
-        sent = self.tracker.total_e2e_packets_sent
-        delivered = self.tracker.total_e2e_packets_delivered
-        failures = Counter(
+        tally = self.resume_tally
+        sent = self.tracker.total_e2e_packets_sent + tally.packets_generated
+        delivered = self.tracker.total_e2e_packets_delivered + tally.packets_delivered
+        failures = Counter(tally.failure_reasons)
+        failures.update(
             record.failure_reason.value for record in records if record.failure_reason is not None
         )
         sinrs = [
             record.effective_sinr_db for record in records if record.effective_sinr_db is not None
         ]
+        if tally.is_empty:
+            mean_latency_ms = self.tracker.mean_e2e_delay_ms()
+            mean_sinr_db = float(np.mean(sinrs)) if sinrs else None
+        else:
+            # The tracker reports the mean over the deliveries it saw; with what the checkpoint
+            # kept, the mean covers the whole run.
+            seen = self.tracker.total_e2e_packets_delivered
+            delay_s = tally.latency_sum_s + self.tracker.mean_e2e_delay_ms() / 1000.0 * seen
+            mean_latency_ms = 1000.0 * delay_s / delivered if delivered else 0.0
+            sinr_count = tally.sinr_count + len(sinrs)
+            mean_sinr_db = (
+                None if sinr_count == 0 else (tally.sinr_sum_db + float(np.sum(sinrs))) / sinr_count
+            )
         metrics = SimulationMetricsSummary(
             total_e2e_packets_sent=sent,
             total_e2e_packets_delivered=delivered,
             e2e_delivery_ratio=delivered / sent if sent else 0.0,
             total_hop_transmissions=self.tracker.hop_transmissions,
-            total_hop_successes=self.tracker.total_hop_successes,
-            mean_e2e_delay_ms=self.tracker.mean_e2e_delay_ms(),
-            mean_sinr_db=float(np.mean(sinrs)) if sinrs else None,
+            total_hop_successes=self.tracker.total_hop_successes + tally.hop_successes,
+            mean_e2e_delay_ms=mean_latency_ms,
+            mean_sinr_db=mean_sinr_db,
             failure_reason_counts=dict(sorted(failures.items())),
             interference_edges_evaluated=self.edges_evaluated,
         )
@@ -610,6 +740,17 @@ class SimulationWorld:
             metrics["center_freq_hz"] = interfaces[0].center_freq_hz
             metrics["tx_power_dbm"] = interfaces[0].tx_power_dbm
         owners = {item.node.node_id for item in interfaces}
+        extra: dict[str, Any] = {
+            "roles": sorted({self.nodes[node_id].role.value for node_id in owners})
+        }
+        extra.update(measurements.node_view(self, owners))
+        extra.update(measurements.neighbor_view(self, owners))
+        # The blocks the PRB interfaces of the view allocated in the slot each planned last.
+        used, total, share = prb.utilization(interfaces)
+        extra.update({"prb_used": used, "prb_total": total, "prb_utilization": share})
+        if total:
+            metrics["prb_used"] = float(used)
+            metrics["prb_utilization"] = share
         return SimViewSnapshot(
             sim_time_s=self.now,
             target_id=target_id,
@@ -617,13 +758,15 @@ class SimulationWorld:
             interface_state={
                 "interfaces": [item.target_id for item in interfaces],
                 "transmitting": [item.target_id for item in interfaces if item.busy],
-                "node_failed": sorted(node_id for node_id in owners if self.nodes[node_id].failed),
+                "node_failed": sorted(
+                    node_id for node_id in owners if not self.nodes[node_id].in_service
+                ),
             },
             queue_depth=sum(len(item.queue) for item in interfaces),
             recent_sinr_db=None if latest is None else latest.last_sinr_db,
             recent_interference_dbm=None if latest is None else latest.last_interference_dbm,
             active_neighbors=self._neighbors_of(interfaces),
-            extra={"roles": sorted({self.nodes[node_id].role.value for node_id in owners})},
+            extra=extra,
         )
 
     def _neighbors_of(self, interfaces: list[InterfaceRuntime]) -> tuple[str, ...]:
@@ -652,4 +795,7 @@ def _handlers() -> dict[str, Callable[[SimulationWorld, Any], None]]:
         "knob_due": knob_runtime.on_knob_due,
         "knob_frame": knob_runtime.on_knob_frame,
         "graph_refresh": interference.on_graph_refresh,
+        measurements.MEASUREMENT_EVENT: measurements.on_measure,
+        prb.SLOT_EVENT: prb.on_prb_slot,
+        prb.GRANT_EVENT: prb.on_prb_grant,
     }

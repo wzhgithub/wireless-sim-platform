@@ -1,0 +1,689 @@
+{
+  "$defs": {
+    "GltfAssetRef": {
+      "additionalProperties": false,
+      "description": "An imported glTF or GLB model that gives a venue part of its appearance. It is stored by\nthe digest of its content, like every artifact.",
+      "properties": {
+        "asset_sha256": {
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Asset Sha256",
+          "type": "string"
+        },
+        "transform": {
+          "$ref": "#/$defs/VenueTransform"
+        },
+        "uri": {
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "asset_sha256",
+        "uri"
+      ],
+      "title": "GltfAssetRef",
+      "type": "object"
+    },
+    "PrecomputedFieldRef": {
+      "additionalProperties": false,
+      "description": "A field computed before a run and stored with a venue: a ray-traced field, or the record of\na measured walk.",
+      "properties": {
+        "artifact_sha256": {
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Artifact Sha256",
+          "type": "string"
+        },
+        "center_freq_hz": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Center Freq Hz"
+        },
+        "field_id": {
+          "minLength": 1,
+          "title": "Field Id",
+          "type": "string"
+        },
+        "kind": {
+          "default": "ray_field",
+          "enum": [
+            "ray_field",
+            "measured_walk"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "method": {
+          "default": "",
+          "title": "Method",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "source_note": {
+          "default": "",
+          "title": "Source Note",
+          "type": "string"
+        },
+        "uri": {
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field_id",
+        "uri",
+        "artifact_sha256"
+      ],
+      "title": "PrecomputedFieldRef",
+      "type": "object"
+    },
+    "SiteBoundaryConfig": {
+      "additionalProperties": false,
+      "description": "What of a scene belongs to a ``Live Site``: the nodes and obstacles that are looked at and\nnever changed, the statement of that boundary, and the snapshot to restore the site from.",
+      "properties": {
+        "boundary_statement": {
+          "default": "",
+          "title": "Boundary Statement",
+          "type": "string"
+        },
+        "factory_default_snapshot_sha256": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Factory Default Snapshot Sha256"
+        },
+        "has_live_site": {
+          "default": false,
+          "title": "Has Live Site",
+          "type": "boolean"
+        },
+        "locked_node_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Locked Node Ids",
+          "type": "array"
+        },
+        "locked_obstacle_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Locked Obstacle Ids",
+          "type": "array"
+        }
+      },
+      "title": "SiteBoundaryConfig",
+      "type": "object"
+    },
+    "VenueCoordinateSystem": {
+      "additionalProperties": false,
+      "description": "The frame in which a venue's metres are read: a flat plane with the origin where the venue\nsays, and the picture drawn under the venue in the console's two-dimensional view.",
+      "properties": {
+        "basemap_sha256": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Basemap Sha256"
+        },
+        "basemap_uri": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Basemap Uri"
+        },
+        "origin_note": {
+          "default": "",
+          "title": "Origin Note",
+          "type": "string"
+        }
+      },
+      "title": "VenueCoordinateSystem",
+      "type": "object"
+    },
+    "VenueKind": {
+      "description": "What sort of place a ``TwinVenue`` describes.",
+      "enum": [
+        "campus_3d",
+        "indoor_lab",
+        "factory",
+        "high_speed_corridor"
+      ],
+      "title": "VenueKind",
+      "type": "string"
+    },
+    "VenueObstacle": {
+      "additionalProperties": false,
+      "description": "A body in a venue that a radio wave may have to pass through: a building, a partition, a\nmachine.\n\n``position_m`` is in metres from the venue's origin. ``size_m`` is the body's extent on the\nthree axes — for a cylinder its diameter twice and its height — and each of the three is\ngreater than zero.\n\nA ``box`` or a ``cylinder`` is centred on ``position_m``. A ``polygon`` is the area inside\n``footprint_m``: its corners as vertices in the venue's own XY plane, in metres, in either\norder around it. A polygon rises from ``position_m[2]`` by ``size_m[2]``, so its base is at\nthat height and its top at ``position_m[2] + size_m[2]``. The other shapes have no\n``footprint_m``.",
+      "properties": {
+        "attenuation_db": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Attenuation Db",
+          "type": "number"
+        },
+        "editable": {
+          "default": true,
+          "title": "Editable",
+          "type": "boolean"
+        },
+        "footprint_m": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Footprint M"
+        },
+        "material": {
+          "default": "concrete",
+          "title": "Material",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "obstacle_id": {
+          "minLength": 1,
+          "title": "Obstacle Id",
+          "type": "string"
+        },
+        "position_m": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position M",
+          "type": "array"
+        },
+        "rotation_deg": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Rotation Deg",
+          "type": "array"
+        },
+        "shape": {
+          "default": "box",
+          "enum": [
+            "box",
+            "polygon",
+            "cylinder"
+          ],
+          "title": "Shape",
+          "type": "string"
+        },
+        "site_locked": {
+          "default": false,
+          "title": "Site Locked",
+          "type": "boolean"
+        },
+        "size_m": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            }
+          ],
+          "title": "Size M",
+          "type": "array"
+        }
+      },
+      "required": [
+        "obstacle_id",
+        "position_m",
+        "size_m"
+      ],
+      "title": "VenueObstacle",
+      "type": "object"
+    },
+    "VenueRoute": {
+      "additionalProperties": false,
+      "description": "A named path in a venue that a node can be told to follow, through its waypoints.",
+      "properties": {
+        "closed_loop": {
+          "default": false,
+          "title": "Closed Loop",
+          "type": "boolean"
+        },
+        "default_speed_mps": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "title": "Default Speed Mps",
+          "type": "number"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "route_id": {
+          "minLength": 1,
+          "title": "Route Id",
+          "type": "string"
+        },
+        "waypoints_m": {
+          "items": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "minItems": 2,
+          "title": "Waypoints M",
+          "type": "array"
+        }
+      },
+      "required": [
+        "route_id",
+        "waypoints_m"
+      ],
+      "title": "VenueRoute",
+      "type": "object"
+    },
+    "VenueSceneryItem": {
+      "additionalProperties": false,
+      "description": "Something drawn in a venue that a radio wave ignores: a road, a river, a lawn, a tree, a\ncaption.",
+      "properties": {
+        "attributes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Attributes",
+          "type": "object"
+        },
+        "kind": {
+          "enum": [
+            "road",
+            "river",
+            "green",
+            "tree",
+            "label"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "points_m": {
+          "default": [],
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "title": "Points M",
+          "type": "array"
+        },
+        "position_m": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position M",
+          "type": "array"
+        },
+        "rotation_deg": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Rotation Deg",
+          "type": "array"
+        },
+        "scenery_id": {
+          "minLength": 1,
+          "title": "Scenery Id",
+          "type": "string"
+        },
+        "size_m": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "minimum": 0,
+              "type": "number"
+            }
+          ],
+          "title": "Size M",
+          "type": "array"
+        }
+      },
+      "required": [
+        "scenery_id",
+        "kind"
+      ],
+      "title": "VenueSceneryItem",
+      "type": "object"
+    },
+    "VenueTransform": {
+      "additionalProperties": false,
+      "description": "Where an imported model stands in a venue: metres from the origin, degrees about each\naxis, and a factor to draw it by.",
+      "properties": {
+        "position_m": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position M",
+          "type": "array"
+        },
+        "rotation_deg": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Rotation Deg",
+          "type": "array"
+        },
+        "scale": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "title": "Scale",
+          "type": "number"
+        }
+      },
+      "title": "VenueTransform",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A place to simulate, as a document of its own: its bounds in metres, what stands in it,\nand what of it belongs to a ``Live Site``.\n\n``bounds_m`` is ``[min_x, max_x, min_y, max_y, min_z, max_z]``. An obstacle is\n``site_locked`` exactly when ``site_boundary`` lists it among ``locked_obstacle_ids``: the two\nnever disagree, so the gateway has one answer to whether an obstacle may be changed.",
+  "properties": {
+    "bounds_m": {
+      "maxItems": 6,
+      "minItems": 6,
+      "prefixItems": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        }
+      ],
+      "title": "Bounds M",
+      "type": "array"
+    },
+    "coordinate_system": {
+      "$ref": "#/$defs/VenueCoordinateSystem"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "gltf_assets": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/GltfAssetRef"
+      },
+      "title": "Gltf Assets",
+      "type": "array"
+    },
+    "kind": {
+      "$ref": "#/$defs/VenueKind"
+    },
+    "name": {
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "obstacles": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/VenueObstacle"
+      },
+      "title": "Obstacles",
+      "type": "array"
+    },
+    "precomputed_fields": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PrecomputedFieldRef"
+      },
+      "title": "Precomputed Fields",
+      "type": "array"
+    },
+    "routes": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/VenueRoute"
+      },
+      "title": "Routes",
+      "type": "array"
+    },
+    "scenery": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/VenueSceneryItem"
+      },
+      "title": "Scenery",
+      "type": "array"
+    },
+    "seed": {
+      "default": 42,
+      "minimum": 0,
+      "title": "Seed",
+      "type": "integer"
+    },
+    "site_boundary": {
+      "$ref": "#/$defs/SiteBoundaryConfig"
+    },
+    "venue_id": {
+      "minLength": 1,
+      "title": "Venue Id",
+      "type": "string"
+    },
+    "version": {
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "venue_id",
+    "version",
+    "name",
+    "kind",
+    "bounds_m"
+  ],
+  "title": "TwinVenue",
+  "type": "object"
+}

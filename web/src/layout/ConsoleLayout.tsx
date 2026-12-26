@@ -2,28 +2,43 @@
  * The shell every signed-in page renders inside: a side panel with the console's name and its
  * pages in groups (the administrator's pages for an administrator alone), which folds to its icons
  * and, on a narrow window, draws over the page; a bar with the way to the page and the page's name,
- * the scheme the page is drawn in, and the way out; and the page itself.
+ * the words things are labelled with, the scheme the page is drawn in, and the way out; and the
+ * page itself, as wide as the window where a page draws a scene.
+ *
+ * The shell also keeps what the twin's pages share: the vocabulary in use — chosen in the bar, and
+ * the same choice for every page — and the notices a page shows. A twin page that brings its own
+ * providers gives way to these, so one choice of words holds everywhere.
  *
  * Until the session knows who is signed in, the shell says so; while the gateway cannot be reached
  * it shows the unreachable notice instead of any page; a visitor nobody can name is sent to the
- * sign-in form.
+ * sign-in form. On paper the shell is left out and the page alone is printed, by the print rules
+ * of `index.css`, which know the shell by the names `console-` it gives its parts.
  */
 
 import {
+  Boxes,
   ChevronRight,
+  CirclePlay,
   ClipboardList,
   Database,
   FlaskConical,
+  GitCompare,
+  HardDrive,
   KeyRound,
+  Library,
   LogOut,
   Monitor,
   Moon,
   PanelLeft,
+  RadioTower,
   Radar,
   ScrollText,
   Server,
+  SlidersHorizontal,
   Sun,
+  TrainFront,
   Users,
+  Waypoints,
   Workflow,
   X,
 } from "lucide-react"
@@ -32,11 +47,28 @@ import { useState } from "react"
 import { Link, Navigate, NavLink, Outlet, useLocation } from "react-router-dom"
 import { CONSOLE_PAGES } from "../pages/registry"
 import { useSession } from "../session/SessionContext"
+import type { SignedInUser } from "../api/gatewayClient"
+import { TerminologyProvider } from "../twin/terminology/TerminologyProvider"
+import { TerminologySwitcher } from "../twin/terminology/TerminologySwitcher"
+import { ToastProvider } from "../twin/shared/ToastStack"
+import {
+  TWIN_ALGORITHMS_PATH,
+  TWIN_DATACENTER_PATH,
+  TWIN_HIGH_SPEED_PATH,
+  TWIN_OVERVIEW_PATH,
+  TWIN_PIPELINE_PATH,
+  TWIN_PLAYBACK_PATH,
+  TWIN_REALTIME_PATH,
+  TWIN_WORKBENCH_PATH,
+} from "../twin/architecture/twinRoutes"
 import { Button, Spinner } from "../ui/kit"
 import { useTheme } from "../ui/theme"
 import type { SchemeChoice } from "../ui/theme"
 import { cn } from "../lib/utils"
 import { GatewayUnreachable } from "./GatewayUnreachable"
+
+/** The route of the library of the twin's demonstrations, as the registry mounts it. */
+const TWIN_DEMOS_PATH = "/twin/demos"
 
 /** The icon beside each page in the navigation, by the page's path. */
 const PAGE_ICONS: Readonly<Record<string, ReactElement>> = {
@@ -48,12 +80,37 @@ const PAGE_ICONS: Readonly<Record<string, ReactElement>> = {
   "/access-tokens": <KeyRound />,
   "/audit": <ScrollText />,
   "/users": <Users />,
+  [TWIN_OVERVIEW_PATH]: <Boxes />,
+  [TWIN_WORKBENCH_PATH]: <SlidersHorizontal />,
+  [TWIN_PLAYBACK_PATH]: <CirclePlay />,
+  [TWIN_HIGH_SPEED_PATH]: <TrainFront />,
+  [TWIN_ALGORITHMS_PATH]: <GitCompare />,
+  [TWIN_PIPELINE_PATH]: <Waypoints />,
+  [TWIN_DATACENTER_PATH]: <HardDrive />,
+  [TWIN_REALTIME_PATH]: <RadioTower />,
+  [TWIN_DEMOS_PATH]: <Library />,
 }
 
 /** The pages in the order and the groups the side panel lists them. */
 const GROUPS: readonly { readonly label: string; readonly paths: readonly string[] }[] = [
   { label: "工作区", paths: ["/scenarios", "/experiments", "/jobs"] },
   { label: "平台", paths: ["/measured-data", "/host", "/access-tokens"] },
+  // The Digital Twin and the High-Speed Heterogeneous Network Simulation beside it: the overview
+  // first, as the door to every other twin page.
+  {
+    label: "数字孪生",
+    paths: [
+      TWIN_OVERVIEW_PATH,
+      TWIN_WORKBENCH_PATH,
+      TWIN_PLAYBACK_PATH,
+      TWIN_HIGH_SPEED_PATH,
+      TWIN_ALGORITHMS_PATH,
+      TWIN_PIPELINE_PATH,
+      TWIN_DATACENTER_PATH,
+      TWIN_REALTIME_PATH,
+      TWIN_DEMOS_PATH,
+    ],
+  },
   { label: "管理", paths: ["/users", "/audit"] },
 ]
 
@@ -71,7 +128,9 @@ function trailOf(pathname: string): readonly string[] {
       candidate.path === pathname ||
       (candidate.path.startsWith(`/${section}/`) && pathname.startsWith(candidate.path.split("/:")[0] ?? "")),
   )
-  if (page === undefined || pathname === page.path) {
+  // A page of a section — a twin page under the twin, a job's page under the jobs — is named after
+  // its section; the section's own page is the section.
+  if (page === undefined || page.path === `/${section}`) {
     return [sectionName]
   }
   return [sectionName, page.title]
@@ -110,11 +169,17 @@ function SchemeSwitch(): ReactElement {
   )
 }
 
+/**
+ * How the vocabulary is offered in the bar above the page: on one line, its name beside the
+ * choice, on a single line of its own and in the bar's quiet tone, taking only the room its
+ * longest name needs. On a window too narrow for both, the name is kept for a screen reader alone
+ * and the choice is narrowed.
+ */
+const VOCABULARY_IN_THE_BAR =
+  "w-28 shrink-0 flex-row items-center gap-2 sm:w-auto [&>label]:whitespace-nowrap [&>label]:font-normal [&>label]:text-muted-foreground max-sm:[&>label]:sr-only"
+
 export function ConsoleLayout(): ReactElement {
-  const { user, resolving, unreachable, retry, signOut } = useSession()
-  const location = useLocation()
-  const [folded, setFolded] = useState(false)
-  const [drawn, setDrawn] = useState(false)
+  const { user, resolving, unreachable, retry } = useSession()
 
   if (resolving) {
     return (
@@ -130,6 +195,21 @@ export function ConsoleLayout(): ReactElement {
   if (user === null) {
     return <Navigate to="/login" replace />
   }
+  return (
+    <TerminologyProvider>
+      <ToastProvider>
+        <SignedInConsole user={user} />
+      </ToastProvider>
+    </TerminologyProvider>
+  )
+}
+
+/** The shell around the page of a user who is signed in: the panel, the bar and the page. */
+function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElement {
+  const { signOut } = useSession()
+  const location = useLocation()
+  const [folded, setFolded] = useState(false)
+  const [drawn, setDrawn] = useState(false)
 
   const open = (path: string): boolean => CONSOLE_PAGES.some(
     (page) => page.path === path && page.inNavigation && (!page.adminOnly || user.is_admin),
@@ -146,14 +226,14 @@ export function ConsoleLayout(): ReactElement {
       {drawn && (
         <div
           aria-hidden="true"
-          className="fixed inset-0 z-30 bg-zinc-950/40 backdrop-blur-[2px] md:hidden"
+          className="console-veil fixed inset-0 z-30 bg-zinc-950/40 backdrop-blur-[2px] md:hidden"
           onClick={() => setDrawn(false)}
         />
       )}
       <aside
         aria-label="控制台"
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex h-dvh w-[232px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width,transform] duration-200 ease-out md:sticky md:top-0 md:translate-x-0",
+          "console-sidebar fixed inset-y-0 left-0 z-40 flex h-dvh w-[232px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width,transform] duration-200 ease-out md:sticky md:top-0 md:translate-x-0",
           drawn ? "translate-x-0" : "-translate-x-full",
           folded && "md:w-[60px]",
         )}
@@ -198,20 +278,28 @@ export function ConsoleLayout(): ReactElement {
                   if (page === undefined) {
                     return null
                   }
+                  // The page on screen carries the mark of the page. Where the way to another page
+                  // leads through this one — the twin, on one of its pages; the jobs, on one
+                  // job — this page is only named, as the way there. (A route is matched without
+                  // regard to letter case, as the router matches it.)
+                  const here = location.pathname.toLowerCase()
+                  const onPage = here === path.toLowerCase()
+                  const under = !onPage && here.startsWith(`${path.toLowerCase()}/`)
                   return (
                     <li key={path}>
                       <NavLink
                         to={path}
                         title={folded ? page.title : undefined}
-                        className={({ isActive }) =>
-                          cn(
-                            "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
-                            isActive
-                              ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                        className={cn(
+                          "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
+                          onPage
+                            ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                            : under
+                              ? "text-sidebar-accent-foreground hover:bg-sidebar-accent/60"
                               : "text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
-                            folded && "md:justify-center md:px-0",
-                          )
-                        }
+                          folded && "md:justify-center md:px-0",
+                        )}
+                        aria-current={onPage ? "page" : under ? "true" : undefined}
                         onClick={() => setDrawn(false)}
                       >
                         {PAGE_ICONS[path] !== undefined && (
@@ -251,7 +339,7 @@ export function ConsoleLayout(): ReactElement {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-1.5 border-b border-border bg-background/80 px-3 backdrop-blur-md sm:px-4">
+        <header className="console-topbar sticky top-0 z-20 flex h-14 shrink-0 items-center gap-1.5 border-b border-border bg-background/80 px-3 backdrop-blur-md sm:px-4">
           {/* A wide window: the panel stands beside the page and folds to its icons. A narrow
               one: it is out of the way and draws over the page. Two buttons, each for its
               window, so that the two states never answer for each other. */}
@@ -292,14 +380,27 @@ export function ConsoleLayout(): ReactElement {
               </span>
             ))}
           </nav>
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <TerminologySwitcher className={VOCABULARY_IN_THE_BAR} />
             <SchemeSwitch />
-            <Button variant="ghost" size="sm" icon={<LogOut />} className="text-muted-foreground" onClick={() => void signOut()}>
-              退出登录
+            {/* On a narrow window the way out shows its icon alone, so that the way to the page
+                keeps its room beside the vocabulary; its name stays for whoever does not see. */}
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<LogOut />}
+              aria-label="退出登录"
+              className="text-muted-foreground"
+              onClick={() => void signOut()}
+            >
+              <span className="max-sm:sr-only">退出登录</span>
             </Button>
           </div>
         </header>
-        <main className="mx-auto flex w-full max-w-[1280px] flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 has-[.scenario-editor]:max-w-none">
+        {/* An ordinary page keeps to a column a person can read across; a page that draws a scene —
+            the scenario editor, a twin page with its view of the place, a twin subpage — is as wide
+            as the window, which it tells by the class its own root carries. */}
+        <main className="console-main mx-auto flex w-full max-w-[1280px] flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 has-[.scenario-editor]:max-w-none has-[.twin-page]:max-w-none has-[.subpage]:max-w-none">
           <Outlet />
         </main>
       </div>

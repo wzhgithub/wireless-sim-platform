@@ -212,7 +212,8 @@
         "trajectory_attitude",
         "link_loss_or_snr",
         "interference_psd",
-        "per_bler_table"
+        "per_bler_table",
+        "archive_curve"
       ],
       "title": "DataAssetKind",
       "type": "string"
@@ -759,7 +760,8 @@
         "materialized_model",
         "scenario_generator",
         "control_policy",
-        "analyzer"
+        "analyzer",
+        "algorithm_benchmark"
       ],
       "title": "PluginKind",
       "type": "string"
