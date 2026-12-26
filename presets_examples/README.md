@@ -157,6 +157,14 @@ there, because the engine forwards it towards the gateway the flow names and no 
 one of the park's stations to another. The park's scene binds no handover policy until the engine
 delivers such a packet at the station that serves its sender.
 
+For the same reason the park's stations show no resource utilisation. Their access is not
+scheduled in blocks: every Radio Interface of the park has one transmit slot in each frame of
+200 ms and sends in it, and the engine's `mac.prb_ofdma.v1` schedules a base station's downlink
+while a terminal schedules its own uplink. A park run therefore answers `0` blocks granted for
+every station on `GET /api/v1/twin/runs/{run_id}/resources`, and no carrying efficiency; three
+load levels of its traffic would not change that. Both need the engine to let a base station
+grant uplink blocks to the terminals it serves.
+
 The park is version `2.0.0` and its scene is `campus-binjiang-riverfront`. The store keeps a version
 of a venue, and the name of a scene, for the content it was first stored with, so the park rebuilt
 from the page is stored beside the one shipped before it, and a store that holds the earlier one

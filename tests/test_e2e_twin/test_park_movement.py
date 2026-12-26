@@ -17,8 +17,11 @@ from pathlib import Path
 import pytest
 
 from presets_examples.venues import build_campus_binjiang_scenario
+from wsim.compiler import compile_scenario
 from wsim.contracts import RunManifest
+from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.scheduler.executor import RunExecutor
+from wsim.scheduler.official import official_plugins
 from wsim.store import SqliteArtifactStore
 
 #: How long the suite's own run of the park lasts, in seconds of virtual time: long enough for
@@ -79,3 +82,34 @@ def test_the_park_sixty_seconds_end_within_their_budget() -> None:
 
     assert manifest.termination_reason == "completed"
     assert wall_s < SIXTY_SECONDS_BUDGET_S, f"the park took {wall_s:.1f} s on the engine"
+
+
+def test_the_park_s_interference_coupling_is_not_pruned_by_its_logical_links() -> None:
+    """Each terminal of the park has one ``Logical Link``, to the station it sends to, and is
+    coupled by interference with every station it hears, as ADR-0004 requires: the coupling is
+    built from the band and the received power alone and never from the links. A handover policy
+    that one day moves a terminal to another station will find that station's coupling there
+    already."""
+    scenario = build_campus_binjiang_scenario()
+    plan = compile_scenario(
+        scenario, reference_capability_manifest(), plugins=official_plugins().manifests
+    )
+    engine = ReferenceDiscreteEventAdapter()
+    engine.prepare(plan, {}, scenario.base_seed)
+    engine.step_until(0.0)
+
+    stations = sorted(node_id for node_id in scenario.nodes if node_id.startswith("bs-"))
+    station_interfaces = {f"iface:{node_id}:rf0" for node_id in stations}
+    coupled_into: dict[str, set[str]] = {}
+    for edge in engine.coupling_edges():
+        if edge.dst_id in station_interfaces:
+            coupled_into.setdefault(edge.src_id, set()).add(edge.dst_id)
+    assert len(scenario.logical_links) == 200
+    for node_id in scenario.nodes:
+        if node_id in stations:
+            continue
+        assert sum(link.src_node_id == node_id for link in scenario.logical_links.values()) == 1, (
+            node_id
+        )
+        # Coupled with more stations than the one it is linked to.
+        assert len(coupled_into[f"iface:{node_id}:rf0"]) > 1, node_id
