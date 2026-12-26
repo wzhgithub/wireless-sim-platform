@@ -213,7 +213,8 @@
         "link_loss_or_snr",
         "interference_psd",
         "per_bler_table",
-        "archive_curve"
+        "archive_curve",
+        "ephemeris"
       ],
       "title": "DataAssetKind",
       "type": "string"
@@ -476,7 +477,10 @@
         "access",
         "relay",
         "backup",
-        "backbone"
+        "backbone",
+        "service",
+        "feeder",
+        "inter_satellite"
       ],
       "title": "LinkRole",
       "type": "string"
@@ -686,7 +690,8 @@
         "relay",
         "gateway",
         "passive_monitor",
-        "jammer"
+        "jammer",
+        "satellite"
       ],
       "title": "NodeRole",
       "type": "string"

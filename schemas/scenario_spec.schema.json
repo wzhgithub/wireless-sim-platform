@@ -362,7 +362,10 @@
         "access",
         "relay",
         "backup",
-        "backbone"
+        "backbone",
+        "service",
+        "feeder",
+        "inter_satellite"
       ],
       "title": "LinkRole",
       "type": "string"
@@ -475,7 +478,8 @@
         "relay",
         "gateway",
         "passive_monitor",
-        "jammer"
+        "jammer",
+        "satellite"
       ],
       "title": "NodeRole",
       "type": "string"

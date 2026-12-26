@@ -43,6 +43,10 @@ class FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+def _is_none(value: Any) -> bool:
+    return value is None
+
+
 def _to_canonical_obj(value: Any) -> Any:
     if isinstance(value, BaseModel):
         return value.model_dump(mode="json")
@@ -530,6 +534,14 @@ class RunManifest(FrozenModel):
     """
     window_ms: int = Field(default=100, gt=0)
     """Length of the statistics windows the playback aggregates a run into, in milliseconds."""
+    # Non-terrestrial networks (ADR-0015). The field is left out of what the manifest writes while
+    # it is ``None``, so that a manifest recorded before satellites is written back as it was.
+    constellation_ref: str | None = Field(default=None, exclude_if=_is_none, pattern=r"\S")
+    """The ``Constellation`` the run was made with, as ``constellation_id@version``.
+
+    ``None`` for a run on the ground. The constellation itself is a document apart from the
+    scenario, as a ``Twin Venue`` is, and is not written into the manifest.
+    """
 
 
 class JobRecord(FrozenModel):

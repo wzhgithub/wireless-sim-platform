@@ -251,6 +251,19 @@
       "$ref": "#/$defs/ConfidenceLevel",
       "default": "model_assumption"
     },
+    "constellation_ref": {
+      "anyOf": [
+        {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Constellation Ref"
+    },
     "control_replay_log_uri": {
       "anyOf": [
         {

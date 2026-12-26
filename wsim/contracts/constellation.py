@@ -1,0 +1,160 @@
+"""Frozen contracts of a ``Constellation``: the satellites a Non-Terrestrial Network is made of.
+
+A ``Constellation`` is a document of its own, as a ``TwinVenue`` is. It says which satellites
+there are — in which ``Orbital Shell`` s, carrying which payload, in which bands — and where
+their ``Feeder Station`` s stand. It is versioned on its own and never widens a ``ScenarioSpec``:
+a constellation says what is in the sky, a scenario says what communicates. A run names the
+constellation it was made with in ``RunManifest.constellation_ref``, written as
+``constellation_id@version``.
+
+An ``OrbitalShell`` is one altitude and one inclination: the planes of that orbit and the
+satellites each plane carries, all alike. How the satellites of a shell are spread over it at the
+start of the simulation follows from the shell's own parameters — the counts of its planes and of
+its satellites to a plane, its phasing factor and its two offsets — and from nothing else; the
+rule itself is mathematics, and is in :mod:`wsim.engine_ref.orbits`. A layer whose planes carry
+different numbers of satellites, as one layer of the first Starlink generation does, is written as
+two shells of the same altitude and inclination.
+
+Every model is frozen, refuses a field it does not declare, and refuses a number that is NaN or
+infinite. A rule that needs more than one field is a validator on its model, so that it holds
+wherever the model is read — from a request, from the store, or from an imported file — and not
+only where a caller remembers to check.
+"""
+
+from __future__ import annotations
+
+from typing import Literal, Self
+
+from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, model_validator
+
+from wsim.contracts.twin import TwinFrozenModel
+
+#: Where the park of the twin is assumed to stand on Earth: near 30° north and 120° east. It is an
+#: assumption — the venues of the twin give positions in metres within the park, not its place on
+#: Earth — and every satellite result for the park says that it was used.
+PARK_LATITUDE_DEG = 30.0
+PARK_LONGITUDE_DEG = 120.0
+
+#: What a satellite does with what it receives: a `Transparent Payload` only amplifies and
+#: forwards it, so that its `Service Link` and `Feeder Link` are one radio path and the `Base
+#: Station` stands on the ground; a `Regenerative Payload` carries the `Base Station` on board.
+PayloadKind = Literal["transparent", "regenerative"]
+
+#: The bands a link of a constellation may use. 3GPP gives channel parameters for S and Ka only:
+#: Ku is interpolated between them and L is extrapolated, and a result in either of the two says so.
+FrequencyBand = Literal["L", "S", "Ku", "Ka"]
+
+
+class ConstellationFrozenModel(TwinFrozenModel):
+    """A frozen model of the constellation contracts, which also refuses a number that is not
+    finite."""
+
+
+class OrbitalShell(ConstellationFrozenModel):
+    """One ring of a ``Constellation``: the ``Orbit`` s of one altitude and one inclination.
+
+    ``altitude_km`` is the height above the Earth, which is a sphere of 6,371 km, and
+    ``inclination_deg`` the angle between the orbital plane and the equator, from 0 (an equatorial
+    orbit) to 180 (a retrograde one). The shell has ``plane_count`` orbital planes, spaced evenly
+    in right ascension from ``raan_offset_deg``, and each carries ``satellites_per_plane``
+    satellites, spaced evenly along the plane.
+
+    Where each satellite is at the start of the simulation follows from these fields alone. The
+    first satellite of the first plane starts at ``phase_offset_deg`` along its orbit; the
+    satellites of one plane are a full turn apart in ``satellites_per_plane`` equal steps; and the
+    pattern turns by ``phasing_factor_f`` steps of that size from each plane to the next — the
+    phasing factor of a Walker delta pattern, from zero to one less than the number of planes. A
+    phasing factor of zero starts every plane at the same place along the orbit.
+    """
+
+    shell_id: str = Field(min_length=1)
+    altitude_km: PositiveFloat
+    inclination_deg: float = Field(ge=0.0, le=180.0)
+    plane_count: PositiveInt
+    satellites_per_plane: PositiveInt
+    phasing_factor_f: NonNegativeInt = 0
+    raan_offset_deg: float = 0.0
+    """Right ascension of the first plane, in degrees, at the start of the simulation."""
+    phase_offset_deg: float = 0.0
+    """Where along its orbit the first satellite of the first plane is at the start, in degrees."""
+
+    @property
+    def satellite_count(self) -> int:
+        """How many ``Satellite Node`` s the shell carries."""
+        return self.plane_count * self.satellites_per_plane
+
+    @model_validator(mode="after")
+    def _its_phasing_factor_names_a_step_of_the_pattern(self) -> Self:
+        if self.phasing_factor_f >= self.plane_count:
+            raise ValueError(
+                "phasing_factor_f turns the pattern by whole steps from each plane to the next, so"
+                f" it is less than plane_count: {self.phasing_factor_f} is not below"
+                f" {self.plane_count}"
+            )
+        return self
+
+
+class FeederStation(ConstellationFrozenModel):
+    """A ``Feeder Station``: the station on the ground whose antenna a satellite reaches over a
+    ``Feeder Link``. It stands at ``latitude_deg`` north and ``longitude_deg`` east, on the
+    surface of the Earth."""
+
+    station_id: str = Field(min_length=1)
+    name: str = ""
+    latitude_deg: float = Field(ge=-90.0, le=90.0)
+    longitude_deg: float = Field(ge=-180.0, le=180.0)
+
+
+#: The ``Feeder Station`` a constellation has when it names none: one, in the city of the park.
+PARK_FEEDER_STATION = FeederStation(
+    station_id="feeder-park",
+    name="园区城市信关站",
+    latitude_deg=PARK_LATITUDE_DEG,
+    longitude_deg=PARK_LONGITUDE_DEG,
+)
+
+
+class Constellation(ConstellationFrozenModel):
+    """A named set of ``Satellite Node`` s in one or more ``Orbital Shell`` s, defined apart from
+    the ``ScenarioSpec`` that says what communicates through it.
+
+    Every satellite of the constellation carries the same ``payload``. Its `Service Link` s to the
+    terminals use ``service_band`` and its `Feeder Link` s to the ground use ``feeder_band``. The
+    stations those links reach are ``feeder_stations``; a constellation that names none has one,
+    in the city of the park — the default the owner chose, which a preset may replace by any
+    number of stations anywhere.
+    """
+
+    constellation_id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    name: str = Field(min_length=1, pattern=r"\S")
+    description: str = ""
+    payload: PayloadKind = "transparent"
+    service_band: FrequencyBand
+    feeder_band: FrequencyBand
+    shells: tuple[OrbitalShell, ...] = Field(min_length=1)
+    feeder_stations: tuple[FeederStation, ...] = (PARK_FEEDER_STATION,)
+
+    @property
+    def satellite_count(self) -> int:
+        """How many ``Satellite Node`` s the whole constellation carries."""
+        return sum(shell.satellite_count for shell in self.shells)
+
+    @property
+    def ref(self) -> str:
+        """The constellation as a run names it: ``constellation_id@version``."""
+        return f"{self.constellation_id}@{self.version}"
+
+    @model_validator(mode="after")
+    def _its_shells_and_its_stations_do_not_share_a_name(self) -> Self:
+        for section, names in (
+            ("shells", [shell.shell_id for shell in self.shells]),
+            ("feeder_stations", [station.station_id for station in self.feeder_stations]),
+        ):
+            duplicated = sorted({name for name in names if names.count(name) > 1})
+            if duplicated:
+                raise ValueError(
+                    f"the constellation's {section} hold duplicate ids, and an id names one thing:"
+                    f" {', '.join(duplicated)}"
+                )
+        return self
