@@ -104,8 +104,11 @@ this README (which names utilities only to speak of them).
     themselves.
 - **The console's parts.** A page takes its parts from `src/ui/kit.tsx` and not from elsewhere:
   the page's heading (`PageHeader`), a card and a named panel (`Card`, `Panel`), the numbers a page
-  leads with (`StatGrid`, `StatCard`, on the tint of what each number says), a table of records and
-  the fields of one record (`DataTable`, `DescriptionList`), the state of a thing in a word and the
+  leads with (`StatGrid`, `StatCard`, on the tint of what each number says; drawn `inline`, a number
+  stands at the end of its name's line — a tally a listing counts, which does not push the list
+  down), a table of records and the fields of one record (`DataTable`, `DescriptionList`, which
+  `stacked` reads as a strip: each value under its name), what a form offers at its foot
+  (`FormActions`), the state of a thing in a word and the
   word that sorts a thing (`StatusTag`, `Badge`), the button and the fields (`Button`, `Input`,
   `PasswordInput`, `TextArea`, `SelectBox`, `LabeledField`, `CheckField`, `RadioChoice`,
   `FileField`), a choice among a few set side by side (`SegmentedControl`), a dialog over the page
@@ -115,7 +118,10 @@ this README (which names utilities only to speak of them).
   `src/ui/theme.tsx`, and what a chart is drawn with from `src/ui/chartTheme.ts`; a part more than
   one page needs is added to the kit. A page begins with its heading, stacks its blocks 24 pixels
   apart, leads with what a person came for, sets short blocks side by side on a wide window, keeps
-  a form's main action at the bottom right, and stays usable in the dark scheme.
+  a form's main action at the bottom right, and stays usable in the dark scheme. A management page
+  is as wide as the window up to a measure a table and two short blocks beside each other read well
+  across (1600px); a page that draws a scene — the scenario editor, a twin page — is as wide as the
+  window.
 - **Never an empty page.** While the session is being determined, the console says so; while the
   gateway cannot be reached, the layout replaces the page with its notice and a 重试 button, and a
   page renders nothing of its own for that case (its `src/results/RequestStates.tsx` notices render
@@ -158,29 +164,43 @@ it was handed over, so a test can read its parts back.
 
 - **计算主机** (`/host`, any signed-in user): the host's architecture and GPU model, the jobs
   pending and running, the jobs the host executes at once, and the GPU inference slots in use
-  and in total, refreshed every couple of seconds. It says plainly that the accelerator's own
+  and in total, refreshed every couple of seconds. The four numbers stand on their tint under the
+  heading; under them one card holds three short blocks side by side, set apart by hairlines — what
+  the host is, what it is doing and what it allows at once — with the host's state on the card's
+  line. It says plainly that the accelerator's own
   utilisation is not measured, so it is not shown.
 - **审计记录** (`/audit`, an administrator): the records newest first as a table of the time,
   the operator, the action and the outcome, each record's detail one opening away; filters by
-  operator and action, and paging through the older records. No export, and nothing that
+  operator and action, and paging through the older records. The two filters and the way to reload
+  stand on the first line of the card the records sit in, and a record's way to its detail is a
+  quiet word in its row, so a screen holds many rows. No export, and nothing that
   changes or removes a record.
-- **用户** (`/users`, an administrator): the accounts as a table, the form that creates one,
+- **用户** (`/users`, an administrator): the accounts as a table, the form that creates one beside
+  it on a wide window with its main action at its foot on the right,
   and, per account, the actions that reset a password, deactivate or reactivate, and grant or
   revoke the administrator role — each behind a confirmation that says what else it does —
   plus the account's access tokens below the row.
 - **访问令牌** (`/access-tokens`, any signed-in user): the signed-in user's own access tokens —
-  created, shown once (the page names `WSIM_GATEWAY_TOKEN` for the command line), and revoked.
+  created, shown once (the page names `WSIM_GATEWAY_TOKEN` for the command line), and revoked. The
+  page leads with the list of tokens; the offer that creates one stands beside it on a wide window
+  and under it on a narrow one.
 - **场景** (`/scenarios`, any signed-in user): the ways to start a scenario — an empty one, one of
   the repository's three examples (shipped with the console as text, since the gateway serves no
   route that lists them), an uploaded YAML/JSON document, or a network generated from parameters —
+  as cards in the reference pages' manner (a mark on the accent's tint, a name, a sentence, and the
+  way in at the foot on the right) —
   then one editor for all of them: the
   topology canvas (a node's place on it is its horizontal position, its height is a field, a
-  link's length is written on the link), the whole document as YAML/JSON text beside it (a change
+  link's length is written on the link), the whole document as YAML/JSON text under it (a change
   on either side follows into the other, and the fields the forms do not cover — faults,
   interference pruning, data and plugin bindings, `remove_ids`, the output level — are edited
   there), the side panels for nodes, links, flows, jammers, the environment, the node profiles
   (a preset bundle's read-only profile can be copied into the user's own) and the Scenario Preset
-  bundles (registered through POST /api/v1/presets and referenced by the scenario). The page
+  bundles (registered through POST /api/v1/presets and referenced by the scenario). The editor's
+  heading carries, at its right, the state of the document's validation and what can be done about
+  it, and says under it what the validation found; the canvas takes the whole width of the wide
+  column under the heading and the side panels stand in a column of their own at the right, the
+  scenario's own id and length first. The page
   validates through POST /api/v1/validate as the document changes, shows what is wrong in Chinese
   with the gateway's detail, submits the scenario as one single_run job through POST /api/v1/jobs
   and follows it to the job's page. The fourth way to start is the 按参数生成网络 card, which
@@ -192,7 +212,9 @@ it was handed over, so a test can read its parts back.
 - **试验** (`/experiments`, any signed-in user): the user's experiments newest first — id, status,
   run count, succeeded count, created and finished time, and the way to the experiment's page —
   one page of fifty with the older ones behind 加载更多, refreshed every couple of seconds while an
-  experiment is still running. Submitting an experiment has the design's two ways beside the list:
+  experiment is still running. The states the loaded experiments are in are counted in one compact
+  row of numbers between the heading and the list, so the list stays what the page leads with.
+  Submitting an experiment has the design's two ways beside the list:
   an experiment document, uploaded or edited as YAML/JSON text, submitted as one experiment job
   through POST /api/v1/jobs; or a scenario provided as a document (uploaded or edited, parsed by
   the 场景 page's model) with a form of the sweep — each swept parameter's dotted path into the
@@ -200,7 +222,9 @@ it was handed over, so a test can read its parts back.
   builds the `ExperimentSpec`, shows it as the document that will be submitted, has the gateway
   validate the scenario first (POST /api/v1/validate) and only then submits. A refusal shows its
   reason; a success follows the experiment to its own page.
-- **试验详情** (`/experiments/:experimentId`, any signed-in user): the experiment's summary, then
+- **试验详情** (`/experiments/:experimentId`, any signed-in user): the experiment's numbers on
+  their tint directly under the heading, with its status, scenario and times as one strip of
+  labelled values under them — no panel of their own — then
   the comparison of its runs — one row per variant with the swept values it got, its seed, its
   status, its main metrics in the shared formatting and the way to the run's page — and a line
   chart of one chosen metric against one chosen sweep parameter (both chosen by the user), drawn
@@ -211,14 +235,20 @@ it was handed over, so a test can read its parts back.
 - **作业** (`/jobs`, any signed-in user): the user's jobs newest first — kind, status, scenario and
   the way to each job's page — one page of fifty with the older ones behind 加载更多, refreshed
   every couple of seconds while a job is pending or running; a failed job shows the error it
-  stopped on beside its status. (The gateway's `JobResponse` carries no creation time yet, so the
+  stopped on beside its status. The states of the loaded jobs are counted in one compact row of
+  numbers between the heading and the list, so the list stays what the page leads with. (The
+  gateway's `JobResponse` carries no creation time yet, so the
   提交时间 column shows a dash until it does.)
-- **作业详情** (`/jobs/:jobId`, any signed-in user): the job's kind, status, scenario and error,
-  and what it produced — a link to the run's page, or, for an experiment job, to the experiment's
-  page. A job whose run can be reproduced offers the two replay modes here; submitting follows the
+- **作业详情** (`/jobs/:jobId`, any signed-in user): the job's kind, status, scenario and error as
+  one strip of labelled values under the heading, and what it produced — a link to the run's page,
+  or, for an experiment job, to the experiment's page — drawn as the action the page mainly
+  offers, at the foot on the right. Beside it, on a wide window, a job whose run can be reproduced
+  offers the two replay modes; submitting follows the
   new job to its own page. The page refreshes itself while the job is pending or running.
-- **运行详情** (`/runs/:runId`, any signed-in user): the run's summary — packets sent and
-  delivered, the delivery ratio, the mean SINR, the confidence level, the termination reason — the
+- **运行详情** (`/runs/:runId`, any signed-in user): the run's results lead — packets sent and
+  delivered, the delivery ratio and the mean SINR on their tint directly under the heading, with
+  the confidence level, the termination reason and the rest of the run's identity as one strip of
+  labelled values under them, no panel of their own — then the
   two charts the host computed (failure reasons, SINR over time), the control policies' decisions
   as a paged table with the knobs they wrote and whether the batch fell back, and the run's raw
   files (packet trace, event trace, control log, run manifest, archive) offered for download on
@@ -228,7 +258,10 @@ it was handed over, so a test can read its parts back.
 - **实测数据** (`/measured-data`, any signed-in user): the signed-in user's ingested assets as a
   table — id, version, kind, when it was ingested, whether a measured SINR trace can use it, and
   the download of its canonical Parquet file on the gateway's own origin — and the form that
-  uploads one raw export: the file, the adapter (chosen from the gateway's names, each with a
+  uploads one raw export. The page leads with the list; the form stands beside it in a column of
+  its own on a wide window and under the list on a narrow one, so it never fills the first screen
+  ahead of the data. The form asks for
+  the file, the adapter (chosen from the gateway's names, each with a
   sentence on what it reads), the asset id and version, the Binding Map as JSON, and optionally an
   alignment policy. The upload is a multipart request, which the JSON-only gateway client cannot
   send, so the page's own `measuredDataApi.ts` speaks it with the same credentials, the same CSRF
