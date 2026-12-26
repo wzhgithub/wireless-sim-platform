@@ -23,6 +23,7 @@ from test_engine_and_golden_phy.support import profile
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
     BuildPlan,
+    EngineCapabilityManifest,
     LinkRole,
     NodeRole,
     ScenarioSpec,
@@ -44,12 +45,17 @@ from .support import (
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def compile_satellite(spec: ScenarioSpec, *constellations: Constellation) -> BuildPlan:
-    """Compile ``spec`` against the reference engine, given the constellations it may name."""
+def compile_satellite(
+    spec: ScenarioSpec,
+    *constellations: Constellation,
+    capability: EngineCapabilityManifest | None = None,
+) -> BuildPlan:
+    """Compile ``spec`` against ``capability`` — the reference engine's manifest by default —
+    given the constellations it may name."""
     named = {item.ref: item for item in (constellations or (orbiting_constellation(),))}
     return compile_scenario(
         spec,
-        reference_capability_manifest(),
+        capability if capability is not None else reference_capability_manifest(),
         constellations={(item.constellation_id, item.version): item for item in named.values()},
     )
 
@@ -317,3 +323,26 @@ def test_a_satellite_scenario_writes_the_fields_it_names_and_no_other() -> None:
     assert sha256_canonical(single_pass_scenario()) == sha256_canonical(
         ScenarioSpec.model_validate(written)
     )
+
+
+def test_an_engine_without_the_mobility_of_an_orbit_refuses_a_satellite_scenario_at_compile() -> (
+    None
+):
+    """The containerized engine declares no ``mob.orbit.v1``: a scenario with a ``Satellite Node``
+    is refused for it before any compute starts, as the terrestrial engine it is (ADR-0015)."""
+    from wsim.contracts import CapabilityMismatchError
+
+    reference = reference_capability_manifest()
+    terrestrial = EngineCapabilityManifest.model_validate(
+        {
+            **reference.model_dump(mode="json"),
+            "primitives": [
+                item
+                for item in reference.model_dump(mode="json")["primitives"]
+                if item["primitive_id"] != "mob.orbit.v1"
+            ],
+        }
+    )
+
+    with pytest.raises(CapabilityMismatchError, match="mob.orbit.v1"):
+        compile_satellite(single_pass_scenario(), capability=terrestrial)

@@ -134,6 +134,15 @@ them. Every builder is deterministic code, so a constellation built twice has on
 A run names the constellation it was made with in `RunManifest.constellation_ref`, which is what
 `Constellation.ref` gives: `constellation_id@version`.
 
+A scenario names one of the four by that reference alone — `constellation_ref: starlink-gen1@1.0.0` —
+and declares its satellites as nodes of role `satellite` that mount `mob.orbit.v1` and claim one
+satellite each by an `orbit` (`shell_id`, `plane_index`, `satellite_index`, each counted from zero).
+The compiler finds the document among the four above when none is given to it, checks that every
+claim names a satellite the constellation has, and writes the document on the `BuildPlan`;
+`compile_scenario(..., constellations=...)` names a constellation of the host's own in the same
+way. `scenarios_examples/leo_single_pass.yaml` is the smallest complete example. A constellation
+sees a satellite from the ground only at or above its `min_elevation_deg`, 10° by default.
+
 The contracts of a constellation are reached as `wsim.contracts.Constellation`, `OrbitalShell`,
 `FeederStation` and `PARK_FEEDER_STATION`. `schemas/constellation.schema.json` is the same contract
 for a tool outside Python, as the schema of a `Twin Venue` is: each of the four presets above is a

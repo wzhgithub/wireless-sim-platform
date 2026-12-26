@@ -225,10 +225,6 @@ class SatelliteGeometry:
         assert self._ground_ids is not None
         return bool(self._ground_ids)
 
-    def satellite_ids(self) -> tuple[str, ...]:
-        """The ``Satellite Node`` s of the world, in id order."""
-        return tuple(self._satellites)
-
     def links_of(self, node_id: str) -> tuple[SatelliteLink, ...]:
         """The links that join ``node_id`` to a satellite, by satellite id."""
         self._read_links()
@@ -257,11 +253,11 @@ class SatelliteGeometry:
     def observe(self, link: SatelliteLink, at_s: float) -> dict[str, Any]:
         """What the ground node of ``link`` sees of its satellite at ``at_s``."""
         state = self.satellite_state(link.satellite_node_id, at_s)
-        offset = state.position_m - self.ground_position_m(link.ground_node_id, at_s)
+        ground = self.ground_position_m(link.ground_node_id, at_s)
+        offset = state.position_m - ground
         slant_range = float(np.linalg.norm(offset))
         closing = state.velocity_mps - self.ground_velocity_mps(link.ground_node_id, at_s)
         range_rate = float(offset @ closing) / slant_range
-        ground = self.ground_position_m(link.ground_node_id, at_s)
         up = ground / float(np.linalg.norm(ground))
         elevation = math.degrees(math.asin(float(np.clip(offset @ up / slant_range, -1.0, 1.0))))
         in_sight = elevation >= -_AT_MASK_TOLERANCE_DEG and _segment_is_clear(

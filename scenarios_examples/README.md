@@ -12,6 +12,7 @@ silently stop working.
 | `red_blue_jamming.yaml` | `ScenarioSpec` | The `wsim.red-blue-jamming` preset bundle: two blue terminals with a flow between them and a red pulsed jammer, whose `jam.reactive` controller stands by until a blue reception is adjudicated |
 | `plain_link_sweep.json` | `ExperimentSpec` | The same scenario swept over the path-loss exponent (2.5, 3.0, 3.5) |
 | `measured_link_replay.yaml` | `ScenarioSpec` | A point-to-point link replayed from an ingested measured loss trace (`MEASURED_LOSS_TRACE`): the trace, not a propagation model, is the only loss authority |
+| `leo_single_pass.yaml` | `ScenarioSpec` | The first validation experiment of the satellite line (ADR-0015): one terminal at the park and one pass of a satellite of the Starlink shell at 550 km, under the `starlink-gen1` constellation; no traffic, and the curves of the pass in the run's event trace |
 
 Raw exports and Binding Maps that an example needs are kept under `data/`: the loss trace of
 `measured_link_replay.yaml` and its Binding Map are `data/measured_loss_trace.csv` and
@@ -36,6 +37,7 @@ uv run wsim run scenarios_examples/tdma_backbone.yaml \
 uv run wsim run scenarios_examples/red_blue_jamming.yaml \
     --preset presets_examples/red_blue_jamming.json
 uv run wsim experiment scenarios_examples/plain_link_sweep.json   # run the whole sweep
+uv run wsim run scenarios_examples/leo_single_pass.yaml     # a satellite's pass over the park
 ```
 
 `plain_link.yaml` delivers 5 of its 5 packets, with a mean SINR of 22.6 dB. `tdma_backbone.yaml`
@@ -62,6 +64,54 @@ The run delivers 5 of its 5 packets. Every packet arrives with the measured loss
 received power is the transmit power (20 dBm) minus the traced 90 dB, so −70 dBm — and its
 `Confidence Level` is `hybrid_calibrated`: the trace is measured, but it reaches the engine through
 a plugin. The asset is registered once per store; `wsim ingest` of the same file is idempotent.
+
+## Satellites: one pass over the park
+
+`leo_single_pass.yaml` is the first validation experiment of the satellite line (ADR-0015). It names
+the first generation of Starlink (`starlink-gen1@1.0.0`, one of the four `Constellation` presets in
+`presets_examples/constellations.py`) and declares one of its satellites as a `Satellite Node`: plane
+66, satellite 5 of the first orbital shell (`shell-550-53`, 550 km, 53°). One terminal stands at the
+assumed place of the park, 30° north and 120° east, said in `ground_origin`; the two are joined by a
+`Service Link` in Ku band. Nothing is transmitted — how a packet is judged over a satellite link is
+the next task of the line — and the run's `Confidence Level` is `model_assumption`.
+
+With the phases the preset gives its shell at the start of the simulation, that satellite rises over
+the park at about 562 s, passes closest at about 943 s at 88° of elevation, and sets at about 1324 s;
+the scenario runs for 1,400 s to hold the whole pass. The engine traces what the terminal sees of the
+satellite — its elevation, slant range, one-way delay and `Carrier Doppler Shift`, and whether it is
+visible — at every refresh of its coupling, every 0.1 s, as `satellite_geometry` events in the run's
+event trace. The same document and the same seed always write the same curves; the tests hold them
+where 3GPP and the geometry fix them (`tests/test_satellite/test_leo_single_pass.py`).
+
+A gateway serves the curves of a run as one series per terminal and satellite, in time order:
+
+```
+GET /api/v1/runs/{run_id}/satellite-curves
+```
+
+From Python, the curves are read out of the store through the canonical reader of the event trace:
+
+```python
+from wsim.runtime import read_event_trace_parquet, trace_uri
+from wsim.store import SqliteArtifactStore
+
+with SqliteArtifactStore(store_root) as store:
+    manifest = store.get_run_manifest(run_id)
+    digest = manifest.artifact_checksums["event_trace"]
+    path = store.verify_file_sha256(trace_uri("event_trace", digest), digest)
+    samples = [
+        {"sim_time_s": event.sim_time_s, **event.payload}
+        for event in read_event_trace_parquet(path)
+        if event.event_kind == "satellite_geometry"
+    ]
+```
+
+**Budget and what was measured.** Every satellite experiment is given a budget of running time and
+memory before it is built (Round 5). This one was given 60 s of wall time and 1 GB of memory for
+`uv run wsim run scenarios_examples/leo_single_pass.yaml` on the machine it was written on (an
+Apple M4 Max with 128 GB). Measured there with `/usr/bin/time -l`, three times: 2.4 to 2.5 s of
+wall time and a peak resident set of 238 to 242 MB. The run holds 14,001 samples of the geometry and as many refreshes of the coupling; nothing
+else is computed, as no satellite other than the one the terminal is linked to is simulated.
 
 ## Reading the result of a run
 
