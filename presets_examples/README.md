@@ -161,28 +161,43 @@ over 55 times, 45 of them vehicles and 10 pedestrians, all by Event A3.
 
 Every terminal's traffic ends at the core, so a packet reaches the core through whichever station
 serves its sender when it is sent, before a handover and after it. The stations are `RELAY` nodes
-that carry the cells and forward to the core; the core is the park's one `GATEWAY`. A backhaul
-joins each station to the core on 5.8 GHz, 40 MHz, apart from the access band: a dish of 30 dBi at
-the station pointed at the core, and a frame of five slots of 0.8 ms, one for each station, so that
-the stations hand packets to the core one at a time. Each station can hand the core 250 packets a
-second; the busiest is handed 107 a second over a sixty-second run. A terminal's own transmit slot
-in the access frame caps what it can send at five packets a second. A traffic level that offered a
-station more than 250 packets a second would wait at the backhaul; that is a limit of this
-backhaul and not of the park's access.
+that carry the cells and forward to the core, and the core is the park's one `GATEWAY`. That shape
+is a decision taken, and not a change to the engine: the engine forwards a packet that reaches a
+gateway other than the one its flow names only over a path between the two, and no `Logical Link`
+joins the park's stations. With five gateways and no core, as the park had before, every packet a
+terminal sent after a handover arrived at the station it was handed to and was recorded `NO_ROUTE`
+there. The other way — five gateways, and an engine that routes between them — is a change to the
+engine, and has not been taken.
 
-In the twin's playback the core is listed with the five stations, as a sixth `Base Station` with no
-terminal attached to it, since it is a `GATEWAY`: its uplink throughput is the whole park's.
+A backhaul joins each station to the core on 5.8 GHz, 40 MHz, apart from the access band: a dish
+of 30 dBi at the station pointed at the core, and a frame of five slots of 0.8 ms, one for each
+station, so that the stations hand packets to the core one at a time. Each station can hand the
+core 250 packets a second; the busiest is handed 107 a second over a sixty-second run. A
+terminal's own transmit slot in the access frame caps what it can send at five packets a second. A
+traffic level that offered a station more than 250 packets a second would wait at the backhaul;
+that is a limit of this backhaul and not of the park's access.
 
-The park's stations still show no resource utilisation. Their access is not scheduled in blocks:
-every Radio Interface of the park has one transmit slot in each frame of 200 ms and sends in it,
-and the engine's `mac.prb_ofdma.v1` schedules a base station's downlink while a terminal schedules
-its own uplink. A park run therefore answers `0` blocks granted for every station on
-`GET /api/v1/twin/runs/{run_id}/resources`, and no carrying efficiency; three load levels of its
-traffic would not change that. Both need the engine to let a base station grant uplink blocks to
-the terminals it serves. The carrying efficiency counts, as a station's payload, only what the
-station itself sent and what arrived — for a station of the park, what it handed to the core — and
-never what the terminals sent it; whether a station is also to be credited with the uplink it
-receives on blocks it grants is a question the owner has yet to answer.
+The reference page lists five stations and no core. In the twin's playback the core is listed with
+the five stations, as a sixth `Base Station` with no terminal attached to it, since it is a
+`GATEWAY`: its uplink throughput is the whole park's. That listing follows from the decision above.
+
+The park's stations still show no resource utilisation, so they carry no carrying efficiency and
+the park has no load levels. A park run answers `0` blocks granted and `0` blocks available for
+every station on `GET /api/v1/twin/runs/{run_id}/resources`, and three load levels of its traffic
+would not change that, because the park's access is not scheduled in blocks: every Radio Interface
+of the park has one transmit slot in each frame of 200 ms and sends in it. The engine's
+`mac.prb_ofdma.v1` schedules the queue of the interface that mounts it — a base station's
+downlink, or a terminal's own uplink, in blocks that are then the terminal's own — and nothing in
+the engine lets a base station divide the blocks of its cell among the uplinks of the terminals it
+serves. The reference page relies on exactly that: it counts a site's utilisation as the blocks
+its terminals demand over the blocks the site has, capped at all of them. The platform counts the
+blocks granted instead (Q38), and the two agree where a station grants its blocks on demand. The
+park's three `Load Level` s — within capacity, at the edge and over it, the default within
+capacity (Q37) — therefore wait on a decision that is not the park's to take: whether the engine
+is to schedule the uplink of a cell from its station. With that decision come the factors of the
+levels, chosen against the blocks a station has, and what a station's payload is to count for its
+carrying efficiency, which today is what the station itself sent and what arrived — for a station
+of the park, what it handed to the core — and never what the terminals sent it.
 
 The park is version `2.0.0` and its scene is `campus-binjiang-riverfront`. The store keeps a version
 of a venue, and the name of a scene, for the content it was first stored with, so the park rebuilt

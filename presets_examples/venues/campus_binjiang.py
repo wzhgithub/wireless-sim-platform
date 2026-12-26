@@ -50,9 +50,15 @@ as its ``Serving Base Station`` until a routing change says otherwise; from ther
 policy (``plugins_examples.handover_a3``), asked every 200 ms what the terminal measures of its
 neighbouring cells, hands it to whichever it hears better for long enough. A terminal's traffic
 ends at the core, so it reaches the core through whichever station serves it: before a handover
-and after it alike. The ``Interference Coupling`` of a terminal is built from the band and the
-received power and never from its links (ADR-0004), so the station a terminal is handed to is
-coupled with it already.
+and after it alike. The core is there for the handover, and it is a decision taken rather than a
+change to the engine: the engine forwards a packet that reaches a gateway other than the one its
+flow names only over a path between the two, and no ``Logical Link`` joins the park's stations, so
+with five gateways and no core every packet a terminal sent after a handover would be recorded
+``NO_ROUTE`` at the station it was handed to. The stations are therefore ``RELAY`` nodes and the
+core the park's one ``GATEWAY``; the other way, five gateways that the engine routes between, is
+left to a change of the engine's. The ``Interference Coupling`` of a terminal is built from the band
+and the received power and never from its links (ADR-0004), so the station a terminal is handed to
+is coupled with it already.
 
 The park's access is not scheduled in blocks: its stations are granted no ``Physical Resource
 Block`` and show no ``Resource Utilisation`` or ``Carrying Efficiency`` until the engine lets a
@@ -92,13 +98,13 @@ from wsim.contracts import (
     ControlScope,
     HeterogeneousNodeSpec,
     LinkRole,
+    LogicalLinkSpec,
     NodeProfile,
     NodeRole,
     PluginBinding,
     RadioInterfaceSpec,
     ScenarioSpec,
     TimelineAction,
-    LogicalLinkSpec,
     TrafficFlowSpec,
     TriggerKind,
     TriggerPolicy,
