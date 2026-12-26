@@ -133,3 +133,24 @@ them. Every builder is deterministic code, so a constellation built twice has on
 
 A run names the constellation it was made with in `RunManifest.constellation_ref`, which is what
 `Constellation.ref` gives: `constellation_id@version`.
+
+The contracts of a constellation are reached as `wsim.contracts.Constellation`, `OrbitalShell`,
+`FeederStation` and `PARK_FEEDER_STATION`. `schemas/constellation.schema.json` is the same contract
+for a tool outside Python, as the schema of a `Twin Venue` is: each of the four presets above is a
+document that file accepts.
+
+Instead of the analytic orbits, the places of the satellites may come from a snapshot of two-line
+element sets, imported as an `Ephemeris` — a `Collected Data Asset` held by the digest of its
+content — by the platform's own adapter `ephemeris`:
+
+```sh
+uv run wsim ingest snapshot.txt --adapter ephemeris --asset-id ephemeris-1 \
+    --binding binding.json --store-root "$HOME/wsim-store"
+```
+
+`binding.json` is the `Binding Map`. Its `raw_to_node_id` names the `Satellite Node` each catalogue
+number of the snapshot becomes, and its `raw_time_origin_iso` says at which instant the simulation's
+time zero stands, which an element set's epoch needs. A satellite the map does not name is refused,
+and so is a map that names one node for two satellites. The adapter samples each satellite once a
+second from time zero to ten minutes later; `TleEphemerisAdapter(step_s=…, duration_s=…)` sets
+both.

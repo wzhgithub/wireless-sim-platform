@@ -12,7 +12,8 @@ The raw input is a text file. Each set is read and propagated by SGP4 (the ``sgp
 python-sgp4), so the lines must be well formed: each has its checksum, and the two carry one
 catalogue number. A satellite's raw id is its catalogue number as decimal digits, without leading
 zeros; ``BindingMap.raw_to_node_id`` names the node each becomes, and an id the map does not name
-is refused, as it is for every other kind of asset.
+is refused, as it is for every other kind of asset. So is a map that names one node for two
+satellites of the snapshot: a ``Satellite Node`` is in one place at one instant.
 
 A two-line element set is dated absolutely, by its epoch, and SGP4 propagates from that instant.
 ``BindingMap.raw_time_origin_iso`` therefore says at which instant the simulation's time zero
@@ -296,12 +297,45 @@ def _julian_date(instant: datetime) -> tuple[float, float]:
 # ---------------------------------------------------------------------------
 
 
+def _refuse_a_node_shared_by_satellites(
+    uri: str, elements: tuple[TwoLineElement, ...], node_ids: list[str]
+) -> None:
+    """Refuse a ``Binding Map`` that names one node for two satellites of the snapshot.
+
+    Each satellite of ``elements`` is mapped to the node of the same place in ``node_ids``. Two
+    satellites written under one node would put that node in two places at every sample, as one
+    satellite that flickered between two orbits, and nothing in the table would say so. The
+    refusal names the node and every catalogue number mapped to it.
+    """
+    satellites_of: dict[str, list[str]] = {}
+    for element, node_id in zip(elements, node_ids, strict=True):
+        satellites_of.setdefault(node_id, []).append(element.catalogue_number)
+    for node_id, numbers in sorted(satellites_of.items()):
+        if len(numbers) > 1:
+            raise _refused(
+                uri,
+                "satellites_share_a_node",
+                message=(
+                    f"BindingMap.raw_to_node_id names one node for {len(numbers)} satellites of"
+                    f" snapshot {uri!r}: node {node_id!r} is the node of catalogue numbers"
+                    f" {', '.join(numbers)}. A Satellite Node is in one place at one instant;"
+                    " name each satellite a node of its own"
+                ),
+                node_id=node_id,
+                catalogue_numbers=numbers,
+            )
+
+
 class TleEphemerisAdapter:
     """Turn a snapshot of two-line elements into a canonical ``EPHEMERIS`` asset.
 
     ``step_s`` is the time between two samples of a satellite and ``duration_s`` the length of the
     run the ephemeris is made for: a satellite is written at every step from simulation time zero
     to ``duration_s``, both ends included. The defaults suit one pass of a low satellite.
+
+    The ``Binding Map`` is read before any orbit is propagated. A satellite it does not name is
+    refused, and so is a map that names one node for two satellites: the error is a
+    :class:`SchemaValidationError` naming the node and the catalogue numbers.
 
     The memory the import needs follows the size of the table: its samples are gathered in arrays
     and written once, so a row costs its 64 bytes of numbers — twice that, at the peak, while the
@@ -363,6 +397,8 @@ class TleEphemerisAdapter:
             )
             for row, element in enumerate(elements)
         ]
+        # Every satellite its own node, before any orbit is propagated.
+        _refuse_a_node_shared_by_satellites(raw_uri, elements, node_ids)
         # The satellites are propagated in the order of their nodes and each one's samples in the
         # order of time, so the table is ordered by node and by time and the order of the
         # snapshot's sets does not reach the file. The samples are gathered in arrays, which hold

@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 import pytest
 from sgp4.api import WGS72, Satrec, jday
 from sgp4.exporter import export_tle
+from typer.testing import CliRunner
 
 from wsim.adapters import ADAPTERS_BY_KIND, TleEphemerisAdapter, adapter_for, ingest_asset
 from wsim.adapters.ephemeris import (
@@ -35,6 +36,7 @@ from wsim.contracts import (
     CollectedDataAsset,
     DataAlignmentPolicy,
     DataAssetKind,
+    ErrorEnvelope,
     SchemaValidationError,
     SemanticValidationError,
     canonical_json_bytes,
@@ -265,6 +267,67 @@ def test_the_platform_names_the_adapter_by_the_kind_of_the_asset() -> None:
     assert isinstance(adapter_for("ephemeris"), TleEphemerisAdapter)
 
 
+def test_the_command_line_offers_the_adapter_and_ingests_a_snapshot_with_it(tmp_path: Path) -> None:
+    """``wsim ingest --adapter ephemeris`` names the platform's own adapter for a snapshot of
+    two-line elements, as it names its other adapters: the help of ``--adapter`` lists it, an
+    unknown adapter is refused with a list that holds it, and an import through the command line
+    registers the asset the adapter makes, in a store of its own."""
+    from wsim.cli.main import app
+
+    runner = CliRunner()
+    explained = runner.invoke(app, ["ingest", "--help"])
+    assert explained.exit_code == 0
+    assert "ephemeris" in explained.stdout
+
+    file = snapshot(tmp_path, SAT_A, SAT_C)
+    store_root = tmp_path / "store"
+    ingested = runner.invoke(
+        app,
+        [
+            "ingest",
+            str(file),
+            "--adapter",
+            "ephemeris",
+            "--asset-id",
+            "ephemeris-1",
+            "--binding",
+            binding().model_dump_json(),
+            "--store-root",
+            str(store_root),
+            "--json",
+        ],
+    )
+    unknown = runner.invoke(
+        app,
+        [
+            "ingest",
+            str(file),
+            "--adapter",
+            "nope",
+            "--asset-id",
+            "x",
+            "--binding",
+            "{}",
+            "--store-root",
+            str(store_root),
+            "--json",
+        ],
+    )
+
+    assert ingested.exit_code == 0, ingested.output
+    asset = CollectedDataAsset.model_validate_json(ingested.stdout)
+    assert (asset.asset_id, asset.kind) == ("ephemeris-1", DataAssetKind.EPHEMERIS)
+    with SqliteArtifactStore(store_root) as store:
+        assert store.get_asset("ephemeris-1", "1.0.0") == asset
+        table = read_ephemeris_parquet(store.verify_file_sha256(asset.uri, asset.sha256))
+    assert table.node_ids == ("sat-a", "sat-c")
+
+    assert unknown.exit_code == 1
+    refused = ErrorEnvelope.model_validate_json(unknown.stdout)
+    assert refused.error_code == "RESOURCE_NOT_FOUND"
+    assert "ephemeris" in refused.details["known"]
+
+
 # ---------------------------------------------------------------------------
 # Time, and what is refused
 # ---------------------------------------------------------------------------
@@ -333,6 +396,30 @@ def test_a_satellite_the_binding_map_does_not_name_is_refused_and_names_the_culp
         convert(file, tmp_path / "out", raw_to_node_id={"90001": "sat-a"})
 
     assert "90003" in str(refused.value)
+
+
+def test_a_binding_map_that_names_one_node_for_two_satellites_is_refused(tmp_path: Path) -> None:
+    """A ``Satellite Node`` is in one place at one instant. A ``Binding Map`` that makes two
+    satellites of the snapshot one node would write that node in two places at every sample, as
+    one satellite that flickered between two orbits, and nothing in the table would say so. The
+    import refuses the map before any orbit is propagated, naming the node and both the catalogue
+    numbers."""
+    file = snapshot(tmp_path, SAT_A, SAT_B, SAT_C)
+    out_dir = tmp_path / "out"
+
+    with pytest.raises(SchemaValidationError) as refused:
+        convert(
+            file,
+            out_dir,
+            raw_to_node_id={"90001": "sat-a", "90002": "sat-b", "90003": "sat-a"},
+        )
+
+    message = str(refused.value)
+    assert "sat-a" in message
+    assert "90001" in message and "90003" in message
+    assert refused.value.details["reason"] == "satellites_share_a_node"
+    assert refused.value.details["catalogue_numbers"] == ["90001", "90003"]
+    assert not out_dir.exists()
 
 
 def test_a_line_that_is_not_a_two_line_element_set_is_refused(tmp_path: Path) -> None:
