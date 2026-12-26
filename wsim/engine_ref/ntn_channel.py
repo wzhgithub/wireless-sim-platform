@@ -737,25 +737,34 @@ def large_scale_parameters(
     tabulates; it does not depend on the band. The shadowing and the clutter loss are those of
     Tables 6.6.2-1 to 6.6.2-3 at the nearest elevation, printed for S band and Ka band; in Ku band
     they are interpolated between the two in proportion to the logarithm of the frequency, and in
-    L band extrapolated from S band on the same line, and the result says so. In line of sight
-    the clutter loss is 0 dB (clause 6.6.2).
+    L band extrapolated from S band on the same line, and the result says so. A figure is never
+    negative: where the line to L band falls below zero the figure is held at 0 dB, and the source
+    says so. In line of sight the clutter loss is 0 dB (clause 6.6.2).
     """
     index = _nearest_table_index(elevation_deg)
     table_elevation = TABLE_ELEVATIONS_DEG[index]
     los_probability = _LOS_PROBABILITY_PERCENT[environment][index] / 100.0
     row_s = _SHADOWING_TABLE[environment]["S"][index]
     row_ka = _SHADOWING_TABLE[environment]["Ka"][index]
-    sigma_los = _scale_band_figure(row_s[0], row_ka[0], frequency_hz, band)
-    sigma_nlos = _scale_band_figure(row_s[2], row_ka[2], frequency_hz, band)
-    clutter = _scale_band_figure(row_s[1], row_ka[1], frequency_hz, band)
+    sigma_los, sigma_los_held = _scale_band_figure(row_s[0], row_ka[0], frequency_hz, band)
+    sigma_nlos, sigma_nlos_held = _scale_band_figure(row_s[2], row_ka[2], frequency_hz, band)
+    clutter, clutter_held = _scale_band_figure(row_s[1], row_ka[1], frequency_hz, band)
     provenance = band_provenance(band)
     if los:
         shadowing, clutter_loss = sigma_los, 0.0
         state = "line of sight"
+        held_at_zero = sigma_los_held
     else:
         shadowing, clutter_loss = sigma_nlos, clutter
         state = "out of line of sight"
+        held_at_zero = sigma_nlos_held or clutter_held
     tables = "Table 6.6.1-1 and Tables 6.6.2-1 to 6.6.2-3"
+    source = (
+        f"TR 38.811 {tables} at {table_elevation:g}°, {state}, {band} band at"
+        f" {frequency_hz / 1e9:g} GHz ({provenance.value})"
+    )
+    if held_at_zero:
+        source += "; held at 0 dB, the line of the extrapolation falling below zero"
     return LargeScaleParameters(
         environment=environment,
         band=band,
@@ -766,10 +775,7 @@ def large_scale_parameters(
         shadow_fading_std_db=shadowing,
         clutter_loss_db=clutter_loss,
         provenance=provenance,
-        source=(
-            f"TR 38.811 {tables} at {table_elevation:g}°, {state}, {band} band at"
-            f" {frequency_hz / 1e9:g} GHz ({provenance.value})"
-        ),
+        source=source,
     )
 
 
@@ -785,15 +791,24 @@ def band_provenance(band: FrequencyBand) -> Provenance:
 
 def _scale_band_figure(
     figure_s: float, figure_ka: float, frequency_hz: float, band: FrequencyBand
-) -> float:
+) -> tuple[float, bool]:
     """A figure printed for S band (2 GHz) and Ka band (20 GHz) at another frequency, on a straight
-    line in the logarithm of the frequency through the two."""
+    line in the logarithm of the frequency through the two; and whether it had to be held.
+
+    A loss and a deviation are not negative. In L band the line runs on from S band, away from Ka
+    band, and where the Ka-band figure is the larger it falls below zero — below about 1.1 GHz for
+    the shadowing in line of sight of the suburban and the rural scenario near the zenith. There
+    the figure is held at 0 dB and the second element of the result says so.
+    """
     if band == "S":
-        return figure_s
+        return figure_s, False
     if band == "Ka":
-        return figure_ka
+        return figure_ka, False
     share = math.log(frequency_hz / S_BAND_HZ) / math.log(KA_BAND_DOWNLINK_HZ / S_BAND_HZ)
-    return figure_s + share * (figure_ka - figure_s)
+    figure = figure_s + share * (figure_ka - figure_s)
+    if figure < 0.0:
+        return 0.0, True
+    return figure, False
 
 
 def draw_shadow_fading_db(rng: DeterministicRng, std_db: float) -> float:

@@ -57,6 +57,7 @@ from wsim.engine_ref.ntn_channel import (
     circular_aperture_pattern_db,
     coupling_loss_samples,
     coupling_loss_statistics,
+    draw_shadow_fading_db,
     draw_terminal_in_cell,
     g_over_t_db_per_k,
     half_power_beamwidth_deg,
@@ -423,6 +424,33 @@ def test_ku_band_is_interpolated_between_s_and_ka_and_l_band_is_extrapolated() -
     assert at_l.clutter_loss_db < 15.5
     assert "interpolated" in at_ku.source
     assert "extrapolated" in at_l.source
+
+
+@pytest.mark.parametrize("environment", ("suburban", "rural"))
+def test_the_shadowing_in_l_band_is_never_negative(environment: str) -> None:
+    """The line from S band to Ka band, run on below S band, crosses zero: in the suburban and the
+    rural scenario, in line of sight at 80°, it gives 0.72 dB at 2 GHz and would give −0.15 dB at
+    1 GHz. A deviation is not negative. Where the line falls below zero the figure is held at 0 dB,
+    the source says so, and a draw can be taken from it; above the crossing the line stands, 0.36 dB
+    at 1.5 GHz. A figure the line keeps positive, as the clutter loss, is not held."""
+    at_1_ghz = large_scale_parameters(
+        Environment(environment), 1e9, band="L", los=True, elevation_deg=80.0
+    )
+    assert at_1_ghz.provenance is Provenance.EXTRAPOLATED
+    assert at_1_ghz.shadow_fading_std_db == 0.0
+    assert "held at 0 dB" in at_1_ghz.source
+    assert draw_shadow_fading_db(SeededRng(1, "l-band"), at_1_ghz.shadow_fading_std_db) == 0.0
+    at_1_5_ghz = large_scale_parameters(
+        Environment(environment), 1.5e9, band="L", los=True, elevation_deg=80.0
+    )
+    assert at_1_5_ghz.shadow_fading_std_db == pytest.approx(0.36, abs=0.01)
+    assert "held at 0 dB" not in at_1_5_ghz.source
+    out_of_los = large_scale_parameters(
+        Environment(environment), 1e9, band="L", los=False, elevation_deg=80.0
+    )
+    assert out_of_los.clutter_loss_db > 11.5
+    assert out_of_los.shadow_fading_std_db > 16.0
+    assert "held at 0 dB" not in out_of_los.source
 
 
 def test_the_basic_path_loss_is_the_free_space_loss_and_the_clutter_and_the_shadowing() -> None:

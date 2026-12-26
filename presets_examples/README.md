@@ -171,7 +171,7 @@ the source of every figure, so that a result can say what it used:
 | `S` | 2 GHz / 2 GHz | tabulated (Tables 6.6.2-1 to 6.6.2-3) | handheld |
 | `Ka` | 20 GHz / 30 GHz | tabulated | VSAT |
 | `Ku` | 11 GHz / 14 GHz (an assumption) | interpolated between S and Ka on the logarithm of the frequency | VSAT (an assumption) |
-| `L` | 1.5 GHz / 1.6 GHz (an assumption) | extrapolated from S | handheld (an assumption) |
+| `L` | 1.5 GHz / 1.6 GHz (an assumption) | extrapolated from S; a figure the line would take below 0 dB is held there and says so | handheld (an assumption) |
 
 `channel_provenance` says which of the three a band is: `tabulated`, `interpolated` or
 `extrapolated`, as ADR-0015 requires a result in Ku or L band to say.
