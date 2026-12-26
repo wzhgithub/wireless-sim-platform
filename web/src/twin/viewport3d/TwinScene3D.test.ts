@@ -1,4 +1,5 @@
 import { InstancedMesh, Line, Mesh, Vector3 } from "three"
+import type { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js"
 import { describe, expect, it, vi } from "vitest"
 import { HANDOVER, OCCLUSION, playbackFrameFixture, playbackMetaFixture, stationId, venueFixture } from "../api/twinFixtures"
 import { buildTwinScene } from "../shared/twinScene"
@@ -202,6 +203,35 @@ describe("the place the scene draws, as it comes to be known", () => {
     // lays on it — its road and its lawn; the shadows of what stands there are the sun's.
     expect(meshesOf(rig).filter((mesh) => mesh.name === "ground")).toHaveLength(1)
     expect(rig.groundLayers()).toEqual(["ground", "road", "green"])
+  })
+
+  it("keeps its access lines in the scene when the place is drawn again, as it is when the venue arrives after the cast", () => {
+    // The playback page's order: the viewport is given the cast first, and the venue it was made in
+    // afterwards. The lines are drawn over the place, and are drawn again with it.
+    const withFrame = (venue: ReturnType<typeof venueFixture> | null): TwinScene =>
+      buildTwinScene({ venue, meta: cast, frame: playbackFrameFixture(10, shape), selectedNodeId: null })
+    /** Where the two line drawings stand, and how many lines the plain one holds. */
+    const drawn = (rig: TwinScene3D): { readonly plain: string | undefined; readonly bright: string | undefined; readonly segments: number } => {
+      const plain = rig.scene.getObjectByName("access-lines")
+      const bright = rig.scene.getObjectByName("access-lines-selected")
+      return { plain: plain?.parent?.name, bright: bright?.parent?.name, segments: (plain as LineSegments2 | undefined)?.geometry.attributes["instanceStart"]?.count ?? 0 }
+    }
+    const rig = new TwinScene3D(withFrame(null))
+    const lines = rig.accessLines()
+    expect(lines.length).toBeGreaterThan(0)
+    expect(lines.some((line) => line.emphasised)).toBe(false)
+    expect(drawn(rig)).toEqual({ plain: "overlay", bright: "overlay", segments: lines.length })
+
+    rig.update(withFrame(venueFixture({ obstacles: venueFixture().obstacles.slice(0, 1) })))
+
+    expect(rig.accessLines()).toEqual(lines)
+    expect(drawn(rig)).toEqual({ plain: "overlay", bright: "overlay", segments: lines.length })
+
+    // A building is added to the place: it is drawn again, and the lines with it.
+    rig.update(withFrame(venueFixture()))
+
+    expect(rig.accessLines()).toEqual(lines)
+    expect(drawn(rig)).toEqual({ plain: "overlay", bright: "overlay", segments: lines.length })
   })
 
   it("takes its view again for the place there is, when the venue of the run arrives after the camera was posed for its nodes", () => {

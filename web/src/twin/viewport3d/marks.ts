@@ -12,8 +12,8 @@
  * nothing is loaded.
  */
 
-import { BufferAttribute, BufferGeometry, Group, Points, PointsMaterial, Sprite, SpriteMaterial } from "three"
-import type { PerspectiveCamera, Texture, Vector3 } from "three"
+import { BufferAttribute, BufferGeometry, Color, Group, Points, PointsMaterial, Sprite, SpriteMaterial, Vector3 } from "three"
+import type { PerspectiveCamera, Texture } from "three"
 import type { NodeGlyphShape } from "../shared/nodeGlyphs"
 
 /** The marks a terminal, a monitor or a jammer takes; a station's is its mast and its tag. */
@@ -21,13 +21,17 @@ export type ShapeGlyph = Exclude<NodeGlyphShape, "mast">
 
 export const SHAPE_GLYPHS: readonly ShapeGlyph[] = ["dot", "square", "diamond", "lens", "ring", "burst"]
 
-/** How wide a mark is, in pixels of the page whatever the camera's distance. */
+/**
+ * How wide a mark is, in pixels of the page, whatever the camera's distance and whatever the
+ * screen's device pixels to a pixel: the renderer scales a point's size by the screen's ratio
+ * itself, so the size is given here in the page's pixels and nowhere else.
+ */
 export const MARK_PX: Readonly<Record<ShapeGlyph, number>> = { dot: 9, square: 10, diamond: 11, lens: 11, ring: 11, burst: 12 }
 
 /** How wide the white outline around a mark is, in pixels of the page. */
 export const MARK_OUTLINE_PX = 1.5
 
-/** How wide the dots of traffic on an access line are, in pixels. */
+/** How wide the dots of traffic on an access line are, in pixels of the page. */
 export const TRAFFIC_DOT_PX = 4
 
 /** What the painters here ask of a drawing. */
@@ -227,17 +231,58 @@ function pointMaterial(texture: Texture | null, sizePx: number, coloured: boolea
   })
 }
 
-/** Fills a drawing of points with the marks given, each a position and, where coloured, a colour. */
+/** How many points a drawing of points holds to begin with; it is made again, to hold twice as many, when more are wanted. */
+const LEAST_POINTS = 64
+
+/** A drawing of points' buffers: where each point stands and what colour it is, as the drawing holds them. */
+interface PointBuffers {
+  readonly positions: Float32Array
+  readonly colours: Float32Array
+  readonly position: BufferAttribute
+  /** Null for a drawing that is not coloured. */
+  readonly colour: BufferAttribute | null
+}
+
+/** The buffers of a drawing of points, made again where they hold fewer than `wanted` points. */
+function buffersOf(geometry: BufferGeometry, wanted: number, coloured: boolean): PointBuffers {
+  const held = geometry.getAttribute("position") as BufferAttribute | undefined
+  if (held !== undefined && held.array.length >= wanted * 3) {
+    const colour = (geometry.getAttribute("color") as BufferAttribute | undefined) ?? null
+    return { positions: held.array as Float32Array, colours: (colour?.array as Float32Array | undefined) ?? new Float32Array(0), position: held, colour }
+  }
+  // Made again, to hold what is wanted and twice what it held, and the least to begin with.
+  const count = Math.max(wanted, LEAST_POINTS, ((held?.array.length ?? 0) / 3) * 2)
+  const positions = new Float32Array(count * 3)
+  const colours = new Float32Array(count * 3)
+  const position = new BufferAttribute(positions, 3)
+  geometry.setAttribute("position", position)
+  const colour = coloured ? new BufferAttribute(colours, 3) : null
+  if (colour !== null) {
+    geometry.setAttribute("color", colour)
+  }
+  return { positions, colours, position, colour }
+}
+
+/**
+ * Fills a drawing of points with the marks given, each a position and, where coloured, a colour.
+ * The drawing keeps one buffer for where its points stand and one for their colours, and they are
+ * written into again from one frame to the next: only where more points are wanted than they
+ * hold are they made again.
+ */
 function fillPoints(geometry: BufferGeometry, marks: readonly MarkEntry[], coloured: boolean): void {
-  const positions = new Float32Array(Math.max(marks.length, 1) * 3)
-  const colours = new Float32Array(Math.max(marks.length, 1) * 3)
+  const { positions, colours, position, colour } = buffersOf(geometry, Math.max(marks.length, 1), coloured)
   marks.forEach((mark, index) => {
-    positions.set([mark.at.x, mark.at.y, mark.at.z], index * 3)
-    colours.set([mark.colour.r, mark.colour.g, mark.colour.b], index * 3)
+    const at = index * 3
+    positions[at] = mark.at.x
+    positions[at + 1] = mark.at.y
+    positions[at + 2] = mark.at.z
+    colours[at] = mark.colour.r
+    colours[at + 1] = mark.colour.g
+    colours[at + 2] = mark.colour.b
   })
-  geometry.setAttribute("position", new BufferAttribute(positions, 3))
-  if (coloured) {
-    geometry.setAttribute("color", new BufferAttribute(colours, 3))
+  position.needsUpdate = true
+  if (colour !== null) {
+    colour.needsUpdate = true
   }
   geometry.setDrawRange(0, marks.length)
 }
@@ -279,14 +324,6 @@ export class MarkLayer {
     }
   }
 
-  /** The width in device pixels of each kind of mark, for a screen of `pixelRatio` device pixels to a pixel of the page. */
-  sizeInPixels(pixelRatio: number): void {
-    for (const [glyph, layer] of this.#layers) {
-      layer.outlineMaterial.size = (MARK_PX[glyph] + 2 * MARK_OUTLINE_PX) * pixelRatio
-      layer.fillMaterial.size = MARK_PX[glyph] * pixelRatio
-    }
-  }
-
   /** Lets the pictures and the drawings go. */
   dispose(): void {
     for (const layer of this.#layers.values()) {
@@ -309,6 +346,9 @@ export class TrafficLayer {
   readonly points: Points
   readonly geometry = new BufferGeometry()
   readonly material: PointsMaterial
+  /** Where the dot being written stands and what colour it is, lent to the writer of each frame. */
+  readonly #position = new Vector3()
+  readonly #colour = new Color()
 
   constructor(dot: Texture | null) {
     this.material = pointMaterial(dot, TRAFFIC_DOT_PX, true)
@@ -322,16 +362,37 @@ export class TrafficLayer {
 
   /** Puts a dot at each place given. */
   set(at: readonly Vector3[], colours: readonly { readonly r: number; readonly g: number; readonly b: number }[]): void {
-    fillPoints(
-      this.geometry,
-      at.map((position, index) => ({ glyph: "dot", at: position, colour: colours[index] ?? { r: 1, g: 1, b: 1 }, shown: true })),
-      true,
-    )
+    this.write(at.length, (index, position, colour) => {
+      position.copy(at[index] ?? this.#position)
+      const given = colours[index] ?? { r: 1, g: 1, b: 1 }
+      colour.setRGB(given.r, given.g, given.b)
+    })
   }
 
-  /** The width of a dot in device pixels. */
-  sizeInPixels(pixelRatio: number): void {
-    this.material.size = TRAFFIC_DOT_PX * pixelRatio
+  /**
+   * Writes `count` dots: the one at each index is placed, and coloured, by `dot` into the two
+   * vectors it is given. They are written into the buffers of the frame before, so that a scene
+   * with dots running on its lines makes nothing anew from one frame to the next.
+   */
+  write(count: number, dot: (index: number, position: Vector3, colour: Color) => void): void {
+    const { positions, colours, position, colour } = buffersOf(this.geometry, Math.max(count, 1), true)
+    for (let index = 0; index < count; index += 1) {
+      this.#position.set(0, 0, 0)
+      this.#colour.set(1, 1, 1)
+      dot(index, this.#position, this.#colour)
+      const at = index * 3
+      positions[at] = this.#position.x
+      positions[at + 1] = this.#position.y
+      positions[at + 2] = this.#position.z
+      colours[at] = this.#colour.r
+      colours[at + 1] = this.#colour.g
+      colours[at + 2] = this.#colour.b
+    }
+    position.needsUpdate = true
+    if (colour !== null) {
+      colour.needsUpdate = true
+    }
+    this.geometry.setDrawRange(0, count)
   }
 
   /** Lets the picture and the drawing go. */

@@ -210,6 +210,9 @@ export const BODY_RANGE_M = 120
 /** How long a dot of traffic takes to run along a line, in seconds. */
 const LINK_DOT_SECONDS = 1.6
 
+/** How much the wash over a blocking building grows its box, about its centre, so that the wash lies outside the walls. */
+const BLOCKAGE_WASH_GROWTH = 1.004
+
 /** How high above a station its tag is anchored, in metres. */
 const TAG_LIFT_M = 2.5
 
@@ -228,7 +231,14 @@ interface ActiveLink {
   readonly from: Vector3
   readonly to: Vector3
   readonly dots: number
-  readonly colour: string
+  /** The station's colour, as the dots are drawn in it. */
+  readonly colour: Color
+}
+
+/** One dot of traffic: which line it runs along, and which of the line's dots it is. */
+interface RunningDot {
+  readonly link: ActiveLink
+  readonly ordinal: number
 }
 
 /** What the field `twinId` of an object names: the node or the body the object draws. */
@@ -428,9 +438,14 @@ export class TwinScene3D {
   #tagPictures = new Map<string, { readonly texture: Texture | null; readonly pixels: { readonly width: number; readonly height: number } }>()
   #stationOn = new Map<string, string | null>()
   #lines: DrawnAccessLine[] = []
-  #activeLinks: ActiveLink[] = []
+  /** Every dot of traffic that runs on the lines, each with the line it runs along. */
+  #dots: RunningDot[] = []
   #pulses: DrawnPulse[] = []
   #handoverMarks: HandoverMark[] = []
+  /** The window whose handovers were last rung, as the time it ends at; null where it is not known. */
+  #ringedWindow: number | null = null
+  /** The terminals whose ring faded in the window being shown, and are not rung again in it. */
+  #fadedRings = new Set<string>()
   #blockage: BlockageMark | null = null
   #rays = new Map<string, Line2>()
   #highlighted: readonly string[] = []
@@ -443,6 +458,7 @@ export class TwinScene3D {
 
   constructor(twin: TwinScene, colours: TwinSceneColours = NEUTRAL_SCENE_COLOURS) {
     this.#colours = colours
+    this.#overlay.name = "overlay"
     this.scene.add(this.#place, this.#effects, this.#selection, this.#overlay)
     this.#bounds = boundsOfScene(twin.bounds)
     this.#landmarks = landmarksOf(twin)
@@ -860,19 +876,18 @@ export class TwinScene3D {
 
   /**
    * Stands each tag over what it names at a size in pixels, for a viewport `heightPx` pixels
-   * high on a screen of `pixelRatio` device pixels to a pixel, and keeps the sky and the fade
-   * about the camera. Called before each frame is drawn.
+   * high, and keeps the sky and the fade about the camera. Called before each frame is drawn.
+   * The marks and the dots need nothing from the screen: their size is in pixels of the page, and
+   * the renderer scales it by the screen's device pixels to a pixel itself.
    */
-  syncOverlay(widthPx: number, heightPx: number, pixelRatio: number): void {
+  syncOverlay(widthPx: number, heightPx: number): void {
     this.#tags?.layout(this.camera, heightPx)
-    this.#marks?.sizeInPixels(pixelRatio)
-    this.#traffic?.sizeInPixels(pixelRatio)
     // The camera may have come near nodes since the window was drawn: they get their bodies now.
     this.#bodies?.set(this.#bodyEntries, this.camera.position, BODY_RANGE_M)
-    // The lines are so many pixels wide, and need to know how many pixels the view has.
+    // The lines are so many pixels of the page wide, and need to know how many the view has.
     const lineMaterials = [this.#linkMaterial, this.#linkMaterialBright, ...[...this.#rays.values()].map((line) => line.material as LineMaterial)]
     for (const material of lineMaterials) {
-      material?.resolution.set(widthPx * pixelRatio, heightPx * pixelRatio)
+      material?.resolution.set(widthPx, heightPx)
     }
     this.#sky?.follow(this.camera, this.#target, reachOf(this.#bounds))
   }
@@ -975,7 +990,13 @@ export class TwinScene3D {
     this.#tagPictures.clear()
     this.#stationOn.clear()
     this.#lines = []
-    this.#activeLinks = []
+    this.#dots = []
+    // The two drawings of the lines were let go with the overlay that held them: they are made
+    // again, and stand in the overlay again, the next time the lines are drawn.
+    this.#links = null
+    this.#linksBright = null
+    this.#linkMaterial = null
+    this.#linkMaterialBright = null
     this.#pulses = []
     this.#handoverMarks = []
     this.#blockage = null
@@ -1121,10 +1142,13 @@ export class TwinScene3D {
   /** The outline of a body that belongs to a Live Site. */
   #outlineOf(obstacle: SceneObstacle): LineSegments | null {
     let geometry: BufferGeometry | null = null
+    // A box or a cylinder is made centred where it is, and a body's place is its foot: it is lifted
+    // to stand on the ground, as the walls are drawn.
+    const height = obstacle.size[2]
     if (obstacle.shape === "box") {
-      geometry = new BoxGeometry(obstacle.size[0], obstacle.size[2], obstacle.size[1])
+      geometry = new BoxGeometry(obstacle.size[0], height, obstacle.size[1]).translate(0, height / 2, 0)
     } else if (obstacle.shape === "cylinder") {
-      geometry = new CylinderGeometry(obstacle.size[0] / 2, obstacle.size[0] / 2, obstacle.size[2], 16)
+      geometry = new CylinderGeometry(obstacle.size[0] / 2, obstacle.size[0] / 2, height, 16).translate(0, height / 2, 0)
     } else {
       const body = polygonBody(obstacle)
       if (body !== null) {
@@ -1394,7 +1418,7 @@ export class TwinScene3D {
   // -- the lines and their traffic ---------------------------------------------------------
 
   #trafficDotCount(): number {
-    return this.#activeLinks.reduce((sum, link) => sum + link.dots, 0)
+    return this.#dots.length
   }
 
   #drawLinks(twin: TwinScene, drawnAt: Map<string, Vector3>, selectedNodeId: string | null): void {
@@ -1448,7 +1472,7 @@ export class TwinScene3D {
     }
     fill(this.#links, this.#lines.filter((line) => !line.emphasised))
     fill(this.#linksBright, this.#lines.filter((line) => line.emphasised))
-    this.#activeLinks = []
+    const active: ActiveLink[] = []
     for (const line of this.#lines) {
       const terminal = drawnAt.get(line.terminalId)
       const station = drawnAt.get(line.stationId)
@@ -1456,8 +1480,15 @@ export class TwinScene3D {
         continue
       }
       // Uplink runs from the terminal to the station, downlink the other way.
-      this.#activeLinks.push({ from: line.direction === "uplink" ? terminal : station, to: line.direction === "uplink" ? station : terminal, dots: line.dots, colour: line.colour })
+      active.push({
+        from: line.direction === "uplink" ? terminal : station,
+        to: line.direction === "uplink" ? station : terminal,
+        dots: line.dots,
+        colour: new Color(line.colour),
+      })
     }
+    // Every dot that runs, named once here: a frame then writes each of them where it has got to.
+    this.#dots = active.flatMap((link) => Array.from({ length: link.dots }, (_, ordinal) => ({ link, ordinal })))
   }
 
   #links: LineSegments2 | null = null
@@ -1469,18 +1500,18 @@ export class TwinScene3D {
     if (this.#traffic === null) {
       return
     }
-    const at: Vector3[] = []
-    const colours: { r: number; g: number; b: number }[] = []
-    for (const link of this.#activeLinks) {
-      const colour = new Color(link.colour)
-      for (let dot = 0; dot < link.dots; dot += 1) {
-        // Each dot sets off a moment after the one before it, and runs the line again and again.
-        const along = (this.#clock / LINK_DOT_SECONDS + dot / link.dots + link.from.x * 0.017) % 1
-        at.push(link.from.clone().lerp(link.to, along))
-        colours.push({ r: colour.r, g: colour.g, b: colour.b })
+    // Where the traffic is stilled, no dot is drawn; where it runs, each dot is written where it
+    // has got to, into the buffers of the frame before.
+    this.#traffic.write(this.#trafficFlowing ? this.#dots.length : 0, (index, at, colour) => {
+      const dot = this.#dots[index]
+      if (dot === undefined) {
+        return
       }
-    }
-    this.#traffic.set(this.#trafficFlowing ? at : [], colours)
+      // Each dot sets off a moment after the one before it, and runs the line again and again.
+      const along = (this.#clock / LINK_DOT_SECONDS + dot.ordinal / dot.link.dots + dot.link.from.x * 0.017) % 1
+      at.copy(dot.link.from).lerp(dot.link.to, along)
+      colour.copy(dot.link.colour)
+    })
   }
 
   // -- what blocks a way, and what a handover leaves -------------------------------------------
@@ -1543,7 +1574,15 @@ export class TwinScene3D {
         this.#highlights.push(tint)
       }
       if (obstacle.shape === "box") {
-        const wash = new Mesh(new BoxGeometry(obstacle.size[0], obstacle.size[2], obstacle.size[1]), new MeshBasicMaterial({ color: this.#colours.highlight, transparent: true, opacity: 0.2, depthWrite: false }))
+        // The wash is the building's own box, grown by a hair about its centre so that each of its
+        // faces lies just outside the wall it covers and never in it, where it would flicker. The
+        // box is centred where it is made, and a building's place is its foot: it is lifted to stand.
+        const height = obstacle.size[2]
+        const box = new BoxGeometry(obstacle.size[0], height, obstacle.size[1])
+        box.scale(BLOCKAGE_WASH_GROWTH, BLOCKAGE_WASH_GROWTH, BLOCKAGE_WASH_GROWTH)
+        box.translate(0, height / 2, 0)
+        const wash = new Mesh(box, new MeshBasicMaterial({ color: this.#colours.highlight, transparent: true, opacity: 0.2, depthWrite: false }))
+        wash.name = `blockage-wash-${id}`
         wash.applyMatrix4(placementOf(obstacle))
         wash.userData["twinId"] = id
         this.#effects.add(wash)
@@ -1555,15 +1594,25 @@ export class TwinScene3D {
   }
 
   #beginPulses(twin: TwinScene, drawnAt: Map<string, Vector3>): void {
-    this.#handoverMarks = twin.handoverPulses.map((handover) => ({
-      nodeId: handover.nodeId,
-      fromId: handover.fromId,
-      toId: handover.toId,
-      label: `切换 → ${handover.toId}`,
-    }))
+    // A handover rings once in the window it happened in. The window is known by the time it ends
+    // at; when that changes, the rings that faded in the window before are forgotten, and a
+    // playback that comes back to a window rings its handovers again.
+    const window = twin.simTimeS ?? null
+    if (window !== this.#ringedWindow) {
+      this.#ringedWindow = window
+      this.#fadedRings.clear()
+    }
+    this.#handoverMarks = twin.handoverPulses
+      .filter((handover) => !this.#fadedRings.has(handover.nodeId))
+      .map((handover) => ({
+        nodeId: handover.nodeId,
+        fromId: handover.fromId,
+        toId: handover.toId,
+        label: `切换 → ${handover.toId}`,
+      }))
     for (const handover of twin.handoverPulses) {
       const at = drawnAt.get(handover.nodeId)
-      if (at === undefined || this.#pulses.some((pulse) => pulse.nodeId === handover.nodeId)) {
+      if (at === undefined || this.#fadedRings.has(handover.nodeId) || this.#pulses.some((pulse) => pulse.nodeId === handover.nodeId)) {
         continue
       }
       const colour = this.#nodeColour.get(handover.toId) ?? this.#colours.pulse
@@ -1586,6 +1635,8 @@ export class TwinScene3D {
     for (const pulse of this.#pulses.filter((candidate) => candidate.age >= HANDOVER_RING_SECONDS)) {
       this.#effects.remove(pulse.mesh)
       disposeOf(pulse.mesh)
+      // Its ring has faded in this window: the same window does not ring it again.
+      this.#fadedRings.add(pulse.nodeId)
     }
     this.#pulses = this.#pulses.filter((pulse) => pulse.age < HANDOVER_RING_SECONDS)
     if (this.#pulses.length === 0) {

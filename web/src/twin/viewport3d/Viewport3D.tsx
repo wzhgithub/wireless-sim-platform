@@ -200,6 +200,7 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
       cameraRequest={order}
       followedNodeId={followedNodeId}
       basemapUri={basemapUri}
+      trafficFlowing={trafficFlowing}
       onHover={setHover}
       className="h-full w-full border-0"
     >

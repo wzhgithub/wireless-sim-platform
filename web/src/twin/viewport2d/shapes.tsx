@@ -138,25 +138,29 @@ export function SceneryShape({ item }: { readonly item: SceneScenery }): ReactEl
  * The line from a terminal to the station serving it, in the station's colour, with dots
  * running along it where traffic flows: towards the station for uplink, away from it for
  * downlink, and as many of them as the traffic's rate. The dots are an illustration of the
- * traffic, not a count of its packets.
+ * traffic, not a count of its packets. Where the traffic is stilled no dot is drawn, as the
+ * three-dimensional scene draws none.
  */
 export function AccessLineMark({
   line,
   from,
   to,
   stationOrder = [],
+  trafficFlowing = true,
 }: {
   readonly line: AccessLine
   readonly from: SceneNode
   readonly to: SceneNode
   readonly stationOrder?: StationOrder
+  /** Whether the dots of traffic run along the line. */
+  readonly trafficFlowing?: boolean
 }): ReactElement {
   const theme = useChartTheme()
   const colour = colourOfStation(line.stationId, stationOrder, theme) ?? theme.primary
   // Traffic runs from the sender to the receiver.
   const [start, end] = line.direction === "uplink" ? [from, to] : [to, from]
   const path = `M ${start.position[0]} ${start.position[1]} L ${end.position[0]} ${end.position[1]}`
-  const dots = trafficDotCount(line)
+  const dots = trafficFlowing ? trafficDotCount(line) : 0
   return (
     <line
       data-access-line={`${line.terminalId}>${line.stationId}`}

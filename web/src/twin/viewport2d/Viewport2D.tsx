@@ -54,6 +54,8 @@ export interface Viewport2DProps {
   readonly followedNodeId?: string | null
   /** A picture drawn under the place, from the console's own origin; one from another site is not drawn. */
   readonly basemapUri?: string | null
+  /** Whether the dots of traffic run along the access lines; they do unless a page stills them, as while a playback is paused. */
+  readonly trafficFlowing?: boolean
   /** A page's own layer, drawn over the place in the venue's metres. */
   readonly children?: ReactNode
   /** Tells the page where the pointer is on the ground. */
@@ -101,6 +103,7 @@ export function Viewport2D({
   cameraRequest,
   followedNodeId = null,
   basemapUri = null,
+  trafficFlowing = true,
   children,
   onGroundPointer,
   onHover,
@@ -289,7 +292,7 @@ export function Viewport2D({
               const from = nodeOf(line.terminalId)
               const to = nodeOf(line.stationId)
               return from !== undefined && to !== undefined ? (
-                <AccessLineMark key={`${line.terminalId}>${line.stationId}`} line={line} from={from} to={to} stationOrder={stationOrder} />
+                <AccessLineMark key={`${line.terminalId}>${line.stationId}`} line={line} from={from} to={to} stationOrder={stationOrder} trafficFlowing={trafficFlowing} />
               ) : null
             })}
           </g>

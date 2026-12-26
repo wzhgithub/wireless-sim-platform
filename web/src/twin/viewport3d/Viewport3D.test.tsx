@@ -33,14 +33,14 @@ const scene = buildTwinScene({
 let camera: CameraControls | null = null
 
 /** The viewport with the camera controls a page keeps, and what the page chose. */
-function Harness({ onSelect, coverage, onScene }: { readonly onSelect?: (nodeId: string | null) => void; readonly coverage?: CoverageOverlaySpec | null; readonly onScene?: (made: TwinScene3D) => void }): ReactElement {
+function Harness({ onSelect, coverage, onScene, scene: shown = scene, trafficFlowing }: { readonly onSelect?: (nodeId: string | null) => void; readonly coverage?: CoverageOverlaySpec | null; readonly onScene?: (made: TwinScene3D) => void; readonly scene?: TwinScene; readonly trafficFlowing?: boolean }): ReactElement {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const controls = useCameraControls(selectedNodeId)
   camera = controls
   return (
     <>
       <Viewport3D
-        scene={scene}
+        scene={shown}
         selectedNodeId={selectedNodeId}
         onSelect={(nodeId) => {
           setSelectedNodeId(nodeId)
@@ -48,6 +48,7 @@ function Harness({ onSelect, coverage, onScene }: { readonly onSelect?: (nodeId:
         }}
         camera={controls}
         coverage={coverage}
+        trafficFlowing={trafficFlowing}
         onScene={onScene}
       />
       <output aria-label="相机指令">{`${controls.order.preset}#${controls.order.serial}`}</output>
@@ -145,6 +146,21 @@ describe("the 3D viewport where WebGL is not to be had", () => {
     expect(viewport.getAttribute("data-mode")).toBe("compat")
     expect(within(viewport).getByRole("application", { name: "场所平面图" })).toBeDefined()
     expect(within(viewport).getByRole("status", { name: "视图状态" }).textContent).toContain("WebGL")
+  })
+
+  it("stills the dots on the plan's lines too when the traffic is stilled, as while a playback is paused", () => {
+    // A window in which the terminals carried traffic: its lines have dots.
+    const flowing = buildTwinScene({ venue: venueFixture(), meta: playbackMetaFixture({ stationCount: 2, terminalCount: 6 }), frame: playbackFrameFixture(0, { stationCount: 2, terminalCount: 6 }), selectedNodeId: null })
+    const first = render(<Harness scene={flowing} />)
+    expect(document.querySelector("[data-traffic-dot]")).not.toBeNull()
+
+    first.unmount()
+    render(<Harness scene={flowing} trafficFlowing={false} />)
+
+    expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("compat")
+    expect(document.querySelector("[data-traffic-dot]")).toBeNull()
+    // The lines themselves stay.
+    expect(document.querySelectorAll('[data-layer="access-lines"] [data-access-line]')).toHaveLength(flowing.accessLines.length)
   })
 
   it("asks for no WebGL context anywhere, neither for the view nor for a small view shown beside it", () => {

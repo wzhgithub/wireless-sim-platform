@@ -1,3 +1,5 @@
+import { LineSegments, Mesh, Points, Vector3 } from "three"
+import type { PointsMaterial } from "three"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { chartThemeFor } from "../../ui/chartTheme"
 import type { CoverageFieldResponseJson, PlaybackMetaJson, TerminalWindowSampleJson, TwinVenueJson } from "../api/types"
@@ -6,10 +8,11 @@ import { buildTwinScene } from "../shared/twinScene"
 import type { TwinScene } from "../shared/twinScene"
 import { coverageOfDelta, coverageOfField } from "./coverageOverlay"
 import { coverageColour } from "../workbench/coverageMath"
+import { MARK_PX, TRAFFIC_DOT_PX } from "./marks"
 import { PLACE_COLOURS } from "./placeColours"
 import { poseForPreset } from "./cameraRig"
 import { sceneColoursOf } from "./TwinScene3D"
-import { TwinScene3D } from "./TwinScene3D"
+import { HANDOVER_RING_SECONDS, TwinScene3D } from "./TwinScene3D"
 
 const theme = chartThemeFor("light")
 
@@ -253,16 +256,36 @@ describe("the light of the place", () => {
 })
 
 describe("what tells a node apart", () => {
-  it("is a mark of a size in pixels, whatever the distance: a pedestrian's is as wide from across the park as from its street", () => {
+  /** The material one drawing of points is drawn with. */
+  const pointsMaterialOf = (rig: TwinScene3D, name: string): PointsMaterial => {
+    const points = rig.scene.getObjectByName(name)
+    if (!(points instanceof Points)) {
+      throw new Error(`no drawing named ${name}`)
+    }
+    return points.material as PointsMaterial
+  }
+
+  it("is a mark of a size in pixels, whatever the distance and the screen: drawn without shrinking with distance, and as wide on a screen of two device pixels to a pixel as on one", () => {
     const rig = parkRig()
-    expect(rig.markDiameterPx(terminalId(1))).toBe(9)
-    expect(rig.markDiameterPx(terminalId(PARK_COUNTS.pedestrians + 1))).toBe(10)
-    expect(rig.markDiameterPx(terminalId(TERMINALS))).toBe(11)
+    // The renderer scales a point's size by the screen's device pixels itself, so the size stays in pixels of the page.
+    expect(pointsMaterialOf(rig, "mark-dot").size).toBe(MARK_PX.dot)
+    expect(pointsMaterialOf(rig, "mark-square").size).toBe(MARK_PX.square)
+    expect(pointsMaterialOf(rig, "mark-lens").size).toBe(MARK_PX.lens)
+    expect(pointsMaterialOf(rig, "traffic").size).toBe(TRAFFIC_DOT_PX)
+    expect(pointsMaterialOf(rig, "mark-dot").sizeAttenuation).toBe(false)
+    expect(pointsMaterialOf(rig, "traffic").sizeAttenuation).toBe(false)
+    expect(rig.markDiameterPx(terminalId(1))).toBe(MARK_PX.dot)
+    expect(rig.markDiameterPx(terminalId(PARK_COUNTS.pedestrians + 1))).toBe(MARK_PX.square)
+    expect(rig.markDiameterPx(terminalId(TERMINALS))).toBe(MARK_PX.lens)
 
     rig.setPose({ position: [0, -300, 200], target: [0, 0, 0] })
-    const far = rig.markDiameterPx(terminalId(1))
+    rig.syncOverlay(1440, 900)
+    const atOne = pointsMaterialOf(rig, "mark-dot").size
     rig.setPose({ position: [-398, -278, 2.5], target: [-400, -280, 1.5] })
-    expect(rig.markDiameterPx(terminalId(1))).toBe(far)
+    rig.syncOverlay(1440, 900)
+
+    expect(pointsMaterialOf(rig, "mark-dot").size).toBe(atOne)
+    expect(pointsMaterialOf(rig, "traffic").size).toBe(TRAFFIC_DOT_PX)
   })
 
   it("draws a terminal in the colour of its station, and a station's tag in the station's own colour", () => {
@@ -411,6 +434,79 @@ describe("the mark of a handover and the mark of a blockage", () => {
     expect(rig.highlightedObstacleIds()).toEqual(["bldg-005"])
     expect(rig.rayCount()).toBe(1)
     expect(rig.tagTextOf(terminalId(5))).toBe("ue-005 · 遮挡")
+  })
+
+  it("lays the wash over a blocking building outside its walls, so that it does not lie in them", () => {
+    const rig = parkRig(parkScene(OCCLUSION.fromWindow + 5, terminalId(5)))
+    const wash = rig.scene.getObjectByName("blockage-wash-bldg-005")
+    const building = parkScene().obstacles.find((obstacle) => obstacle.id === "bldg-005")
+    if (!(wash instanceof Mesh) || building === undefined) {
+      throw new Error("no wash over the building")
+    }
+    // The building's box in the scene's axes: its position is its foot's centre, and its depth runs along −y.
+    const [x, y, z] = building.position
+    const [width, depth, height] = building.size
+    const walls: readonly (readonly [number, number])[] = [
+      [x - width / 2, x + width / 2],
+      [z, z + height],
+      [-y - depth / 2, -y + depth / 2],
+    ]
+    wash.geometry.computeBoundingBox()
+    const local = wash.geometry.boundingBox!
+    // Every corner of the wash, in the scene's axes, lies a hair outside the walls' box on every axis.
+    const corners = [local.min, local.max]
+    for (const cx of corners) {
+      for (const cy of corners) {
+        for (const cz of corners) {
+          const corner = new Vector3(cx.x, cy.y, cz.z).applyMatrix4(wash.matrixWorld)
+          const outside = [corner.x, corner.y, corner.z].map((value, axis) => {
+            const [low, high] = walls[axis]!
+            return value < low ? low - value : value > high ? value - high : 0
+          })
+          expect(Math.min(...outside)).toBeGreaterThan(0.001)
+        }
+      }
+    }
+    // A hair, and no more: the wash is the building's own size, and not another building.
+    expect(local.max.x - local.min.x).toBeLessThan(width * 1.01)
+    expect(local.max.y - local.min.y).toBeLessThan(height * 1.01)
+    expect(local.max.z - local.min.z).toBeLessThan(depth * 1.01)
+
+    // The outline drawn round the same building stands on the ground and reaches its roof: a
+    // building's place is its foot, and the outline is lifted to stand as the walls are drawn.
+    const outline = rig.scene.getObjectByName("blockage-bldg-005")
+    if (!(outline instanceof LineSegments)) {
+      throw new Error("no outline round the building")
+    }
+    const drawn = outline.geometry.clone().applyMatrix4(outline.matrixWorld)
+    drawn.computeBoundingBox()
+    expect(drawn.boundingBox!.min.y).toBeCloseTo(walls[1]![0], 3)
+    expect(drawn.boundingBox!.max.y).toBeCloseTo(walls[1]![1], 3)
+    drawn.dispose()
+  })
+
+  it("rings a handover once in the window it happened in: drawn again after its ring has faded, the same window neither rings it nor tags it, and another window rings its own", () => {
+    const scene = parkScene(HANDOVER.windowIndex)
+    const rig = parkRig(scene)
+    expect(rig.handoverPulseIds()).toEqual([terminalId(4)])
+    rig.advance(HANDOVER_RING_SECONDS + 0.1)
+    expect(rig.handoverPulseIds()).toEqual([])
+    expect(rig.tagTextOf(terminalId(4))).toBeNull()
+
+    // A page draws the same window again when a node is chosen while the playback is paused on it.
+    rig.update(parkScene(HANDOVER.windowIndex, terminalId(4)), terminalId(4))
+
+    expect(rig.handoverPulseIds()).toEqual([])
+    expect(rig.handoverMarks()).toEqual([])
+    expect(rig.tagTextOf(terminalId(4))).toBe("ue-004")
+
+    // The window after carries a handover of its own: it rings.
+    const next: TwinScene = { ...parkScene(HANDOVER.windowIndex + 1), handoverPulses: [{ ...scene.handoverPulses[0]!, simTimeS: (scene.simTimeS ?? 0) + 0.1 }] }
+    expect(next.simTimeS).not.toBe(scene.simTimeS)
+    rig.update(next)
+
+    expect(rig.handoverPulseIds()).toEqual([terminalId(4)])
+    expect(rig.tagTextOf(terminalId(4))).toBe("切换 → gnb-03")
   })
 })
 

@@ -119,11 +119,24 @@ function bodyGeometry(kind: BodyKind): BufferGeometry {
     default:
       parts.push(part([0.8, 0.8, 0.8], [0, 0.4, 0]))
   }
-  const geometry = mergeGeometries(parts, false) ?? new BoxGeometry(0.8, 0.8, 0.8).translate(0, 0.4, 0)
+  // A box and a cylinder keep a corner once and list their faces by its number; a ball lists a
+  // corner for every face. The two kinds are not merged as they stand, so every part is brought to
+  // the ball's kind first: a corner for every face.
+  const corners = parts.map((piece): BufferGeometry => (piece.index === null ? piece : piece.toNonIndexed()))
+  const merged = mergeGeometries(corners, false)
   for (const piece of parts) {
     piece.dispose()
   }
-  return geometry
+  for (const [index, piece] of corners.entries()) {
+    if (piece !== parts[index]) {
+      piece.dispose()
+    }
+  }
+  if (merged === null) {
+    // Nothing to draw the figure with: one box stands for it, so that the node is not lost.
+    return new BoxGeometry(0.8, 0.8, 0.8).translate(0, 0.4, 0)
+  }
+  return merged
 }
 
 const KINDS: readonly BodyKind[] = ["pedestrian", "vehicle", "camera", "drone", "robot_dog", "other"]

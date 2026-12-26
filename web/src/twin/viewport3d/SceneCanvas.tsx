@@ -312,7 +312,7 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
       if (drawn.takeShadowDirty()) {
         drawingRef.shadowMap.needsUpdate = true
       }
-      drawn.syncOverlay(element.clientWidth, element.clientHeight, drawingRef.getPixelRatio())
+      drawn.syncOverlay(element.clientWidth, element.clientHeight)
       const bearing = Math.round(azimuthOf(drawn.pose()))
       if (bearing !== lastBearing) {
         lastBearing = bearing

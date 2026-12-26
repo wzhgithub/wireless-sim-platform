@@ -247,6 +247,25 @@ describe("the two-dimensional viewport", () => {
     }
   })
 
+  it("draws no dots on the lines when the traffic is stilled, as while a playback is paused, and keeps the lines themselves", () => {
+    const frame = playbackFrameFixture(0, shape)
+    const scene = buildTwinScene({ venue: venueFixture(), meta: playbackMetaFixture(shape), frame, selectedNodeId: null })
+
+    const { unmount } = render(<Viewport2D scene={scene} selectedNodeId={null} onSelect={() => undefined} trafficFlowing={false} />)
+
+    expect(document.querySelector("[data-traffic-dot]")).toBeNull()
+    expect(document.querySelector("animateMotion")).toBeNull()
+    // The lines are drawn as they were, in their stations' colours.
+    expect(document.querySelectorAll('[data-layer="access-lines"] [data-access-line]')).toHaveLength(scene.accessLines.length)
+    expect(scene.accessLines.some((line) => line.active)).toBe(true)
+
+    unmount()
+    render(<Viewport2D scene={scene} selectedNodeId={null} onSelect={() => undefined} />)
+
+    // Unless a page stills the traffic, the dots run.
+    expect(document.querySelector("[data-traffic-dot]")).not.toBeNull()
+  })
+
   it("rings a terminal in the window it hands over in, and draws a station that is off as off", () => {
     render(<Viewport2D scene={sceneOf(HANDOVER.windowIndex, "ue-001")} selectedNodeId={"ue-001"} onSelect={() => undefined} />)
 
