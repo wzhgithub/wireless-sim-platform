@@ -28,6 +28,11 @@ blackboard writes (:class:`~wsim.contracts.TickBatchResponse`).
   :class:`~wsim.contracts.GpuInferencePool`. Every mode evaluates the *same* request through the
   same :func:`invoke_tick_batch`, and every value that crosses a plugin is rebuilt from JSON
   types, so a policy behaves identically wherever it runs.
+* **A policy that computes with a model** — one that offers ``bind_device`` — is handed the device
+  the host has before its first batch, in every isolation (ADR-0016): CUDA where PyTorch reports it
+  and the CPU elsewhere. The pool hands it to the instances it builds; this bridge, to the ones it
+  builds itself, and the worker process to the one it hosts. After the run :meth:`policy_models`
+  says what each was handed, and the runner writes it on the ``RunManifest``.
 
 What the bridge does with an answer
 -----------------------------------
@@ -67,7 +72,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from wsim.compiler import knob_owner_key, validate_against_schema
 from wsim.contracts import (
@@ -97,6 +102,7 @@ from wsim.contracts import (
 )
 from wsim.contracts.errors import ControlTimeoutError
 from wsim.contracts.ipc import TickBatchRequest, TickBatchResponse
+from wsim.contracts.models import PolicyModelRecord
 from wsim.contracts.protocols import (
     ControlPolicyPlugin,
     ControlStepHook,
@@ -106,6 +112,9 @@ from wsim.contracts.protocols import (
 )
 from wsim.runtime.blackboard import FrozenBlackboard, ScopedControlBlackboard
 from wsim.store.rng import SeededRng, derive_stream_seed
+
+if TYPE_CHECKING:  # ``wsim.gpu_pool`` imports this module: it is imported here only when needed
+    from wsim.gpu_pool.device import ComputeDevice
 
 __all__ = [
     "CENTRALIZED_STATE_KEY",
@@ -720,6 +729,12 @@ def _serve(entrypoint: str) -> int:
 
         try:
             plugin = load_entrypoint(entrypoint)
+            # A policy that computes with a model takes the device of this host here too, in the
+            # process that will compute its batches.
+            from wsim.gpu_pool.device import model_compute_device
+            from wsim.gpu_pool.model_policy import hand_device
+
+            hand_device(plugin, model_compute_device())
         except WsimError as error:
             send(
                 {
@@ -1399,12 +1414,45 @@ class TickBatchedControlBridge(ControlStepHook):
         self.blackboard = ScopedControlBlackboard.for_plan(plan)
         self._hosts: dict[tuple[str, str], _WorkerHost] = {}
         self._instances: list[_Instance] = []
+        self._gpu_pool = gpu_pool
+        self._model_policies: dict[tuple[str, str], ControlPolicyPlugin] = {}
+        self._handed_device: ComputeDevice | None = None
         try:
             self._bind(manifests, plugins, gpu_pool, worker_startup_timeout_s)
         except BaseException:
             self._close_workers()
             raise
         self._calendar = ControlCalendar.for_plan(plan)
+
+    def _hand_model_device(self, policy: ControlPolicyPlugin | None, key: tuple[str, str]) -> None:
+        """Hand ``policy`` the device of this run when it computes with a model, and remember it.
+
+        The pool does the same for the instances it builds itself; this is for the instance the
+        bridge builds, which answers the fallbacks of a pooled or isolated policy and the batches of
+        an ``in_process`` one.
+        """
+        from wsim.gpu_pool.model_policy import computes_with_model, hand_device
+
+        if policy is None or not computes_with_model(policy):
+            return
+        hand_device(policy, self._model_device())
+        self._model_policies[key] = policy
+
+    def _model_device(self) -> ComputeDevice:
+        """The device a model policy of this bridge is handed.
+
+        It is the device of the pool when the pool says what it serves on — so that a policy
+        computes where the pool computes — and otherwise the host's. It is found when a model
+        policy is first met, so that a plan without one never asks PyTorch anything.
+        """
+        if self._handed_device is None:
+            from wsim.gpu_pool.device import ComputeDevice, model_compute_device
+
+            pool_device = getattr(self._gpu_pool, "device", None)
+            self._handed_device = model_compute_device(
+                pool_device if isinstance(pool_device, ComputeDevice) else None
+            )
+        return self._handed_device
 
     # -- construction ------------------------------------------------------------
 
@@ -1511,6 +1559,7 @@ class TickBatchedControlBridge(ControlStepHook):
         fallback_plugin = None
         if source is not None:
             fallback_plugin = instantiate(source, what=what)
+        self._hand_model_device(fallback_plugin, key)
         if manifest.isolation is ExecutionIsolation.SUBPROCESS_IPC:
             host = self._hosts.get(key)
             if host is None:
@@ -1581,6 +1630,38 @@ class TickBatchedControlBridge(ControlStepHook):
     def fallbacks(self) -> tuple[ControlFallback, ...]:
         """Diagnosis of every batch that was answered by a fallback action, in decision order."""
         return tuple(self._fallbacks)
+
+    def policy_models(self) -> dict[str, PolicyModelRecord]:
+        """What each ``Control Policy Plugin`` of this plan that computes with a model was handed,
+        as the ``RunManifest`` records it: ``"plugin_id@version"`` -> the device, and the digest of
+        the weights when the policy declares one.
+
+        A policy the pool serves is reported as the pool handed it. One that runs in process, or
+        in a worker process, is reported on the device of this host. A plan that schedules no such
+        policy gives an empty mapping.
+        """
+        from wsim.gpu_pool.model_policy import ModelPolicyBinding, model_sha256_of
+
+        bound_by_pool = getattr(self._gpu_pool, "model_policies", None)
+        pooled = bound_by_pool() if callable(bound_by_pool) else {}
+        records: dict[str, PolicyModelRecord] = {}
+        for instance in self._instances:
+            key = (instance.manifest.plugin_id, instance.manifest.version)
+            name = f"{key[0]}@{key[1]}"
+            if name in records:
+                continue
+            handed = pooled.get(key)
+            if handed is None:
+                built_here = self._model_policies.get(key)
+                if built_here is None:
+                    continue
+                handed = ModelPolicyBinding(self._model_device(), model_sha256_of(built_here))
+            records[name] = PolicyModelRecord(
+                device=handed.device.device,
+                backend=handed.device.backend,
+                model_sha256=handed.model_sha256,
+            )
+        return records
 
     @property
     def worker_starts(self) -> dict[str, int]:

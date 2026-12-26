@@ -10,18 +10,32 @@ Public seams
 * :func:`stack_observations`, :class:`DeterministicMlp`, :func:`array_backend` — the
   deterministic vectorised primitives a batched policy computes with (NumPy everywhere, CuPy where
   it is installed).
+* :class:`ModelPolicy` / :func:`hand_device` / :func:`model_compute_device` — the interface by which
+  a ``Control Policy Plugin`` says it computes with a model and is handed the device the host has
+  (ADR-0016): CUDA where PyTorch reports it, the CPU elsewhere.
 """
 
 from wsim.gpu_pool.batched import DeterministicMlp, array_backend, stack_observations
-from wsim.gpu_pool.device import ComputeDevice, detect_compute_device
+from wsim.gpu_pool.device import ComputeDevice, detect_compute_device, model_compute_device
+from wsim.gpu_pool.model_policy import (
+    ModelPolicy,
+    ModelPolicyBinding,
+    computes_with_model,
+    hand_device,
+)
 from wsim.gpu_pool.pool import PolicyFactory, SharedGpuInferencePool
 
 __all__ = [
     "ComputeDevice",
     "DeterministicMlp",
+    "ModelPolicy",
+    "ModelPolicyBinding",
     "PolicyFactory",
     "SharedGpuInferencePool",
     "array_backend",
+    "computes_with_model",
     "detect_compute_device",
+    "hand_device",
+    "model_compute_device",
     "stack_observations",
 ]

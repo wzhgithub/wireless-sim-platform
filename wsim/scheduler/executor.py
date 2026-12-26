@@ -669,6 +669,9 @@ class RunExecutor:
                 experiment_id=options.get("experiment_id"),
             ),
         )
+        # What the bridge knows of the model policies it handed a device is asked of the bridge
+        # itself: a hook wrapped around it may not forward the question (ADR-0016).
+        policy_models = getattr(hook, "policy_models", None)
         extra_hook = options.get("extra_hook")
         if extra_hook is not None:
             hook = extra_hook(hook)
@@ -685,6 +688,7 @@ class RunExecutor:
                 identity=identity,
                 venue_ref=options.get("venue_ref"),
                 window_ms=options.get("window_ms"),
+                policy_models=policy_models,
             )
         except WsimError as error:
             if stages is not None:

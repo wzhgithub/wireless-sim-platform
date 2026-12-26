@@ -490,6 +490,22 @@ class SimulationRunOutput(FrozenModel):
     warnings: tuple[str, ...] = ()
 
 
+class PolicyModelRecord(FrozenModel):
+    """The device a ``Control Policy Plugin`` that computes with a model ran on (ADR-0016).
+
+    A policy says it computes with a model by offering ``bind_device``; the platform then hands it
+    the device the host has — CUDA where PyTorch reports it, the CPU elsewhere — and records here
+    what it handed.
+    """
+
+    device: str = Field(min_length=1)
+    """Where the policy's batch was computed: ``cuda:0`` or ``cpu``."""
+    backend: str = Field(min_length=1)
+    """What computed it there: ``torch-cuda``, ``torch-cpu`` or ``numpy``."""
+    model_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    """The content digest of the weights the policy computed with, when it declares one."""
+
+
 class RunManifest(FrozenModel):
     run_id: str = Field(min_length=1)
     scenario_id: str = Field(min_length=1)
@@ -530,6 +546,14 @@ class RunManifest(FrozenModel):
     """
     window_ms: int = Field(default=100, gt=0)
     """Length of the statistics windows the playback aggregates a run into, in milliseconds."""
+    # Batched AI inference (ADR-0016). Added with a default, so that a manifest recorded before it
+    # existed reads as a run that scheduled no such policy.
+    model_policies: dict[str, PolicyModelRecord] = Field(default_factory=dict)
+    """``"plugin_id@version"`` -> the device each ``Control Policy Plugin`` that computes with a
+    model ran on, and the digest of the weights it ran.
+
+    Empty for a run that scheduled none.
+    """
 
 
 class JobRecord(FrozenModel):

@@ -61,7 +61,7 @@ from wsim.contracts import (
     sha256_canonical,
 )
 from wsim.contracts.errors import ControlTimeoutError, EngineExecutionError
-from wsim.contracts.models import ScenarioSpec
+from wsim.contracts.models import PolicyModelRecord, ScenarioSpec
 from wsim.contracts.protocols import (
     ArtifactStore,
     ControlStepHook,
@@ -244,6 +244,7 @@ class SimulationRunner(RunSimulator):
         identity: Mapping[str, Any] | None = None,
         venue_ref: str | None = None,
         window_ms: int | None = None,
+        policy_models: Callable[[], Mapping[str, Any]] | None = None,
     ) -> RunManifest:
         """Execute one run and archive it; see the module docstring.
 
@@ -253,6 +254,11 @@ class SimulationRunner(RunSimulator):
         ``run_id`` only when given, so that a run made without it keeps the id it always had.
         ``venue_ref`` and ``window_ms`` are written on the manifest of the run, whichever way it
         ends.
+
+        ``policy_models`` says, once the run is over, what device each ``Control Policy Plugin``
+        that computes with a model was handed (``TickBatchedControlBridge.policy_models``); it is
+        written on the manifest of a run that succeeded. The hook is asked for it when this is not
+        given: a hook that wraps the bridge and does not say itself needs it passed here.
         """
         if self._lifecycle.state is not RunnerState.CREATED:
             raise WsimError(
@@ -262,6 +268,8 @@ class SimulationRunner(RunSimulator):
         self._identity = dict(identity) if identity else None
         self._venue_ref = venue_ref
         self._window_ms = window_ms
+        self._policy_models = policy_models
+        self._control_hook = control_hook
         self._started_monotonic = time.monotonic()
         archiving = False
         succeeded = False
@@ -525,6 +533,8 @@ class SimulationRunner(RunSimulator):
                 "metrics_summary": metrics,
                 "artifact_checksums": dict(sorted(checksums.items())),
                 "control_replay_log_uri": replay_uri,
+                # What the model policies of the run were handed, known only once they ran.
+                "model_policies": policy_models_of(self._control_hook, self._policy_models),
             }
         )
         store.save_run_manifest(manifest)
@@ -845,6 +855,25 @@ def _manifest_skeleton(
         venue_ref=venue_ref,
         window_ms=window_ms if window_ms is not None else 100,
     )
+
+
+def policy_models_of(
+    control_hook: ControlStepHook | None, given: Callable[[], Mapping[str, Any]] | None
+) -> dict[str, PolicyModelRecord]:
+    """The record of the model policies of a run, for its manifest (ADR-0016).
+
+    ``given`` answers for the hook that ran the plan's control instances when it is wrapped in
+    another hook that cannot say; otherwise the hook itself is asked, through ``policy_models``.
+    A hook that says nothing — a plan without a model policy, a replay, or a hook of another kind —
+    gives an empty mapping. Each record is validated as the manifest's, so that what is written
+    is what the contract holds.
+    """
+    answer = given if given is not None else getattr(control_hook, "policy_models", None)
+    if not callable(answer):
+        return {}
+    return {
+        str(name): PolicyModelRecord.model_validate(record) for name, record in answer().items()
+    }
 
 
 def _termination_reason(state: RunnerState, error: BaseException) -> str:

@@ -7,6 +7,10 @@ CuPy are importable so a caller can record them as provenance — ``RunManifest.
 
 Detection is read-only: it imports a framework when it is installed and asks it what hardware it
 sees. It never allocates on a device, never raises, and never influences a decision.
+
+A ``Control Policy Plugin`` that computes with a model is handed one of these devices
+(:func:`model_compute_device`, ADR-0016): CUDA where PyTorch reports it and the CPU elsewhere.
+Nothing here imports PyTorch when it is not installed.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ import importlib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 
@@ -36,6 +41,19 @@ class ComputeDevice:
     cuda_version: str | None = None
     cupy_version: str | None = None
     numpy_version: str = ""
+
+    def torch_device(self) -> Any:
+        """The ``torch.device`` this names, when PyTorch is importable and this is one of its
+        devices (``cuda:0``, ``cpu``); ``None`` when PyTorch is not installed.
+
+        Making the object touches no hardware: a policy calls this once, when the platform hands
+        it the device, and moves its weights and its batches there.
+        """
+        if not self.backend.startswith("torch-"):
+            return None
+        torch = _optional_module("torch")
+        make = _answers(torch, "device") if torch is not None else None
+        return make(self.device) if make is not None else None
 
 
 def _text(value: object) -> str | None:
@@ -103,3 +121,23 @@ def _describe_torch(detected: ComputeDevice, torch: ModuleType) -> ComputeDevice
     if mps_available is not None and bool(_try(mps_available, False)):
         return replace(detected, backend=TORCH_MPS_BACKEND, device="mps", torch_version=version)
     return replace(detected, backend=TORCH_CPU_BACKEND, torch_version=version)
+
+
+def model_compute_device(detected: ComputeDevice | None = None) -> ComputeDevice:
+    """The device a ``Control Policy Plugin`` that computes with a model is handed (ADR-0016).
+
+    CUDA where PyTorch reports it, and the CPU elsewhere — with PyTorch where it is installed
+    (``torch-cpu``), with NumPy where it is not (``numpy``). Apple's MPS, which
+    :func:`detect_compute_device` reports for provenance, is not handed to a policy: the owner's
+    decision names CUDA and the CPU, and a policy is to compute the same actions wherever it runs.
+
+    ``detected`` is what :func:`detect_compute_device` found; it is detected here when not given.
+    Nothing is raised: a framework that cannot be imported leaves the policy on the CPU.
+    """
+    if detected is None:
+        detected = detect_compute_device()
+    if detected.backend == TORCH_CUDA_BACKEND:
+        return detected
+    if detected.backend in (TORCH_CPU_BACKEND, TORCH_MPS_BACKEND):
+        return replace(detected, backend=TORCH_CPU_BACKEND, device="cpu")
+    return replace(detected, backend=NUMPY_BACKEND, device="cpu")
