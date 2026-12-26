@@ -22,7 +22,7 @@ export function SelectBox({ className, children, ...props }: SelectBoxProps): Re
   return (
     <span className={cn("relative inline-flex w-full", className)}>
       <select
-        className="h-9 w-full min-w-0 cursor-pointer appearance-none rounded-md border border-input bg-card py-1 pr-9 pl-3 text-sm text-foreground shadow-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+        className="h-9 w-full min-w-0 cursor-pointer appearance-none rounded-control border border-input bg-card py-1 pr-9 pl-3 text-control text-foreground shadow-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
         {...props}
       >
         {children}
@@ -50,7 +50,7 @@ export function LabeledField({ label, hint, className, children }: LabeledFieldP
   const hintId = useId()
   return (
     <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
-      <label className="text-sm font-medium text-foreground" htmlFor={id}>
+      <label className="text-control font-medium text-foreground" htmlFor={id}>
         {label}
       </label>
       {cloneElement(children, hint !== undefined ? { id, "aria-describedby": hintId } : { id })}
@@ -126,9 +126,9 @@ export function RadioChoice<Value extends string>({
           <label
             key={option.value}
             className={cn(
-              "flex cursor-pointer items-start gap-2.5 rounded-lg border border-border px-3 py-2.5 text-sm transition-colors",
+              "flex cursor-pointer items-start gap-2.5 rounded-control border border-border px-3 py-2.5 text-sm transition-colors",
               option.value === value
-                ? "border-ring/50 bg-link-soft text-foreground"
+                ? "border-input-hover bg-link-soft text-foreground"
                 : "bg-card text-foreground hover:bg-accent",
             )}
           >
@@ -183,7 +183,7 @@ export function FileField({ label, accept, className, onFile, fileName }: FileFi
   const shownName = fileName !== undefined ? fileName : chosenName
   return (
     <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
-      <label className="text-sm font-medium text-foreground" htmlFor={id}>
+      <label className="text-control font-medium text-foreground" htmlFor={id}>
         {label}
       </label>
       <input
@@ -213,7 +213,7 @@ export function FileField({ label, accept, className, onFile, fileName }: FileFi
           选择文件…
         </Button>
         {shownName !== null && (
-          <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs text-secondary-foreground">
+          <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-tag bg-muted px-2 py-1 text-xs text-secondary-foreground">
             <FileText aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="truncate font-mono">
               已选择：

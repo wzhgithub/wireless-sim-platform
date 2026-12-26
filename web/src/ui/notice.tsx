@@ -8,17 +8,17 @@ import type { ReactElement, ReactNode } from "react"
 import { cn } from "../lib/utils"
 import { Button } from "./button"
 
-/** The ground of what went wrong: a card's edge turned to red. */
+/** The ground of what went wrong: red's tint, with an edge of red. */
 const noticeFrameClasses =
-  "flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50/60 p-3 dark:border-red-500/25 dark:bg-red-500/5"
+  "flex items-start gap-2.5 rounded-tile border border-red/30 bg-red-soft p-3.5"
 
-/** The ground of what went right: a card's edge turned to the colour of success. */
+/** The ground of what went right: teal's tint, with an edge of teal. */
 const successNoticeClasses =
-  "flex items-start gap-2.5 rounded-lg border border-success/25 bg-success/5 p-3"
+  "flex items-start gap-2.5 rounded-tile border border-teal/30 bg-teal-soft p-3.5"
 
-/** The ground of a request that was refused: a card, with what says so in amber. */
+/** The ground of a request that was refused: a card, with what says so in orange. */
 export const politeNoticeClasses =
-  "flex items-start gap-2.5 rounded-lg border border-border bg-card p-3 shadow-card"
+  "flex items-start gap-2.5 rounded-tile border border-border bg-card p-3.5 shadow-card"
 
 const markOfTone = {
   error: "text-destructive",
@@ -94,7 +94,7 @@ export function AlertNotice({ children, onRetry }: AlertNoticeProps): ReactEleme
     <div role="alert" className={cn(noticeFrameClasses, "w-full")}>
       <NoticeFrame>{children}</NoticeFrame>
       {onRetry !== undefined && (
-        <Button variant="outline" size="sm" className="shrink-0 bg-card" onClick={onRetry}>
+        <Button variant="outline" size="sm" className="shrink-0" onClick={onRetry}>
           重试
         </Button>
       )}
@@ -119,13 +119,13 @@ export function EmptyState({ title, hint, action, icon, className }: EmptyStateP
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center rounded-xl border border-dashed border-border px-6 py-12 text-center",
+        "flex flex-col items-center justify-center rounded-panel border border-dashed border-border bg-card/60 px-6 py-12 text-center",
         className,
       )}
     >
       <span
         aria-hidden="true"
-        className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground [&_svg]:size-6"
+        className="flex size-12 items-center justify-center rounded-tile bg-blue-soft text-blue-text [&_svg]:size-6"
       >
         {icon ?? <Inbox />}
       </span>

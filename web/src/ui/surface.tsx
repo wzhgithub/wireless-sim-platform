@@ -1,7 +1,8 @@
 /**
- * What a page is laid out with, as a dashboard in the manner of shadcn/ui: a page's heading, a
- * card and a card with its name, the numbers a page leads with, a table of records, the fields of
- * one record, a line between two things, and the state of a thing in a word.
+ * What a page is laid out with, in the manner of the reference pages (ADR-0014): a page's
+ * heading, a card and a white panel with its name, set off from the page by a hairline and a soft
+ * shadow, the numbers a page leads with on a tint, a table of records, the fields of one record,
+ * and a line between two things.
  *
  * Each keeps the names and roles the tests address: a card with its name is a region of that name
  * with a heading, a table is a table with its column headers, and a state is its word in a tag.
@@ -12,7 +13,7 @@ import { Fragment } from "react"
 import { cn } from "../lib/utils"
 import type { Tone } from "./status"
 
-/** A card: a surface set off from the page by a hairline and the faintest of shadows. */
+/** A card: a white surface set off from the page by a hairline and a soft shadow. */
 export function Card({
   className,
   ...props
@@ -20,7 +21,7 @@ export function Card({
   readonly className?: string
   readonly children?: ReactNode
 } & Omit<HTMLAttributes<HTMLDivElement>, "className">): ReactElement {
-  return <div className={cn("rounded-xl border border-border bg-card text-card-foreground shadow-card", className)} {...props} />
+  return <div className={cn("rounded-panel border border-border bg-card text-card-foreground shadow-card", className)} {...props} />
 }
 
 export interface PanelProps {
@@ -40,7 +41,7 @@ export interface PanelProps {
   readonly children: ReactNode
 }
 
-/** A named panel of a page: a card with its name on a line of its own. A third-level
+/** A named panel of a page: a white card with its name on a line of its own. A third-level
  * panel inside another one stays quiet — a heading and its content, no card of its own —
  * so that a page never draws a card inside a card inside a card. */
 export function Panel({
@@ -60,27 +61,27 @@ export function Panel({
       aria-label={label}
       className={cn(
         "flex min-w-0 flex-col overflow-hidden",
-        quiet ? "gap-3" : "rounded-xl border border-border bg-card shadow-card",
+        quiet ? "gap-3" : "rounded-panel border border-border bg-card shadow-card",
         className,
       )}
     >
       <div
         className={cn(
           "flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2",
-          quiet ? "pr-1" : "border-b border-border px-5 py-3",
+          quiet ? "pr-1" : "border-b border-border px-5 py-3.5",
         )}
       >
         <div className="flex min-w-0 items-center gap-3">
           {icon !== undefined && (
             <span
               aria-hidden="true"
-              className="flex size-9 shrink-0 items-center justify-center rounded-md bg-link-soft text-link [&_svg]:size-[18px]"
+              className="flex size-9 shrink-0 items-center justify-center rounded-tile bg-blue-soft text-blue-text [&_svg]:size-[18px]"
             >
               {icon}
             </span>
           )}
           <div className="flex min-w-0 flex-col gap-0.5">
-            <Heading className={cn("text-sm leading-5 font-semibold text-foreground", quiet && "pt-1")}>
+            <Heading className={cn("font-heading text-foreground", quiet ? "text-h3 pt-1" : "text-h2")}>
               {label}
             </Heading>
             {description !== undefined && (
@@ -119,7 +120,7 @@ export function PageHeader({ title, description, extra }: PageHeaderProps): Reac
   return (
     <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
       <div className="flex min-w-0 flex-col gap-1">
-        <h1 className="text-2xl leading-8 font-semibold tracking-tight text-foreground">{title}</h1>
+        <h1 className="text-h1 font-heading tracking-[0.6px] text-foreground">{title}</h1>
         {description !== undefined && (
           <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{description}</p>
         )}
@@ -158,9 +159,14 @@ export interface StatCardProps {
   readonly label: string
   /** The number as the page writes it for reading: "97.3%", "12.35 dB", "1,000". */
   readonly value: string
-  /** An icon that stands for the number, on a ground of its tone. */
+  /** An icon that stands for the number, beside its name. */
   readonly icon?: ReactNode
-  readonly tone?: Tone
+  /**
+   * What the number says of itself, which is the tint it is drawn on: what is still going is blue,
+   * what went right teal, the downlink purple, a warning orange, what went wrong red; a number
+   * that is none of these is drawn on white.
+   */
+  readonly tone?: StatTone
   /**
    * A number set inside a panel is drawn without a card of its own: a panel is already a
    * surface, and a card inside a card doubles the edge and the shadow.
@@ -168,15 +174,24 @@ export interface StatCardProps {
   readonly bare?: boolean
 }
 
-const toneOfIcon: Record<Tone, string> = {
-  success: "bg-success/10 text-success-text",
-  error: "bg-destructive/10 text-destructive",
-  warning: "bg-warning/10 text-warning-text",
-  processing: "bg-info/10 text-info-text",
-  neutral: "bg-muted text-muted-foreground",
+/** A number's tint: a state's, or the downlink's, or none. */
+export type StatTone = Tone | "downlink"
+
+/** For each tint, the ground the number is drawn on and the colour of its name and its figures. */
+const tintOf: Record<StatTone, readonly [ground: string, word: string]> = {
+  processing: ["bg-blue-soft", "text-blue-text"],
+  success: ["bg-teal-soft", "text-teal-text"],
+  downlink: ["bg-purple-soft", "text-purple-text"],
+  warning: ["bg-orange-soft", "text-orange-text"],
+  error: ["bg-red-soft", "text-red-text"],
+  neutral: ["", "text-foreground"],
 }
 
-/** One number a page leads with: its name above it, large, with what it measures beside it. */
+/**
+ * One number a page leads with, as the reference pages draw one: its name in a small line, and
+ * beneath it the number itself, large, both on the tint of what the number says — or, when it says
+ * nothing in particular, on white with the ink.
+ */
 export function StatCard({
   label,
   value,
@@ -184,31 +199,31 @@ export function StatCard({
   tone = "neutral",
   bare = false,
 }: StatCardProps): ReactElement {
+  const [ground, word] = tintOf[tone]
+  const plain = tone === "neutral"
   return (
-    <Card
+    <div
       className={cn(
-        "flex items-start gap-3 p-4",
-        bare && "border-transparent bg-muted/50 shadow-none",
+        "flex min-w-0 flex-col gap-1 rounded-panel p-4",
+        !plain && ground,
+        plain && (bare ? "bg-muted/60" : "border border-border bg-card text-card-foreground shadow-card"),
       )}
     >
-      {icon !== undefined && (
-        <span
-          aria-hidden="true"
-          className={cn(
-            "flex size-9 shrink-0 items-center justify-center rounded-lg [&_svg]:size-[18px]",
-            toneOfIcon[tone],
-          )}
-        >
-          {icon}
-        </span>
-      )}
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <p className="truncate text-xs font-medium text-muted-foreground">{label}</p>
-        <p className="text-2xl leading-7 font-semibold tracking-tight whitespace-nowrap text-foreground tabular-nums">
-          {value}
-        </p>
-      </div>
-    </Card>
+      <p
+        className={cn(
+          "flex min-w-0 items-center gap-1.5 truncate text-control font-medium",
+          plain ? "text-muted-foreground" : word,
+        )}
+      >
+        {icon !== undefined && (
+          <span aria-hidden="true" className="flex shrink-0 items-center [&_svg]:size-[15px]">
+            {icon}
+          </span>
+        )}
+        {label}
+      </p>
+      <p className={cn("text-figure font-heading tracking-[-0.6px] whitespace-nowrap", word)}>{value}</p>
+    </div>
   )
 }
 
@@ -251,7 +266,7 @@ export function DataTable({
     <div
       className={cn(
         "min-w-0 overflow-x-auto",
-        !bare && "rounded-xl border border-border bg-card shadow-card",
+        !bare && "rounded-panel border border-border bg-card shadow-card",
         className,
       )}
     >

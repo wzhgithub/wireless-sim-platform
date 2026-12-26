@@ -78,6 +78,24 @@ describe("the console's build keeps the gateway's security policy", () => {
     }
   })
 
+  it("ships its typeface as files of its own: no font is a data: address or another site's", async () => {
+    // The policy lets a font come from the console's own origin alone — `font-src 'self'`, with no
+    // `data:` — so the typeface (Inter) is shipped with the build, as a file the page names by a
+    // path of this origin.
+    const stylesheets = await builtStylesheets()
+    const faces = stylesheets.flatMap((stylesheet) => stylesheet.match(/@font-face\{[^}]*\}/g) ?? [])
+    expect(faces.length).toBeGreaterThan(0)
+    expect(faces.some((face) => /font-family:\s*["']?Inter Variable["']?/.test(face))).toBe(true)
+    for (const face of faces) {
+      const sources = face.match(/url\([^)]*\)/g) ?? []
+      expect(sources.length).toBeGreaterThan(0)
+      for (const source of sources) {
+        expect(source).toMatch(/^url\(\/assets\//)
+        expect(source).not.toMatch(/data:/i)
+      }
+    }
+  })
+
   it("asks the network for nothing by another site's address", () => {
     const scripts = builtScripts()
     expect(scripts.length).toBeGreaterThan(0)

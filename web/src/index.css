@@ -1,20 +1,24 @@
 /*
- * The console's design system.
+ * The console's design system, in the manner of the three reference pages (ADR-0014).
  *
- * The look follows shadcn/ui (github.com/shadcn-ui/ui, MIT): a near-black and a near-white carry
- * the interface, one accent carries what leads somewhere, a state carries the colour of its word,
- * and a surface is set off by a hairline rather than by a shadow. Its values are named here once,
- * in the light scheme under `:root` and in the dark one under `.dark`; the stylesheet tool makes
- * each of them a utility (`bg-card`, `text-muted-foreground`, `border-border`, …) for the parts.
+ * Its values are named once, in `ui/tokens.css`: a pale blue-grey ground, deep navy ink, white
+ * panels set off by a hairline and a soft shadow, and a few colours that each mean one thing —
+ * blue leads, teal is what runs and what went right, purple is the downlink, orange warns, red is
+ * what went wrong. The light scheme is the root and the default; the dark one is a choice under
+ * the class `dark`. Here those values are given to the stylesheet tool (Tailwind CSS), which turns
+ * each into a utility (`bg-card`, `text-muted-foreground`, `border-border`, `rounded-panel`, …),
+ * and the page's plain elements are drawn with them.
  *
- * The dark scheme is for the screen alone: a page is printed in the light scheme's values,
- * whatever scheme it was shown in, by the print rules at the end of this file.
- *
- * The gateway serves this file from the console's own origin and lets no style arrive from
- * anywhere else: the typefaces are the system's, and nothing is loaded.
+ * The type is Inter for Latin text — shipped with the build as the console's own font files, with
+ * the font's licence (SIL Open Font License 1.1) under `public/licenses/` — and the system's own
+ * fonts for Chinese: no Chinese font file is added. Nothing is loaded from another site. The
+ * dark scheme is for the screen alone: a page is printed in the light scheme's values, whatever
+ * scheme it was shown in, by the print rules at the end of this file.
  */
 
 @import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "./ui/tokens.css";
 
 /* The dark scheme is the class the console sets on the page's root, so that the person reading
  * can choose a scheme other than the system's. A rule written for it (`dark:text-amber-400`)
@@ -28,38 +32,60 @@
 }
 
 @theme inline {
+  /* Latin text in Inter; a character Inter does not have — Chinese, as a rule — in the system's
+   * font for it. */
   --font-sans:
-    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
-    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
+    "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
   --font-mono:
     ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
     monospace;
 
+  /* Grounds and ink. */
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-idle: var(--idle);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-input-hover: var(--input-hover);
+  --color-ring: var(--ring);
+
+  /* Quiet grounds. */
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+
+  /* The accents, each with its text and its tint. */
+  --color-blue: var(--blue);
+  --color-blue-text: var(--blue-text);
+  --color-blue-soft: var(--blue-soft);
+  --color-teal: var(--teal);
+  --color-teal-text: var(--teal-text);
+  --color-teal-soft: var(--teal-soft);
+  --color-purple: var(--purple);
+  --color-purple-text: var(--purple-text);
+  --color-purple-soft: var(--purple-soft);
+  --color-orange: var(--orange);
+  --color-orange-text: var(--orange-text);
+  --color-orange-soft: var(--orange-soft);
+  --color-red: var(--red);
+  --color-red-text: var(--red-text);
+  --color-red-soft: var(--red-soft);
+
+  /* The names the pages were first written against, each one of the accents above. */
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-destructive-text: var(--destructive-text);
   --color-link: var(--link);
   --color-link-soft: var(--link-soft);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-ring: var(--ring);
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-info: var(--info);
@@ -67,92 +93,51 @@
   --color-warning-text: var(--warning-text);
   --color-info-text: var(--info-text);
   --color-control: var(--control);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
 
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 8px);
+  /* Type: the scale of the tokens beside the tool's own steps, which stay as they are — `text-xs`
+   * is 12px and `text-sm` 14px, the body's size. */
+  --text-control: var(--size-control);
+  --text-control--line-height: var(--leading-body);
+  --text-h3: var(--size-h3);
+  --text-h3--line-height: var(--leading-heading);
+  --text-h2: var(--size-h2);
+  --text-h2--line-height: var(--leading-heading);
+  --text-h1: var(--size-h1);
+  --text-h1--line-height: var(--leading-heading);
+  --text-figure: var(--size-figure);
+  --text-figure--line-height: 1.46;
+  --text-figure-lg: var(--size-figure-lg);
+  --text-figure-lg--line-height: 1.46;
+  --font-weight-heading: var(--weight-heading);
 
-  --shadow-card: var(--card-shadow);
-}
+  /* Corners: the scale's steps by name, and the tool's own names on the steps they stand for — a
+   * tag (`rounded-sm`), a control (`rounded-md`, as the fields were first written), a small tile
+   * (`rounded-lg`), a panel (`rounded-xl`), a dialog (`rounded-2xl`). */
+  --radius-chip: var(--corner-chip);
+  --radius-tag: var(--corner-tag);
+  --radius-control: var(--corner-control);
+  --radius-tile: var(--corner-tile);
+  --radius-mark: var(--corner-mark);
+  --radius-panel: var(--corner-panel);
+  --radius-dialog: var(--corner-dialog);
+  --radius-sm: var(--corner-tag);
+  --radius-md: var(--corner-control);
+  --radius-lg: var(--corner-tile);
+  --radius-xl: var(--corner-panel);
+  --radius-2xl: var(--corner-dialog);
 
-:root {
-  --background: #fafafa;
-  --foreground: #09090b;
-  --card: #ffffff;
-  --card-foreground: #09090b;
-  --muted: #f4f4f5;
-  --muted-foreground: #71717a;
-  --border: #e4e4e7;
-  --input: #d4d4d8;
-  --primary: #18181b;
-  --primary-foreground: #fafafa;
-  --secondary: #f4f4f5;
-  --secondary-foreground: #18181b;
-  --accent: #f4f4f5;
-  --accent-foreground: #18181b;
-  --destructive: #dc2626;
-  --destructive-foreground: #fafafa;
-  --destructive-text: #b91c1c;
-  --link: #4338ca;
-  --link-soft: #eef2ff;
-  --sidebar: #ffffff;
-  --sidebar-foreground: #52525b;
-  --sidebar-accent: #f4f4f5;
-  --sidebar-accent-foreground: #18181b;
-  --sidebar-border: #e4e4e7;
-  --ring: #6366f1;
-  --success: #059669;
-  --warning: #d97706;
-  --info: #2563eb;
-  --success-text: #047857;
-  --warning-text: #92400e;
-  --info-text: #1d4ed8;
-  --control: #4f46e5;
-  --radius: 0.625rem;
-  color-scheme: light;
-  --card-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04), 0 1px 3px 0 rgb(0 0 0 / 0.03);
-}
-
-/* The dark scheme's own values, for a screen only: paper takes the light scheme's above. */
-@media screen {
-  .dark {
-    --background: #09090b;
-    --foreground: #fafafa;
-    --card: #131316;
-    --card-foreground: #fafafa;
-    --muted: #1c1c20;
-    --muted-foreground: #a1a1aa;
-    --border: #232329;
-    --input: #3f3f46;
-    --primary: #fafafa;
-    --primary-foreground: #18181b;
-    --secondary: #1c1c20;
-    --secondary-foreground: #fafafa;
-    --accent: #1c1c20;
-    --accent-foreground: #fafafa;
-    --destructive: #ef4444;
-    --destructive-foreground: #18181b;
-    --destructive-text: #fca5a5;
-    --link: #a5b4fc;
-    --link-soft: rgb(99 102 241 / 0.14);
-    --sidebar: #0c0c0e;
-    --sidebar-foreground: #a1a1aa;
-    --sidebar-accent: #1c1c20;
-    --sidebar-accent-foreground: #fafafa;
-    --sidebar-border: #232329;
-    --ring: #818cf8;
-    --success: #34d399;
-    --warning: #fbbf24;
-    --info: #60a5fa;
-    --success-text: #6ee7b7;
-    --warning-text: #fcd34d;
-    --info-text: #93c5fd;
-    --control: #818cf8;
-    color-scheme: dark;
-    --card-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.4);
-  }
+  /* Elevation: one soft shadow for each thing that stands up from the page. */
+  --shadow-xs: var(--elevation-button);
+  --shadow-card: var(--elevation-panel);
+  --shadow-tile: var(--elevation-tile);
+  --shadow-float: var(--elevation-float);
+  --shadow-mark: var(--elevation-mark);
+  --shadow-dialog: var(--elevation-dialog);
 }
 
 @layer base {
@@ -164,19 +149,26 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+    /* Figures keep their width, so a column of them stands straight and a number that changes
+     * does not move its neighbours. */
+    font-variant-numeric: tabular-nums;
   }
 
   body {
-    @apply bg-background text-foreground font-sans text-sm;
+    @apply bg-background text-foreground font-sans;
+    font-size: 14px;
+    line-height: var(--leading-body);
   }
 
-  /* The keyboard's way through a page: a soft ring of the accent colour, wide enough to see. */
+  /* The keyboard's way through a page: a ring of the accent's lighter blue, set a little apart
+   * from the control so that it reads on the control and on the page alike. */
   :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-    @apply outline-none ring-[3px] ring-ring/40;
+    outline: 3px solid var(--ring);
+    outline-offset: 2px;
   }
 
   ::selection {
-    @apply bg-ring/20;
+    background: color-mix(in srgb, var(--ring) 24%, transparent);
   }
 
   code,
@@ -191,12 +183,14 @@
   h3,
   h4 {
     @apply text-foreground;
+    font-weight: var(--weight-heading);
+    line-height: var(--leading-heading);
   }
 
   /* A scrollbar that does not stand out. */
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--border) transparent;
+    scrollbar-color: var(--idle) transparent;
   }
 }
 
@@ -205,29 +199,27 @@
  * table whose rows the page writes, and the two columns of a list of labelled values.
  */
 @layer components {
+  /* A table of records: its head on a faint ground, its rows compact. */
   .console-table th {
-    @apply h-10 px-4 text-left align-middle text-xs font-medium whitespace-nowrap text-muted-foreground;
+    @apply h-9 px-3.5 text-left align-middle text-xs font-medium whitespace-nowrap text-muted-foreground;
+    background-color: var(--muted);
   }
 
   .console-table td {
-    @apply px-4 py-3 align-top text-sm text-foreground transition-colors;
+    @apply px-3.5 py-2 align-top text-control text-foreground transition-colors;
   }
 
   .console-table tbody tr:hover td {
-    @apply bg-muted/50;
+    background-color: var(--accent);
   }
 
   /* What a row holds that is a number, or a name a machine gave: the page says so of a cell. */
   .console-table td.cell-number {
-    @apply text-right tabular-nums;
+    @apply text-right;
   }
 
   .console-table td.cell-code {
     @apply font-mono text-xs leading-5;
-  }
-
-  .console-table tbody tr:last-child td {
-    border-bottom: none;
   }
 
   .description-list dt {
@@ -258,6 +250,34 @@
 }
 
 /*
+ * A dialog over the page: the page dims and blurs behind it, and the dialog stands on a white
+ * ground with the radius the reference pages give one.
+ */
+.console-dialog {
+  border: none;
+  border-radius: var(--corner-dialog);
+  padding: 0;
+  color: var(--foreground);
+  background: var(--card);
+  box-shadow: var(--elevation-dialog);
+}
+
+.console-dialog::backdrop {
+  background: color-mix(in srgb, var(--foreground) 52%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.console-dialog[open] {
+  display: flex;
+}
+
+@media screen {
+  .dark .console-dialog::backdrop {
+    background: rgb(0 0 0 / 0.6);
+  }
+}
+
+/*
  * What the console becomes on paper. The shell is left out — the side panel, the bar above the
  * page and the cover that dims the page under the panel on a narrow window — and the page alone
  * is printed: as wide as the sheet inside its margins, on white, and in the light scheme whatever
@@ -275,7 +295,9 @@
   .console-sidebar *,
   .console-topbar,
   .console-topbar *,
-  .console-veil {
+  .console-veil,
+  .console-dialog,
+  .console-dialog::backdrop {
     display: none !important;
   }
 

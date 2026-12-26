@@ -226,7 +226,7 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
       {drawn && (
         <div
           aria-hidden="true"
-          className="console-veil fixed inset-0 z-30 bg-zinc-950/40 backdrop-blur-[2px] md:hidden"
+          className="console-veil fixed inset-0 z-30 bg-foreground/45 backdrop-blur-[2px] md:hidden"
           onClick={() => setDrawn(false)}
         />
       )}
@@ -239,14 +239,15 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
         )}
       >
         <div className={cn("flex h-14 shrink-0 items-center gap-2.5 border-b border-sidebar-border px-3", folded && "md:justify-center md:px-0")}>
-          <Link to="/" className={cn("flex min-w-0 items-center gap-2.5 rounded-md", folded && "md:px-1")} title="无线仿真控制台">
+          <Link to="/" className={cn("flex min-w-0 items-center gap-3 rounded-control", folded && "md:px-1")} title="无线仿真控制台">
+            {/* The console's mark: a tile in the accent's gradient, as the reference pages draw one. */}
             <span
               aria-hidden="true"
-              className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white [&_svg]:size-[18px]"
+              className="flex size-9 shrink-0 items-center justify-center rounded-mark bg-[image:var(--brand-gradient)] text-white shadow-mark [&_svg]:size-5"
             >
               <Radar />
             </span>
-            <span className={cn("truncate text-[15px] leading-none font-semibold tracking-tight text-foreground", folded && "md:sr-only")}>
+            <span className={cn("truncate text-h3 leading-none font-heading text-foreground", folded && "md:sr-only")}>
               无线仿真控制台
             </span>
           </Link>
@@ -266,7 +267,7 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
             <div key={group.label} className="mb-4 last:mb-0">
               <p
                 className={cn(
-                  "px-2.5 pb-1.5 text-[11px] leading-4 font-semibold tracking-wider text-muted-foreground",
+                  "px-2.5 pb-1.5 text-xs leading-4 font-medium tracking-wide text-muted-foreground",
                   folded && "md:hidden",
                 )}
               >
@@ -291,9 +292,9 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
                         to={path}
                         title={folded ? page.title : undefined}
                         className={cn(
-                          "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
+                          "flex h-9 items-center gap-2.5 rounded-control px-2.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
                           onPage
-                            ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                            ? "bg-sidebar-accent font-semibold text-sidebar-accent-foreground [&>.nav-icon]:text-blue"
                             : under
                               ? "text-sidebar-accent-foreground hover:bg-sidebar-accent/60"
                               : "text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
@@ -325,12 +326,12 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
         >
           <span
             aria-hidden="true"
-            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-indigo-500/10 text-xs font-semibold text-indigo-600 ring-1 ring-indigo-500/25 ring-inset dark:text-indigo-300"
+            className="flex size-9 shrink-0 items-center justify-center rounded-tile bg-blue-soft text-sm font-bold text-blue-text"
           >
             {initial}
           </span>
           <div className={cn("flex min-w-0 flex-col", folded && "md:sr-only")}>
-            <span className="signed-in-user truncate text-sm leading-4 font-medium text-foreground" title={`已登录：${user.username}`}>
+            <span className="signed-in-user truncate text-sm leading-4 font-semibold text-foreground" title={`已登录：${user.username}`}>
               {user.username}
             </span>
             <span className="text-xs leading-4 text-muted-foreground">{user.is_admin ? "管理员" : "用户"}</span>
@@ -339,7 +340,7 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="console-topbar sticky top-0 z-20 flex h-14 shrink-0 items-center gap-1.5 border-b border-border bg-background/80 px-3 backdrop-blur-md sm:px-4">
+        <header className="console-topbar sticky top-0 z-20 flex h-14 shrink-0 items-center gap-1.5 border-b border-border bg-card/85 px-3 backdrop-blur-md sm:px-4">
           {/* A wide window: the panel stands beside the page and folds to its icons. A narrow
               one: it is out of the way and draws over the page. Two buttons, each for its
               window, so that the two states never answer for each other. */}
@@ -372,7 +373,7 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
                 <span
                   className={cn(
                     "truncate",
-                    index === trail.length - 1 ? "font-medium text-foreground" : "text-muted-foreground",
+                    index === trail.length - 1 ? "font-semibold text-foreground" : "text-muted-foreground",
                   )}
                 >
                   {name}

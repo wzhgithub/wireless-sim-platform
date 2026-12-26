@@ -49,31 +49,62 @@ the repository already carries. After changing anything under `src/`, run `npm r
   route and its element; the navigation and the routes both follow it, and `adminOnly` keeps a
   page out of an ordinary user's navigation and behind a plain notice. A new page is added by
   adding one entry there.
-- **The design system.** The console's look follows shadcn/ui and is named once in
-  `src/index.css`: every value the interface uses — the page's ground, a card's ground, the quiet
-  text, the hairline, the one accent — is a theme variable there, given for the light scheme and
-  for the dark one, and the stylesheet tool (Tailwind CSS) turns each into a utility (`bg-card`,
-  `text-muted-foreground`, `border-border`, `ring-ring`, …). Colours come only from the theme: a
-  page writes no colour of its own for what means something — a state, a tone, the way onward
-  takes one of the theme's values (`bg-success/10`, `text-success-text`, `text-destructive`, …) —
-  and only the brand's mark and a decorative ground may take the stylesheet tool's own palette,
-  with its dark counterpart beside it (`dark:…`). Nothing comes to the page from another
-  site — no font, no image, no stylesheet, no script by a network address: the security policy
-  above refuses it, and the typefaces are the system's.
+- **The design system.** The console's look follows the three reference pages kept under
+  `docs/reference/twin-console/` (`docs/adr/0014-*.md`): a pale blue-grey ground, deep navy ink,
+  white panels set off by a hairline and a soft shadow, and a few colours that each mean one thing.
+  Every value is named once, in `src/ui/tokens.css`, and the stylesheet tool (Tailwind CSS) turns
+  each into a utility through `src/index.css` (`bg-card`, `text-muted-foreground`, `border-border`,
+  `rounded-panel`, `text-h1`, …). The rules are these.
+  - **Light by default.** The light scheme is the root of the file; the dark scheme is a choice that
+    holds wherever the page's root carries the class `dark`, and on a screen alone — a page on paper
+    takes the light values whatever scheme it was shown in. The dark scheme keeps the same roles on
+    deep blue-grey grounds, with the same accents lightened; it is kept usable and its contrast is
+    checked, and is not drawn to match the reference pages.
+  - **Colours that mean one thing.** Blue leads — the action a page mainly offers, the active page,
+    the uplink, what is still going. Teal is what runs and what went right. Purple is the downlink.
+    Orange warns. Red is what went wrong and what takes something away. Each comes in three steps —
+    a mark (3 to 1 against its ground), the same role as text (4.5 to 1), and its tint, a ground for
+    a number or a state of that meaning (`--blue`, `--blue-text`, `--blue-soft`; as utilities
+    `text-blue`, `text-blue-text`, `bg-blue-soft`). The names the pages were first written against
+    (`--primary`, `--accent`, `--success`, `--ring`, the side panel's) are kept, and each is one of
+    these roles. A page writes no colour of its own for what means something, and takes no colour
+    from the stylesheet tool's palette.
+  - **Type.** Latin text is set in Inter, Chinese in the system's own font for it (PingFang SC,
+    Microsoft YaHei, Noto Sans CJK SC). Inter ships with the build as font files of the console's
+    own, through the `@fontsource-variable/inter` package; its licence, the SIL Open Font License
+    1.1, ships beside it (`public/licenses/inter-OFL-1.1.txt`). No Chinese font file is added. The
+    body is 14px on a line of 1.45 with figures that keep their width; a control and a table's cell
+    are 13px (`text-control`); a heading is 21, 17 or 15px (`text-h1`, `text-h2`, `text-h3`); a
+    number a page leads with is 28px, or 35px where the window has room (`text-figure`,
+    `text-figure-lg`).
+  - **Corners and elevation.** Corners are 7px for a tag, 9px for a control, 11px for a small tile,
+    13px for the brand mark and the small view, 17px for a panel and 18px for a dialog
+    (`rounded-tag`, `rounded-control`, `rounded-tile`, `rounded-mark`, `rounded-panel`,
+    `rounded-dialog`). Each thing that stands up from the page has one soft shadow
+    (`shadow-card` for a panel, `shadow-xs` for a button, `shadow-float` for what floats over a
+    scene, `shadow-dialog`).
+  - **One source for a chart's colours.** `src/ui/chartTheme.ts` holds no colour of its own: it
+    reads the same token file as text (`src/ui/tokens.ts`), so a figure and a card can never
+    disagree, and a chart's marks keep 3 to 1 against the ground they are drawn on.
+  - **Nothing comes to the page from another site** — no font, no image, no stylesheet, no script
+    by a network address: the security policy above refuses it (for a font, the console's own
+    origin alone, and no `data:` address), and `src/csp.test.ts` checks the committed build against
+    it. The contrast rules of both schemes are held by `src/ui/tokens.test.ts` against the tokens
+    themselves.
 - **The console's parts.** A page takes its parts from `src/ui/kit.tsx` and not from elsewhere:
   the page's heading (`PageHeader`), a card and a named panel (`Card`, `Panel`), the numbers a page
-  leads with (`StatGrid`, `StatCard`), a table of records and the fields of one record
-  (`DataTable`, `DescriptionList`), the state of a thing in a word and the word that sorts a thing
-  (`StatusTag`, `Badge`), the button and the fields (`Button`, `Input`, `PasswordInput`,
-  `TextArea`, `SelectBox`, `LabeledField`, `CheckField`, `RadioChoice`, `FileField`), the links and
-  the notices (`TextLink`, `TextAnchor`, `AlertNotice`, `SuccessNotice`, `NoticeFrame`,
-  `EmptyState`, `Spinner`), and `cn` to join a part's classes with a page's own. Each part is
-  written one kind to a file under `src/ui/`: the scheme a page is drawn in comes from
-  `src/ui/theme.tsx`, and what a chart is drawn with from `src/ui/chartTheme.ts`; a part more
-  than one page needs is added to the kit. A page begins with its heading, stacks its blocks 24
-  pixels apart, leads with what a person came for, sets short blocks side by side on a wide
-  window, keeps a form's main action at the bottom right, and looks at the dark scheme as
-  carefully as the light one.
+  leads with (`StatGrid`, `StatCard`, on the tint of what each number says), a table of records and
+  the fields of one record (`DataTable`, `DescriptionList`), the state of a thing in a word and the
+  word that sorts a thing (`StatusTag`, `Badge`), the button and the fields (`Button`, `Input`,
+  `PasswordInput`, `TextArea`, `SelectBox`, `LabeledField`, `CheckField`, `RadioChoice`,
+  `FileField`), a choice among a few set side by side (`SegmentedControl`), a dialog over the page
+  (`Dialog`), the links and the notices (`TextLink`, `TextAnchor`, `AlertNotice`, `SuccessNotice`,
+  `NoticeFrame`, `EmptyState`, `Spinner`), and `cn` to join a part's classes with a page's own.
+  Each part is written one kind to a file under `src/ui/`: the scheme a page is drawn in comes from
+  `src/ui/theme.tsx`, and what a chart is drawn with from `src/ui/chartTheme.ts`; a part more than
+  one page needs is added to the kit. A page begins with its heading, stacks its blocks 24 pixels
+  apart, leads with what a person came for, sets short blocks side by side on a wide window, keeps
+  a form's main action at the bottom right, and stays usable in the dark scheme.
 - **Never an empty page.** While the session is being determined, the console says so; while the
   gateway cannot be reached, the layout replaces the page with its notice and a 重试 button, and a
   page renders nothing of its own for that case (its `src/results/RequestStates.tsx` notices render
