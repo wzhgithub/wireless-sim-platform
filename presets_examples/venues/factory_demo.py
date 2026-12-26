@@ -67,6 +67,7 @@ from wsim.contracts import (
     VenueSceneryItem,
     sha256_canonical,
 )
+from wsim.contracts.twin import TimelineActionKind
 
 VENUE_ID = "factory-demo"
 VENUE_NAME = "厂房"
@@ -373,7 +374,7 @@ _BINDING = BindingMap(
 
 
 def _action(
-    action_id: str, kind: str, at_s: float, target_id: str, **params: object
+    action_id: str, kind: TimelineActionKind, at_s: float, target_id: str, **params: object
 ) -> TimelineAction:
     return TimelineAction(
         action_id=action_id,

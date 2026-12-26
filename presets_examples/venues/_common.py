@@ -41,6 +41,7 @@ from wsim.contracts import (
     VenueRoute,
     VenueSceneryItem,
 )
+from wsim.contracts.twin import SceneryKind
 
 #: The only primitive version the Python engine implements.
 PRIMITIVE_VERSION = "1.0.0"
@@ -375,7 +376,7 @@ def column(
 
 def scenery(
     scenery_id: str,
-    kind: str,
+    kind: SceneryKind,
     name: str = "",
     *,
     position: Position = (0.0, 0.0, 0.0),

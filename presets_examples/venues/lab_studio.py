@@ -79,6 +79,7 @@ from wsim.contracts import (
     sha256_bytes,
     sha256_canonical,
 )
+from wsim.contracts.twin import PrecomputedFieldKind
 from wsim.store import SqliteArtifactStore
 from wsim.store.artifacts import OBJECTS_DIRNAME
 
@@ -727,7 +728,7 @@ def _field_ref(
     name: str,
     document: CoverageFieldResponse | RealtimeEventBatch,
     *,
-    kind: str,
+    kind: PrecomputedFieldKind,
     method: str,
     frequency_hz: float,
     source_note: str,

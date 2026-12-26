@@ -274,7 +274,8 @@ def reference_document() -> dict[str, Any]:
     """The venue document of the reference page, as its copy beside this module holds it: the
     place by the page's own names and numbers, in the page's frame, where Z runs south."""
     shipped: dict[str, Any] = json.loads(_DATA_FILE.read_text(encoding="utf-8"))
-    return shipped["venue"]
+    venue: dict[str, Any] = shipped["venue"]
+    return venue
 
 
 def to_venue(x: float, z: float) -> tuple[float, float]:
