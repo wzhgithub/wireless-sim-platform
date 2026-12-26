@@ -81,6 +81,9 @@ COPY --from=ghcr.io/astral-sh/uv:python3.12-bookworm-slim /usr/local/bin/uv /usr
 # is linked to, and without which Dr.Jit does not import at all. And the sionna extra, which
 # brings Sionna RT, Mitsuba, Dr.Jit, PyTorch and their CUDA libraries. The cpu variant adds
 # nothing.
+#
+# The gpu variant downloads single wheels of several hundred megabytes. On a slow network a
+# stall of 30 seconds, the time uv waits by default, stops the build; it waits longer here.
 COPY pyproject.toml uv.lock README.md ./
 COPY wsim ./wsim
 COPY plugins_examples ./plugins_examples
@@ -97,7 +100,7 @@ RUN variant="${WSIM_VARIANT}" \
       && rm -rf /var/lib/apt/lists/*; \
     fi \
  && uv export --frozen --format requirements-txt --no-emit-project --no-dev ${extra} > /tmp/requirements.txt \
- && uv pip install --system --no-cache -r /tmp/requirements.txt \
+ && UV_HTTP_TIMEOUT=300 uv pip install --system --no-cache -r /tmp/requirements.txt \
  && uv pip install --system --no-cache --no-deps . \
  && python -c "import pathlib, shutil, sysconfig; shutil.copytree('presets_examples', pathlib.Path(sysconfig.get_paths()['purelib']) / 'presets_examples')" \
  && rm -rf /tmp/requirements.txt /tmp/uv-*.lock \
