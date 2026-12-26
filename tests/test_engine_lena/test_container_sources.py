@@ -1,10 +1,15 @@
-"""The runner's sources and the image it is built into.
+"""The runner's sources and the two images.
 
-Building the image compiles ns-3 and 5G-LENA, which takes longer than a test run may. What these
-tests do instead:
+Building an image compiles ns-3 and 5G-LENA or downloads several gigabytes, which takes longer
+than a test run may. What these tests do instead:
 
-* they hold the Dockerfile to what makes the container safe to run — built in stages, pinned to
-  two commits, holding one program with the libraries it links, run as a user that is not root;
+* they hold the engine's Dockerfile to what makes the container safe to run — built in stages,
+  pinned to two commits, holding one program with the libraries it links, run as a user that is
+  not root;
+* they hold the gateway's Dockerfile to its two variants (ADR-0016): one build argument chooses
+  one, an image says which it is, neither carries the development tools, and only the variant
+  with the GPU stack gets the sionna extra and the LLVM library. What each variant installs is
+  read from the lock file with the Dockerfile's own export command;
 * they hold the runner's sources to the protocol the Python side speaks — all nine commands, the
   handover algorithm, the schedulers and the channel the engine is asked for;
 * they keep the traces the runner writes in step with the platform: the Arrow schemas embedded
@@ -48,6 +53,10 @@ HERE = Path(__file__).parent
 REPOSITORY = HERE.parents[1]
 RUNNER = REPOSITORY / "engine_lena" / "src"
 DOCKERFILE = REPOSITORY / "deploy" / "Dockerfile.ns3-lena"
+GATEWAY_DOCKERFILE = REPOSITORY / "deploy" / "Dockerfile"
+
+#: The two variants of the gateway's image (ADR-0016): without and with the GPU stack.
+CPU, GPU = "cpu", "gpu"
 
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 RAW_JSON = re.compile(r'R"JSON\((.*?)\)JSON"', re.DOTALL)
@@ -55,14 +64,14 @@ BASE64 = re.compile(r'"([A-Za-z0-9+/=]+)"')
 
 
 # ---------------------------------------------------------------------------
-# The image
+# The engine's image
 # ---------------------------------------------------------------------------
 
 
-def instructions() -> list[tuple[str, str]]:
-    """Every instruction of the Dockerfile as (keyword, arguments), its continuations joined."""
+def instructions(dockerfile: Path = DOCKERFILE) -> list[tuple[str, str]]:
+    """Every instruction of a Dockerfile as (keyword, arguments), its continuations joined."""
     statements: list[str] = []
-    for line in DOCKERFILE.read_text(encoding="utf-8").splitlines():
+    for line in dockerfile.read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         if line[0].isspace() and statements:
@@ -180,6 +189,138 @@ def test_the_image_says_which_license_its_engine_is_under() -> None:
     labels = " ".join(rest for keyword, rest in instructions() if keyword == "LABEL")
 
     assert "GPL-2.0-only" in labels
+
+
+# ---------------------------------------------------------------------------
+# The gateway's image
+# ---------------------------------------------------------------------------
+
+#: The development tools of the repository's lock file, which belong to no image.
+DEVELOPMENT_TOOLS = {
+    "pytest",
+    "pytest-asyncio",
+    "pytest-repeat",
+    "mypy",
+    "mypy-extensions",
+    "ruff",
+    "types-jsonschema",
+    "types-pyyaml",
+}
+
+#: What the GPU stack is made of (ADR-0016).
+GPU_STACK = {"sionna", "sionna-rt", "mitsuba", "drjit", "torch"}
+
+
+def gateway_installation() -> str:
+    """The one instruction of the gateway's Dockerfile that installs the packages."""
+    return next(
+        rest
+        for keyword, rest in instructions(GATEWAY_DOCKERFILE)
+        if keyword == "RUN" and "uv export" in rest
+    )
+
+
+def gateway_variants() -> dict[str, dict[str, str]]:
+    """What the choice of the variant sets for each of them: the packages of Debian and the
+    extras of the export, as the case statement of the installation names them."""
+    choice = re.search(r"case .*? in (.*) esac", gateway_installation(), re.DOTALL)
+    assert choice is not None
+    return {
+        variant: dict(re.findall(r'(\w+)="([^"]*)"', body))
+        for variant, body in re.findall(rf"({CPU}|{GPU})\)(.*?);;", choice.group(1), re.DOTALL)
+    }
+
+
+def test_the_gateway_image_comes_in_two_variants_and_one_build_argument_chooses_between_them() -> (
+    None
+):
+    text = GATEWAY_DOCKERFILE.read_text(encoding="utf-8")
+    arguments = dict(re.findall(r"^ARG\s+(\w+)(?:=(\S+))?\s*$", text, re.MULTILINE))
+
+    assert arguments["WSIM_VARIANT"] == CPU  # built without the GPU stack unless asked otherwise
+    labels = " ".join(
+        rest for keyword, rest in instructions(GATEWAY_DOCKERFILE) if keyword == "LABEL"
+    )
+    assert 'io.wsim.variant="${WSIM_VARIANT}"' in labels  # an image says which variant it is
+    choice = re.search(r"case .*? in (.*) esac", gateway_installation(), re.DOTALL)
+    assert choice is not None
+    assert set(gateway_variants()) == {CPU, GPU}
+    refused = re.search(r"\*\)(.*?);;", choice.group(1), re.DOTALL)
+    assert refused is not None and "exit 1" in refused.group(1)  # any other value stops the build
+
+
+def test_only_the_variant_with_the_gpu_stack_gets_the_sionna_extra_and_llvm() -> None:
+    variants = gateway_variants()
+
+    assert variants[CPU] == {"system_packages": "", "extra": ""}  # nothing beyond the platform
+    assert variants[GPU]["extra"] == "--extra sionna"
+    # Dr.Jit loads the LLVM library to trace on a CPU: version 15 or later (ADR-0016).
+    llvm = re.fullmatch(r"libllvm(\d+)", variants[GPU]["system_packages"])
+    assert llvm is not None and int(llvm.group(1)) >= 15
+
+
+def test_no_variant_of_the_gateway_installs_the_development_tools() -> None:
+    export = re.search(r"uv export ([^>]*)>", gateway_installation())
+    assert export is not None
+    flags = export.group(1).split()
+
+    assert {"--frozen", "--no-emit-project", "--no-dev"} <= set(flags)
+    assert not {"--all-groups", "--all-extras", "--group"} & set(flags)
+    assert "${extra}" in flags  # the one extra is the variant's, and no other is named
+
+
+def shell_words(flag: str, extra: str) -> list[str]:
+    """The words a flag of the export stands for once the variant's extra is put in its place."""
+    return extra.split() if flag == "${extra}" else [flag]
+
+
+def test_what_each_variant_of_the_gateway_installs_is_what_the_lock_file_pins_for_it() -> None:
+    """The export command of the Dockerfile, run for each variant on the repository's lock file:
+    what the image installs is exactly what comes out of it."""
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("uv is not on this host: the image's packages are checked by its build")
+    export = re.search(r"uv export ([^>]*)>", gateway_installation())
+    assert export is not None
+    flags = export.group(1).split()
+    variants = gateway_variants()
+
+    installed: dict[str, set[str]] = {}
+    for variant in (CPU, GPU):
+        command = [
+            uv,
+            "export",
+            # The extra stands for its words, as an unquoted expansion does to the shell: none
+            # at all where the variant has none.
+            *(word for flag in flags for word in shell_words(flag, variants[variant]["extra"])),
+            "--no-hashes",
+            "--no-annotate",
+            "--no-header",
+        ]
+        done = subprocess.run(
+            command, cwd=REPOSITORY, capture_output=True, text=True, timeout=120, check=True
+        )
+        installed[variant] = {line.split("==")[0].strip() for line in done.stdout.splitlines()}
+
+    platform = {"fastapi", "uvicorn", "pyarrow", "numpy", "pydantic", "typer", "websockets"}
+    assert platform <= installed[CPU]
+    assert not installed[CPU] & DEVELOPMENT_TOOLS  # what the platform needs, and no tool of ours
+    assert not installed[CPU] & GPU_STACK
+    assert DEVELOPMENT_TOOLS.isdisjoint(installed[GPU])
+    assert installed[GPU] >= GPU_STACK  # Sionna RT, Mitsuba, Dr.Jit and PyTorch
+    assert installed[CPU] <= installed[GPU]  # the gpu variant is the other one and the GPU stack
+
+
+def test_nothing_of_the_installation_is_left_in_either_variant_of_the_gateway() -> None:
+    installation = gateway_installation()
+
+    # Removed in the layer that installed them, so that no variant carries them at all.
+    for removal in (
+        "rm -rf wsim plugins_examples presets_examples pyproject.toml uv.lock README.md",
+        "rm -f /usr/local/bin/uv",
+        "rm -rf /root/.cache/uv",
+    ):
+        assert removal in installation
 
 
 # ---------------------------------------------------------------------------
