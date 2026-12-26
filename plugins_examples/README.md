@@ -245,11 +245,14 @@ at all.
 
 - *The interface.* A policy says it computes with a model by offering `bind_device(device)`. The
   platform then hands it the device the host has before its first batch, on every slot the
-  `SharedGpuInferencePool` builds it on and wherever else the platform builds it: `cuda:0` where
-  PyTorch reports CUDA, `cpu` elsewhere. `device.torch_device()` is the `torch.device` to move the
-  weights and the batches to, or `None` where PyTorch is not installed — the policy then computes
-  with NumPy. `wsim.gpu_pool.ModelPolicy` is the protocol; `docs/guide/接入自己的模型.md` is the
-  guide, in Chinese, to plugging in a model of your own.
+  `SharedGpuInferencePool` builds it on and wherever else the platform builds the policy that
+  decides: `cuda:0` where PyTorch reports CUDA, `cpu` elsewhere. A copy the control bridge keeps
+  only to answer a pooled or isolated policy's fallbacks never computes a batch, and is handed the
+  CPU of the host instead, so that none of its weights sits on the device outside the pool's slots.
+  `device.torch_device()` is the `torch.device` to move the weights and the batches to, or `None`
+  where PyTorch is not installed — the policy then computes with NumPy. `wsim.gpu_pool.ModelPolicy`
+  is the protocol; `docs/guide/接入自己的模型.md` is the guide, in Chinese, to plugging in a model
+  of your own.
 - *The weights.* `policy_weights/<sha256>.json`: a canonical JSON document whose SHA-256 is its
   name. `SHIPPED_WEIGHTS_SHA256` in the policy's module names the weights this version runs;
   `load_weights` refuses a file that does not hash to its digest, and a file that changes is
@@ -265,6 +268,12 @@ at all.
 - *What it steers.* An interface is told an MCS from the SINR of its own most recent reception. An
   interface that only transmits has none to read and is left alone; steering it from what its
   receiver measured would take the two ends sharing that measurement, which the example does not.
+- *Where it is registered.* Not yet in the platform's default registry: `official_plugins()` in
+  `wsim/scheduler/official.py` does not list its implementation, so `official_manifests()` does not
+  list its manifest either — a manifest offered without its implementation would let a scenario
+  compile and then run with every decision answered by a fallback. A scenario naming it is refused
+  at compile until then. To run it, register its manifest, its class in `control_plugins` and in
+  `pool_policies` on a catalog of your own, as the guide shows in its sixth section.
 
 PyTorch is an optional extra, never installed with the core: `uv sync --extra torch`. Without it
 the platform imports none, and the policy computes on the CPU with NumPy.
