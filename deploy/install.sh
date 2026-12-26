@@ -1,0 +1,2034 @@
+#!/usr/bin/env bash
+# install.sh — the installer of the wireless simulation platform (ADR-0016).
+#
+#   bash install.sh check     [--settings FILE] [--output DIR]
+#   bash install.sh install   [--settings FILE] [--output DIR] [--dry-run] [--yes]
+#   bash install.sh upgrade   [--settings FILE] [--output DIR] [--yes]
+#   bash install.sh backup    [--output DIR]
+#   bash install.sh restore   [--output DIR] [what restore.sh beside it takes]
+#   bash install.sh selfcheck [--output DIR]
+#
+# One command, four acts: it installs the platform and upgrades it while keeping the store, copies
+# the store and restores it, and says whether the platform is healthy. One file, copied to a
+# server beside precheck.sh and install.settings and run as it is: it needs bash and the coreutils
+# of any Linux (base64 among them) and nothing else installed. It reads one settings file, runs the precheck and reads its report before anything is
+# changed, writes the objects of Kubernetes and the file of Docker Compose from the same settings,
+# and applies one of them: the cluster when the precheck found one that answers, Docker Compose
+# otherwise. It never builds an image: the images are pulled from a registry the settings name, or
+# are already on each node. Where the precheck found a GPU it installs the variant of the image
+# with the GPU stack, where it found none the other. The NVIDIA device plugin and the NVIDIA
+# container toolkit are installed only with the owner's answer; a driver and the GPU Operator are
+# never installed, and a driver too old for the GPU stack stops the installation.
+#
+# What it writes is for the owner of the platform, in Chinese (Q48: the owner runs it and returns
+# what it prints). At a failure it says which step failed, why, and what to do next.
+#
+# Options
+#   --settings FILE   the settings of the installation: install.settings beside this script when
+#                     not given. install.settings.example beside it explains every setting.
+#   --output DIR      where the files of the installation are written: the precheck's report, the
+#                     objects, the Compose file, copies of the store and the installation record.
+#                     ./wsim-install by default. upgrade, backup and selfcheck read the record
+#                     from there.
+#   --dry-run         (install) write the files and change nothing.
+#   --yes             answer yes beforehand to the questions the installation may ask.
+#
+# The password of the first administrator comes from the environment variable WSIM_ADMIN_PASSWORD,
+# or is generated and printed once. On Kubernetes it is kept in a secret of the cluster, which the
+# installer reads on every later run.
+#
+# Works with bash 3.2 and later. PRECHECK_SYSROOT names a root to read and write the system's
+# files under instead of /; the tests set it.
+
+set -u
+
+# The tools answer in English, whatever the language of the owner's session.
+export LC_ALL=C
+
+# ---- What is fixed ------------------------------------------------------------------------------
+
+HERE=${BASH_SOURCE[0]%/*}
+PRECHECK=$HERE/precheck.sh
+SETTINGS_DEFAULT=$HERE/install.settings
+OUTPUT_DEFAULT=$PWD/wsim-install
+PASSWORD_ENV=WSIM_ADMIN_PASSWORD
+
+#: The driver the GPU stack of the image needs (Q43). The precheck holds a driver against it.
+DRIVER_NEEDED=595.45.04
+#: How long the installer waits for the gateway to start, in seconds.
+ROLLOUT_TIMEOUT=600
+
+#: The NVIDIA device plugin's manifest (Q42). The cluster is changed with it only when the owner
+#: answers yes. A server that cannot reach the internet names a local file instead.
+DEVICE_PLUGIN_DEFAULT=https://raw.githubusercontent.com/NVIDIA/k8s-device-plugin/v0.17.3/nvidia-device-plugin.yml
+#: Where NVIDIA publishes the container toolkit, and the key its repository is signed with.
+TOOLKIT_KEY_URL=https://nvidia.github.io/libnvidia-container/gpgkey
+TOOLKIT_LIST_URL=https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list
+TOOLKIT_REPO_URL=https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo
+
+#: Where the gateway keeps its store, and where its certificate is mounted, inside its container.
+STORE_DIR=/var/lib/wsim
+TLS_DIR=/etc/wsim/tls
+#: The work directory the engine and the gateway share, in each of their containers, and the
+#: option by which the gateway is told of it. The engine service is built by the task D4; when it
+#: settles another option, this is the one line to change.
+ENGINE_WORK_DIR=$STORE_DIR/engine-work
+ENGINE_WORK_MOUNT=/work
+ENGINE_WORK_OPTION=--engine-work-dir
+#: Where the image of the gateway carries the Scenario Preset bundles it ships with.
+PRESET_DIR=/srv/examples/presets
+
+#: What marks every object as part of this installation, and the names of its objects.
+PART_LABEL=app.kubernetes.io/part-of
+PART=wsim
+NAME_LABEL=app.kubernetes.io/name
+GATEWAY=wsim-gateway
+ENGINE=wsim-engine
+ADMINISTRATOR_SECRET=wsim-administrator
+TLS_SECRET=wsim-gateway-tls
+STORE_CLAIM=wsim-store
+WORK_CLAIM=wsim-engine-work
+COPY_POD=wsim-store-copy
+
+# ---- The text it writes ---------------------------------------------------------------------------
+
+STEP=
+REPORT=
+
+say() { printf '%s\n' "$1"; }
+
+phase() {
+    printf '\n== %s ==\n' "$1"
+    STEP=$1
+}
+
+fail() {
+    # fail WHY NEXT-STEP: the installation stops here, saying what failed and what to do next.
+    printf '\n%s\n' "安装没有完成。" "失败的一步：${STEP:-开始之前}" "原因：$1" "下一步：$2"
+    if [ -n "$REPORT" ] && [ -f "$REPORT" ]; then
+        printf '%s\n' "预检报告：$REPORT（请把它发回给工程师）"
+    fi
+    exit 1
+}
+
+settings_error() {
+    # settings_error WHY NEXT-STEP: the settings cannot be used; nothing has run.
+    printf 'install.sh：设置文件 %s 有误。\n原因：%s\n下一步：%s\n' "$SETTINGS" "$1" "$2" >&2
+    exit 2
+}
+
+usage() {
+    # Written with the shell's own words: nothing has to be installed to read the usage.
+    while IFS= read -r line; do printf '%s\n' "$line"; done <<'USAGE'
+用法：bash install.sh <子命令> [选项]
+
+一条命令完成平台的安装、升级、备份与恢复、状态自检。把 install.sh、precheck.sh 和
+install.settings 放在同一个目录里运行。它只依赖 bash 和 Linux 自带的 coreutils。
+
+子命令
+  check      运行预检，并在安装所需的东西缺失时停止。不改动任何东西。
+  install    安装平台：读取设置文件，运行预检，写出 Kubernetes 的对象和 Docker Compose 的
+             配置文件，应用其中一种，创建第一个管理员，注册镜像自带的预设包，运行自检，
+             最后打印控制台的地址。
+  upgrade    升级平台：先复制一份数据目录，再按同一条命令安装，保留数据、用户和管理员。
+  backup     复制一份数据目录。复制期间网关会暂停。
+  restore    从一份副本恢复数据目录（由 install.sh 旁边的 restore.sh 完成）。
+  selfcheck  检查平台是否正常运行，GPU 和 Sionna RT 是否可用。
+
+选项
+  --settings FILE   设置文件。不指定时，用本脚本旁边的 install.settings。
+  --output DIR      写入安装文件的目录：预检报告、Kubernetes 对象、Compose 配置、数据目录的
+                    副本和安装记录。默认是当前目录下的 wsim-install。
+  --dry-run         （install）只写出配置文件，不向集群应用，也不启动任何东西。
+  --yes             对“是否安装 NVIDIA 设备插件 / 容器工具包”的询问预先回答“是”。
+  -h, --help        显示这段说明。
+
+管理员口令由环境变量 WSIM_ADMIN_PASSWORD 给出；不给出时，安装程序生成一个，并且只显示一次。
+USAGE
+}
+
+usage_error() {
+    printf 'install.sh：%s\n\n' "$1" >&2
+    usage >&2
+    exit 2
+}
+
+# ---- Running a command -----------------------------------------------------------------------------
+
+OUTPUT=
+STATUS=0
+
+run() {
+    # run COMMAND...: runs the command with nothing to read, and keeps what it wrote, on both its
+    # outputs, in OUTPUT and how it ended in STATUS. Nothing is printed; the caller decides.
+    OUTPUT=$("$@" </dev/null 2>&1)
+    STATUS=$?
+}
+
+run_reading() {
+    # run_reading TEXT COMMAND...: the same, with TEXT for the command to read. A password reaches
+    # a command this way and never its command line, where another process could read it.
+    local text=$1
+    shift
+    OUTPUT=$(printf '%s\n' "$text" | "$@" 2>&1)
+    STATUS=$?
+}
+
+said() {
+    # The last line of OUTPUT that says something, or the status when nothing does.
+    local line found=""
+    while IFS= read -r line; do
+        [ -n "$line" ] && found=$line
+    done <<< "$OUTPUT"
+    printf '%s' "${found:-命令以退出码 $STATUS 结束，没有给出原因}"
+}
+
+checked() {
+    # checked NEXT-STEP COMMAND...: runs the command; when it fails, the installation stops with
+    # what the command said and the next step.
+    local next=$1
+    shift
+    run "$@"
+    [ "$STATUS" -eq 0 ] || fail "$(said)" "$next"
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+sysfile() { printf '%s' "${PRECHECK_SYSROOT:-}$1"; }
+
+now() { date -u +%Y%m%dT%H%M%SZ 2>/dev/null || printf 'unknown'; }
+
+ask_yes() {
+    # ask_yes QUESTION: whether the owner answered yes on a terminal, or gave --yes beforehand.
+    # Without a terminal to answer on the answer is no: nothing is installed on a machine that
+    # was not asked.
+    if [ "$ASSUME_YES" -eq 1 ]; then
+        say "$1"
+        say "（已由 --yes 预先回答：是。）"
+        return 0
+    fi
+    say "$1"
+    if [ ! -t 0 ]; then
+        say "没有可以回答的终端，按“否”处理。要预先同意，请在命令上加 --yes；也可以由管理员安装之后重新运行。"
+        return 1
+    fi
+    local reply
+    printf '%s' "输入 y 安装，其他任何回答都不安装 [y/N] "
+    read -r reply
+    case $reply in
+        y|Y|yes|YES|是) return 0 ;;
+    esac
+    return 1
+}
+
+# ---- The settings ---------------------------------------------------------------------------------
+
+SETTINGS=$SETTINGS_DEFAULT
+OUTPUT_DIR=$OUTPUT_DEFAULT
+DRY_RUN=0
+ASSUME_YES=0
+SUBCOMMAND=
+
+S_NAMESPACE=wsim
+S_TARGET=auto
+S_VARIANT=auto
+S_IMAGE_CPU=
+S_IMAGE_GPU=
+S_REGISTRY=
+S_STORAGE_CLASS=
+S_STORE_SIZE=20Gi
+S_CONSOLE=NodePort
+S_NODE_PORT=30443
+S_INGRESS_HOST=
+S_INGRESS_CLASS=
+S_PORT=8443
+S_MAX_JOB_WORKERS=4
+S_GPU_WORKER_SLOTS=1
+S_LOG_LEVEL=info
+S_ENGINE_IMAGE=
+S_ENGINE_WORK_STORAGE_CLASS=
+S_ENGINE_WORK_SIZE=5Gi
+S_TLS_CERT=
+S_TLS_KEY=
+S_ADMIN_USERNAME=admin
+S_DEVICE_PLUGIN_MANIFEST=$DEVICE_PLUGIN_DEFAULT
+
+read_settings() {
+    local line key value
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        case $line in
+            ""|\#*) continue ;;
+        esac
+        key=${line%%=*}
+        value=${line#*=}
+        case $value in
+            \"*\") value=${value#\"}; value=${value%\"} ;;
+            \'*\') value=${value#\'}; value=${value%\'} ;;
+        esac
+        case $key in
+            NAMESPACE|TARGET|VARIANT|IMAGE_CPU|IMAGE_GPU|REGISTRY|STORAGE_CLASS|STORE_SIZE|CONSOLE)
+                ;;
+            NODE_PORT|INGRESS_HOST|INGRESS_CLASS|PORT|MAX_JOB_WORKERS|GPU_WORKER_SLOTS|LOG_LEVEL)
+                ;;
+            ENGINE_IMAGE|ENGINE_WORK_STORAGE_CLASS|ENGINE_WORK_SIZE|TLS_CERT|TLS_KEY)
+                ;;
+            ADMIN_USERNAME|DEVICE_PLUGIN_MANIFEST)
+                ;;
+            *)
+                settings_error "有不认识的设置项“$key”" \
+                    "只使用 install.settings.example 里列出的设置项，删掉这一行"
+                ;;
+        esac
+        [ "$key" != "$line" ] || settings_error "这一行没有“=”：$line" "每一行的形式是“设置项=值”"
+        printf -v "S_$key" '%s' "$value"
+    done < "$SETTINGS"
+}
+
+require() {
+    # require KEY REGEX WHAT: the setting must match, or the installation does not start.
+    local value
+    eval "value=\$S_$1"
+    [[ $value =~ $2 ]] || settings_error "$1 现在是“$value”，它应当是$3" \
+        "按 install.settings.example 的说明修改设置文件里的 $1"
+}
+
+DNS_LABEL='^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+DNS_NAME='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+QUANTITY='^[1-9][0-9]*(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$'
+NUMBER='^[1-9][0-9]*$'
+IMAGE_PATTERN='^[A-Za-z0-9][A-Za-z0-9._/:-]*$'
+IMAGE_WITH_DIGEST='^[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[0-9a-f]{64}$'
+HOSTNAME='^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'
+
+check_settings() {
+    require NAMESPACE "$DNS_LABEL" "一个小写字母、数字或“-”组成的名字，例如 wsim"
+    require TARGET '^(auto|kubernetes|compose)$' "auto、kubernetes 或 compose"
+    require VARIANT '^(auto|gpu|cpu)$' "auto、gpu 或 cpu"
+    require IMAGE_CPU "$IMAGE_PATTERN" "一个镜像的名字，例如 wsim-gateway:local"
+    require IMAGE_GPU "$IMAGE_PATTERN" "一个镜像的名字，例如 wsim-gateway:gpu"
+    require REGISTRY '^$|^[A-Za-z0-9][A-Za-z0-9._:-]*$' \
+        "空，或者镜像仓库的地址（主机名和端口，不带 http:// 和路径）"
+    require STORAGE_CLASS "^$|$DNS_NAME" "空，或者存储类别的名称"
+    require STORE_SIZE "$QUANTITY" "一个容量，例如 20Gi"
+    require CONSOLE '^(NodePort|LoadBalancer|Ingress)$' "NodePort、LoadBalancer 或 Ingress"
+    require NODE_PORT '^[0-9]+$' "一个端口号，例如 30443"
+    require INGRESS_CLASS "^$|$DNS_LABEL" "空，或者 Ingress 类别的名称"
+    require PORT '^[0-9]+$' "一个端口号，例如 8443"
+    require MAX_JOB_WORKERS "$NUMBER" "同时执行的作业数，一个正整数"
+    require GPU_WORKER_SLOTS "$NUMBER" "GPU 推理槽位数，一个正整数"
+    require LOG_LEVEL '^(critical|error|warning|info|debug)$' \
+        "critical、error、warning、info 或 debug"
+    require ENGINE_IMAGE "^$|$IMAGE_WITH_DIGEST" \
+        "空，或者带有 sha256 摘要的引擎镜像，例如 wsim/ns3-lena:5.4@sha256:<64 位十六进制>"
+    require ENGINE_WORK_STORAGE_CLASS "^$|$DNS_NAME" "空，或者存储类别的名称"
+    require ENGINE_WORK_SIZE "$QUANTITY" "一个容量，例如 5Gi"
+    require ADMIN_USERNAME '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' \
+        "一个由字母、数字、“.”“_”“-”组成的用户名"
+    require DEVICE_PLUGIN_MANIFEST '^[A-Za-z0-9][A-Za-z0-9._/:%-]*$' \
+        "NVIDIA 设备插件清单的地址或者文件路径"
+
+    local port
+    for port in "$S_PORT" "$S_NODE_PORT"; do
+        if ! [ "$port" -ge 1 ] 2>/dev/null || [ "$port" -gt 65535 ]; then
+            settings_error "端口号 $port 超出了 1 到 65535" \
+                "把 PORT 和 NODE_PORT 改成这个范围内的端口"
+        fi
+    done
+    if [ "$S_CONSOLE" = Ingress ]; then
+        require INGRESS_HOST "$HOSTNAME" "通过 Ingress 访问时的主机名，例如 wsim.example.org"
+    fi
+    if [ -n "$S_TLS_CERT" ] || [ -n "$S_TLS_KEY" ]; then
+        require TLS_CERT '^/' "证书文件的绝对路径"
+        require TLS_KEY '^/' "私钥文件的绝对路径"
+        [ -r "$S_TLS_CERT" ] || settings_error "读不到证书文件 $S_TLS_CERT" \
+            "确认 TLS_CERT 指向这台机器上存在的证书文件"
+        [ -r "$S_TLS_KEY" ] || settings_error "读不到私钥文件 $S_TLS_KEY" \
+            "确认 TLS_KEY 指向这台机器上存在的私钥文件"
+    fi
+}
+
+load_settings() {
+    phase "读取设置文件"
+    if [ ! -f "$SETTINGS" ]; then
+        settings_error "找不到设置文件 $SETTINGS" \
+            "把 install.settings.example 复制为 install.settings，按这台服务器的情况修改，然后重新运行；也可以用 --settings 指向另一个设置文件"
+    fi
+    read_settings
+    check_settings
+    say "设置文件：$SETTINGS"
+    say "安装文件写入：$OUTPUT_DIR"
+}
+
+# ---- The precheck's report ---------------------------------------------------------------------------
+
+DRIVER_STATE=none
+DRIVER_VERSION=
+HOST_GPUS=0
+GPU_NODES=0
+CLUSTER_ANSWERS=0
+CLUSTER_VERSION=
+DOCKER_ANSWERS=0
+COMPOSE_PRESENT=0
+STORAGE_CLASSES=1
+STORAGE_DEFAULT=1
+REGISTRY_REACHABLE=0
+NVIDIA_RUNTIME_CLASS=0
+PLUGIN_PROBLEM=
+TOOLKIT_PROBLEM=
+
+report_line() {
+    # report_line PREFIX: the first line of the report that starts with PREFIX, or nothing.
+    local line
+    while IFS= read -r line; do
+        case $line in
+            "$1"*) printf '%s\n' "$line"; return 0 ;;
+        esac
+    done < "$REPORT"
+    return 1
+}
+
+report_has() { [ -n "$(report_line "$1")" ]; }
+
+report_value() {
+    # report_value PREFIX: what follows the prefix on the first line that starts with it.
+    local line
+    line=$(report_line "$1") || return 1
+    printf '%s' "${line#"$1"}"
+}
+
+summary_entries() {
+    # summary_entries LIST: the entries of one list of the summary (已有的, 需要注意的 or 缺少的),
+    # one a line. A list ends at the next empty line.
+    local inside=0 line
+    while IFS= read -r line; do
+        if [ "$inside" -eq 1 ]; then
+            case $line in
+                "") break ;;
+                "- "*) printf '%s\n' "$line" ;;
+            esac
+        elif [ "$line" = "$1：" ]; then
+            inside=1
+        fi
+    done < "$REPORT"
+}
+
+summary_entry() {
+    # summary_entry LIST PREFIX: the entry of one list of the summary that starts with PREFIX,
+    # or nothing.
+    local entry
+    while IFS= read -r entry; do
+        case $entry in
+            "$2"*) printf '%s\n' "$entry"; return 0 ;;
+        esac
+    done <<< "$(summary_entries "$1")"
+    return 1
+}
+
+print_summary() {
+    # The summary of the report, for the owner to read at once: what is here, what wants a look,
+    # and what is missing with what to do about it.
+    local line started=0
+    while IFS= read -r line; do
+        [ "$started" -eq 0 ] || printf '%s\n' "$line"
+        [ "$line" != "## 总结" ] || started=1
+    done < "$REPORT"
+}
+
+read_report() {
+    # What the installation decides by, read from the report's own lines. The precheck's tests
+    # hold those lines in place (tests/test_deploy/test_precheck.py).
+    local line value class
+    if report_has "- 驱动版本："; then
+        DRIVER_VERSION=$(report_value "- 驱动版本：")
+        if report_has "- 驱动要求：满足。"; then
+            DRIVER_STATE=full
+        elif report_has "- 驱动要求：驱动不低于"; then
+            DRIVER_STATE=compatibility
+        else
+            DRIVER_STATE=too_old
+        fi
+    fi
+    while IFS= read -r line; do
+        case $line in
+            "- GPU "[0-9]*) HOST_GPUS=$((HOST_GPUS + 1)) ;;
+        esac
+    done < "$REPORT"
+    value=$(report_value "- 提供 nvidia.com/gpu 的节点：") || value=
+    if [[ $value =~ ^([0-9]+) ]]; then
+        GPU_NODES=${BASH_REMATCH[1]}
+    fi
+    if report_has "- 集群：可以访问，服务器版本"; then
+        CLUSTER_ANSWERS=1
+        CLUSTER_VERSION=$(report_value "- 集群：可以访问，服务器版本")
+    fi
+    report_has "- Docker 守护进程：服务器版本" && DOCKER_ANSWERS=1
+    report_has "- Docker Compose 插件：Docker Compose version" && COMPOSE_PRESENT=1
+    [ -z "$(summary_entry "缺少的" "- 存储类别：")" ] || STORAGE_CLASSES=0
+    [ -z "$(summary_entry "需要注意的" "- 集群有 ")" ] || STORAGE_DEFAULT=0
+    if report_has "- 镜像仓库 "; then
+        line=$(report_line "- 镜像仓库 ")
+        case $line in
+            *"：可以访问（HTTP"*) REGISTRY_REACHABLE=1 ;;
+        esac
+    fi
+    if report_has "- 运行时类别："; then
+        # The classes, in brackets and separated by 、.
+        line=$(report_value "- 运行时类别：")
+        line=${line#*（}
+        line=${line%）*}
+        while [[ $line == *"、"* ]]; do line=${line/"、"/ }; done
+        for class in $line; do
+            [ "$class" != nvidia ] || NVIDIA_RUNTIME_CLASS=1
+        done
+    fi
+    PLUGIN_PROBLEM=$(summary_entry "缺少的" "- NVIDIA 设备插件：")
+    TOOLKIT_PROBLEM=$(summary_entry "缺少的" "- NVIDIA 容器工具包：")
+}
+
+run_the_precheck() {
+    phase "运行预检"
+    REPORT=$OUTPUT_DIR/precheck-report.txt
+    if have mkdir; then
+        mkdir -p "$OUTPUT_DIR" 2>/dev/null || fail "无法创建目录 $OUTPUT_DIR" \
+            "确认这个目录（或者它的上级目录）可以写入，或者用 --output 指向另一个目录"
+    else
+        fail "找不到 mkdir，无法创建安装文件的目录" "安装 coreutils 之后重新运行"
+    fi
+    if [ ! -f "$PRECHECK" ]; then
+        fail "找不到预检程序 $PRECHECK" \
+            "把 deploy/precheck.sh 和 install.sh 放在同一个目录里，然后重新运行"
+    fi
+    local arguments=() status
+    [ -z "$S_REGISTRY" ] || arguments=(--registry "$S_REGISTRY")
+    "$BASH" "$PRECHECK" ${arguments[@]+"${arguments[@]}"} >"$REPORT" 2>&1
+    status=$?
+    if [ "$status" -ne 0 ] || [ ! -s "$REPORT" ]; then
+        fail "预检程序没有写出报告（退出码 $status）" \
+            "单独运行一次 bash precheck.sh，看它报什么；然后重新运行这条命令"
+    fi
+    say "预检报告：$REPORT（请把它发回给工程师）"
+    read_report
+    print_summary
+    if [ "$DRIVER_STATE" = too_old ]; then
+        fail "NVIDIA 驱动 $DRIVER_VERSION 太旧：GPU 依赖需要 $DRIVER_NEEDED 或更新的驱动，兼容模式下至少 580。安装程序不代为安装驱动，驱动过旧时它会停止。" \
+            "请把 NVIDIA 驱动升级到 $DRIVER_NEEDED 或更新，然后重新运行这条命令"
+    fi
+}
+
+# ---- What is decided, and what the installation still needs ------------------------------------------
+
+TARGET=none
+VARIANT=cpu
+IMAGE=
+IMAGES=imported
+CONSOLE_ADDRESS=
+PREVIOUS_IMAGE=
+PROBLEMS=()
+NEXT_STEPS=()
+OFFER_KIND=()
+OFFER_WHAT=()
+OFFER_NEXT=()
+OFFER_BLOCKING=()
+
+problem() {
+    # problem WHAT NEXT-STEP: something the installation needs and does not have.
+    PROBLEMS[${#PROBLEMS[@]}]=$1
+    NEXT_STEPS[${#NEXT_STEPS[@]}]=$2
+}
+
+offer() {
+    # offer KIND WHAT NEXT-STEP BLOCKING: something the installer can install with the owner's
+    # answer. BLOCKING is 1 when the installation cannot go on without it.
+    OFFER_KIND[${#OFFER_KIND[@]}]=$1
+    OFFER_WHAT[${#OFFER_WHAT[@]}]=$2
+    OFFER_NEXT[${#OFFER_NEXT[@]}]=$3
+    OFFER_BLOCKING[${#OFFER_BLOCKING[@]}]=$4
+}
+
+image_name() {
+    # The image as the objects name it: under the registry the settings give, when they give one.
+    if [ -n "$S_REGISTRY" ]; then
+        printf '%s/%s' "$S_REGISTRY" "${1#/}"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+decide() {
+    phase "决定安装方式"
+    case $S_TARGET in
+        kubernetes|compose) TARGET=$S_TARGET ;;
+        *)
+            if [ "$CLUSTER_ANSWERS" -eq 1 ]; then
+                TARGET=kubernetes
+            elif [ "$DOCKER_ANSWERS" -eq 1 ] && [ "$COMPOSE_PRESENT" -eq 1 ]; then
+                TARGET=compose
+            fi
+            ;;
+    esac
+    case $S_VARIANT in
+        gpu|cpu) VARIANT=$S_VARIANT ;;
+        *)
+            if [ "$HOST_GPUS" -gt 0 ] || [ "$GPU_NODES" -gt 0 ]; then
+                VARIANT=gpu
+            else
+                VARIANT=cpu
+            fi
+            ;;
+    esac
+    if [ "$VARIANT" = gpu ]; then
+        IMAGE=$(image_name "$S_IMAGE_GPU")
+    else
+        IMAGE=$(image_name "$S_IMAGE_CPU")
+    fi
+    IMAGES=imported
+    [ -z "$S_REGISTRY" ] || IMAGES=registry
+    CONSOLE_ADDRESS="https://<这台服务器的地址>:$S_PORT"
+    if [ "$TARGET" = kubernetes ]; then
+        case $S_CONSOLE in
+            NodePort) CONSOLE_ADDRESS="https://<任意一个节点的地址>:$S_NODE_PORT" ;;
+            LoadBalancer) CONSOLE_ADDRESS="https://<负载均衡器分配的地址>:$S_PORT" ;;
+            Ingress) CONSOLE_ADDRESS="https://$S_INGRESS_HOST" ;;
+        esac
+    fi
+    if [ "$TARGET" = kubernetes ]; then
+        say "安装到：Kubernetes 集群，命名空间 $S_NAMESPACE"
+    elif [ "$TARGET" = compose ]; then
+        say "安装到：这台服务器上的 Docker Compose"
+    else
+        say "安装到：还无法确定（既没有可以访问的集群，也没有可用的 Docker 和 Compose 插件）"
+    fi
+    say "镜像的变体：$VARIANT（$IMAGE）"
+    if [ "$IMAGES" = registry ]; then
+        say "镜像的来源：镜像仓库 $S_REGISTRY"
+    else
+        say "镜像的来源：各个节点上已经导入的镜像，名字必须与上面的完全一致"
+    fi
+    say "控制台的访问方式：$S_CONSOLE"
+    if [ "$S_TARGET" = auto ] && [ "$TARGET" = compose ] && report_has "- kubectl 客户端："; then
+        say "注意：这台机器上有 kubectl，但集群没有应答，所以改用 Docker Compose。要用 Kubernetes 时，先让集群可以访问，再重新运行。"
+    fi
+}
+
+print_problems() {
+    # What is missing, with what to do about each.
+    [ "${#PROBLEMS[@]}" -gt 0 ] || return 0
+    local index
+    say ""
+    say "安装需要、而这里还没有的："
+    for index in "${!PROBLEMS[@]}"; do
+        say "- ${PROBLEMS[$index]}。下一步：${NEXT_STEPS[$index]}。"
+    done
+}
+
+print_offers() {
+    # What the installer can install with the owner's answer.
+    [ "${#OFFER_WHAT[@]}" -gt 0 ] || return 0
+    local index
+    say ""
+    say "安装程序可以代为安装、但要先得到你的同意的："
+    for index in "${!OFFER_WHAT[@]}"; do
+        say "- ${OFFER_WHAT[$index]}。安装之前会先征求你的同意。"
+    done
+}
+
+verify() {
+    # Whether everything the installation needs is here, found out before anything is changed.
+    # What is missing is a problem; what the installer can install with the owner's answer is an
+    # offer, blocking when the installation cannot go on without it.
+    phase "核对安装所需的环境"
+    local found_instead
+    PROBLEMS=()
+    NEXT_STEPS=()
+    OFFER_KIND=()
+    OFFER_WHAT=()
+    OFFER_NEXT=()
+    OFFER_BLOCKING=()
+
+    case $TARGET in
+        none)
+            problem "既没有可以访问的 Kubernetes 集群，也没有可以使用的 Docker 和 Compose 插件" \
+                "用 Kubernetes 时，请确认 kubeconfig 文件（~/.kube/config）指向集群、这台机器能访问集群的接口地址、当前用户有权在命名空间里创建对象；用 Docker Compose 时，请安装 Docker Engine 和 docker-compose-plugin，并确认 Docker 守护进程在运行。然后重新运行"
+            ;;
+        kubernetes)
+            problem_if_no_cluster
+            if [ "$STORAGE_CLASSES" -eq 0 ]; then
+                problem "集群没有存储类别，数据目录无法申请存储卷" \
+                    "请集群管理员提供动态卷供应（存储类别）；或者这台服务器改用 Docker Compose 安装（设置文件里写 TARGET=compose）"
+            fi
+            if [ "$STORAGE_DEFAULT" -eq 0 ] && [ -z "$S_STORAGE_CLASS" ]; then
+                problem "集群有存储类别，但没有默认的，设置文件里也没有写 STORAGE_CLASS" \
+                    "在设置文件里写 STORAGE_CLASS=<存储类别的名称>；预检报告的“存储类别”一行列出了集群的存储类别"
+            fi
+            ;;
+        compose)
+            if [ "$DOCKER_ANSWERS" -eq 0 ]; then
+                problem "Docker 守护进程没有应答" \
+                    "请启动 Docker，并确认当前用户可以使用它：把用户加入 docker 组，或者由 root 运行安装程序"
+            fi
+            if [ "$COMPOSE_PRESENT" -eq 0 ]; then
+                problem "没有安装 Docker Compose 插件" \
+                    "请安装 docker-compose-plugin（Docker Compose v2），然后重新运行"
+            fi
+            ;;
+    esac
+
+    if [ "$IMAGES" = registry ] && [ "$REGISTRY_REACHABLE" -eq 0 ]; then
+        problem "设置文件里写的镜像仓库 $S_REGISTRY 无法访问，或者预检无法确认它" \
+            "确认仓库的地址、端口和证书；或者把 REGISTRY 留空，改为把镜像导入各个节点"
+    fi
+
+    if [ "$S_VARIANT" = gpu ] && [ "$HOST_GPUS" -eq 0 ] && [ "$GPU_NODES" -eq 0 ]; then
+        problem "设置文件里写的是 VARIANT=gpu，但预检没有找到 GPU：这台机器上没有 NVIDIA 驱动，集群里也没有提供 nvidia.com/gpu 的节点" \
+            "如果这台服务器应当有 GPU，请确认装了 NVIDIA 驱动、GPU 节点已加入集群并且设备插件在运行；否则请在设置文件里写 VARIANT=cpu"
+    fi
+
+    if [ "$VARIANT" = gpu ]; then
+        if [ "$TARGET" = kubernetes ]; then
+            if [ -n "$PLUGIN_PROBLEM" ]; then
+                # What the precheck found instead of the plugin, without its own next step.
+                found_instead=${PLUGIN_PROBLEM#- NVIDIA 设备插件：}
+                found_instead=${found_instead%%。下一步*}
+                offer plugin \
+                    "集群里没有在运行的 NVIDIA 设备插件（$found_instead）" \
+                    "也可以由集群管理员安装它；这个集群不用 GPU 时，在设置文件里写 VARIANT=cpu" \
+                    1
+            elif [ "$GPU_NODES" -eq 0 ]; then
+                problem "集群里没有提供 nvidia.com/gpu 的节点，带 GPU 依赖的镜像无法运行" \
+                    "如果这台机器是集群的一个节点，请让 NVIDIA 设备插件在它上面运行（预检报告里写了它的状态），然后重新运行；如果这个集群不用 GPU，请在设置文件里写 VARIANT=cpu"
+            fi
+        elif [ -n "$TOOLKIT_PROBLEM" ]; then
+            offer toolkit \
+                "这台机器的 Docker 没有 NVIDIA 容器工具包，带 GPU 依赖的镜像用不了 GPU" \
+                "也可以由管理员安装它；这台服务器不用 GPU 时，在设置文件里写 VARIANT=cpu" \
+                1
+        fi
+        if [ "$TARGET" = kubernetes ] && [ -n "$TOOLKIT_PROBLEM" ]; then
+            offer toolkit \
+                "这台机器有 GPU，但没有 NVIDIA 容器工具包；如果它是集群的一个节点，GPU 的 Pod 在它上面用不了 GPU" \
+                "也可以由管理员安装它" \
+                0
+        fi
+    fi
+
+    print_problems
+    print_offers
+    if [ "$DRIVER_STATE" = compatibility ]; then
+        say ""
+        say "注意：NVIDIA 驱动 $DRIVER_VERSION 低于 $DRIVER_NEEDED，GPU 依赖只能以兼容模式运行。"
+    fi
+}
+
+problem_if_no_cluster() {
+    [ "$CLUSTER_ANSWERS" -eq 1 ] && return 0
+    if [ "$S_TARGET" = kubernetes ]; then
+        problem "没有可以访问的 Kubernetes 集群（设置文件里写的是 TARGET=kubernetes）" \
+            "请确认这台机器上的 kubeconfig 文件（~/.kube/config）指向集群，这台机器能访问集群的接口地址，当前用户有权列出节点和 Pod；没有 Kubernetes 的服务器，请在设置文件里写 TARGET=compose"
+    else
+        problem "没有可以访问的 Kubernetes 集群，也没有改用 Docker Compose 的条件" \
+            "用 Kubernetes 时，请确认 kubeconfig 文件指向集群、这台机器能访问集群的接口地址；用 Docker Compose 时，请安装 Docker Engine 和 docker-compose-plugin。然后重新运行"
+    fi
+}
+
+answer_the_offers() {
+    # Each offer is put to the owner. What is answered yes is installed, and the owner is asked to
+    # run the command again: what was installed takes a moment to take effect, and the precheck
+    # reads it afresh on the next run.
+    local index
+    [ "${#OFFER_WHAT[@]}" -gt 0 ] || return 0
+    for index in "${!OFFER_WHAT[@]}"; do
+        phase "征求同意"
+        if ask_yes "${OFFER_WHAT[$index]}。是否由安装程序现在安装？"; then
+            case ${OFFER_KIND[$index]} in
+                plugin) install_device_plugin ;;
+                toolkit) install_toolkit ;;
+            esac
+            say ""
+            if [ "${OFFER_KIND[$index]}" = plugin ]; then
+                say "设备插件已经安装。它的 Pod 要在每个 GPU 节点上运行起来，这需要一点时间。"
+            else
+                say "容器工具包已经安装。"
+            fi
+            say "下一步：等一两分钟后重新运行这条命令，预检会重新确认它。"
+            exit 1
+        fi
+        if [ "${OFFER_BLOCKING[$index]}" -eq 1 ]; then
+            fail "没有安装：${OFFER_WHAT[$index]}" \
+                "由管理员安装之后重新运行这条命令；在可以回答的终端里运行，或者加上 --yes，由安装程序安装。${OFFER_NEXT[$index]}"
+        fi
+        say "没有安装：${OFFER_WHAT[$index]}。${OFFER_NEXT[$index]}。"
+    done
+}
+
+install_device_plugin() {
+    phase "安装 NVIDIA 设备插件"
+    case $S_DEVICE_PLUGIN_MANIFEST in
+        http://*|https://*) ;;
+        *)
+            if [ ! -f "$S_DEVICE_PLUGIN_MANIFEST" ]; then
+                fail "设备插件的清单既不是这台机器上的文件，也不是一个网址：$S_DEVICE_PLUGIN_MANIFEST" \
+                    "把 DEVICE_PLUGIN_MANIFEST 改成清单文件的路径，或者它的网址"
+            fi
+            ;;
+    esac
+    checked "确认 kubectl 能访问集群之后重新运行这条命令；也可以由集群管理员应用这个清单：kubectl apply -f $S_DEVICE_PLUGIN_MANIFEST" \
+        kubectl apply -f "$S_DEVICE_PLUGIN_MANIFEST"
+    say "已经向集群应用了设备插件的清单：$S_DEVICE_PLUGIN_MANIFEST"
+    say "集群的节点需要能获取它的镜像（nvcr.io），或者事先把这个镜像导入各个节点。"
+}
+
+install_toolkit() {
+    phase "安装 NVIDIA 容器工具包"
+    local next="确认这台机器能访问 nvidia.github.io 和它的软件源之后，以 root 重新运行；或者由管理员按 NVIDIA 的说明安装容器工具包"
+    if ! have id; then
+        fail "找不到 id，无法确认安装程序是否以 root 运行；安装 NVIDIA 容器工具包需要 root" \
+            "安装 coreutils 之后重新运行，或者由管理员按 NVIDIA 的说明安装容器工具包"
+    fi
+    run id -u
+    if [ "$STATUS" -ne 0 ] || [ "$(printf '%s' "$OUTPUT" | tr -d '[:space:]')" != 0 ]; then
+        fail "安装 NVIDIA 容器工具包需要以 root 运行安装程序（当前的用户号是“$OUTPUT”，root 是 0）" \
+            "用 sudo 重新运行这条命令，并保留环境变量里的管理员口令：sudo -E bash install.sh …；或者由管理员按 NVIDIA 的说明安装它"
+    fi
+    if [ ! -r "$(sysfile /etc/os-release)" ]; then
+        fail "读不到 /etc/os-release，无法确定这台机器的 Linux 发行版" \
+            "由管理员按 NVIDIA 的说明为这台机器的发行版安装容器工具包"
+    fi
+    local line id_name= id_like=
+    while IFS= read -r line; do
+        case $line in
+            ID=*) id_name=${line#ID=} ;;
+            ID_LIKE=*) id_like=${line#ID_LIKE=} ;;
+        esac
+    done < "$(sysfile /etc/os-release)"
+    id_name=${id_name//\"/}
+    id_like=${id_like//\"/}
+    case " $id_like " in
+        *debian*) id_name=debian ;;
+    esac
+    case $id_name in
+        debian|ubuntu) install_toolkit_deb "$next" ;;
+        rhel|fedora|centos|rocky|almalinux|amzn|sles|opensuse-leap) install_toolkit_rpm "$next" ;;
+        *)
+            fail "安装程序不会在“$id_name”上自动安装 NVIDIA 容器工具包" \
+                "由管理员按 NVIDIA 的说明（docs.nvidia.com/datacenter/cloud-native/container-toolkit）为这种发行版安装它，然后重新运行"
+            ;;
+    esac
+    if [ "$DOCKER_ANSWERS" -eq 1 ]; then
+        checked "$next" nvidia-ctk runtime configure --runtime=docker
+        checked "$next" systemctl restart docker
+    else
+        say "容器工具包已经安装。这台机器的 Docker 守护进程没有应答，安装程序没有改动容器运行时的配置。"
+        say "如果这台机器是集群的节点，请让它的容器运行时使用 nvidia 运行时（nvidia-ctk runtime configure --runtime=<运行时的名字>），再重新启动它。"
+    fi
+}
+
+install_toolkit_deb() {
+    # The steps NVIDIA documents for Debian and Ubuntu, under the root the tests name: the key
+    # of NVIDIA's repository, the repository itself, the package.
+    local next=$1 keyring sources list key line
+    keyring=$(sysfile /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg)
+    sources=$(sysfile /etc/apt/sources.list.d/nvidia-container-toolkit.list)
+    key=$OUTPUT_DIR/nvidia-container-toolkit.gpgkey
+    list=$OUTPUT_DIR/nvidia-container-toolkit.list
+    checked "$next" mkdir -p "${keyring%/*}" "${sources%/*}"
+    : >"$key"
+    : >"$list"
+    checked "$next" curl -fsSL -o "$key" "$TOOLKIT_KEY_URL"
+    checked "$next" gpg --dearmor --yes -o "$keyring" "$key"
+    checked "$next" curl -fsSL -o "$list" "$TOOLKIT_LIST_URL"
+    {
+        while IFS= read -r line || [ -n "$line" ]; do
+            case $line in
+                "deb "*) printf 'deb [signed-by=%s] %s\n' "$keyring" "${line#deb }" ;;
+            esac
+        done <"$list"
+    } >"$sources"
+    checked "$next" apt-get update
+    checked "$next" apt-get install -y nvidia-container-toolkit
+}
+
+install_toolkit_rpm() {
+    # The steps NVIDIA documents for Red Hat Enterprise Linux and its kin.
+    local next=$1 repository
+    repository=$(sysfile /etc/yum.repos.d/nvidia-container-toolkit.repo)
+    checked "$next" mkdir -p "${repository%/*}"
+    checked "$next" curl -fsSL -o "$repository" "$TOOLKIT_REPO_URL"
+    if have dnf; then
+        checked "$next" dnf install -y nvidia-container-toolkit
+    else
+        checked "$next" yum install -y nvidia-container-toolkit
+    fi
+}
+
+# ---- The objects of Kubernetes ----------------------------------------------------------------------
+
+labels() {
+    # The labels of one object of the installation, indented for a metadata block.
+    printf '    %s: %s\n' "$NAME_LABEL" "$1"
+    printf '    %s: %s\n' "$PART_LABEL" "$PART"
+}
+
+gateway_extra_arguments() {
+    # What the gateway is started with when the owner has a certificate, and when the second
+    # engine is installed; INDENT is the indentation of one item of the list.
+    local indent=$1
+    if [ -n "$S_TLS_CERT" ]; then
+        printf '%s- --tls-certfile\n%s- %s/tls.crt\n' "$indent" "$indent" "$TLS_DIR"
+        printf '%s- --tls-keyfile\n%s- %s/tls.key\n' "$indent" "$indent" "$TLS_DIR"
+    fi
+    if [ -n "$S_ENGINE_IMAGE" ]; then
+        printf '%s- %s\n%s- %s\n' "$indent" "$ENGINE_WORK_OPTION" "$indent" "$ENGINE_WORK_DIR"
+    fi
+}
+
+gateway_command() {
+    # The command the gateway runs, as the Compose file gives it: the same arguments the objects
+    # of Kubernetes give it, with their values written out.
+    printf '%s\n' \
+        "      - gateway" \
+        "      - serve" \
+        "      - --host" \
+        "      - 0.0.0.0" \
+        "      - --port" \
+        "      - \"$S_PORT\"" \
+        "      - --max-job-workers" \
+        "      - \"$S_MAX_JOB_WORKERS\"" \
+        "      - --gpu-worker-slots" \
+        "      - \"$S_GPU_WORKER_SLOTS\"" \
+        "      - --log-level" \
+        "      - \"$S_LOG_LEVEL\""
+    gateway_extra_arguments "      "
+}
+
+render_kubernetes() {
+    # Every object the installation applies but the secrets, which are written apart because they
+    # hold what must not be passed around with the rest.
+    local gpu_limits="" runtime_class="" comment
+    if [ "$VARIANT" = gpu ]; then
+        gpu_limits="
+              nvidia.com/gpu: \"1\""
+        [ "$NVIDIA_RUNTIME_CLASS" -eq 0 ] || runtime_class="
+      # The cluster has a runtime class named nvidia, which gives a pod its GPU.
+      runtimeClassName: nvidia"
+    fi
+    if [ "$IMAGES" = registry ]; then
+        comment="Pulled by the nodes from the registry the settings name."
+    else
+        comment="Already imported into each node under exactly this name."
+    fi
+
+    cat <<EOF
+---
+# Generated by deploy/install.sh from install.settings: the wireless simulation platform on
+# Kubernetes (ADR-0016). The secrets are in the files beside this one.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: $S_NAMESPACE
+  labels:
+$(labels "$GATEWAY")
+
+---
+# The settings the gateway is started with. The gateway takes them as arguments, and the
+# arguments read them from this map.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: $GATEWAY
+  namespace: $S_NAMESPACE
+  labels:
+$(labels "$GATEWAY")
+data:
+  WSIM_GATEWAY_HOST: "0.0.0.0"
+  WSIM_GATEWAY_PORT: "$S_PORT"
+  WSIM_MAX_JOB_WORKERS: "$S_MAX_JOB_WORKERS"
+  WSIM_GPU_WORKER_SLOTS: "$S_GPU_WORKER_SLOTS"
+  WSIM_LOG_LEVEL: "$S_LOG_LEVEL"
+
+---
+# The store: every run, every user and the certificate. It is one directory, opened by one
+# process, on a volume that one pod alone mounts.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: $STORE_CLAIM
+  namespace: $S_NAMESPACE
+  labels:
+$(labels "$GATEWAY")
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: $S_STORE_SIZE
+EOF
+    [ -z "$S_STORAGE_CLASS" ] || printf '  storageClassName: %s\n' "$S_STORAGE_CLASS"
+
+    cat <<EOF
+
+---
+# The gateway, one replica and only one: the store is one directory that one process opens.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: $GATEWAY
+  namespace: $S_NAMESPACE
+  labels:
+$(labels "$GATEWAY")
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      $NAME_LABEL: $GATEWAY
+  template:
+    metadata:
+      labels:
+$(labels "$GATEWAY")
+    spec:
+      # The gateway starts, generates its certificate and serves. A pod that is being replaced
+      # is given the time to finish the jobs it was running.
+      terminationGracePeriodSeconds: 300
+      # The gateway talks to no Kubernetes API, so it is given no service account token.
+      automountServiceAccountToken: false
+      # The image is built for x86_64 servers only. A cluster whose nodes are of more than one
+      # architecture must not place the pod on a node of another one, where it cannot start.
+      nodeSelector:
+        kubernetes.io/arch: amd64$runtime_class
+      securityContext:
+        # The gateway may not gain a privilege it was not started with.
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          # $comment
+          image: $IMAGE
+          imagePullPolicy: IfNotPresent
+          args:
+            - gateway
+            - serve
+            - --host
+            - "\$(WSIM_GATEWAY_HOST)"
+            - --port
+            - "\$(WSIM_GATEWAY_PORT)"
+            - --max-job-workers
+            - "\$(WSIM_MAX_JOB_WORKERS)"
+            - --gpu-worker-slots
+            - "\$(WSIM_GPU_WORKER_SLOTS)"
+            - --log-level
+            - "\$(WSIM_LOG_LEVEL)"
+EOF
+    gateway_extra_arguments "            "
+    cat <<EOF
+          ports:
+            - name: https
+              containerPort: $S_PORT
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: $GATEWAY
+          volumeMounts:
+            - name: store
+              mountPath: $STORE_DIR
+EOF
+    if [ -n "$S_TLS_CERT" ]; then
+        cat <<EOF
+            - name: tls
+              mountPath: $TLS_DIR
+              readOnly: true
+EOF
+    fi
+    if [ -n "$S_ENGINE_IMAGE" ]; then
+        printf '            - name: engine-work\n              mountPath: %s\n' "$ENGINE_WORK_DIR"
+    fi
+    cat <<EOF
+          resources:
+            requests:
+              memory: 512Mi
+              cpu: "1"
+            limits:
+              memory: 2Gi$gpu_limits
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+EOF
+    render_probes
+    cat <<EOF
+      volumes:
+        - name: store
+          persistentVolumeClaim:
+            claimName: $STORE_CLAIM
+EOF
+    if [ -n "$S_TLS_CERT" ]; then
+        printf '        - name: tls\n          secret:\n            secretName: %s\n' "$TLS_SECRET"
+    fi
+    if [ -n "$S_ENGINE_IMAGE" ]; then
+        printf '        - name: engine-work\n          persistentVolumeClaim:\n            claimName: %s\n' "$WORK_CLAIM"
+    fi
+    render_service
+    [ -z "$S_ENGINE_IMAGE" ] || render_engine
+}
+
+probe_command() {
+    # One probe of the gateway's container: whether it answers on its port. Its health route
+    # wants a signed-in user, so the probe asks only for the first line of an HTTPS answer.
+    # probe_command NAME PERIOD TIMEOUT FAILURES REQUEST
+    cat <<PROBE
+          $1:
+            exec:
+              command:
+                - python
+                - -c
+                - >-
+                  import socket, ssl;
+                  context = ssl.create_default_context();
+                  context.check_hostname = False;
+                  context.verify_mode = ssl.CERT_NONE;
+                  connection = context.wrap_socket(socket.create_connection(("127.0.0.1", $S_PORT), timeout=5));
+                  connection.sendall(b"$5");
+                  raise SystemExit(0 if connection.recv(12).startswith(b"HTTP/") else 1)
+            periodSeconds: $2
+            timeoutSeconds: $3
+            failureThreshold: $4
+PROBE
+}
+
+render_probes() {
+    # The probes of the gateway's container: one while it starts, one while it runs.
+    cat <<'NOTE'
+          # Whether the gateway has started is whether it answers on its port: its health route
+          # wants a signed-in user, so each probe asks for the first line of an HTTPS answer.
+          # The startup check takes a moment to open an encrypted connection; on a busy node that
+          # can exceed the one second a probe is allowed by default.
+NOTE
+    probe_command startupProbe 10 5 30 'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n'
+    probe_command livenessProbe 30 10 3 'GET / HTTP/1.0\r\n\r\n'
+}
+
+render_service() {
+    local service_type=$S_CONSOLE ports=""
+    [ "$S_CONSOLE" != Ingress ] || service_type=ClusterIP
+    if [ "$S_CONSOLE" = NodePort ]; then
+        ports="
+      # The port on every node of the cluster. The range a cluster allows is usually
+      # 30000-32767; the settings name another number when yours differs.
+      nodePort: $S_NODE_PORT"
+    fi
+    cat <<EOF
+
+---
+# How the console is reached from outside the cluster. The gateway speaks HTTPS itself, so the
+# service passes the connection on and terminates nothing.
+apiVersion: v1
+kind: Service
+metadata:
+  name: $GATEWAY
+  namespace: $S_NAMESPACE
+  labels:
+$(labels "$GATEWAY")
+spec:
+  type: $service_type
+  selector:
+    $NAME_LABEL: $GATEWAY
+  ports:
+    - name: https
+      port: $S_PORT
+      targetPort: $S_PORT$ports
+EOF
+    [ "$S_CONSOLE" != Ingress ] || render_ingress
+}
+
+render_ingress() {
+    cat <<EOF
+
+---
+# An Ingress that passes the encrypted connection on to the gateway, which holds the certificate:
+# its own, or the one the settings name. The annotation is the NGINX Ingress Controller's; a
+# controller of another make has its own way of passing a connection through.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: $GATEWAY
+  namespace: $S_NAMESPACE
+  labels:
+$(labels "$GATEWAY")
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-passthrough: "true"
+spec:
+EOF
+    [ -z "$S_INGRESS_CLASS" ] || printf '  ingressClassName: %s\n' "$S_INGRESS_CLASS"
+    cat <<EOF
+  rules:
+    - host: $S_INGRESS_HOST
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: $GATEWAY
+                port:
+                  name: https
+EOF
+}
+
+render_engine() {
+    cat <<EOF
+
+---
+# The work directory the engine and the gateway exchange files through. Both pods mount it, so
+# it has to be a volume that several nodes can mount at once: the storage class named for it, or
+# the cluster's default, must provide such volumes.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: $WORK_CLAIM
+  namespace: $S_NAMESPACE
+  labels:
+$(labels "$ENGINE")
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: $S_ENGINE_WORK_SIZE
+EOF
+    [ -z "$S_ENGINE_WORK_STORAGE_CLASS" ] || printf '  storageClassName: %s\n' "$S_ENGINE_WORK_STORAGE_CLASS"
+    cat <<EOF
+
+---
+# The containerized ns-3 + 5G-LENA engine as a service of its own (ADR-0016): a deployment
+# that is on no network and has no service-account token, shares the work directory with the
+# gateway, and is reached by no port.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: $ENGINE
+  namespace: $S_NAMESPACE
+  labels:
+$(labels "$ENGINE")
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      $NAME_LABEL: $ENGINE
+  template:
+    metadata:
+      labels:
+$(labels "$ENGINE")
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: engine
+          # Already imported into each node under exactly this name, digest included.
+          image: $S_ENGINE_IMAGE
+          imagePullPolicy: IfNotPresent
+          args:
+            - --serve
+            - --work-dir
+            - $ENGINE_WORK_MOUNT
+          volumeMounts:
+            - name: engine-work
+              mountPath: $ENGINE_WORK_MOUNT
+          resources:
+            requests:
+              memory: 1Gi
+              cpu: "1"
+            limits:
+              memory: 8Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: engine-work
+          persistentVolumeClaim:
+            claimName: $WORK_CLAIM
+
+---
+# The engine is on no network: nothing reaches it and it reaches nothing, not even by name. It
+# and the gateway exchange files through the work directory alone.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: $ENGINE
+  namespace: $S_NAMESPACE
+  labels:
+$(labels "$ENGINE")
+spec:
+  podSelector:
+    matchLabels:
+      $NAME_LABEL: $ENGINE
+  policyTypes:
+    - Ingress
+    - Egress
+EOF
+}
+
+render_secrets() {
+    # The secrets are written to files of their own that only their owner may read, and are
+    # removed once they have been applied.
+    local password=$1
+    ADMINISTRATOR_FILE=$OUTPUT_DIR/administrator.secret.yaml
+    umask 077
+    cat >"$ADMINISTRATOR_FILE" <<EOF
+---
+# The first administrator. The cluster keeps this secret, and every later run of the installer
+# reads the password from it. This file holds the password in clear: do not pass it around.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: $ADMINISTRATOR_SECRET
+  namespace: $S_NAMESPACE
+  labels:
+$(labels "$GATEWAY")
+type: Opaque
+data:
+  username: $(printf '%s' "$S_ADMIN_USERNAME" | base64 | tr -d '\n')
+  password: $(printf '%s' "$password" | base64 | tr -d '\n')
+EOF
+    if [ -n "$S_TLS_CERT" ]; then
+        cat >"$TLS_FILE" <<EOF
+---
+# The certificate of the owner and its key, which the gateway serves.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: $TLS_SECRET
+  namespace: $S_NAMESPACE
+  labels:
+$(labels "$GATEWAY")
+type: kubernetes.io/tls
+data:
+  tls.crt: $(base64 <"$S_TLS_CERT" | tr -d '\n')
+  tls.key: $(base64 <"$S_TLS_KEY" | tr -d '\n')
+EOF
+    fi
+    umask 022
+}
+
+# ---- The file of Docker Compose ----------------------------------------------------------------------
+
+compose_probe() {
+    # The health check of the gateway's service, as the image's own Python answers it.
+    cat <<PROBE
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import socket, ssl;
+          context = ssl.create_default_context();
+          context.check_hostname = False;
+          context.verify_mode = ssl.CERT_NONE;
+          connection = context.wrap_socket(socket.create_connection(("127.0.0.1", $S_PORT), timeout=5));
+          connection.sendall(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
+          raise SystemExit(0 if connection.recv(12).startswith(b"HTTP/") else 1)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+PROBE
+}
+
+render_compose() {
+    # The same installation for a server without Kubernetes: the same image, started the same
+    # way, from the same settings. Nothing in the file is built.
+    local tls_volumes="" engine_mounts="" engine_service="" engine_volume="" gpu=""
+    if [ -n "$S_TLS_CERT" ]; then
+        tls_volumes="
+      - $S_TLS_CERT:$TLS_DIR/tls.crt:ro
+      - $S_TLS_KEY:$TLS_DIR/tls.key:ro"
+    fi
+    if [ -n "$S_ENGINE_IMAGE" ]; then
+        engine_mounts="
+      - wsim-engine-work:$ENGINE_WORK_DIR"
+        engine_service="
+  engine:
+    # The containerized ns-3 + 5G-LENA engine as a service of its own (ADR-0016): on no network,
+    # publishing no port, exchanging files with the gateway through the work directory.
+    image: $S_ENGINE_IMAGE
+    container_name: $ENGINE
+    restart: unless-stopped
+    network_mode: none
+    command:
+      - --serve
+      - --work-dir
+      - $ENGINE_WORK_MOUNT
+    volumes:
+      - wsim-engine-work:$ENGINE_WORK_MOUNT
+    security_opt:
+      - no-new-privileges:true
+"
+        engine_volume="
+  wsim-engine-work: {}"
+    fi
+    if [ "$VARIANT" = gpu ]; then
+        gpu="
+    # The GPU the gateway is given: one NVIDIA GPU, which needs the NVIDIA container toolkit.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities:
+                - gpu
+"
+    fi
+    cat <<EOF
+# Generated by deploy/install.sh from install.settings: the wireless simulation platform on one
+# server with Docker Compose (ADR-0016), for a server without Kubernetes. It runs the same image
+# the objects of Kubernetes run, started the same way; nothing in this file is built.
+name: $PART
+
+services:
+  gateway:
+    image: $IMAGE
+    container_name: $GATEWAY
+    restart: unless-stopped
+    # The gateway speaks HTTPS only. The port a browser opens is the server's, and the same
+    # number is used inside the container.
+    ports:
+      - "$S_PORT:$S_PORT"
+    command:
+EOF
+    gateway_command
+    cat <<EOF
+    volumes:
+      - wsim-store:$STORE_DIR$engine_mounts$tls_volumes
+EOF
+    compose_probe
+    cat <<EOF
+    # The gateway's process may not gain a privilege it was not started with.
+    security_opt:
+      - no-new-privileges:true
+$gpu$engine_service
+volumes:
+  # Every run, every user and the certificate: losing it loses the platform's records.
+  wsim-store: {}$engine_volume
+EOF
+}
+
+# ---- The installation record -------------------------------------------------------------------------
+
+record_value() {
+    # record_value KEY: one value of the installation record, or nothing.
+    local line
+    while IFS= read -r line; do
+        case $line in
+            "$1="*) printf '%s' "${line#"$1="}"; return 0 ;;
+        esac
+    done < "$RECORD"
+    return 1
+}
+
+write_record() {
+    # What was installed and what the precheck found about the machine and the cluster, for the
+    # runs that follow to read (ADR-0016).
+    local installed=$1 plugin=unknown toolkit=unknown
+    if [ "$GPU_NODES" -gt 0 ] && [ -z "$PLUGIN_PROBLEM" ]; then plugin=running; fi
+    if [ -n "$PLUGIN_PROBLEM" ]; then plugin=missing; fi
+    if [ -n "$TOOLKIT_PROBLEM" ]; then toolkit=missing-on-this-machine; fi
+    {
+        printf '%s=%s\n' \
+            INSTALLER install.sh \
+            INSTALLED "$installed" \
+            INSTALLED_AT "$(now)" \
+            TARGET "$TARGET" \
+            NAMESPACE "$S_NAMESPACE" \
+            VARIANT "$VARIANT" \
+            IMAGE "$IMAGE" \
+            PREVIOUS_IMAGE "$PREVIOUS_IMAGE" \
+            IMAGES "$IMAGES" \
+            REGISTRY "$S_REGISTRY" \
+            ENGINE_IMAGE "$S_ENGINE_IMAGE" \
+            PORT "$S_PORT" \
+            CONSOLE "$S_CONSOLE" \
+            CONSOLE_ADDRESS "$CONSOLE_ADDRESS" \
+            DRIVER_VERSION "$DRIVER_VERSION" \
+            HOST_GPUS "$HOST_GPUS" \
+            GPU_NODES "$GPU_NODES" \
+            DEVICE_PLUGIN "$plugin" \
+            NVIDIA_CONTAINER_TOOLKIT "$toolkit" \
+            STORAGE_CLASS "$S_STORAGE_CLASS" \
+            CLUSTER_VERSION "$CLUSTER_VERSION" \
+            ADMINISTRATOR "$S_ADMIN_USERNAME"
+        printf 'ENGINE_IMAGE_DIGEST=%s\n' "${S_ENGINE_IMAGE##*@}"
+    } >"$RECORD"
+}
+
+# ---- Applying, and waiting for the gateway -------------------------------------------------------------
+
+#: The files of the installation, under the output directory; set once the options are read.
+KUBECTL_FILE=
+COMPOSE_FILE=
+RECORD=
+ADMINISTRATOR_FILE=
+TLS_FILE=
+SECRETS_APPLIED=0
+EXEC=()
+EXEC_NOINPUT=()
+PASSWORD=
+PASSWORD_SOURCE=
+UPGRADE=0
+PODS_OUTPUT=
+
+set_paths() {
+    KUBECTL_FILE=$OUTPUT_DIR/kubernetes.yaml
+    COMPOSE_FILE=$OUTPUT_DIR/compose.yaml
+    RECORD=$OUTPUT_DIR/install.record
+    ADMINISTRATOR_FILE=$OUTPUT_DIR/administrator.secret.yaml
+    TLS_FILE=$OUTPUT_DIR/certificate.secret.yaml
+}
+
+remove_secrets() {
+    # The files that hold the password and the key are not left behind once they were applied.
+    [ "$SECRETS_APPLIED" -eq 1 ] || return 0
+    [ -z "$ADMINISTRATOR_FILE" ] || rm -f "$ADMINISTRATOR_FILE"
+    [ -z "$TLS_FILE" ] || rm -f "$TLS_FILE"
+}
+
+trap remove_secrets EXIT
+
+render_everything() {
+    phase "写出配置文件"
+    choose_password
+    render_kubernetes >"$KUBECTL_FILE"
+    render_secrets "$PASSWORD"
+    render_compose >"$COMPOSE_FILE"
+    say "Kubernetes 的对象：$KUBECTL_FILE"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        say "管理员的密钥（里面有口令，只在本机可读）：$ADMINISTRATOR_FILE"
+        [ -z "$S_TLS_CERT" ] || say "证书的密钥（里面有私钥）：$TLS_FILE"
+    fi
+    say "Docker Compose 的配置：$COMPOSE_FILE"
+}
+
+choose_password() {
+    # The password of the first administrator: the one the cluster already keeps, else the one
+    # the owner gave in the environment, else one made here and shown once, when it is used.
+    local stripped
+    PASSWORD=${WSIM_ADMIN_PASSWORD-}
+    PASSWORD_SOURCE=environment
+    if [ "$TARGET" = kubernetes ]; then
+        run kubectl -n "$S_NAMESPACE" get secret "$ADMINISTRATOR_SECRET" -o 'jsonpath={.data.password}'
+        if [ "$STATUS" -eq 0 ] && [ -n "$OUTPUT" ]; then
+            PASSWORD=$(printf '%s' "$OUTPUT" | base64 --decode)
+            PASSWORD_SOURCE=secret
+            return 0
+        fi
+    fi
+    if [ -z "$PASSWORD" ]; then
+        PASSWORD=$(generate_password)
+        PASSWORD_SOURCE=generated
+    fi
+    case $PASSWORD in
+        *$'\n'*) settings_error "环境变量 $PASSWORD_ENV 里的口令不能有换行" "把口令写成一行" ;;
+    esac
+    # Characters, not bytes: a character of several bytes leaves one byte outside this range.
+    local stripped
+    stripped=$(printf '%s' "$PASSWORD" | tr -d '\200-\277')
+    if [ ${#stripped} -lt 8 ]; then
+        settings_error "环境变量 $PASSWORD_ENV 里的口令太短（不到 8 个字符）" "口令至少要有 8 个字符"
+    fi
+}
+
+generate_password() {
+    # 24 hexadecimal characters from the system's own source of randomness: 96 bits.
+    local random
+    random=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n') || random=
+    if [ ${#random} -ne 24 ]; then
+        fail "无法生成管理员口令（读不到 /dev/urandom，或者找不到 od 和 tr）" \
+            "把口令写进环境变量 $PASSWORD_ENV 之后重新运行"
+    fi
+    printf '%s' "$random"
+}
+
+apply_and_start() {
+    phase "应用配置并启动"
+    if [ "$TARGET" = kubernetes ]; then
+        # From here on the cluster is changed, so the files that hold the password and the key
+        # are removed when this run ends, whichever way it ends.
+        SECRETS_APPLIED=1
+        checked "确认 kubectl 能访问集群、当前用户有权在命名空间 $S_NAMESPACE 里创建对象之后重新运行；上面一行写了被拒绝的原因" \
+            kubectl apply -f "$KUBECTL_FILE"
+        checked "确认当前用户有权在命名空间 $S_NAMESPACE 里创建密钥之后重新运行" \
+            kubectl apply -f "$ADMINISTRATOR_FILE"
+        if [ -n "$S_TLS_CERT" ]; then
+            checked "确认证书文件和私钥文件可以读取之后重新运行" kubectl apply -f "$TLS_FILE"
+        fi
+        say "$OUTPUT"
+        remove_secrets
+        say "已经向集群应用了配置。保存口令和私钥的文件已经删除。"
+    else
+        if [ "$IMAGES" = registry ]; then
+            checked "确认这台服务器能访问镜像仓库 $S_REGISTRY 之后重新运行" \
+                docker compose -f "$COMPOSE_FILE" pull
+        fi
+        checked "看 Docker 的输出：缺少镜像时，把镜像导入这台服务器（名字与设置文件里的完全一致），或者在设置文件里写 REGISTRY；用不了 GPU 时，确认装了 NVIDIA 容器工具包，或者写 VARIANT=cpu。然后重新运行" \
+            docker compose -f "$COMPOSE_FILE" up -d --wait
+        say "$OUTPUT"
+    fi
+}
+
+next_step_for_the_pod() {
+    # What to do, from what the pods of the gateway look like when it did not start.
+    case $PODS_OUTPUT in
+        *ImagePullBackOff*|*ErrImagePull*)
+            printf '%s' "网关的镜像 $IMAGE 不在节点上，或者拉取失败。把镜像导入每一个节点（名字与上面的完全一致），或者在设置文件里写 REGISTRY，指向集群能访问的镜像仓库；也可以运行 kubectl -n $S_NAMESPACE describe pod <Pod 的名字> 看原因。然后重新运行"
+            ;;
+        *Pending*)
+            if [ "$VARIANT" = gpu ]; then
+                printf '%s' "带 GPU 依赖的镜像在等一个提供 GPU 的节点。确认 NVIDIA 设备插件在每个 GPU 节点上运行（见预检报告），或者不用 GPU 时在设置文件里写 VARIANT=cpu。然后重新运行"
+            else
+                printf '%s' "网关的 Pod 没有被安排到节点上。运行 kubectl -n $S_NAMESPACE describe pod <Pod 的名字> 看原因（常见的是数据卷没有绑定）。排除之后重新运行"
+            fi
+            ;;
+        *)
+            printf '%s' "运行 kubectl -n $S_NAMESPACE describe pod <Pod 的名字> 和 kubectl -n $S_NAMESPACE logs deployment/$GATEWAY 看原因；常见的原因是数据卷没有绑定，或者以普通用户运行时文件没有权限。排除之后重新运行"
+            ;;
+    esac
+}
+
+confirm_running() {
+    # Whether the gateway started: the cluster says so of its deployment, Compose of its service.
+    phase "等待网关启动"
+    if [ "$TARGET" != kubernetes ]; then
+        return 0
+    fi
+    run kubectl -n "$S_NAMESPACE" rollout status "deployment/$GATEWAY" --timeout="${ROLLOUT_TIMEOUT}s"
+    if [ "$STATUS" -ne 0 ]; then
+        run kubectl -n "$S_NAMESPACE" get pods -l "$NAME_LABEL=$GATEWAY"
+        PODS_OUTPUT=$OUTPUT
+        [ -z "$PODS_OUTPUT" ] || say "$PODS_OUTPUT"
+        fail "网关在 $ROLLOUT_TIMEOUT 秒内没有启动起来（$(said)）" "$(next_step_for_the_pod)"
+    fi
+    say "$OUTPUT"
+    if [ -n "$S_ENGINE_IMAGE" ]; then
+        checked "引擎的 Pod 没有启动时，运行 kubectl -n $S_NAMESPACE describe pod <Pod 的名字> 看原因；引擎的工作目录需要一个能提供 ReadWriteMany 卷的存储类别（设置文件里的 ENGINE_WORK_STORAGE_CLASS）。排除之后重新运行" \
+            kubectl -n "$S_NAMESPACE" rollout status "deployment/$ENGINE" --timeout=300s
+    fi
+}
+
+# ---- The first administrator, the bundles, and the GPU ------------------------------------------------
+
+# The two programs the installer runs in the gateway's container, read here without cat: the
+# command may not be on a machine's PATH.
+IFS= read -r -d '' REGISTER_PRESETS <<'PROGRAM' || true
+# registers the Scenario Preset bundles the image ships with
+# on the gateway that runs beside this program.
+import pathlib
+import ssl
+import sys
+
+import httpx
+
+from wsim.compiler import load_preset_file
+
+base, authority, username, directory = sys.argv[1:5]
+password = sys.stdin.readline().rstrip("\n")
+# The gateway is reached at 127.0.0.1, which is in no certificate of the owner's: the
+# certificate is trusted for what it is, not for the name it was given.
+context = ssl.create_default_context(cafile=authority)
+context.check_hostname = False
+bundles = sorted(
+    path for path in pathlib.Path(directory).iterdir() if path.suffix in {".yaml", ".yml", ".json"}
+)
+changed = {"X-CSRF-Token": "install.sh"}
+with httpx.Client(base_url=base, verify=context, timeout=120) as gateway:
+    signed_in = gateway.post(
+        "/api/v1/auth/sign-in", json={"username": username, "password": password}
+    )
+    signed_in.raise_for_status()
+    try:
+        for bundle in bundles:
+            answered = gateway.post(
+                "/api/v1/presets",
+                json={"preset": load_preset_file(bundle).model_dump(mode="json")},
+                headers=changed,
+            )
+            answered.raise_for_status()
+            print(f"registered {bundle.name}")
+    finally:
+        gateway.post("/api/v1/auth/sign-out", headers=changed)
+PROGRAM
+
+IFS= read -r -d '' CONFIRM_GPU <<'PROGRAM' || true
+# confirms the GPU and Sionna RT can be used in the gateway
+# wherever the variant with the GPU stack is installed (ADR-0016).
+import sys
+
+import sionna.rt
+import torch
+
+available = torch.cuda.is_available()
+name = torch.cuda.get_device_name(0) if available else "none"
+print(f"torch {torch.__version__}, cuda {torch.version.cuda}, gpu {name}, sionna.rt imported")
+sys.exit(0 if available else 1)
+PROGRAM
+
+set_exec() {
+    # How a program is run in the gateway's container: EXEC reads what the installer gives it,
+    # EXEC_NOINPUT reads nothing.
+    if [ "$TARGET" = kubernetes ]; then
+        EXEC=(kubectl -n "$S_NAMESPACE" exec -i "deployment/$GATEWAY" --)
+        EXEC_NOINPUT=(kubectl -n "$S_NAMESPACE" exec "deployment/$GATEWAY" --)
+    else
+        EXEC=(docker compose -f "$COMPOSE_FILE" exec -T gateway)
+        EXEC_NOINPUT=("${EXEC[@]}")
+    fi
+}
+
+create_administrator() {
+    phase "创建第一个管理员"
+    local token="" line
+    run_reading "$PASSWORD"$'\n'"$PASSWORD" "${EXEC[@]}" \
+        wsim gateway create-administrator "$S_ADMIN_USERNAME"
+    if [ "$STATUS" -ne 0 ]; then
+        case $OUTPUT in
+            *"already holds a user"*)
+                say "管理员 $S_ADMIN_USERNAME 已经存在，口令没有改变。"
+                return 0
+                ;;
+        esac
+        fail "网关没有创建管理员 $S_ADMIN_USERNAME（$(said)）" \
+            "看网关的日志（kubectl -n $S_NAMESPACE logs deployment/$GATEWAY，或者 docker compose -f $COMPOSE_FILE logs gateway）；口令太短或者用户名不被接受时，改设置文件或者环境变量 $PASSWORD_ENV 之后重新运行"
+    fi
+    while IFS= read -r line; do
+        case $line in
+            "access token: "*) token=${line#"access token: "} ;;
+        esac
+    done <<< "$OUTPUT"
+    if [ "$PASSWORD_SOURCE" = generated ]; then
+        say ""
+        say "管理员 $S_ADMIN_USERNAME 的口令由安装程序生成，只显示这一次，请立即保存："
+        say "管理员口令（只显示这一次，请立即保存）：$PASSWORD"
+    else
+        say "管理员 $S_ADMIN_USERNAME 已创建，口令是你给出的那一个（$PASSWORD_SOURCE），这里不再显示。"
+    fi
+    if [ -n "$token" ]; then
+        say "访问令牌（只显示这一次，请立即保存）：$token"
+    fi
+    say "口令和访问令牌请保存在安全的地方，不要发回给工程师；发回预检报告就够了。"
+}
+
+register_presets() {
+    # The Scenario Preset bundles the image ships with, registered on the gateway: the installer
+    # signs in as the administrator it just created, or the one the cluster keeps the password of.
+    phase "注册镜像自带的预设包"
+    local authority=$STORE_DIR/tls/cert.pem next
+    [ -z "$S_TLS_CERT" ] || authority=$TLS_DIR/tls.crt
+    next="看网关的日志；管理员口令在控制台里改过之后，密钥里保存的还是安装时的口令，这时请在控制台的预设包页面手动注册 /srv/examples/presets 里的预设包"
+    run_reading "$PASSWORD" "${EXEC[@]}" python -c "$REGISTER_PRESETS" \
+        "https://127.0.0.1:$S_PORT" "$authority" "$S_ADMIN_USERNAME" "$PRESET_DIR"
+    if [ "$STATUS" -ne 0 ]; then
+        if [ "$UPGRADE" -eq 1 ]; then
+            say "警告：预设包没有注册（$(said)）。下一步：$next。"
+            return 0
+        fi
+        fail "镜像自带的预设包没有注册（$(said)）" "$next"
+    fi
+    say "$OUTPUT"
+}
+
+confirm_gpu() {
+    # Where the variant with the GPU stack is installed, the installation confirms that the GPU
+    # and Sionna RT can be used (ADR-0016).
+    [ "$VARIANT" = gpu ] || return 0
+    phase "确认 GPU 和 Sionna RT 可以使用"
+    run "${EXEC_NOINPUT[@]}" python -c "$CONFIRM_GPU"
+    if [ "$STATUS" -ne 0 ]; then
+        fail "带 GPU 依赖的镜像已经安装，但网关的容器里用不了 GPU 或者 Sionna RT（$(said)）" \
+            "确认 GPU 节点上装有 NVIDIA 容器工具包，并且 NVIDIA 设备插件在运行（见预检报告）；看网关的日志；不用 GPU 时，在设置文件里写 VARIANT=cpu 之后重新安装"
+    fi
+    say "$OUTPUT"
+}
+
+# ---- Copying the store ---------------------------------------------------------------------------------
+
+copy_pod_overrides() {
+    # The pod that reads the store out: it mounts the claim and runs the gateway's own image,
+    # which has tar; it is given no token and no privilege.
+    cat <<OVERRIDES
+{"spec":{"restartPolicy":"Never","automountServiceAccountToken":false,"securityContext":{"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001},"containers":[{"name":"$COPY_POD","image":"$IMAGE","imagePullPolicy":"IfNotPresent","command":["tar","cf","-","-C","$STORE_DIR","."],"volumeMounts":[{"name":"store","mountPath":"$STORE_DIR"}],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}],"volumes":[{"name":"store","persistentVolumeClaim":{"claimName":"$STORE_CLAIM"}}]}}
+OVERRIDES
+}
+
+copy_store() {
+    # copy_store START-AGAIN: a copy of the store as a tar archive under the output directory,
+    # made while no gateway writes to the store. START-AGAIN is 1 when the gateway is to run again
+    # afterwards (a backup), and 0 when what follows starts the new gateway (an upgrade).
+    local start_again=$1
+    phase "复制数据目录"
+    local archive=$OUTPUT_DIR/backups/wsim-store-$(now).tar next status services
+    next="确认数据卷已经绑定（kubectl -n $S_NAMESPACE get pvc），并且镜像 $IMAGE 在节点上；然后重新运行这条命令"
+    checked "无法创建存放副本的目录。确认 $OUTPUT_DIR 可以写入之后重新运行" mkdir -p "$OUTPUT_DIR/backups"
+    if [ "$TARGET" = kubernetes ]; then
+        # The gateway is stopped first, so that the store is copied as it lies. A pod that mounts
+        # the claim then reads it out through kubectl, into the archive.
+        checked "$next" kubectl -n "$S_NAMESPACE" scale "deployment/$GATEWAY" --replicas=0
+        run kubectl -n "$S_NAMESPACE" wait --for=delete pod -l "$NAME_LABEL=$GATEWAY" --timeout=300s
+        run kubectl -n "$S_NAMESPACE" delete pod "$COPY_POD" --ignore-not-found --wait=true
+        checked "$next" kubectl -n "$S_NAMESPACE" run "$COPY_POD" --image "$IMAGE" --restart=Never \
+            --pod-running-timeout=5m --overrides "$(copy_pod_overrides)"
+        kubectl -n "$S_NAMESPACE" exec "$COPY_POD" -- tar cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
+        status=$?
+        if [ "$status" -ne 0 ]; then
+            fail "读出数据目录失败（$(said_from_file "$archive.errors")）" "$next"
+        fi
+        rm -f "$archive.errors"
+        checked "$next" kubectl -n "$S_NAMESPACE" delete pod "$COPY_POD" --wait=false
+        if [ "$start_again" -eq 1 ]; then
+            checked "$next" kubectl -n "$S_NAMESPACE" scale "deployment/$GATEWAY" --replicas=1
+        fi
+    else
+        # The gateway's containers are stopped first; a container that mounts the store's volume
+        # and runs the gateway's image reads it out into the archive.
+        services=(gateway)
+        [ -z "$S_ENGINE_IMAGE" ] || services+=(engine)
+        checked "$next" docker compose -f "$COMPOSE_FILE" stop "${services[@]}"
+        docker run --rm --user root --network none --volume "wsim-store:$STORE_DIR:ro" \
+            --entrypoint tar "$IMAGE" cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
+        status=$?
+        if [ "$status" -ne 0 ]; then
+            fail "读出数据目录失败（$(said_from_file "$archive.errors")）" "$next"
+        fi
+        rm -f "$archive.errors"
+        if [ "$start_again" -eq 1 ]; then
+            checked "$next" docker compose -f "$COMPOSE_FILE" start "${services[@]}"
+        fi
+    fi
+    say "数据目录的副本：$archive"
+}
+
+said_from_file() {
+    # The last line of a file that says something, or nothing.
+    local line found=""
+    while IFS= read -r line; do
+        [ -n "$line" ] && found=$line
+    done < "$1"
+    printf '%s' "$found"
+}
+
+# ---- The record of an installation, for the runs that follow it -----------------------------------------
+
+require_record() {
+    if [ ! -f "$RECORD" ] || [ "$(record_value INSTALLED)" != yes ]; then
+        fail "在 $RECORD 里没有找到一次已经完成的安装的安装记录" \
+            "平台还没有安装时，先运行 bash install.sh install；安装记录在别的目录里时，用 --output 指向那个目录"
+    fi
+}
+
+load_record() {
+    # What the installation decided, for backup and selfcheck: how and where the platform runs.
+    require_record
+    TARGET=$(record_value TARGET)
+    S_NAMESPACE=$(record_value NAMESPACE)
+    IMAGE=$(record_value IMAGE)
+    VARIANT=$(record_value VARIANT)
+    S_ENGINE_IMAGE=$(record_value ENGINE_IMAGE)
+    S_PORT=$(record_value PORT)
+}
+
+# ---- The sub-commands ----------------------------------------------------------------------------------
+
+command_check() {
+    load_settings
+    run_the_precheck
+    decide
+    verify
+    if [ "${#PROBLEMS[@]}" -gt 0 ] || [ "${#OFFER_WHAT[@]}" -gt 0 ]; then
+        say ""
+        say "安装还不能开始：处理上面每一项之后，重新运行 bash install.sh check。"
+        exit 1
+    fi
+    say ""
+    say "安装需要的环境都齐全。下一步：bash install.sh install --settings $SETTINGS"
+}
+
+print_done() {
+    say ""
+    say "平台已经安装好。"
+    say "控制台地址：$CONSOLE_ADDRESS"
+    say "安装记录：$RECORD"
+    say "Kubernetes 的对象：$KUBECTL_FILE"
+    say "Docker Compose 的配置：$COMPOSE_FILE"
+    say "预检报告：$REPORT（请把它发回给工程师）"
+}
+
+command_install() {
+    # install and upgrade are one command: the upgrade copies the store first and keeps it.
+    load_settings
+    run_the_precheck
+    decide
+    verify
+    if [ "$DRY_RUN" -eq 1 ]; then
+        if [ "${#PROBLEMS[@]}" -gt 0 ]; then
+            say ""
+            say "正式安装时，安装程序会在这一步停止，直到上面的问题都解决。"
+        fi
+    else
+        if [ "${#PROBLEMS[@]}" -gt 0 ]; then
+            fail "安装需要的东西还不齐全（见上面的清单）" "按每一项的下一步处理之后，重新运行这条命令"
+        fi
+        answer_the_offers
+    fi
+    if [ "$SUBCOMMAND" = upgrade ]; then
+        UPGRADE=1
+        PREVIOUS_IMAGE=$(record_value IMAGE)
+        copy_store 0
+    fi
+    set_exec
+    render_everything
+    if [ "$DRY_RUN" -eq 1 ]; then
+        write_record no
+        say ""
+        say "这是 --dry-run：配置文件已经写出，没有向集群应用任何东西，也没有启动任何东西。"
+        say "安装之后的控制台地址：$CONSOLE_ADDRESS"
+        say "正式安装：bash install.sh install --settings $SETTINGS --output $OUTPUT_DIR"
+        exit 0
+    fi
+    apply_and_start
+    confirm_running
+    create_administrator
+    register_presets
+    confirm_gpu
+    write_record yes
+    print_done
+}
+
+command_backup() {
+    load_record
+    copy_store 1
+    say "恢复数据目录：bash install.sh restore（由 restore.sh 完成）。"
+}
+
+command_selfcheck() {
+    load_record
+    set_exec
+    phase "状态自检"
+    if [ "$TARGET" != kubernetes ]; then
+        run docker compose -f "$COMPOSE_FILE" ps
+        if [ "$STATUS" -ne 0 ] || [[ $OUTPUT != *healthy* ]]; then
+            fail "网关的容器没有在正常运行（$(said)）" \
+                "运行 docker compose -f $COMPOSE_FILE ps 和 docker compose -f $COMPOSE_FILE logs gateway 看原因；用 bash install.sh upgrade 重新启动"
+        fi
+    fi
+    confirm_running
+    confirm_gpu
+    say "平台运行正常。"
+}
+
+delegate_to() {
+    # delegate_to NAME ARGUMENTS...: a script named NAME beside the installer completes the
+    # sub-command when it is there; it is run with the arguments, and its exit status is the
+    # installer's. Without the script the caller says what the owner can do.
+    local script=$HERE/$1.sh
+    shift
+    if [ -f "$script" ]; then
+        "$BASH" "$script" "$@"
+        exit $?
+    fi
+    return 1
+}
+
+parse_options() {
+    local passthrough=()
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --settings)
+                [ $# -ge 2 ] || usage_error "--settings 后面要写设置文件的路径"
+                SETTINGS=$2
+                shift 2
+                ;;
+            --settings=*)
+                SETTINGS=${1#--settings=}
+                shift
+                ;;
+            --output)
+                [ $# -ge 2 ] || usage_error "--output 后面要写目录的路径"
+                OUTPUT_DIR=$2
+                shift 2
+                ;;
+            --output=*)
+                OUTPUT_DIR=${1#--output=}
+                shift
+                ;;
+            --dry-run)
+                DRY_RUN=1
+                shift
+                ;;
+            --yes)
+                ASSUME_YES=1
+                shift
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                if [ "$SUBCOMMAND" = restore ]; then
+                    passthrough+=("$1")
+                    shift
+                else
+                    usage_error "不认识的选项：$1"
+                fi
+                ;;
+        esac
+    done
+    PASSTHROUGH=("${passthrough[@]+"${passthrough[@]}"}")
+}
+
+main() {
+    if [ $# -eq 0 ]; then
+        usage_error "要先写子命令：check、install、upgrade、backup、restore 或 selfcheck"
+    fi
+    SUBCOMMAND=$1
+    shift
+    case $SUBCOMMAND in
+        check|install|upgrade|backup|restore|selfcheck) ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *) usage_error "不认识的子命令：$SUBCOMMAND" ;;
+    esac
+    parse_options "$@"
+    set_paths
+    case $SUBCOMMAND in
+        check) command_check ;;
+        install|upgrade) command_install ;;
+        backup) command_backup ;;
+        restore)
+            delegate_to restore "${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}" --output "$OUTPUT_DIR" || fail \
+                "从副本恢复数据目录还没有实现（它由后面的任务完成）" \
+                "在恢复实现之前，可以用 docker load 或 kubectl 手工处理 $OUTPUT_DIR/backups 里的副本，或者联系工程师"
+            ;;
+        selfcheck) command_selfcheck ;;
+    esac
+}
+
+PASSTHROUGH=()
+main "$@"
