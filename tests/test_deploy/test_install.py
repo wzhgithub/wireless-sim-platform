@@ -26,12 +26,17 @@ import sys
 import threading
 import time
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 import uvicorn
 import yaml
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from wsim.compiler import load_preset_file
 from wsim.gateway import create_gateway_app
@@ -1505,6 +1510,141 @@ def free_port() -> int:
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         return int(reserved.getsockname()[1])
+
+
+def pem(certificate: x509.Certificate) -> bytes:
+    return certificate.public_bytes(serialization.Encoding.PEM)
+
+
+def certificate_signed_by_an_authority() -> tuple[bytes, bytes, bytes]:
+    """A certificate authority and a server certificate it signs, as an owner's are: the
+    authority's certificate, the server's, and the server's private key, each PEM.
+
+    The authority is not one anybody trusts: its certificate reaches a client only by being
+    given to it.
+    """
+    now = datetime.now(UTC)
+    authority_key = ec.generate_private_key(ec.SECP256R1())
+    authority_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "wsim-example-authority")])
+    authority = (
+        x509.CertificateBuilder()
+        .subject_name(authority_name)
+        .issuer_name(authority_name)
+        .public_key(authority_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(authority_key, hashes.SHA256())
+    )
+    server_key = ec.generate_private_key(ec.SECP256R1())
+    signed = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "wsim.example.org")]))
+        .issuer_name(authority.subject)
+        .public_key(server_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName("wsim.example.org")]), critical=False
+        )
+        .sign(authority_key, hashes.SHA256())
+    )
+    return (
+        pem(authority),
+        pem(signed),
+        server_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "with_the_authority",
+    [
+        pytest.param(False, id="the certificate the authority signed alone"),
+        pytest.param(True, id="with the authority's certificate beside it"),
+    ],
+)
+def test_the_bundles_are_registered_on_a_gateway_that_serves_the_owners_certificate(
+    tmp_path: Path, with_the_authority: bool
+) -> None:
+    # The owner mounts a certificate of their own, which the installer hands to the gateway and
+    # to the program that registers the bundles as the one certificate to trust. The file is
+    # whatever the owner mounted: the certificate an authority signed, on its own or with the
+    # authority's certificate beside it. The gateway is reached at 127.0.0.1, which is in no
+    # certificate of the owner's, so it is trusted for what it is, not for the name it carries
+    # or for who signed it. A gateway of this repository, served over TLS on this machine with
+    # that certificate, stands in for the cluster's.
+    rig = Installer(tmp_path)
+    server_without_a_gpu(rig)
+    port = free_port()
+    authority_pem, signed_pem, key_pem = certificate_signed_by_an_authority()
+    certificate, key = tmp_path / "tls.crt", tmp_path / "tls.key"
+    certificate.write_bytes(signed_pem + authority_pem if with_the_authority else signed_pem)
+    key.write_bytes(key_pem)
+    with SqliteArtifactStore(tmp_path / "store") as store:
+        bootstrap_administrator(store, "admin", GIVEN_PASSWORD)
+        gateway = uvicorn.Server(
+            uvicorn.Config(
+                create_gateway_app(store),
+                host="127.0.0.1",
+                port=port,
+                ssl_certfile=str(certificate),
+                ssl_keyfile=str(key),
+                log_level="warning",
+            )
+        )
+        serving = threading.Thread(target=gateway.run, daemon=True)
+        serving.start()
+        deadline = time.monotonic() + 60
+        while not gateway.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert gateway.started, "the gateway did not start serving"
+        try:
+            run = rig.install(
+                "install",
+                settings=write_settings(
+                    rig, PORT=str(port), TLS_CERT=str(certificate), TLS_KEY=str(key)
+                ),
+                password=GIVEN_PASSWORD,
+                python=sys.executable,
+                paths={
+                    "/srv/examples/presets": str(BUNDLES),
+                    "/etc/wsim/tls/tls.crt": str(certificate),
+                },
+            )
+        finally:
+            gateway.should_exit = True
+            serving.join(timeout=60)
+        registered = {preset_id for preset_id, _, _ in store.list_presets()}
+
+    assert run.status == 0, run.text
+    assert "安装没有完成" not in run.text, run.text
+    shipped = {
+        load_preset_file(bundle).preset_id
+        for bundle in BUNDLES.iterdir()
+        if bundle.suffix in {".yaml", ".yml", ".json"}
+    }
+    assert registered == shipped, run.text
+    # The installation is one that was completed: its record is written, so that upgrade, backup
+    # and selfcheck find a platform that was installed.
+    assert record(rig.output / "install.record")["INSTALLED"] == "yes"
+    # The gateway was started with the owner's certificate, and the program that registers the
+    # bundles was told to trust the mounted file alone.
+    registration = running(calls_matching(rig.calls(), "kubectl"), REGISTRATION_PROGRAM)
+    assert len(registration) == 1, registration
+    assert registration[0][-4:] == [
+        f"https://127.0.0.1:{port}",
+        "/etc/wsim/tls/tls.crt",
+        "admin",
+        "/srv/examples/presets",
+    ], registration
+    assert_password_is_private(run, rig, GIVEN_PASSWORD)
 
 
 def test_the_bundles_are_registered_on_a_gateway_that_serves_over_tls(tmp_path: Path) -> None:

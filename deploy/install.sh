@@ -1826,9 +1826,17 @@ from wsim.compiler import load_preset_file
 base, authority, username, directory = sys.argv[1:5]
 password = sys.stdin.readline().rstrip("\n")
 # The gateway is reached at 127.0.0.1, which is in no certificate of the owner's: the
-# certificate is trusted for what it is, not for the name it was given.
-context = ssl.create_default_context(cafile=authority)
+# certificate is trusted for what it is, not for the name it was given. What is mounted is the
+# trust anchor itself. It is the certificate of the owner's, which an authority signed whose own
+# certificate is not mounted; or a file that holds the authority's certificate too; or the one
+# the gateway made for itself. So the context is made here with the one flag that lets a
+# certificate stand as its own anchor, and takes no default of a Python version for granted:
+# the flag is set whether or not the version sets it, and the strict checks some versions turn
+# on, which ask the authority's certificate for more than the owner mounted, stay off.
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 context.check_hostname = False
+context.load_verify_locations(cafile=authority)
+context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
 bundles = sorted(
     path for path in pathlib.Path(directory).iterdir() if path.suffix in {".yaml", ".yml", ".json"}
 )
