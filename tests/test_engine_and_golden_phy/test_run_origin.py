@@ -61,7 +61,6 @@ from wsim.contracts import (
     RunManifest,
     RunnerState,
     ScenarioSpec,
-    sha256_canonical,
 )
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.gpu_pool import ComputeDevice
@@ -510,14 +509,14 @@ def test_a_scenario_that_does_not_require_sionna_rt_is_compiled_on_a_host_withou
     caster where Sionna RT was asked of and is not installed."""
     monkeypatch.setitem(sys.modules, "sionna", None)
     monkeypatch.setitem(sys.modules, "sionna.rt", None)
-    scenario = traced_link_scenario([(SIONNA_RT, link_params([0.0, 1.0]))])
+    params = link_params([0.0, 1.0])
 
-    assert scenario.requires_sionna_rt is False
+    assert traced_link_scenario([(SIONNA_RT, params)]).requires_sionna_rt is False
 
-    plan = traced_link_plan(store, (SIONNA_RT, SionnaRtMaterializer(), link_params([0.0, 1.0])))
+    manifest = run(traced_link_plan(store, (SIONNA_RT, SionnaRtMaterializer(), params)), store)
 
-    assert plan.scenario_canonical_digest == sha256_canonical(scenario)
-    assert run(plan, store).tracer_fallback_reasons == ("sionna_rt_not_installed",)
+    assert manifest.tracers == ("builtin_ray_caster",)
+    assert manifest.tracer_fallback_reasons == ("sionna_rt_not_installed",)
 
 
 def test_a_scenario_that_requires_sionna_rt_is_run_under_sionna_rt_on_a_host_that_has_it(
