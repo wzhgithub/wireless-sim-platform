@@ -3,13 +3,15 @@ is traced by it unless the request names another tracer, the gateway says which 
 and a run answers with its manifest whole — so the twin labels what it draws from the gateway's
 own answers.
 
-Sionna RT is stood in for in the first four tests: they ask what the gateway *asks of*, not
-what Sionna RT computes, which ``test_estimator_and_coverage`` covers with the adapter's
-stand-in.
+Each host is pinned, so that the tests say the same on a machine with a GPU as on one without:
+the device the gateway probes is replaced, and Sionna RT is stood in for in the tests that ask
+what the gateway *asks of*, not what Sionna RT computes, which ``test_estimator_and_coverage``
+covers with the adapter's stand-in.
 """
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from typing import Any
 
@@ -21,9 +23,21 @@ from test_gateway_and_cli.support import make_access_token, make_user
 from test_twin_services.conftest import open_service
 from test_twin_services.support import base_run_of, open_small_session
 from wsim.gateway import GatewayService, create_gateway_app
+from wsim.gpu_pool import ComputeDevice
 from wsim.store import SqliteArtifactStore
 
 GRID: dict[str, Any] = {"bounds_m": [0.0, 200.0, 0.0, 100.0], "step_m": 20.0}
+#: The accelerator of the image with the GPU stack, as PyTorch reports it there.
+RTX_5090 = ComputeDevice(
+    backend="torch-cuda",
+    device="cuda:0",
+    gpu_model="NVIDIA GeForce RTX 5090",
+    torch_version="2.9.0",
+    cuda_version="12.8",
+    numpy_version="2.0.0",
+)
+#: A host without a GPU: the image without the GPU stack.
+NO_GPU = ComputeDevice(backend="numpy", device="cpu", numpy_version="2.0.0")
 
 
 def _client_of(
@@ -38,8 +52,12 @@ def _client_of(
 
 
 @pytest.fixture
-def gpu_host(store: SqliteArtifactStore) -> Iterator[tuple[GatewayService, TestClient]]:
-    """A gateway on a host where Sionna RT is installed: the image with the GPU stack."""
+def gpu_host(
+    store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[GatewayService, TestClient]]:
+    """A gateway on the image with the GPU stack: Sionna RT installed, an RTX 5090 with CUDA
+    12.8. Sionna RT is only stood in for."""
+    monkeypatch.setattr("wsim.gateway.service.detect_compute_device", lambda: RTX_5090)
     service, client = _client_of(store, "alice", sionna_rt=True)
     try:
         yield service, client
@@ -48,8 +66,11 @@ def gpu_host(store: SqliteArtifactStore) -> Iterator[tuple[GatewayService, TestC
 
 
 @pytest.fixture
-def plain_host(store: SqliteArtifactStore) -> Iterator[tuple[GatewayService, TestClient]]:
-    """A gateway on a host where Sionna RT is not installed."""
+def plain_host(
+    store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[GatewayService, TestClient]]:
+    """A gateway on the image without the GPU stack: no Sionna RT and no GPU."""
+    monkeypatch.setattr("wsim.gateway.service.detect_compute_device", lambda: NO_GPU)
     service, client = _client_of(store, "bob", sionna_rt=False)
     try:
         yield service, client
@@ -134,20 +155,43 @@ def test_the_gateway_says_which_tracers_it_has_and_which_it_uses_by_default(
     assert on_gpu.status_code == 200, on_gpu.text
     assert on_gpu.json()["tracers"] == ["builtin_ray_caster", "sionna_rt"]
     assert on_gpu.json()["default_coverage_method"] == "sionna_rt"
+    assert on_gpu.json()["gpu_model"] == "NVIDIA GeForce RTX 5090"
+    assert on_gpu.json()["cuda_version"] == "12.8"
     assert on_plain.status_code == 200, on_plain.text
     assert on_plain.json()["tracers"] == ["builtin_ray_caster"]
     assert on_plain.json()["default_coverage_method"] == "builtin_ray_caster"
-    for answer in (on_gpu, on_plain):
-        body = answer.json()
-        assert body["gpu_model"] is None or isinstance(body["gpu_model"], str)
-        assert body["cuda_version"] is None or isinstance(body["cuda_version"], str)
+    assert on_plain.json()["gpu_model"] is None
+    assert on_plain.json()["cuda_version"] is None
+
+
+def test_a_gateway_told_its_gpu_model_answers_with_that_model(
+    store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gateway may be told the GPU of its host, as its health answer has always named it: the
+    answer carries that model unchanged, and the CUDA version the probe reports."""
+    monkeypatch.setattr("wsim.gateway.service.detect_compute_device", lambda: RTX_5090)
+    service, client = _client_of(
+        store, "carol", sionna_rt=False, gpu_model="NVIDIA RTX 6000 Ada Generation"
+    )
+    try:
+        answer = client.get("/api/v1/twin/tracers")
+    finally:
+        service.close()
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["gpu_model"] == "NVIDIA RTX 6000 Ada Generation"
+    assert answer.json()["cuda_version"] == "12.8"
 
 
 def test_a_gateway_probes_its_host_for_sionna_rt_when_it_is_not_told(
     store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The host is pinned on both sides of the probe: Sionna RT absent is a host without the
+    package at all, present one with it, wherever the tests run."""
     from test_engine_ref_twin.test_geometry_propagation import FakeSionnaRt, install
 
+    monkeypatch.setitem(sys.modules, "sionna", None)
+    monkeypatch.setitem(sys.modules, "sionna.rt", None)
     absent = open_service(store)
     try:
         assert absent.tracers == ("builtin_ray_caster",)
@@ -161,12 +205,13 @@ def test_a_gateway_probes_its_host_for_sionna_rt_when_it_is_not_told(
         present.close()
 
 
-def test_a_run_made_through_the_gateway_answers_with_its_data_origin(
-    plain_host: tuple[GatewayService, TestClient],
+def test_a_run_made_through_the_gateway_answers_with_the_machine_it_ran_on(
+    gpu_host: tuple[GatewayService, TestClient], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The twin reads who computed a run's channel and what the machine was from the run's
-    answer, which carries the manifest whole."""
-    _, client = plain_host
+    answer, which carries the manifest whole: the accelerator the runner learned of its host."""
+    _, client = gpu_host
+    monkeypatch.setattr("wsim.runtime.runner.detect_compute_device", lambda: RTX_5090)
     session_id = open_small_session(client)["session_id"]
 
     run_id = base_run_of(client, session_id)["result"]["run_id"]
@@ -174,5 +219,5 @@ def test_a_run_made_through_the_gateway_answers_with_its_data_origin(
     manifest = client.get(f"/api/v1/runs/{run_id}").json()["manifest"]
     assert manifest["tracers"] == ["estimate"]
     assert manifest["tracer_fallback_reasons"] == []
-    assert manifest["gpu_model"] is None  # nothing on this host has a CUDA device
-    assert manifest["cuda_version"] is None
+    assert manifest["gpu_model"] == "NVIDIA GeForce RTX 5090"
+    assert manifest["cuda_version"] == "12.8"
