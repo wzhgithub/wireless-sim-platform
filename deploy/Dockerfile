@@ -42,14 +42,23 @@ COPY --from=ghcr.io/astral-sh/uv:python3.12-bookworm-slim /usr/local/bin/uv /usr
 # build. The repository itself is installed from its sources. Nothing of the installation is
 # left in the image: neither the sources and the lock file that were copied in for it, nor the
 # tool that installed them, nor what it left behind.
+#
+# The wheel the repository builds holds the two packages its build names, wsim and
+# plugins_examples, and not the examples of the Scenario Presets. The gateway reads the venues the
+# Digital Twin ships from those examples when it starts (presets_examples.venues), and starts with
+# none of them where they cannot be imported. They are therefore copied in before the installation
+# and put beside the installed packages in this same layer, as a package is, so that the image
+# carries them and carries no copy of the sources.
 COPY pyproject.toml uv.lock README.md ./
 COPY wsim ./wsim
 COPY plugins_examples ./plugins_examples
+COPY presets_examples ./presets_examples
 RUN uv export --format requirements-txt --no-emit-project --all-groups > /tmp/requirements.txt \
  && uv pip install --system --no-cache -r /tmp/requirements.txt \
  && uv pip install --system --no-cache --no-deps . \
+ && python -c "import pathlib, shutil, sysconfig; shutil.copytree('presets_examples', pathlib.Path(sysconfig.get_paths()['purelib']) / 'presets_examples')" \
  && rm -rf /tmp/requirements.txt /tmp/uv-*.lock \
- && rm -rf wsim plugins_examples pyproject.toml uv.lock README.md \
+ && rm -rf wsim plugins_examples presets_examples pyproject.toml uv.lock README.md \
  && rm -f /usr/local/bin/uv \
  && rm -rf /root/.cache/uv
 

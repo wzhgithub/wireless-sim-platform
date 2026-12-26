@@ -7,6 +7,9 @@
  * in the light scheme under `:root` and in the dark one under `.dark`; the stylesheet tool makes
  * each of them a utility (`bg-card`, `text-muted-foreground`, `border-border`, …) for the parts.
  *
+ * The dark scheme is for the screen alone: a page is printed in the light scheme's values,
+ * whatever scheme it was shown in, by the print rules at the end of this file.
+ *
  * The gateway serves this file from the console's own origin and lets no style arrive from
  * anywhere else: the typefaces are the system's, and nothing is loaded.
  */
@@ -14,8 +17,15 @@
 @import "tailwindcss";
 
 /* The dark scheme is the class the console sets on the page's root, so that the person reading
- * can choose a scheme other than the system's. */
-@custom-variant dark (&:is(.dark *));
+ * can choose a scheme other than the system's. A rule written for it (`dark:text-amber-400`)
+ * holds on a screen only: on paper the light scheme's rule holds alone. */
+@custom-variant dark {
+  @media screen {
+    &:is(.dark *) {
+      @slot;
+    }
+  }
+}
 
 @theme inline {
   --font-sans:
@@ -105,41 +115,44 @@
   --card-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04), 0 1px 3px 0 rgb(0 0 0 / 0.03);
 }
 
-.dark {
-  --background: #09090b;
-  --foreground: #fafafa;
-  --card: #131316;
-  --card-foreground: #fafafa;
-  --muted: #1c1c20;
-  --muted-foreground: #a1a1aa;
-  --border: #232329;
-  --input: #3f3f46;
-  --primary: #fafafa;
-  --primary-foreground: #18181b;
-  --secondary: #1c1c20;
-  --secondary-foreground: #fafafa;
-  --accent: #1c1c20;
-  --accent-foreground: #fafafa;
-  --destructive: #ef4444;
-  --destructive-foreground: #18181b;
-  --destructive-text: #fca5a5;
-  --link: #a5b4fc;
-  --link-soft: rgb(99 102 241 / 0.14);
-  --sidebar: #0c0c0e;
-  --sidebar-foreground: #a1a1aa;
-  --sidebar-accent: #1c1c20;
-  --sidebar-accent-foreground: #fafafa;
-  --sidebar-border: #232329;
-  --ring: #818cf8;
-  --success: #34d399;
-  --warning: #fbbf24;
-  --info: #60a5fa;
-  --success-text: #6ee7b7;
-  --warning-text: #fcd34d;
-  --info-text: #93c5fd;
-  --control: #818cf8;
-  color-scheme: dark;
-  --card-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+/* The dark scheme's own values, for a screen only: paper takes the light scheme's above. */
+@media screen {
+  .dark {
+    --background: #09090b;
+    --foreground: #fafafa;
+    --card: #131316;
+    --card-foreground: #fafafa;
+    --muted: #1c1c20;
+    --muted-foreground: #a1a1aa;
+    --border: #232329;
+    --input: #3f3f46;
+    --primary: #fafafa;
+    --primary-foreground: #18181b;
+    --secondary: #1c1c20;
+    --secondary-foreground: #fafafa;
+    --accent: #1c1c20;
+    --accent-foreground: #fafafa;
+    --destructive: #ef4444;
+    --destructive-foreground: #18181b;
+    --destructive-text: #fca5a5;
+    --link: #a5b4fc;
+    --link-soft: rgb(99 102 241 / 0.14);
+    --sidebar: #0c0c0e;
+    --sidebar-foreground: #a1a1aa;
+    --sidebar-accent: #1c1c20;
+    --sidebar-accent-foreground: #fafafa;
+    --sidebar-border: #232329;
+    --ring: #818cf8;
+    --success: #34d399;
+    --warning: #fbbf24;
+    --info: #60a5fa;
+    --success-text: #6ee7b7;
+    --warning-text: #fcd34d;
+    --info-text: #93c5fd;
+    --control: #818cf8;
+    color-scheme: dark;
+    --card-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+  }
 }
 
 @layer base {
@@ -242,4 +255,56 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+/*
+ * What the console becomes on paper. The shell is left out — the side panel, the bar above the
+ * page and the cover that dims the page under the panel on a narrow window — and the page alone
+ * is printed: as wide as the sheet inside its margins, on white, and in the light scheme whatever
+ * scheme it was shown in. A card and a row of a table are kept whole on one sheet wherever they
+ * fit on one, a heading is not left at the foot of a sheet, and the head of a table is printed
+ * again over each sheet its rows run on to. The twin's subpages add to these in their own
+ * stylesheet (`pages/twin/subpages.css`).
+ */
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  .console-sidebar,
+  .console-sidebar *,
+  .console-topbar,
+  .console-topbar *,
+  .console-veil {
+    display: none !important;
+  }
+
+  /* No room is left for the panel, and none for the margin the sheet itself has. */
+  .console-main {
+    max-width: none;
+    padding: 0;
+  }
+
+  html,
+  body {
+    background: #fff;
+  }
+
+  .console-main h1,
+  .console-main h2,
+  .console-main h3 {
+    break-after: avoid;
+  }
+
+  /* A panel is a section, a card carries the system's card shadow, and a row holds one record. */
+  .console-main section,
+  .console-main .shadow-card,
+  .console-main figure,
+  .console-main tr {
+    break-inside: avoid;
+  }
+
+  .console-main thead {
+    display: table-header-group;
+  }
 }
