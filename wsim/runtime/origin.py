@@ -6,8 +6,9 @@ method under ``wsim.propagation_method``; where Sionna RT was asked of and the b
 answered in its place, the adapter writes why under ``wsim.sionna_rt_fallback_reason``. An
 invocation that switched Sionna RT off asked for the built-in caster by name: the adapter writes
 that same reason then, and it is left out here, since nothing fell back. A trace that names no
-method is read by its samples: one whose every sample stands on a measurement is a measurement,
-and any other is an estimate by a model.
+method is read sample by sample: each sample that stands on a measurement makes the trace a
+measurement in part, and each that does not an estimate by a model in part. The format lets the
+two mix within one file — a walk whose gaps a model filled in — and such a trace names both.
 
 Nothing here computes. A trace is opened and read, never traced again, and what it says of itself
 is copied onto the run's manifest (:class:`wsim.runtime.runner.SimulationRunner`).
@@ -81,7 +82,10 @@ def channel_origin(traces: Iterable[Path]) -> ChannelOrigin:
         metadata: Mapping[bytes, bytes] = pq.read_schema(path).metadata or {}
         method = metadata.get(METHOD_KEY)
         named = _METHODS[method] if method is not None and method in _METHODS else None
-        tracers.add(named or _tracer_of_samples(path))
+        if named is not None:
+            tracers.add(named)
+        else:
+            tracers.update(_tracers_of_samples(path))
         reason = metadata.get(FALLBACK_REASON_KEY)
         if reason is not None and reason != _SWITCHED_OFF:
             reasons.add(reason.decode("utf-8"))
@@ -90,9 +94,15 @@ def channel_origin(traces: Iterable[Path]) -> ChannelOrigin:
     return ChannelOrigin(tracers=tuple(sorted(tracers)), fallback_reasons=tuple(sorted(reasons)))
 
 
-def _tracer_of_samples(trace: Path) -> Tracer:
-    """Who stands behind a trace that names no method: a measurement where every one of its
-    samples does, and otherwise a model's estimate."""
+def _tracers_of_samples(trace: Path) -> frozenset[Tracer]:
+    """Who stands behind a trace that names no method, read sample by sample: a measurement
+    where at least one sample stands on one, and a model's estimate where at least one does not.
+    A trace that mixes the two names both."""
     sources = pc.unique(pq.read_table(trace, columns=["sample_source"]).column("sample_source"))
     found = set(sources.to_pylist())
-    return MEASURED if found and found <= _MEASURED_SOURCES else ESTIMATE
+    tracers: set[Tracer] = set()
+    if found & _MEASURED_SOURCES:
+        tracers.add(MEASURED)
+    if found - _MEASURED_SOURCES:
+        tracers.add(ESTIMATE)
+    return frozenset(tracers)

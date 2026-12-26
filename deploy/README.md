@@ -303,7 +303,7 @@ docker compose -f deploy/compose.yaml cp gateway:/var/lib/wsim/tls/cert.pem ./ws
 | 字段 | 内容 |
 | --- | --- |
 | `gpu_model`、`cuda_version` | 运行这次仿真时主机上的 GPU 型号和 CUDA 版本，由 PyTorch 报告；主机没有 GPU 时为空，运行照常进行 |
-| `tracers` | 这次运行用到的信道追踪由谁计算：`sionna_rt`（Sionna RT）、`builtin_ray_caster`（内置射线投射器）、`measured`（实测数据）、`estimate`（没有信道追踪时由传播模型估算）。用到几种就列出几种 |
+| `tracers` | 这次运行用到的信道追踪由谁计算：`sionna_rt`（Sionna RT）、`builtin_ray_caster`（内置射线投射器）、`measured`（实测数据）、`estimate`（由模型估算：没有信道追踪时由传播模型估算，或者信道追踪里有些采样没有实测值、由模型补上）。用到几种就列出几种；一份信道追踪里既有实测采样又有模型补上的采样时，`measured` 和 `estimate` 都列出 |
 | `tracer_fallback_reasons` | 场景要求用 Sionna RT、而实际由内置射线投射器代算时的原因，例如 `sionna_rt_not_installed` 表示主机上没有安装 Sionna RT。场景自己把 Sionna RT 关掉（`use_sionna_rt` 为 `false`）不算代算，这里不会写 |
 
 这些内容保存在数据目录的 `authority.sqlite3` 中，每次运行的 `runs` 表里既有完整的运行清单，也有 `gpu_model`、`cuda_version`、`tracers` 几列。升级平台后第一次打开数据目录时，会自动补上新增的列。

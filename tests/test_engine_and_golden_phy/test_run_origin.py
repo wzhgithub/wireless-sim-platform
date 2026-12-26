@@ -41,6 +41,7 @@ from test_engine_and_golden_phy.support import (
     single_link_scenario,
     store_channel_trace,
     store_plan,
+    trace_row,
 )
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
@@ -52,6 +53,7 @@ from wsim.contracts import (
     DataAssetKind,
     DataBindingEntry,
     EngineExecutionError,
+    GapPolicy,
     MaterializedIrKind,
     PluginBinding,
     RunManifest,
@@ -372,6 +374,44 @@ def test_a_trace_of_measurements_is_a_measurement(
     manifest = run(plan, store)
 
     assert manifest.tracers == ("measured",)
+
+
+def test_a_trace_that_mixes_measurements_with_a_model_s_fill_ins_names_both(
+    store: SqliteArtifactStore, work_dir: Path
+) -> None:
+    """A measured walk with a gap that ``FALLBACK_MODEL`` filled in: the ``fallback_model``
+    samples carry no measurement, and a model may stand in for them. The scenario here ends
+    before the gap, so its channel stands on measurements; the trace it binds, though, is a
+    measurement in part and a model's in part, and the run names both. Recorded as an estimate
+    alone, the measured part would disappear from its ``Data Origin``; as a measurement alone,
+    the model's part would pass for measured."""
+    asset = measured_asset()
+    rows = [
+        trace_row("a", "b", 0.0, path_loss_db=80.0),
+        trace_row("a", "b", 1.0, sample_source="fallback_model"),
+        trace_row("a", "b", 2.0, path_loss_db=80.0),
+    ]
+    spec = measured_link_scenario(
+        asset=asset,
+        mode=ChannelAuthorityMode.MEASURED_LOSS_TRACE,
+        propagation="prop.passthrough.v1",
+        gap_policy=GapPolicy.FALLBACK_MODEL,
+        duration_s=0.4,
+    )
+    plan = store_plan(
+        compile_plan(
+            spec,
+            store_channel_trace(store, rows, work_dir),
+            assets={(asset.asset_id, asset.version): asset},
+        ),
+        store,
+    )
+
+    manifest = run(plan, store)
+
+    assert manifest.runner_state is RunnerState.SUCCEEDED
+    assert manifest.tracers == ("estimate", "measured")
+    assert manifest.tracer_fallback_reasons == ()
 
 
 def test_a_run_that_uses_two_tracers_names_them_both(
