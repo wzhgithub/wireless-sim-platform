@@ -62,6 +62,7 @@ from typing import Any
 from plugins_examples import MESH_GENERATOR, PLUGIN_VERSION
 from plugins_examples.scenario_generator import DEFAULTS as GENERATOR_DEFAULTS
 from plugins_examples.scenario_generator import MeshScenarioGenerator
+from plugins_examples.sionna_rt_adapter import is_sionna_rt_available
 from wsim.adapters import ingest_asset
 from wsim.compiler import validate_against_schema
 from wsim.compiler.presets import check_preset_keying
@@ -109,7 +110,7 @@ from wsim.contracts.gateway_api import (
     ScenarioGenerateResponse,
 )
 from wsim.contracts.protocols import DataAdapterPlugin, ScenarioGeneratorPlugin
-from wsim.contracts.twin import JobStageName
+from wsim.contracts.twin import CoverageMethod, JobStageName
 from wsim.engine_lena import LenaBackendConfig
 from wsim.engine_ref.capability import detect_cpu_arch
 from wsim.gateway import identity
@@ -187,6 +188,7 @@ class GatewayService:
         max_job_workers: int = 2,
         lena_config: LenaBackendConfig | None = None,
         lena_engine_factory: Callable[[], Any] | None = None,
+        sionna_rt: bool | None = None,
     ) -> None:
         """
         ``executor`` is how the host runs a scenario and ``scheduler`` how it runs an experiment;
@@ -194,6 +196,10 @@ class GatewayService:
         ``gpu_model`` and ``gpu_worker_slots`` describe the accelerator host to remote clients
         (detected when omitted) and bound its inference slots. ``max_job_workers`` is how many jobs
         execute at once, from 1 to :data:`MAX_JOB_WORKERS`.
+
+        ``sionna_rt`` says whether Sionna RT is installed on this host, which decides what a
+        ``Coverage Field`` is traced by when its request names no tracer (:attr:`tracers`);
+        probed when omitted.
 
         ``lena_config`` tells the default executor how to reach the containerized ``ns-3 +
         5G-LENA`` engine — as a service of its own beside the gateway, as a program on the host,
@@ -231,6 +237,8 @@ class GatewayService:
         self._host_arch = host_arch if host_arch is not None else detect_cpu_arch()
         device = detect_compute_device()
         self._gpu_model = gpu_model if gpu_model is not None else device.gpu_model
+        self._cuda_version = device.cuda_version
+        self._sionna_rt = sionna_rt if sionna_rt is not None else is_sionna_rt_available()
         self._gpu_worker_slots = gpu_worker_slots
         self._gpu = HostGpuSlots(
             gpu_worker_slots, policies=self._executor.plugins.pool_policies, device=device
@@ -286,6 +294,25 @@ class GatewayService:
             gpu_model=self._gpu_model,
             gpu_worker_slots=self._gpu_worker_slots,
         )
+
+    # -- what this host computes with (Data Origin, ADR-0016) ----------------------------
+
+    @property
+    def tracers(self) -> tuple[CoverageMethod, ...]:
+        """The tracers this host has, in alphabetical order: the built-in ray caster always, and
+        Sionna RT where it is installed — the image with the GPU stack."""
+        return ("builtin_ray_caster", "sionna_rt") if self._sionna_rt else ("builtin_ray_caster",)
+
+    @property
+    def default_coverage_method(self) -> CoverageMethod:
+        """Who traces a ``Coverage Field`` whose request names no tracer: Sionna RT where the host
+        has it, and otherwise the built-in ray caster."""
+        return "sionna_rt" if self._sionna_rt else "builtin_ray_caster"
+
+    @property
+    def cuda_version(self) -> str | None:
+        """The CUDA version PyTorch reports on this host; ``None`` where there is none."""
+        return self._cuda_version
 
     def host_status(self) -> HostStatusResponse:
         """How busy this compute host is, as the console's host status page reads it.

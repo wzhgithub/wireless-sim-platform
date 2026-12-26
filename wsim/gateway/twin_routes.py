@@ -99,6 +99,7 @@ from wsim.contracts.twin import (
     CorrelationAnalysisResponse,
     CoverageDeltaResponse,
     CoverageFieldResponse,
+    CoverageMethod,
     JobStageEvent,
     PlaybackDetailResponse,
     PlaybackFramesPage,
@@ -123,6 +124,7 @@ __all__ = [
     "AlgorithmCompareRequest",
     "AlgorithmRegisterRequest",
     "GltfUploadResponse",
+    "HostTracersResponse",
     "twin_router",
 ]
 
@@ -151,6 +153,23 @@ class AlgorithmRegisterRequest(TwinFrozenModel):
 
     manifest: PluginManifest
     entrypoint: str = ""
+
+
+class HostTracersResponse(TwinFrozenModel):
+    """What this host computes a channel or a ``Coverage Field`` with (Data Origin, ADR-0016).
+
+    The console reads it to say, beside a field or a run, whether Sionna RT was to be had on the
+    host, and what a request that names no tracer is answered by.
+    """
+
+    tracers: tuple[CoverageMethod, ...]
+    """The tracers installed here, in alphabetical order; the built-in ray caster is always one."""
+    default_coverage_method: CoverageMethod
+    """Who traces a ``Coverage Field`` whose request names no tracer on this host."""
+    gpu_model: str | None = None
+    """The GPU PyTorch reports on this host, as the health answer names it; ``None`` without one."""
+    cuda_version: str | None = None
+    """The CUDA version PyTorch reports; ``None`` without one."""
 
 
 def twin_router(
@@ -609,6 +628,19 @@ def twin_router(
     )
     def engines(_: Actor) -> EngineBackendListResponse:
         return EngineBackendListResponse(backends=service.engine_backends())
+
+    @router.get(
+        "/tracers",
+        response_model=HostTracersResponse,
+        summary="Tracers of this host, and its default for a coverage field",
+    )
+    def tracers(_: Actor) -> HostTracersResponse:
+        return HostTracersResponse(
+            tracers=service.tracers,
+            default_coverage_method=service.default_coverage_method,
+            gpu_model=service.health().gpu_model,
+            cuda_version=service.cuda_version,
+        )
 
     @router.get(
         "/pipeline/events",
