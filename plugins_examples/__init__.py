@@ -80,12 +80,11 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
     # them under ``algorithm_plugins`` — and their manifests are built by ``virt_rt_manifest``,
     # ``mc_fm_manifest`` and ``ra_ctc_manifest``.
     #
-    # Neither is the policy trained beforehand (``plugins_examples.trained_mcs``, ADR-0016) — not
-    # until ``official_plugins`` can run it. A manifest offered without its implementation lets a
-    # scenario bind the policy, compile, and then finish with every decision answered by a fallback
-    # action; so its manifest, ``trained_mcs_manifest``, is offered here together with its
-    # implementation there, or not at all. A host that runs it meanwhile registers both in a
-    # catalog of its own (``docs/guide/接入自己的模型.md``).
+    # A control policy's manifest is offered here together with its implementation there, and
+    # never without it: a manifest offered alone would let a scenario bind the policy, compile,
+    # and then finish with every decision answered by a fallback action. The policy trained
+    # beforehand (``plugins_examples.trained_mcs``, ADR-0016) is offered on that term — its class
+    # is registered in ``official_plugins`` — as every other control policy is.
     for builder in (
         vendor_telemetry_manifest,
         # A replayed asset is written as the Materialized IR kind its binding names — a loss trace
@@ -100,6 +99,8 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
         power_control_manifest,
         reactive_jamming_manifest,
         per_target_marl_power_manifest,
+        # The policy trained beforehand (ADR-0016): its weights are shipped under their digest.
+        trained_mcs_manifest,
         comparison_analyzer_manifest,
         delivery_stats_manifest,
         # The Digital Twin (ADR-0013): the 3GPP Event A3 handover policy, and the two

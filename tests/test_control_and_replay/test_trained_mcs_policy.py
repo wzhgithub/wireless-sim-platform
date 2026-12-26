@@ -51,7 +51,6 @@ from wsim.contracts import (
     PluginKind,
     ResourceNotFoundError,
     SimViewSnapshot,
-    WsimError,
 )
 from wsim.contracts.models import PolicyModelRecord
 from wsim.gpu_pool import ComputeDevice, SharedGpuInferencePool, model_compute_device
@@ -350,54 +349,65 @@ def test_two_runs_under_the_trained_policy_take_the_same_decisions(store: Any) -
     assert decisions == run_once(42)
 
 
-def test_under_the_platforms_own_registry_a_scenario_naming_the_shipped_policy_is_refused(
+def test_the_shipped_policy_is_registered_so_the_scheduler_runs_it_on_the_platforms_own_registry(
     store: Any,
 ) -> None:
     """The shipped policy reaches the command line, the scheduler and the gateway through the
-    platform's own registry, which does not run it yet: its implementation is to be registered in
-    ``wsim/scheduler/official.py`` together with its manifest. Until then a scenario that names it
-    is refused when it is compiled, on every one of those paths alike — never compiled and then run
-    to completion with each of its decisions answered by a fallback. When the registration is made,
-    this gives way to its opposite: the run is controlled, with no fallback and a record of the
-    model."""
-    from wsim.scheduler import RunExecutor
+    platform's own registry: its manifest is offered there, and its implementation is registered
+    both as a control policy and as a factory for the inference pool. An experiment on that
+    registry — nothing registered by the test — compiles the scenario, the scheduler builds its
+    pool from the registry's ``pool_policies``, and every batch is served there: the run is
+    controlled throughout, no decision answered by a fallback, and its manifest records the model
+    and the device the batches were computed on."""
+    from wsim.contracts import ExperimentSpec
+    from wsim.scheduler import EXPERIMENT_SUCCEEDED, run_experiment
 
-    with pytest.raises(WsimError, match="trained_mcs") as refused:
-        RunExecutor().compile(scenario_under(trained_mcs_manifest(), seed=42), store)
+    report = run_experiment(
+        ExperimentSpec(
+            experiment_id="trained-mcs",
+            scenario=scenario_under(trained_mcs_manifest(), seed=42),
+            seed_list=(42,),
+            gpu_worker_slots=1,
+        ),
+        store,
+    )
 
-    assert isinstance(refused.value, ResourceNotFoundError)  # no such plugin, says the registry
-    assert refused.value.details["plugin_id"] == TRAINED_MCS
-    assert KEY not in official_manifests()  # the manifest is offered only once it can be run
+    assert report.status == EXPERIMENT_SUCCEEDED
+    assert report.gpu_pool_stats is not None
+    assert report.gpu_pool_stats.total_batches_served == 3  # one per decision: 0.0 s, 0.1 s, 0.2 s
+    (variant,) = report.variants
+    assert variant.run_id is not None
+    assert variant.metrics_summary is not None
+    assert variant.metrics_summary.control_decisions_count == 3
+    assert variant.metrics_summary.control_fallback_count == 0
+    handed = model_compute_device()
+    assert store.get_run_manifest(variant.run_id).model_policies == {
+        f"{TRAINED_MCS}@1.0.0": PolicyModelRecord(
+            device=handed.device, backend=handed.backend, model_sha256=SHIPPED_WEIGHTS_SHA256
+        )
+    }
+    assert KEY in official_manifests()  # offered, because the implementation is registered too
 
 
-def test_the_shipped_policy_runs_through_the_executor_once_a_catalog_registers_it(
+def test_the_shipped_policy_runs_through_the_executor_on_a_pool_built_from_the_registry(
     store: Any,
 ) -> None:
-    """What the platform's own registry will do for the shipped policy once it registers it, and
-    what a catalog of the host does for it meanwhile (the guide shows how): the run is controlled
-    throughout — every batch served by the pool, none answered by a fallback — and its manifest
-    records the model and the device."""
-    from dataclasses import replace
+    """A run compiled and executed by ``RunExecutor`` on the platform's own registry, served by a
+    pool of the registry's factories — the pool a gateway hands a job, or a host of its own: the
+    run is controlled throughout, every batch served by the pool, none answered by a fallback, and
+    its manifest records the model and the device."""
+    from wsim.scheduler import RunExecutor
 
-    from wsim.scheduler import RunExecutor, official_plugins
-
-    base = official_plugins()
-    executor = RunExecutor(
-        plugins=replace(
-            base,
-            manifests={**base.manifests, KEY: trained_mcs_manifest()},
-            control_plugins={**base.control_plugins, KEY: TrainedMcsPolicy},
-            pool_policies={**base.pool_policies, KEY: TrainedMcsPolicy},
-        )
-    )
+    executor = RunExecutor()
     plan = executor.compile(scenario_under(trained_mcs_manifest(), seed=42), store)
-    pool = SharedGpuInferencePool(max_slots=1, policies={KEY: TrainedMcsPolicy})
+    pool = SharedGpuInferencePool(max_slots=1, policies=dict(executor.plugins.pool_policies))
     try:
         run = executor.execute_run(plan, store, gpu_pool=pool)
     finally:
         pool.close()
 
     handed = model_compute_device()
+    assert run.manifest.metrics_summary.control_decisions_count == 3
     assert run.manifest.metrics_summary.control_fallback_count == 0
     assert pool.stats().total_batches_served == 3  # one per decision: 0.0 s, 0.1 s, 0.2 s
     assert run.manifest.model_policies == {
