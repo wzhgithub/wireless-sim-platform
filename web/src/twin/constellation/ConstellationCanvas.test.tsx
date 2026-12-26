@@ -3,6 +3,7 @@ import { createRef } from "react"
 import type { ReactElement } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { coloursFromTokens } from "./colours"
+import type { ConstellationColours } from "./colours"
 import { ASSUMED_PLACE_SUFFIX, ConstellationCanvas } from "./ConstellationCanvas"
 import type { ConstellationCanvasHandle, ViewOrder } from "./ConstellationCanvas"
 import { PARK_MARK_PX, SATELLITE_MARK_PX, STATION_MARK_PX } from "./ConstellationScene"
@@ -50,6 +51,8 @@ interface HarnessProps {
   readonly playing?: boolean
   readonly speed?: number
   readonly view?: ViewOrder
+  readonly beamsShown?: boolean
+  readonly colours?: ConstellationColours
   readonly onNearPark?: (near: boolean) => void
   readonly onUnavailable?: () => void
   readonly canvasRef?: ReturnType<typeof createRef<ConstellationCanvasHandle | null>>
@@ -60,6 +63,8 @@ function Harness({
   playing = false,
   speed = 1,
   view = { view: "whole", serial: 0 },
+  beamsShown = true,
+  colours: palette = colours,
   onNearPark = () => undefined,
   onUnavailable = () => undefined,
   canvasRef,
@@ -68,8 +73,9 @@ function Harness({
     <ConstellationCanvas
       ref={canvasRef}
       data={data}
-      colours={colours}
+      colours={palette}
       playing={playing}
+      beamsShown={beamsShown}
       speed={speed}
       view={view}
       onTime={() => undefined}
@@ -78,6 +84,12 @@ function Harness({
     />
   )
 }
+
+/** How many vertices of the reach of the beams the renderer has asked the card to draw so far. */
+const reachDrawn = (): number =>
+  standInOutcomes()
+    .linesDrawn.filter((draw) => draw.kind === "LINES")
+    .reduce((sum, draw) => sum + draw.vertices, 0)
 
 beforeEach(() => {
   resetStandIn()
@@ -198,6 +210,53 @@ describe("the canvas of the Constellation View", () => {
     page.unmount()
 
     expect(standInOutcomes().contextsReleased).toBe(1)
+  })
+
+  it("draws the reach of the beams when it is shown, and not when the page has it switched off", async () => {
+    resetStandIn()
+    const shown = render(<Harness />)
+    await settled()
+    // A satellite is above the park's horizon at the first instant, so its reach is drawn.
+    expect(reachDrawn()).toBeGreaterThan(0)
+
+    shown.unmount()
+    resetStandIn()
+    render(<Harness beamsShown={false} />)
+    await settled()
+    expect(reachDrawn()).toBe(0)
+  })
+
+  it("stands where the page has it when the scene is drawn anew in other colours", async () => {
+    // The console changes its colour scheme while the page is open. The canvas then draws its
+    // scene anew, in the new colours; the page still names the view that was chosen, so the new
+    // scene stands at that view, with the reach of the beams as the legend's switch has it.
+    const near: boolean[] = []
+    const page = render(
+      <Harness
+        view={{ view: "park", serial: 1 }}
+        beamsShown={false}
+        onNearPark={(value) => near.push(value)}
+      />,
+    )
+    await waitFor(() => expect(near).toContain(true), { timeout: 5000 })
+    await settled()
+    expect(reachDrawn()).toBe(0)
+    const told = near.length
+
+    page.rerender(
+      <Harness
+        view={{ view: "park", serial: 1 }}
+        beamsShown={false}
+        colours={coloursFromTokens(() => null)}
+        onNearPark={(value) => near.push(value)}
+      />,
+    )
+
+    await settled()
+    // The new scene told the page where it stands, and never said the view had left the park.
+    expect(near.length).toBeGreaterThan(told)
+    expect(near.slice(told)).not.toContain(false)
+    expect(reachDrawn()).toBe(0)
   })
 
   it("draws its marks as wide in pixels of the page on a dense screen as on any other", async () => {

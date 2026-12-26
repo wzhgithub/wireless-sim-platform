@@ -331,10 +331,18 @@ export class ConstellationScene {
     }
   }
 
-  /** Flies the camera to the view named: the whole constellation, one shell (``shellId``), or
-   * the region of the park. */
-  showView(view: NamedView, shellId?: string): void {
-    this.flyTo(this.poseOf(view, shellId))
+  /** Shows the view named: the whole constellation, one shell (``shellId``), or the region of
+   * the park. The camera flies there, unless ``fly`` is false and is to stand there at once — as
+   * when a scene is drawn anew and the view was named before. */
+  showView(view: NamedView, shellId?: string, fly = true): void {
+    const to = this.poseOf(view, shellId)
+    if (fly) {
+      this.flyTo(to)
+      return
+    }
+    this.flight = null
+    this.pose = to
+    this.applyPose()
   }
 
   /** Flies the camera to a pose over {@link FLIGHT_S}. */

@@ -169,6 +169,14 @@ export const ConstellationCanvas = forwardRef<ConstellationCanvasHandle, Constel
       const drawn = new ConstellationScene(data, colours)
       drawn.setTime(clock.current.time)
       latest.current.onTime(drawn.time())
+      // The scene is made with what the page asks for as it stands: the view it names, the shell
+      // it stands out and whether the reach of the beams is drawn. The effects above act on a
+      // change to one of them, and a change that came before the scene existed is otherwise lost,
+      // as it is when the console changes its colour scheme while the page is open. The camera
+      // stands at the view at once: the page named it before, and names it still.
+      drawn.showView(view.view, view.shellId, false)
+      drawn.showShell(view.view === "shell" ? (view.shellId ?? null) : null)
+      drawn.showBeams(beamsShown)
       const parkPosition = drawn.parkPosition()
       const control = new OrbitControls(drawn.camera, element)
       control.enableDamping = true

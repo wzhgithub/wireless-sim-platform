@@ -15,23 +15,31 @@ let framesCleared = 0
  * a mark is wide, each time a material of points is set up for drawing. */
 let pointWidths: number[] = []
 
+/** Every drawing of lines the renderer asked the card for, by the kind of line and with how many
+ * vertices: `LINES` is the reach of the beams, `LINE_LOOP` an orbit. */
+let linesDrawn: { readonly kind: string; readonly vertices: number }[] = []
+
 export function standInOutcomes(): {
   readonly contextsReleased: number
   readonly framesCleared: number
   readonly pointWidths: readonly number[]
+  readonly linesDrawn: readonly { readonly kind: string; readonly vertices: number }[]
 } {
-  return { contextsReleased, framesCleared, pointWidths }
+  return { contextsReleased, framesCleared, pointWidths, linesDrawn }
 }
 
 export function resetStandIn(): void {
   contextsReleased = 0
   framesCleared = 0
   pointWidths = []
+  linesDrawn = []
 }
 
 export function fakeWebGLContext(viewport: { readonly width: number; readonly height: number }): unknown {
   let next = 100
   const constants = new Map<string, number>()
+  /** The name of each constant by the number this context gave it, to read a drawing's mode by. */
+  const names = new Map<number, string>()
   const known: Record<string, number> = {
     VERSION: 1,
     SHADING_LANGUAGE_VERSION: 2,
@@ -115,6 +123,14 @@ export function fakeWebGLContext(viewport: { readonly width: number; readonly he
       if (property === "clear") {
         return () => void (framesCleared += 1)
       }
+      if (property === "drawArrays") {
+        return (mode: number, _first: number, count: number): void => {
+          const kind = names.get(mode)
+          if (kind === "LINES" || kind === "LINE_LOOP" || kind === "LINE_STRIP") {
+            linesDrawn.push({ kind, vertices: count })
+          }
+        }
+      }
       if (known[property] !== undefined) {
         return known[property]
       }
@@ -122,6 +138,7 @@ export function fakeWebGLContext(viewport: { readonly width: number; readonly he
         if (!constants.has(property)) {
           next += 1
           constants.set(property, next)
+          names.set(next, property)
         }
         return constants.get(property)
       }
