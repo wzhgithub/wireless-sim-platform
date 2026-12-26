@@ -2,11 +2,11 @@
 
 :func:`reference_capability_manifest` is the single validation truth source for every
 ``ModelSpecRef`` a scenario may point at the reference engine adapter.
-It declares the sixteen core ``Engine Primitive`` schemas, the three the Digital Twin adds
-(waypoint routes, Doppler fast fading, PRB scheduling), the observable state a
-``Control Policy Plugin`` may read through ``SimViewSnapshot``, the writable ``Control Knob``
-definitions (value schema, target level, ``apply_boundary``, ``dirty_graphs``) and the
-``Materialized IR`` versions the four readers accept.
+It declares the sixteen core ``Engine Primitive`` schemas, the four the Digital Twin adds
+(waypoint routes, Doppler fast fading, PRB scheduling, an uplink granted by the station), the
+observable state a ``Control Policy Plugin`` may read through ``SimViewSnapshot``, the writable
+``Control Knob`` definitions (value schema, target level, ``apply_boundary``, ``dirty_graphs``) and
+the ``Materialized IR`` versions the four readers accept.
 
 Conventions
 -----------
@@ -57,6 +57,12 @@ DEFAULT_FADING_EXPONENT = 3.0
 DEFAULT_WAYPOINT_SPEED_MPS = 1.0
 #: PRB schedulers of ``mac.prb_ofdma.v1``, by name.
 PRB_SCHEDULERS = ("rr", "pf", "priority")
+#: The orders a station mounting ``mac.ul_grant.v1`` grants its uplink by, by name: an equal
+#: round robin, and proportional fairness. The station grants no ``priority`` order: it grants
+#: to the terminals that have something to send, and names none before the others.
+UL_GRANT_SCHEDULERS = ("rr", "pf")
+#: Identifier of the MAC by which a station grants the blocks of its uplink to its terminals.
+UL_GRANT_MAC = "mac.ul_grant.v1"
 
 # --- knob ids -----------------------------------------------------------------
 
@@ -217,6 +223,36 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                     "type": "array",
                     "items": {"type": "string", "minLength": 1},
                     "description": "Nodes the priority scheduler serves before every other.",
+                },
+                "max_tx_attempts": _integer(
+                    minimum=1, description="ARQ attempts per hop before the packet is abandoned."
+                ),
+            }
+        ),
+    ),
+    PrimitiveSchema(
+        primitive_id=UL_GRANT_MAC,
+        category=PrimitiveCategory.MAC,
+        version="1.0.0",
+        params_json_schema=_object(
+            {
+                "slot_duration_s": _number(
+                    minimum=1e-4,
+                    description="Length of one scheduling slot of the station that grants the"
+                    " uplink; 1 ms. A tenth of a millisecond is the shortest accepted. A terminal"
+                    " that mounts the MAC sends nothing of its own accord, so the slot is the"
+                    " station's alone.",
+                ),
+                "total_prbs": _integer(
+                    minimum=1,
+                    description="Physical Resource Blocks the station divides each slot into.",
+                ),
+                "scheduler": {
+                    "enum": list(UL_GRANT_SCHEDULERS),
+                    "description": "The order the station grants its blocks in: rr offers them to"
+                    " the terminals that have something to send in turn, and pf favours the"
+                    " terminal whose recent SINR promises the most bits per unit of its average"
+                    " throughput.",
                 },
                 "max_tx_attempts": _integer(
                     minimum=1, description="ARQ attempts per hop before the packet is abandoned."

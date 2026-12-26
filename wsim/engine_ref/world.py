@@ -73,6 +73,7 @@ from wsim.engine_ref.primitives import (
     TdmaParams,
     TrafficModel,
     TxOnlyParams,
+    UlGrantParams,
     WaypointMobility,
     build_antenna,
     build_mac,
@@ -107,8 +108,9 @@ class PacketStore(Protocol):
     """What the engine needs of a Radio Interface's packets waiting for transmission.
 
     Packets join at the end and are taken in the order they queued. Most interfaces keep a list;
-    one that schedules ``Physical Resource Blocks`` keeps :class:`~wsim.engine_ref.prb.LinkQueues`,
-    which also hands out the first packet of one link without walking the rest.
+    one that schedules ``Physical Resource Blocks``, or that waits for a station to grant them,
+    keeps :class:`~wsim.engine_ref.prb.LinkQueues`, which also hands out the first packet of one
+    link without walking the rest.
     """
 
     def append(self, packet: QueuedPacket) -> None: ...
@@ -278,7 +280,7 @@ class InterfaceRuntime:
     interface_id: str
     spec: RadioInterfaceSpec
     antenna: AntennaModel
-    mac: TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams
+    mac: TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams | UlGrantParams
     channel_mode: ChannelAuthorityMode
     center_freq_hz: float
     tx_power_dbm: float
@@ -305,7 +307,8 @@ class InterfaceRuntime:
     slot_table_epoch: int = 0
     busy_wait_s: float = 0.0
     rng: SeededRng | None = None
-    #: Scheduler state of an interface mounting ``mac.prb_ofdma.v1``; ``None`` on every other.
+    #: Scheduler state of an interface that plans slots of blocks — one mounting
+    #: ``mac.prb_ofdma.v1``, or a station mounting ``mac.ul_grant.v1``; ``None`` on every other.
     prb: prb.PrbState | None = None
     # observability of the most recent adjudication
     last_sinr_db: float | None = None
@@ -340,7 +343,7 @@ class InterfaceRuntime:
 
     @property
     def max_tx_attempts(self) -> int:
-        if isinstance(self.mac, (TdmaParams, CsmaParams, PrbOfdmaParams)):
+        if isinstance(self.mac, (TdmaParams, CsmaParams, PrbOfdmaParams, UlGrantParams)):
             return self.mac.max_tx_attempts
         return 1
 
@@ -488,7 +491,7 @@ class SimulationWorld:
                         details={"per_table_ref": reference, "target_id": interface.target_id},
                     )
                 interface.per_table = table
-                if isinstance(interface.mac, PrbOfdmaParams):
+                if isinstance(interface.mac, (PrbOfdmaParams, UlGrantParams)):
                     prb.attach(interface)
                 node.interfaces[interface.interface_id] = interface
         self.interfaces = sorted(
@@ -745,7 +748,8 @@ class SimulationWorld:
         }
         extra.update(measurements.node_view(self, owners))
         extra.update(measurements.neighbor_view(self, owners))
-        # The blocks the PRB interfaces of the view allocated in the slot each planned last.
+        # The blocks the interfaces of the view that schedule slots allocated in the slot each
+        # planned last.
         used, total, share = prb.utilization(interfaces)
         extra.update({"prb_used": used, "prb_total": total, "prb_utilization": share})
         if total:

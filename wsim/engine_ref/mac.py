@@ -189,6 +189,9 @@ def cut_transmission(world: SimulationWorld, tx: Transmission, reason: FailureRe
     traffic.requeue_for_retry(world, interface, packet)
     knob_runtime.on_interface_idle(world, interface)
     traffic.schedule_next(world, interface)
+    if reception.dst.prb is not None:
+        # The packet was an uplink grant the station gave: its slot goes on from here.
+        prb.uplink_ended(world, reception.dst, interface)
 
 
 def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
@@ -244,6 +247,9 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
     knob_runtime.on_interface_idle(world, destination)
     if not verdict.delivered:
         traffic.requeue_for_retry(world, interface, packet)
+    if destination.prb is not None:
+        # The packet was an uplink grant the station gave: its slot goes on from here.
+        prb.uplink_ended(world, destination, interface)
 
 
 def _observe(world: SimulationWorld, destination: InterfaceRuntime, verdict: ChainVerdict) -> None:

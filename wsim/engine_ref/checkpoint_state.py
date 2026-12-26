@@ -56,7 +56,13 @@ from wsim.engine_ref.prb import (
     SLOT_EVENT as PRB_SLOT_EVENT,
 )
 from wsim.engine_ref.prb import LinkHistory, PrbGrant, PrbState
-from wsim.engine_ref.primitives import CsmaParams, PrbOfdmaParams, TdmaParams, TxOnlyParams
+from wsim.engine_ref.primitives import (
+    CsmaParams,
+    PrbOfdmaParams,
+    TdmaParams,
+    TxOnlyParams,
+    UlGrantParams,
+)
 from wsim.store.rng import SeededRng
 
 if TYPE_CHECKING:
@@ -384,6 +390,8 @@ def _write_interface(
             "used_prbs": scheduler.used_prbs,
             "allocated_prb_slots": scheduler.allocated_prb_slots,
             "planned_slots": scheduler.planned_slots,
+            "uplink_waiting": list(scheduler.uplink_waiting),
+            "inflight": None if scheduler.inflight is None else scheduler.inflight.target_id,
         }
     return state
 
@@ -394,6 +402,7 @@ def _write_mac(params: Any) -> dict[str, Any]:
         CsmaParams: "csma",
         TxOnlyParams: "tx_only",
         PrbOfdmaParams: "prb_ofdma",
+        UlGrantParams: "ul_grant",
     }[type(params)]
     return {"kind": kind, **vars(params)}
 
@@ -727,13 +736,20 @@ def _read_interfaces(items: list[Any], world: SimulationWorld) -> dict[str, _Int
             current_tx=None,  # joined to its transmission once those are read
             rng=None if rng is None else _table(rng, f"{where}.rng"),
             mac=_read_mac(_table(_field(table, "mac"), f"{where}.mac"), f"{where}.mac"),
-            prb=_read_scheduler(_field(table, "prb", optional=True), f"{where}.prb"),
+            prb=_read_scheduler(
+                _field(table, "prb", optional=True), f"{where}.prb", world, target_id
+            ),
         )
     _same_names(interfaces, world.by_target, "interfaces")
     return interfaces
 
 
-def _read_scheduler(state: Any, where: str) -> PrbState | None:
+def _read_scheduler(
+    state: Any, where: str, world: SimulationWorld, target_id: str
+) -> PrbState | None:
+    """The scheduler state of Radio Interface ``target_id`` as a checkpoint holds it. A grant's
+    transmitter and the uplink asks are absent from a checkpoint written before a station could
+    grant an uplink, and are read as none."""
     if state is None:
         return None
     table = _table(state, where)
@@ -760,8 +776,17 @@ def _read_scheduler(state: Any, where: str) -> PrbState | None:
                 direction=_text(_field(fields, "direction"), f"{at}.direction"),
                 prb_count=_whole(_field(fields, "prb_count"), f"{at}.prb_count"),
                 start_prb=_whole(_field(fields, "start_prb"), f"{at}.start_prb"),
+                transmitter=_text(
+                    _field(fields, "transmitter", optional=True) or target_id, f"{at}.transmitter"
+                ),
             )
         )
+    inflight = _field(table, "inflight", optional=True)
+    on_the_air = (
+        None if inflight is None else world.by_target.get(_text(inflight, f"{where}.inflight"))
+    )
+    if inflight is not None and on_the_air is None:
+        raise _invalid(f"{where}.inflight names a Radio Interface the plan does not hold")
     return PrbState(
         rotation=[
             _text(item, f"{where}.rotation")
@@ -775,6 +800,13 @@ def _read_scheduler(state: Any, where: str) -> PrbState | None:
             _field(table, "allocated_prb_slots"), f"{where}.allocated_prb_slots"
         ),
         planned_slots=_whole(_field(table, "planned_slots"), f"{where}.planned_slots"),
+        uplink_waiting={
+            _text(item, f"{where}.uplink_waiting"): None
+            for item in _list(
+                _field(table, "uplink_waiting", optional=True) or [], f"{where}.uplink_waiting"
+            )
+        },
+        inflight=on_the_air,
     )
 
 
@@ -799,6 +831,13 @@ def _read_mac(state: dict[str, Any], where: str) -> Any:
                     _text(node, f"{where}.priority_node_ids")
                     for node in _list(fields["priority_node_ids"], f"{where}.priority_node_ids")
                 ),
+                max_tx_attempts=_whole(fields["max_tx_attempts"], f"{where}.max_tx_attempts"),
+            )
+        if kind == "ul_grant":
+            return UlGrantParams(
+                slot_duration_s=_number(fields["slot_duration_s"], f"{where}.slot_duration_s"),
+                total_prbs=_whole(fields["total_prbs"], f"{where}.total_prbs"),
+                scheduler=_text(fields["scheduler"], f"{where}.scheduler"),
                 max_tx_attempts=_whole(fields["max_tx_attempts"], f"{where}.max_tx_attempts"),
             )
     except KeyError as error:

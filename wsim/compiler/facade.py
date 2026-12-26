@@ -7,7 +7,8 @@ trigger, stage-DAG and scoped single-writer violation before simulation compute 
 Pipeline (each step raises a typed ``WsimError`` on the first violation, in deterministic order):
 
 1. expand ``ScenarioPreset`` references into the canonical ``ScenarioSpec``;
-2. check node / Radio Interface / link structural invariants;
+2. check node / Radio Interface / link structural invariants, and that the MAC by which a
+   station grants its uplink is mounted at both ends of a link or at neither;
 3. resolve and lock every bound plugin (SemVer range + capability subsets + params schema);
 4. resolve every model slot against an engine primitive or a Materialized Plugin;
 5. resolve data assets and enforce the ``ChannelAuthorityMode`` / ``ΔPSD`` contract;
@@ -43,6 +44,7 @@ from wsim.compiler.semantics import (
     check_channel_authority,
     check_keyed_sections,
     check_protocol_stacks,
+    check_station_granted_uplink,
     check_structure,
     check_trigger_policy,
     fallback_policies,
@@ -302,6 +304,7 @@ def compile_scenario(
     check_protocol_stacks(
         list(expanded.node_profiles.items()), lambda ref: _stack_category(engine, ref)
     )
+    check_station_granted_uplink(topology)
     for item in bound:
         if item.manifest.kind is PluginKind.MATERIALIZED_MODEL:
             materializations.artifact_for(
