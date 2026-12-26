@@ -261,6 +261,31 @@ def test_a_constellation_is_a_document_apart_from_a_scenario() -> None:
         Constellation.model_validate({**document, "scenario_id": "smoke-64"})
 
 
+def test_a_constellation_is_exported_as_a_json_schema_that_refuses_what_the_model_refuses() -> None:
+    """``schemas/constellation.schema.json`` is the constellation as a tool outside Python reads
+    it, made from the model. It refuses what the model refuses of one field: no orbital shell, a
+    satellite at no altitude or inclined past the zenith, a payload or a band the platform does not
+    have, or a station that stands nowhere. That the file refuses these is what makes its accepting
+    the four presets (``test_constellation_presets``) say something."""
+    schema = schema_of("constellation.schema.json")
+    assert schema["title"] == "Constellation"
+
+    refused_of_one_field: tuple[dict[str, Any], ...] = (
+        {"shells": []},
+        {"shells": [shell(altitude_km=0)]},
+        {"shells": [shell(inclination_deg=180.5)]},
+        {"payload": "bent pipe"},
+        {"service_band": "X"},
+        {"feeder_stations": [{"station_id": "f", "latitude_deg": 90.5, "longitude_deg": 0.0}]},
+    )
+    for changes in refused_of_one_field:
+        document = constellation(**changes)
+        with pytest.raises(ValidationError):
+            Constellation.model_validate(document)
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(instance=document, schema=schema)
+
+
 def test_a_constellation_reads_back_from_its_json_text() -> None:
     built = Constellation.model_validate(
         constellation(

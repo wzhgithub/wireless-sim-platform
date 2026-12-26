@@ -2,13 +2,18 @@
 
 They are the four the owner chose (Q33, ADR-0015): the first generation of Starlink as it was
 authorised, a low orbit at 1,200 km, a medium orbit at 10,000 km and the geostationary orbit. Each
-is a ``Constellation`` the contracts validate, and each built twice has one digest.
+is a ``Constellation`` the contracts validate, each built twice has one digest, and each is a
+document the exported schema of a constellation accepts.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
+import jsonschema
 import pytest
 
 from presets_examples.constellations import (
@@ -27,6 +32,15 @@ from wsim.contracts.constellation import (
     Constellation,
 )
 from wsim.engine_ref.orbits import is_visible, satellite_state, to_local_frame
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"
+
+
+def schema_of(filename: str) -> dict[str, Any]:
+    """One exported JSON Schema, as the console and an external tool read it."""
+    schema: dict[str, Any] = json.loads((SCHEMAS_DIR / filename).read_text(encoding="utf-8"))
+    return schema
+
 
 STARLINK_GEN1_SHELLS: list[tuple[float, float, int, int, int]] = [
     # altitude km, inclination, planes, satellites to a plane, satellites in all
@@ -124,6 +138,29 @@ def test_a_preset_is_a_constellation_that_validates_and_builds_to_one_digest(
     assert first.name and first.constellation_id and first.version
     assert first.ref == f"{first.constellation_id}@{first.version}"
     assert first.satellite_count >= 1
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        build_starlink_gen1_constellation,
+        build_leo_1200_constellation,
+        build_meo_10000_constellation,
+        build_geo_constellation,
+    ],
+    ids=lambda build: build.__name__,
+)
+def test_a_preset_validates_against_the_exported_schema_of_a_constellation(
+    build: Callable[[], Constellation],
+) -> None:
+    """``schemas/constellation.schema.json`` is the contract a tool outside Python reads a
+    constellation by, as the console reads a ``Twin Venue`` by its schema. Each of the four presets,
+    written as the platform writes it, is a document that file accepts — and it is the preset: what
+    the file accepted reads back as the constellation that was written."""
+    document = build().model_dump(mode="json")
+
+    jsonschema.validate(instance=document, schema=schema_of("constellation.schema.json"))
+    assert Constellation.model_validate(document) == build()
 
 
 def test_the_four_presets_are_the_four_altitudes_3gpp_publishes_figures_for() -> None:

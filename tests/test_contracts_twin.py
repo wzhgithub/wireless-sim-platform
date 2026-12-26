@@ -2947,17 +2947,19 @@ def test_an_algorithm_plugin_is_asked_for_one_thing() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_every_model_the_twin_contracts_define_is_exported_by_the_package_under_its_own_name() -> (
+def test_every_model_the_twin_the_realtime_and_the_constellation_contracts_define_is_exported() -> (
     None
 ):
-    """A worker reaches a contract as ``wsim.contracts.TwinVenue``. A model defined but left out
-    of the package's exports is one that import fails on, or that ``from wsim.contracts import *``
+    """A worker reaches a contract as ``wsim.contracts.TwinVenue``, and a constellation as
+    ``wsim.contracts.Constellation``. A model defined in a module of the contracts but left out of
+    the package's exports is one that import fails on, or that ``from wsim.contracts import *``
     does not bring."""
     import wsim.contracts as contracts
+    import wsim.contracts.constellation as constellation
     import wsim.contracts.realtime as realtime
     import wsim.contracts.twin as twin
 
-    for module in (twin, realtime):
+    for module in (twin, realtime, constellation):
         for name, cls in vars(module).items():
             if (
                 isinstance(cls, type)
@@ -2977,8 +2979,11 @@ def test_every_model_the_twin_contracts_define_is_exported_by_the_package_under_
         "EngineUnavailableError",
         "AlgorithmBenchmarkPlugin",
         "CheckpointableEngineAdapter",
+        # The Feeder Station a constellation has when it names none: a document, not a model.
+        "PARK_FEEDER_STATION",
     ):
         assert name in contracts.__all__, name
+    assert contracts.PARK_FEEDER_STATION is constellation.PARK_FEEDER_STATION
 
 
 def test_a_session_opens_on_the_python_engine_in_windows_of_100_ms_unless_asked_otherwise() -> None:
