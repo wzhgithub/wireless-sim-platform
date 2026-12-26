@@ -266,12 +266,14 @@ def venue_routes() -> tuple[VenueRoute, ...]:
         if user["kind"] != "cam":
             speeds[user["route"]].append(float(user["speed"]))
     routes: list[VenueRoute] = []
+    numbered: Counter[str] = Counter()
     for index, record in enumerate(document["routes"]):
-        walking = record["id"].startswith("walk-")
+        kind = "步行环线" if record["id"].startswith("walk-") else "车行环路"
+        numbered[kind] += 1
         routes.append(
             route(
                 record["id"],
-                "步行环线" if walking else "车行环路",
+                f"{kind} {numbered[kind]}",
                 [(*to_venue(x, z), 0.0) for x, z in record["points"]],
                 closed_loop=True,
                 speed_mps=snap(sum(speeds[index]) / len(speeds[index])),
