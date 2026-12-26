@@ -453,10 +453,14 @@ def test_the_runner_has_the_files_the_build_and_the_bridge_are_made_of() -> None
         "sha256.hpp",
         "sinr.hpp",
         "wsim_lena_runner.cpp",
+        "wsim_lena_supervisor.py",
     ]
     build_file = (REPOSITORY / "engine_lena" / "CMakeLists.txt").read_text(encoding="utf-8")
     for name in ("protocol.hpp", "run_parameters.hpp", "sinr.hpp", "nr_bridge.hpp", "runner.hpp"):
         assert f"${{wsim_lena_src}}/{name}" in build_file  # every header is part of the build
+    # The supervisor is the engine service (ADR-0016), a program of Python that the image starts;
+    # it is copied into the image whole and is nothing for the compiler.
+    assert "wsim_lena_supervisor" not in build_file
     assert (REPOSITORY / "engine_lena" / "CMakeLists.txt").is_file()
     assert not (REPOSITORY / "engine_lena" / "src" / "CMakeLists.txt").exists()
 

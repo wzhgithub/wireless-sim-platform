@@ -2,25 +2,32 @@
 
 The stub engine and the fake Docker client are installed as real executables: the project's
 own interpreter is written into their first line, so no shell stands between the adapter and
-the process it starts.
+the process it starts. The engine service is the real program of ``engine_lena/src``, started
+as the engine's image starts it, and serving runs of the stub.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pytest
 
+from wsim.contracts import EngineUnavailableError
 from wsim.engine_lena.backend import (
     DEFAULT_TERMINATE_GRACE_S,
     DEFAULT_TIMEOUT_S,
     LenaBackendConfig,
 )
+from wsim.engine_lena.service import ping_engine_service
 from wsim.store import SqliteArtifactStore
 
 from . import fake_docker as fake_docker_client
@@ -28,6 +35,10 @@ from . import stub_lena_runner
 from .support import lena_manifest
 
 HERE = Path(__file__).parent
+#: The engine service, the program the engine's image starts.
+SUPERVISOR = HERE.parents[1] / "engine_lena" / "src" / "wsim_lena_supervisor.py"
+#: The socket file the service listens on, in its work directory.
+SERVICE_SOCKET_NAME = "engine.sock"
 
 #: A budget generous enough that a loaded machine cannot turn a healthy run into a timeout.
 PATIENT_TIMEOUT_S = 120.0
@@ -121,6 +132,39 @@ class StubRig:
         """Every stub process that started."""
         return {int(record["pid"]) for record in read_log(self.log) if "pid" in record}
 
+    def pid_of_seed(self, seed: int) -> int:
+        """The stub process that was started for the run with ``seed``; it fails if there is not
+        exactly one."""
+        started = self.pids_of_seed(seed)
+        assert len(started) == 1, f"{len(started)} stub processes were started with seed {seed}"
+        return started[0]
+
+    def last_pid_of_seed(self, seed: int) -> int:
+        """The stub process started most recently for a run with ``seed``; it fails if none was."""
+        started = self.pids_of_seed(seed)
+        assert started, f"no stub process was started with seed {seed}"
+        return started[-1]
+
+    def pids_of_seed(self, seed: int) -> list[int]:
+        """Every stub process that was started so far for a run with ``seed``, in order."""
+        return [
+            int(record["pid"])
+            for record in read_log(self.log)
+            if record.get("event") == "start"
+            and record["argv"][record["argv"].index("--seed") + 1] == str(seed)
+        ]
+
+    def has_received(self, pid: int, command: str) -> bool:
+        """Whether the stub process ``pid`` has received ``command`` yet."""
+        return command in self.commands_of(pid)
+
+    def started_in(self, pid: int) -> Path:
+        """The work directory the stub process ``pid`` was started with."""
+        record = next(
+            item for item in read_log(self.log) if item.get("pid") == pid and "argv" in item
+        )
+        return Path(record["argv"][record["argv"].index("--work-dir") + 1])
+
     def config(self, **overrides: Any) -> LenaBackendConfig:
         settings: dict[str, Any] = {
             "timeout_s": PATIENT_TIMEOUT_S,
@@ -189,6 +233,126 @@ def fake_docker(tmp_path: Path, stub: StubRig, monkeypatch: pytest.MonkeyPatch) 
     return rig
 
 
+class ServiceRig:
+    """The engine service running as a real process, and how to reach it.
+
+    ``settings`` is where the runs it serves find settings of their own, by seed (see
+    ``stub_lena_runner.ENV_RUN_SETTINGS``): the service is started with that setting, because a
+    run takes its environment from the service and not from the gateway.
+    """
+
+    def __init__(self, process: subprocess.Popen[bytes], work_dir: Path, log: Path) -> None:
+        self.process = process
+        self.work_dir = work_dir
+        self.log = log
+        self.socket = work_dir / SERVICE_SOCKET_NAME
+        self.settings = work_dir.parent / "settings"
+
+    def config(self, **overrides: Any) -> LenaBackendConfig:
+        """The backend that reaches this service, with the patient budget of these tests."""
+        settings: dict[str, Any] = {
+            "timeout_s": PATIENT_TIMEOUT_S,
+            "terminate_grace_s": SHORT_GRACE_S,
+        }
+        settings.update(overrides)
+        return LenaBackendConfig.service(self.socket, self.work_dir, **settings)
+
+    def ping(self) -> Any:
+        return ping_engine_service(self.socket)
+
+    def said(self) -> str:
+        """What the service wrote to its log."""
+        return self.log.read_text(encoding="utf-8")
+
+
+def start_service(
+    work_dir: Path, runner: Path, log: TextIO, *arguments: str
+) -> subprocess.Popen[bytes]:
+    """Start the engine service on ``work_dir`` as the engine's image starts it.
+
+    What it writes on its output and its error output goes to ``log``.
+    """
+    return subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            str(SUPERVISOR),
+            "serve",
+            "--work-dir",
+            str(work_dir),
+            "--runner",
+            str(runner),
+            "--terminate-grace-s",
+            str(SHORT_GRACE_S),
+            *arguments,
+        ],
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def wait_until_served(process: subprocess.Popen[bytes], socket: Path, log: Path) -> None:
+    """Wait until the service answers on ``socket``, or say why it did not start."""
+    deadline = time.monotonic() + 60.0
+    while time.monotonic() < deadline:
+        try:
+            ping_engine_service(socket, timeout_s=2.0)
+            return
+        except EngineUnavailableError:
+            if process.poll() is not None:
+                raise AssertionError(
+                    f"the engine service exited at once: {log.read_text()}"
+                ) from None
+            time.sleep(0.05)
+    raise AssertionError(f"the engine service did not start: {log.read_text()}")
+
+
+@pytest.fixture
+def short_dir() -> Iterator[Path]:
+    """A directory of this host's temporary area, under a path short enough for a socket file.
+
+    The path of a socket file may be at most 104 bytes long on macOS and 108 on Linux, and the
+    directory pytest gives a test is longer than that on macOS.
+    """
+    root = Path(tempfile.mkdtemp(prefix="wsim-")).resolve()
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture
+def service(
+    short_dir: Path, stub: StubRig, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[ServiceRig]:
+    """The engine service serving runs of the stub from a work directory of the test."""
+    work_dir = short_dir / "w"
+    log = short_dir / "supervisor.log"
+    monkeypatch.setenv(stub_lena_runner.ENV_RUN_SETTINGS, str(short_dir / "settings"))
+    with log.open("w") as handle:
+        process = start_service(work_dir, stub.binary, handle)
+        try:
+            wait_until_served(process, work_dir / SERVICE_SOCKET_NAME, log)
+            yield ServiceRig(process, work_dir, log)
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=60.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10.0)
+    # Whatever ended a run, no process of it outlives the service that served it.
+    assert wait_until_gone(stub.pids()), "stub processes outlived the engine service"
+
+
+def wait_until_gone(pids: set[int], timeout_s: float = 20.0) -> bool:
+    """Whether every process in ``pids`` has stopped existing within ``timeout_s``."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline and not all(process_is_gone(pid) for pid in pids):
+        time.sleep(0.05)
+    return all(process_is_gone(pid) for pid in pids)
+
+
 @pytest.fixture
 def work_dir(tmp_path: Path) -> Path:
     """A scratch directory for canonical IR files before they are archived."""
@@ -214,12 +378,18 @@ __all__ = [
     "PATIENT_TIMEOUT_S",
     "SHORT_GRACE_S",
     "DockerRig",
+    "ServiceRig",
     "StubRig",
+    "start_service",
+    "wait_until_gone",
+    "wait_until_served",
     "DEFAULT_TERMINATE_GRACE_S",
     "DEFAULT_TIMEOUT_S",
     "fake_docker",
     "process_is_gone",
     "read_log",
+    "service",
+    "short_dir",
     "store",
     "stub",
     "work_dir",
