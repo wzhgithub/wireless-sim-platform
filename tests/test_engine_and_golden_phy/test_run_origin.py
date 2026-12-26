@@ -48,6 +48,7 @@ from wsim.contracts import (
     ArtifactIntegrityError,
     BindingMap,
     BuildPlan,
+    CapabilityMismatchError,
     ChannelAuthorityMode,
     CollectedDataAsset,
     DataAssetKind,
@@ -56,8 +57,11 @@ from wsim.contracts import (
     GapPolicy,
     MaterializedIrKind,
     PluginBinding,
+    PluginManifest,
     RunManifest,
     RunnerState,
+    ScenarioSpec,
+    sha256_canonical,
 )
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.gpu_pool import ComputeDevice
@@ -209,12 +213,18 @@ def test_a_failed_run_whose_traces_cannot_be_read_keeps_its_own_error_and_its_re
 # --------------------------------------------------------------------------
 
 
-def traced_link_plan(store: SqliteArtifactStore, *tracers: tuple[Any, Any, dict[str, Any]]) -> Any:
+def traced_link_plan(
+    store: SqliteArtifactStore,
+    *tracers: tuple[Any, Any, dict[str, Any]],
+    requires_sionna_rt: bool = False,
+) -> Any:
     """A link measured by one channel trace for each ``(manifest, materializer, params)`` given,
-    each computed by its own plugin."""
+    each computed by its own plugin; the scenario requires Sionna RT when asked to."""
     bindings = [(manifest, params) for manifest, _, params in tracers]
     plan = compile_scenario(
-        traced_link_scenario(bindings),
+        traced_link_scenario(bindings).model_copy(
+            update={"requires_sionna_rt": requires_sionna_rt}
+        ),
         reference_capability_manifest(),
         plugins={(manifest.plugin_id, manifest.version): manifest for manifest, _, _ in tracers},
         assets={("site", "1.0.0"): _site_asset()},
@@ -433,6 +443,121 @@ def test_a_run_that_uses_two_tracers_names_them_both(
     manifest = run(plan, store)
 
     assert manifest.tracers == ("builtin_ray_caster", "sionna_rt")
+
+
+# --------------------------------------------------------------------------
+# A scenario that requires Sionna RT
+# --------------------------------------------------------------------------
+
+
+class MaterializerAskedOfNothing:
+    """A ``Materializer`` that keeps the id of every plugin it is asked to compute for."""
+
+    def __init__(self) -> None:
+        self.asked_of: list[str] = []
+
+    def resolve_or_materialize(
+        self,
+        plugin: Any,
+        manifest: PluginManifest,
+        params: Any,
+        upstream_assets: Any,
+        seed: int,
+        hardware_profile_tag: str = "cpu-generic",
+        no_cache: bool = False,
+    ) -> Any:
+        self.asked_of.append(manifest.plugin_id)
+        raise AssertionError("the test refuses the scenario before anything is materialized")
+
+
+def requiring_sionna_rt(scenario: ScenarioSpec) -> ScenarioSpec:
+    """The same scenario, saying that it requires Sionna RT."""
+    return scenario.model_copy(update={"requires_sionna_rt": True})
+
+
+def test_a_scenario_that_requires_sionna_rt_is_refused_on_a_host_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scenario says by ``requires_sionna_rt`` that its channel must be traced by Sionna RT. On
+    a host without Sionna RT the compiler refuses it, as it refuses a scenario whose model the
+    engine does not provide: with the reason, and before anything of it is materialized, so that
+    no trace of it is answered by the built-in ray caster in Sionna RT's place."""
+    monkeypatch.setitem(sys.modules, "sionna", None)
+    monkeypatch.setitem(sys.modules, "sionna.rt", None)
+    materializer = MaterializerAskedOfNothing()
+
+    with pytest.raises(CapabilityMismatchError) as refused:
+        compile_scenario(
+            requiring_sionna_rt(traced_link_scenario([(SIONNA_RT, link_params([0.0, 1.0]))])),
+            reference_capability_manifest(),
+            plugins={(SIONNA_RT.plugin_id, SIONNA_RT.version): SIONNA_RT},
+            assets={("site", "1.0.0"): _site_asset()},
+            materialized_plugins={(SIONNA_RT.plugin_id, SIONNA_RT.version): SionnaRtMaterializer()},
+            materializer=materializer,
+        )
+
+    assert refused.value.details["reason"] == "sionna_rt_not_installed"
+    assert refused.value.details["scenario_id"] == "traced-link"
+    assert "requires Sionna RT" in str(refused.value)
+    assert materializer.asked_of == []
+
+
+def test_a_scenario_that_does_not_require_sionna_rt_is_compiled_on_a_host_without_it(
+    store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``requires_sionna_rt`` is false unless set, so a scenario written before the field existed
+    still compiles where it always did, and its trace is still answered by the built-in ray
+    caster where Sionna RT was asked of and is not installed."""
+    monkeypatch.setitem(sys.modules, "sionna", None)
+    monkeypatch.setitem(sys.modules, "sionna.rt", None)
+    scenario = traced_link_scenario([(SIONNA_RT, link_params([0.0, 1.0]))])
+
+    assert scenario.requires_sionna_rt is False
+
+    plan = traced_link_plan(store, (SIONNA_RT, SionnaRtMaterializer(), link_params([0.0, 1.0])))
+
+    assert plan.scenario_canonical_digest == sha256_canonical(scenario)
+    assert run(plan, store).tracer_fallback_reasons == ("sionna_rt_not_installed",)
+
+
+def test_a_scenario_that_requires_sionna_rt_is_run_under_sionna_rt_on_a_host_that_has_it(
+    store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a host with Sionna RT the scenario compiles and runs, its channel is traced by Sionna
+    RT — the adapter's own default where Sionna RT is installed — and nothing of it falls back
+    to the built-in ray caster."""
+    install(monkeypatch, FakeSionnaRt())
+
+    plan = traced_link_plan(
+        store,
+        (SIONNA_RT, SionnaRtMaterializer(), link_params([0.0, 1.0])),
+        requires_sionna_rt=True,
+    )
+
+    manifest = run(plan, store)
+
+    assert manifest.runner_state is RunnerState.SUCCEEDED
+    assert manifest.tracers == ("sionna_rt",)
+    assert manifest.tracer_fallback_reasons == ()
+
+
+def test_a_host_that_has_sionna_rt_does_not_retrace_a_scenario_binding_the_built_in_caster(
+    store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A channel trace is computed by the tracer the scenario binds, on every host. A host with
+    Sionna RT does not rewrite a binding of the built-in ray caster: the same binding that means
+    one thing on one host and another elsewhere would make a run's result depend on where it
+    ran. The manifest names the caster, as it does on a host without Sionna RT."""
+    install(monkeypatch, FakeSionnaRt())
+
+    plan = traced_link_plan(
+        store, (GEOMETRY, GeometryPropagationMaterializer(), link_params([0.0, 1.0]))
+    )
+
+    manifest = run(plan, store)
+
+    assert manifest.tracers == ("builtin_ray_caster",)
+    assert manifest.tracer_fallback_reasons == ()
 
 
 # --------------------------------------------------------------------------

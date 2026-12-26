@@ -363,6 +363,19 @@ class ScenarioSpec(FrozenModel):
     remove_ids: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     output_level: OutputLevel = OutputLevel.SAMPLED_TRACE
     base_seed: int = 42
+    # Data Origin (ADR-0016). The field has a default, so that a scenario written before it reads
+    # as it did.
+    requires_sionna_rt: bool = False
+    """Whether the scenario requires Sionna RT to compute its channel.
+
+    ``False`` unless set: the scenario compiles on every host, and each of its channel traces is
+    computed by the tracer its binding names. ``True`` says the scenario requires Sionna RT. The
+    compiler then checks that the host has it, as it checks the primitives the scenario requires,
+    and refuses the scenario where Sionna RT is absent; nothing of it falls back to the built-in
+    ray caster there. On a host that has Sionna RT nothing is rewritten either: a trace is
+    computed by the tracer the scenario binds, and the Sionna RT adapter traces with Sionna RT by
+    its own default.
+    """
 
 
 class ExperimentSpec(FrozenModel):

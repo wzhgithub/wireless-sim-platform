@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from test_gateway_and_cli.support import make_access_token, make_user
 
 from test_twin_services.conftest import open_service
-from test_twin_services.support import base_run_of, open_small_session
+from test_twin_services.support import base_run_of, open_small_session, wait_for_job
 from wsim.gateway import GatewayService, create_gateway_app
 from wsim.gpu_pool import ComputeDevice
 from wsim.store import SqliteArtifactStore
@@ -221,3 +221,89 @@ def test_a_run_made_through_the_gateway_answers_with_the_machine_it_ran_on(
     assert manifest["tracer_fallback_reasons"] == []
     assert manifest["gpu_model"] == "NVIDIA GeForce RTX 5090"
     assert manifest["cuda_version"] == "12.8"
+
+
+# --------------------------------------------------------------------------
+# A scenario that requires Sionna RT
+# --------------------------------------------------------------------------
+
+
+def _job_requiring_sionna_rt() -> dict[str, Any]:
+    """A single-run job of the smallest link, on a scenario that says it requires Sionna RT."""
+    from test_gateway_and_cli.support import plain_link
+
+    scenario = plain_link(duration_s=0.1).model_copy(update={"requires_sionna_rt": True})
+    return {"job_kind": "single_run", "scenario": scenario.model_dump(mode="json")}
+
+
+def _refusal_of(client: TestClient) -> tuple[Any, Any]:
+    """What the gateway answers to the scenario that requires Sionna RT, at validation and at
+    submission."""
+    checked = client.post(
+        "/api/v1/validate", json={"scenario": _job_requiring_sionna_rt()["scenario"]}
+    )
+    submitted = client.post("/api/v1/jobs", json=_job_requiring_sionna_rt())
+    return checked, submitted
+
+
+def test_a_gateway_on_a_host_without_sionna_rt_refuses_a_scenario_that_requires_it(
+    plain_host: tuple[GatewayService, TestClient],
+) -> None:
+    """The scenario requires Sionna RT and the host has none: the gateway refuses it before
+    anything is compiled, with the reason, at validation and at submission alike, and no run is
+    recorded. Nothing of the scenario is traced by the built-in ray caster in its place."""
+    service, client = plain_host
+
+    checked, submitted = _refusal_of(client)
+
+    assert checked.status_code == 200
+    assert checked.json()["valid"] is False
+    error = checked.json()["error"]
+    assert error["error_code"] == "CAPABILITY_MISMATCH"
+    assert error["details"] == {
+        "scenario_id": "plain-link",
+        "requires": "sionna_rt",
+        "reason": "sionna_rt_not_installed",
+    }
+    assert "requires Sionna RT" in error["message"]
+    assert submitted.status_code == 422
+    assert submitted.json() == error
+    assert service.store.list_runs() == []
+
+
+def test_a_gateway_on_a_host_with_sionna_rt_runs_a_scenario_that_requires_it(
+    gpu_host: tuple[GatewayService, TestClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host has Sionna RT: the gateway admits the scenario and the job runs. Sionna RT is
+    stood in for on this host, wherever the tests run, so that the compiler — which asks the host
+    itself — agrees with what the gateway was told."""
+    from test_engine_ref_twin.test_geometry_propagation import FakeSionnaRt, install
+
+    install(monkeypatch, FakeSionnaRt())
+    _, client = gpu_host
+
+    submitted = client.post("/api/v1/jobs", json=_job_requiring_sionna_rt())
+
+    assert submitted.status_code == 201, submitted.text
+    job = wait_for_job(client, submitted.json()["job_id"])
+    assert job["status"] == "succeeded", job
+
+
+def test_the_gateway_judges_the_requirement_by_what_it_was_told_of_its_host(
+    store: SqliteArtifactStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sionna RT is on the host and the gateway was told it is not: what the gateway was told
+    decides, as it decides what a coverage field is traced by, so that one account of the host
+    holds for both."""
+    from test_engine_ref_twin.test_geometry_propagation import FakeSionnaRt, install
+
+    install(monkeypatch, FakeSionnaRt())
+    monkeypatch.setattr("wsim.gateway.service.detect_compute_device", lambda: NO_GPU)
+    service, client = _client_of(store, "dave", sionna_rt=False)
+    try:
+        checked, _ = _refusal_of(client)
+    finally:
+        service.close()
+
+    assert checked.json()["valid"] is False
+    assert checked.json()["error"]["details"]["reason"] == "sionna_rt_not_installed"

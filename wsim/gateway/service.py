@@ -64,7 +64,7 @@ from plugins_examples.scenario_generator import DEFAULTS as GENERATOR_DEFAULTS
 from plugins_examples.scenario_generator import MeshScenarioGenerator
 from plugins_examples.sionna_rt_adapter import is_sionna_rt_available
 from wsim.adapters import ingest_asset
-from wsim.compiler import validate_against_schema
+from wsim.compiler import check_host_requirements, validate_against_schema
 from wsim.compiler.presets import check_preset_keying
 from wsim.contracts import (
     ArtifactIntegrityError,
@@ -198,8 +198,9 @@ class GatewayService:
         execute at once, from 1 to :data:`MAX_JOB_WORKERS`.
 
         ``sionna_rt`` says whether Sionna RT is installed on this host, which decides what a
-        ``Coverage Field`` is traced by when its request names no tracer (:attr:`tracers`);
-        probed when omitted.
+        ``Coverage Field`` is traced by when its request names no tracer (:attr:`tracers`) and
+        whether a scenario that requires Sionna RT may run here (:meth:`validate`,
+        :meth:`submit_job`); probed when omitted.
 
         ``lena_config`` tells the default executor how to reach the containerized ``ns-3 +
         5G-LENA`` engine — as a service of its own beside the gateway, as a program on the host,
@@ -364,13 +365,15 @@ class GatewayService:
         """Dry-run compilation: the preview ``BuildPlan``, or the typed error that stopped it.
 
         With an ``actor``, an asset the actor may not use is refused before compilation —
-        see :meth:`_check_scenario_assets`. The scenario is compiled for ``engine_backend``,
-        since the two backends do not offer the same primitives: a scene is worth what the
-        engine that will run it can make of it.
+        see :meth:`_check_scenario_assets`. A scenario that requires Sionna RT is refused on a
+        host without it before anything is compiled — see :meth:`_check_host_requirements`. The
+        scenario is compiled for ``engine_backend``, since the two backends do not offer the same
+        primitives: a scene is worth what the engine that will run it can make of it.
         """
         if actor is not None:
             self._check_scenario_assets(request.scenario, actor)
         try:
+            self._check_host_requirements(request.scenario)
             plan = self._executor.compile(
                 request.scenario,
                 self._store,
@@ -961,6 +964,16 @@ class GatewayService:
         for binding in scenario.data_bindings:
             _visible_asset(self._store, actor, binding.asset_id, binding.asset_version)
 
+    def _check_host_requirements(self, scenario: ScenarioSpec) -> None:
+        """Refuse a scenario that requires what this host lacks, before anything of it is compiled.
+
+        A scenario that sets ``requires_sionna_rt`` needs Sionna RT. The gateway judges that by
+        what it was told of its host, or probed when it started — the one account of the host that
+        also decides what a ``Coverage Field`` is traced by — so that the two never disagree. The
+        compiler asks the host the same question on its own; this gateway's answer comes first.
+        """
+        check_host_requirements(scenario, sionna_rt_available=self._sionna_rt)
+
     def _prepare(
         self, request: JobSubmitRequest, recorder: JobStageRecorder | None = None
     ) -> _Prepared:
@@ -968,13 +981,15 @@ class GatewayService:
 
         The scenario is compiled for the ``Engine Backend`` the request asks for: an engine that
         cannot be run on this host is refused with :class:`~wsim.contracts.EngineUnavailableError`
-        before anything is recorded of the run. With a ``recorder``, the compilation is the
-        ``compile_validate`` stage of the job's pipeline.
+        before anything is recorded of the run. A scenario that requires Sionna RT is refused on a
+        host without it the same way, before anything is compiled. With a ``recorder``, the
+        compilation is the ``compile_validate`` stage of the job's pipeline.
         """
         kind = request.job_kind
         backend = request.engine_backend
         if kind is JobKind.SINGLE_RUN:
             assert request.scenario is not None
+            self._check_host_requirements(request.scenario)
             plan = self._executor.compile(
                 request.scenario,
                 self._store,
@@ -989,6 +1004,7 @@ class GatewayService:
         if kind is JobKind.EXPERIMENT:
             assert request.experiment is not None
             spec = request.experiment
+            self._check_host_requirements(spec.scenario)
             variants = self._scheduler.expand(spec)
             self._executor.compile(
                 spec.scenario,
