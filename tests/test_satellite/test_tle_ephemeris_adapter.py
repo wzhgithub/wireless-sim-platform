@@ -285,6 +285,34 @@ def test_the_simulation_clock_stands_at_the_origin_the_binding_map_names(tmp_pat
     assert shifted_positions[0] == pytest.approx(plain_positions[at_sixty], abs=1e-3)
 
 
+@pytest.mark.parametrize(
+    "other_spelling",
+    ["2026-12-26T08:00:00+08:00", "2026-12-25T19:00:00-05:00", "2026-12-26T00:00:00+00:00"],
+    ids=["eight hours east", "five hours west", "zero offset written out"],
+)
+def test_an_origin_written_with_an_offset_from_utc_names_the_same_instant(
+    tmp_path: Path, other_spelling: str
+) -> None:
+    """The time origin is an instant, whatever clock it is written by. The same instant spelled
+    with a time-zone offset puts every satellite where the UTC form does. An origin read by its
+    local clock would stand whole hours from the instant it names, and a satellite at 550 km
+    goes round its orbit in 95 minutes: nothing would be refused and everything would be
+    misplaced."""
+    file = snapshot(tmp_path, SAT_A, SAT_B, SAT_C)
+    utc_form = read_ephemeris_parquet(Path(convert(file, tmp_path / "out-utc").uri))
+    offset_form = read_ephemeris_parquet(
+        Path(convert(file, tmp_path / "out-offset", raw_time_origin_iso=other_spelling).uri)
+    )
+
+    assert offset_form.node_ids == utc_form.node_ids
+    for node_id in utc_form.node_ids:
+        utc_times, utc_positions, utc_velocities = utc_form.series(node_id)
+        times, positions, velocities = offset_form.series(node_id)
+        assert times == pytest.approx(utc_times, abs=1e-9)
+        assert positions == pytest.approx(utc_positions, abs=1e-6), other_spelling
+        assert velocities == pytest.approx(utc_velocities, abs=1e-9), other_spelling
+
+
 def test_a_snapshot_whose_time_zero_is_not_said_is_refused(tmp_path: Path) -> None:
     file = snapshot(tmp_path, SAT_A)
 

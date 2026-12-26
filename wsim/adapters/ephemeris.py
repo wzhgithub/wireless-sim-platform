@@ -16,9 +16,11 @@ is refused, as it is for every other kind of asset.
 
 A two-line element set is dated absolutely, by its epoch, and SGP4 propagates from that instant.
 ``BindingMap.raw_time_origin_iso`` therefore says at which instant the simulation's time zero
-stands, and is required: without it no place can be put on the simulation's clock. The
-``DataAlignmentPolicy`` is recorded with the asset: its ``epoch_offset_s`` moves the clock, and
-its resampling and out-of-range rules are for whoever reads the table back.
+stands, and is required: without it no place can be put on the simulation's clock. It is an
+ISO-8601 instant, and is read as one: the same instant spelled in any zone puts the satellites
+where the UTC spelling does. The ``DataAlignmentPolicy`` is recorded with the asset: its
+``epoch_offset_s`` moves the clock, and its resampling and out-of-range rules are for whoever
+reads the table back.
 
 The canonical asset is one Parquet table with the columns ``node_id``, ``sim_time_s``, ``x_m``,
 ``y_m``, ``z_m``, ``vx_mps``, ``vy_mps`` and ``vz_mps``: one row per satellite per sample, from
@@ -37,7 +39,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -264,14 +266,21 @@ def greenwich_sidereal_time_deg(julian_date: float) -> float:
 
 
 def _julian_date(instant: datetime) -> tuple[float, float]:
-    """The Julian date of ``instant`` as SGP4 takes it: a whole day and a fraction of a day."""
+    """The Julian date of ``instant`` — a datetime that knows its zone — as SGP4 takes it: a whole
+    day and a fraction of a day.
+
+    The instant is read by the clock of UTC, whatever zone it was written in. SGP4 dates an element
+    set by UTC, and the origin has to meet it there: read by its own local clock, an origin
+    written eight hours east of UTC would stand eight hours from the instant it names.
+    """
+    utc = instant.astimezone(UTC)
     whole, fraction = jday(
-        instant.year,
-        instant.month,
-        instant.day,
-        instant.hour,
-        instant.minute,
-        instant.second + instant.microsecond * 1e-6,
+        utc.year,
+        utc.month,
+        utc.day,
+        utc.hour,
+        utc.minute,
+        utc.second + utc.microsecond * 1e-6,
     )
     return float(whole), float(fraction)
 
