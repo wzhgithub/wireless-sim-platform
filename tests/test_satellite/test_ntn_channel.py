@@ -65,6 +65,7 @@ from wsim.engine_ref.ntn_channel import (
     large_scale_parameters,
     link_budget,
     payload_parameters,
+    rain_coefficients,
     rain_specific_attenuation_db_per_km,
     ray_from_satellite,
     terminal_parameters,
@@ -576,6 +577,26 @@ def test_the_rain_attenuation_is_the_specific_attenuation_of_p_838() -> None:
     alpha = (0.09164 * 1.0568 + 0.09611 * 0.9847) / (0.09164 + 0.09611)
     assert circular == pytest.approx(k * 50.0**alpha, rel=1e-6)
     assert rain_specific_attenuation_db_per_km(S_BAND_HZ, 50.0, polarization="circular") < 0.01
+
+
+def test_the_rain_coefficients_between_two_rows_follow_the_scales_of_p_838() -> None:
+    """ITU-R P.838-3 gives the logarithm of k, and α itself, as functions of the logarithm of the
+    frequency, and prints them every GHz (Table 5). Between two rows, k is therefore interpolated
+    on its own scale and α linearly, in proportion to the logarithm of the frequency: midway
+    between 6 and 7 GHz on that scale, at 6.48 GHz, k is the geometric mean of 0.0007056 and
+    0.001915, where an arithmetic mean overshoots by a seventh."""
+    midpoint_hz = math.sqrt(6.0 * 7.0) * 1e9
+    k_h, alpha_h = rain_coefficients(midpoint_hz, "horizontal")
+    k_v, alpha_v = rain_coefficients(midpoint_hz, "vertical")
+    assert k_h == pytest.approx(math.sqrt(0.0007056 * 0.001915), rel=1e-9)
+    assert k_v == pytest.approx(math.sqrt(0.0004878 * 0.001425), rel=1e-9)
+    assert alpha_h == pytest.approx((1.5900 + 1.4810) / 2.0, rel=1e-9)
+    assert alpha_v == pytest.approx((1.5728 + 1.4745) / 2.0, rel=1e-9)
+    # A share of the way from 10 to 11 GHz, measured on the logarithm of the frequency.
+    share = math.log(10.25 / 10.0) / math.log(11.0 / 10.0)
+    k_h, alpha_h = rain_coefficients(10.25e9, "horizontal")
+    assert k_h == pytest.approx(0.01217 * (0.01772 / 0.01217) ** share, rel=1e-9)
+    assert alpha_h == pytest.approx(1.2571 + share * (1.2140 - 1.2571), rel=1e-9)
 
 
 def test_rain_attenuation_grows_with_the_rate_and_falls_with_the_elevation() -> None:

@@ -1024,9 +1024,11 @@ _RAIN_COEFFICIENTS: tuple[tuple[float, float, float, float, float], ...] = (
 
 
 def rain_coefficients(frequency_hz: float, polarization: Polarization | str) -> tuple[float, float]:
-    """``k`` and ``α`` of ITU-R P.838-3 for ``frequency_hz`` and a polarisation, interpolated in the
-    logarithm of the frequency between the rows of its Table 5; circular polarisation takes the
-    mean of the two linear ones (equations 4 and 5)."""
+    """``k`` and ``α`` of ITU-R P.838-3 for ``frequency_hz`` and a polarisation, between the rows of
+    its Table 5: ``k`` on its own scale and ``α`` linearly, in proportion to the logarithm of the
+    frequency, the recommendation giving the logarithm of ``k`` and ``α`` itself as functions of
+    the logarithm of the frequency. Circular polarisation takes the mean of the two linear ones
+    (equations 4 and 5)."""
     polarization = Polarization(polarization)
     f_ghz = frequency_hz / 1e9
     if not _RAIN_COEFFICIENTS[0][0] <= f_ghz <= _RAIN_COEFFICIENTS[-1][0]:
@@ -1038,9 +1040,14 @@ def rain_coefficients(frequency_hz: float, polarization: Polarization | str) -> 
         if upper[0] == lower[0]
         else (math.log(f_ghz / lower[0]) / math.log(upper[0] / lower[0]))
     )
-    k_h = lower[1] + share * (upper[1] - lower[1])
+
+    def k_between(below: float, above: float) -> float:
+        # k runs over nearly five decades across the table: it is interpolated geometrically.
+        return math.exp(math.log(below) + share * (math.log(above) - math.log(below)))
+
+    k_h = k_between(lower[1], upper[1])
     a_h = lower[2] + share * (upper[2] - lower[2])
-    k_v = lower[3] + share * (upper[3] - lower[3])
+    k_v = k_between(lower[3], upper[3])
     a_v = lower[4] + share * (upper[4] - lower[4])
     if polarization is Polarization.HORIZONTAL:
         return k_h, a_h
