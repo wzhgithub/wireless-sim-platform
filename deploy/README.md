@@ -1,6 +1,6 @@
 # 部署
 
-把无线仿真平台部署到一台服务器上有两种方式：用 Docker Compose，或者用 Kubernetes。两种方式使用同一个镜像，这个镜像包含网关和网页控制台。所有仿真都由平台自带的 Python 仿真引擎运行，它是网关的一部分。
+把无线仿真平台部署到一台服务器上有两种方式：用 Docker Compose，或者用 Kubernetes。两种方式使用同一个镜像，这个镜像包含网关和网页控制台。镜像有两个变体：不带 GPU 依赖，或者带 GPU 依赖，见[镜像](#镜像)。所有仿真都由平台自带的 Python 仿真引擎运行，它是网关的一部分。
 
 - [安装前预检](#安装前预检)
 - [镜像](#镜像)
@@ -74,22 +74,39 @@ bash precheck.sh --registry https://registry.example.com:5000 > precheck-report.
 - **网关**：提供网页控制台和命令行使用的接口，只使用加密连接。平台自带的 Python 仿真引擎在网关内部运行，不需要单独配置。
 - **网页控制台**：已经构建好的页面，由网关一并提供。
 
-镜像里不需要编译任何东西，只需要安装 Python 依赖。构建需要几分钟，其中大部分时间用于下载依赖。
+### 两个变体
+
+同一份 Dockerfile（`deploy/Dockerfile`）构建两个变体。构建参数 `WSIM_VARIANT` 选择其中一个，镜像上的标签 `io.wsim.variant` 记录每个镜像属于哪一个。
+
+| 变体 | `WSIM_VARIANT` | 镜像名 | 内容 |
+| --- | --- | --- | --- |
+| 不带 GPU 依赖 | `cpu`（默认，不写这个参数时就是它） | `wsim-gateway:local` | 平台运行所需的 Python 依赖，按锁文件固定的版本安装。不含开发工具（pytest、mypy、ruff），也不含 Sionna RT，覆盖场和信道追踪由内置的射线投射器计算。 |
+| 带 GPU 依赖 | `gpu` | `wsim-gateway:gpu` | 不带 GPU 依赖的变体的全部内容，再加上 Sionna RT、Mitsuba、Dr.Jit、PyTorch 及其 CUDA 库，以及 Dr.Jit 在处理器上计算时需要的 LLVM 库（Debian bookworm 的 `libllvm15`）。在有 NVIDIA GPU 的服务器上，覆盖场和信道追踪由 Sionna RT 计算。 |
+
+两个变体都不需要在镜像里编译任何东西，只需要安装依赖。带 GPU 依赖的变体比另一个多下载约 3.3 GB，构建时间也更长。
 
 镜像面向 x86_64（amd64）架构的服务器。在仓库的根目录构建：
 
 ```sh
+# 不带 GPU 依赖的变体
 docker build -f deploy/Dockerfile \
   --build-arg TARGETARCH=amd64 --build-arg BUILDARCH=amd64 \
   -t wsim-gateway:local .
+
+# 带 GPU 依赖的变体
+docker build -f deploy/Dockerfile \
+  --build-arg WSIM_VARIANT=gpu \
+  --build-arg TARGETARCH=amd64 --build-arg BUILDARCH=amd64 \
+  -t wsim-gateway:gpu .
 ```
 
-其中 `TARGETARCH` 和 `BUILDARCH` 两个参数只用来在镜像上记录目标架构，省略它们也能构建成功。
+其中 `TARGETARCH` 和 `BUILDARCH` 两个参数只用来在镜像上记录目标架构，省略它们也能构建成功。`WSIM_VARIANT` 只接受 `cpu` 和 `gpu`，写成别的值时构建会停止，并写明原因。
 
 构建过程需要访问以下地址：
 
 - GitHub 的镜像仓库（`ghcr.io`，下载依赖管理工具）
 - Python 的软件包索引（下载 Python 依赖）
+- Debian 的软件包服务器（只有带 GPU 依赖的变体需要，用来下载 LLVM 库）
 
 构建完成后，可以把镜像推送到自己的镜像仓库，或者用 `docker save` 和 `docker load` 在服务器之间传递：
 
@@ -98,6 +115,18 @@ docker save wsim-gateway:local | gzip > wsim-gateway.tar.gz
 # 在服务器上：
 gunzip -c wsim-gateway.tar.gz | docker load
 ```
+
+### 第二个引擎的镜像
+
+ns-3 + 5G-LENA 引擎是另一个镜像，与网关的镜像分开，构建时要在镜像里编译 ns-3，需要较长的时间：
+
+```sh
+docker build -f deploy/Dockerfile.ns3-lena \
+  --build-arg TARGETARCH=amd64 \
+  -t wsim/ns3-lena:5.4 .
+```
+
+这个镜像只包含引擎的运行器和它链接的库，不含编译工具。目前的 Compose 配置还不启动它。
 
 ## 用 Docker Compose 部署
 
@@ -113,12 +142,18 @@ gunzip -c wsim-gateway.tar.gz | docker load
 
    | 设置 | 默认值 | 含义 |
    | --- | --- | --- |
+   | `COMPOSE_PROFILES` | `cpu` | 运行哪个变体的镜像：`cpu` 是不带 GPU 依赖的变体，`gpu` 是带 GPU 依赖的变体。服务器有 NVIDIA GPU 并装好了 NVIDIA 容器工具包时，把它改为 `gpu` |
+   | `WSIM_IMAGE` | 不设置 | 要运行的镜像。不设置时，运行所选变体的镜像（`wsim-gateway:local` 或 `wsim-gateway:gpu`）。只有在使用另一个名字的镜像时才需要设置，例如推送到自己的镜像仓库的镜像；它必须是所选变体的镜像 |
    | `WSIM_PORT` | `8443` | 网页控制台使用的端口 |
    | `WSIM_CONTAINER_NAME` | `wsim-gateway` | 容器在服务器上的名称 |
    | `WSIM_MAX_JOB_WORKERS` | `4` | 同时执行的作业数，每个作业占用一个 CPU 核 |
    | `WSIM_GPU_WORKER_SLOTS` | `1` | 作业之间共享的 GPU 推理槽位数 |
    | `WSIM_LOG_LEVEL` | `info` | 日志的详细程度 |
    | `WSIM_STORE_VOLUME` | `wsim-store` | 保存数据的数据卷名称 |
+
+   `COMPOSE_PROFILES` 决定 `deploy/compose.yaml` 启动两个服务中的哪一个，两者只差在镜像和 GPU 上：`gateway` 运行不带 GPU 依赖的镜像，不占用任何设备；`gateway-gpu` 运行带 GPU 依赖的镜像，并向服务器申请一块 NVIDIA GPU。没有 `.env` 文件时，Compose 不知道该启动哪一个，会提示 `no service selected`。
+
+   选择带 GPU 依赖的变体时，本文后面各条命令里的 `gateway` 都要换成 `gateway-gpu`，例如 `docker compose -f deploy/compose.yaml exec gateway-gpu ...`。也可以不给 `.env` 里的 `COMPOSE_PROFILES` 改值，而在单条命令上加 `--profile gpu`（或 `--profile cpu`），它只对这一条命令生效。
 
 2. 启动：
 

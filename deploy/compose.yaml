@@ -16,69 +16,111 @@
 # one, and from the environment. deploy/.env.example lists them with their defaults. They are
 # passed to the gateway as command line arguments, which is how the gateway takes them: it reads
 # only WSIM_STORE_ROOT and WSIM_CONSOLE_DIR from its environment, and the image sets both.
+#
+# The image comes in two variants, without and with the GPU stack (ADR-0016), and so does the
+# service: `gateway` runs the image without it and `gateway-gpu` the image with it. Exactly one
+# of them runs, the one whose Compose profile is active: `cpu` or `gpu`. The profile is chosen
+# with COMPOSE_PROFILES in .env (deploy/.env.example sets it to cpu) or with --profile on each
+# command. The variant with the GPU stack asks the server for an NVIDIA GPU, which needs the
+# NVIDIA container toolkit; the other asks for no device. The two share every other setting,
+# which is written once below.
 
-# The name of the deployment, which Compose gives its objects: whatever directory the file is
-# started from.
 name: wsim
 
+# What both variants of the gateway are: everything but the profile, the image and the device.
+x-gateway: &gateway
+  # The name the container is known by on the host, which the guide's commands use. A second
+  # deployment on the same server, a trial beside the real one, needs a name of its own.
+  container_name: ${WSIM_CONTAINER_NAME:-wsim-gateway}
+  restart: unless-stopped
+  # The gateway speaks HTTPS only. The port a browser opens is the host's, and the same
+  # number is used inside the container so that one setting names both.
+  ports:
+    - "${WSIM_PORT:-8443}:${WSIM_PORT:-8443}"
+  command:
+    - gateway
+    - serve
+    - --host
+    - 0.0.0.0
+    - --port
+    - ${WSIM_PORT:-8443}
+    # Jobs the gateway executes at the same time, and how many GPU inference slots it shares
+    # between them. A job runs on one CPU core; give a job no more slots than the server has.
+    - --max-job-workers
+    - ${WSIM_MAX_JOB_WORKERS:-4}
+    - --gpu-worker-slots
+    - ${WSIM_GPU_WORKER_SLOTS:-1}
+    - --log-level
+    - ${WSIM_LOG_LEVEL:-info}
+  volumes:
+    - wsim-store:/var/lib/wsim
+  healthcheck:
+    # Whether the gateway has started is whether it answers on its port. Its health route
+    # wants a signed-in user, so the check only asks for the first line of an HTTPS answer.
+    test:
+      - CMD
+      - python
+      - -c
+      - >-
+        import socket, ssl;
+        context = ssl.create_default_context();
+        context.check_hostname = False;
+        context.verify_mode = ssl.CERT_NONE;
+        connection = context.wrap_socket(socket.create_connection(("127.0.0.1", ${WSIM_PORT:-8443}), timeout=5));
+        connection.sendall(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        raise SystemExit(0 if connection.recv(12).startswith(b"HTTP/") else 1)
+    interval: 30s
+    timeout: 10s
+    retries: 3
+    start_period: 30s
+  # Every run is made inside the gateway's own process and reads no device of the host besides
+  # the GPU the variant with the GPU stack is given. Nothing else of the host is handed in
+  # beyond the store's volume, and the gateway's process may not gain a privilege it was not
+  # started with.
+  security_opt:
+    - no-new-privileges:true
+
 services:
+  # The gateway without the GPU stack: the image deploy/README.md builds as wsim-gateway:local.
   gateway:
+    <<: *gateway
+    profiles:
+      - cpu
+    # The image to run: the one built for this variant, unless WSIM_IMAGE names another, such
+    # as one pushed to a registry. WSIM_IMAGE then has to be the image of this variant.
     image: ${WSIM_IMAGE:-wsim-gateway:local}
     build:
       context: ..
       dockerfile: deploy/Dockerfile
       args:
+        WSIM_VARIANT: cpu
         TARGETARCH: amd64
         BUILDARCH: amd64
-    # The name the container is known by on the host, which the guide's commands use. A second
-    # deployment on the same server, a trial beside the real one, needs a name of its own.
-    container_name: ${WSIM_CONTAINER_NAME:-wsim-gateway}
-    restart: unless-stopped
-    # The gateway speaks HTTPS only. The port a browser opens is the host's, and the same
-    # number is used inside the container so that one setting names both.
-    ports:
-      - "${WSIM_PORT:-8443}:${WSIM_PORT:-8443}"
-    command:
-      - gateway
-      - serve
-      - --host
-      - 0.0.0.0
-      - --port
-      - ${WSIM_PORT:-8443}
-      # Jobs the gateway executes at the same time, and how many GPU inference slots it shares
-      # between them. A job runs on one CPU core; give a job no more slots than the server has.
-      - --max-job-workers
-      - ${WSIM_MAX_JOB_WORKERS:-4}
-      - --gpu-worker-slots
-      - ${WSIM_GPU_WORKER_SLOTS:-1}
-      - --log-level
-      - ${WSIM_LOG_LEVEL:-info}
-    volumes:
-      - wsim-store:/var/lib/wsim
-    healthcheck:
-      # Whether the gateway has started is whether it answers on its port. Its health route
-      # wants a signed-in user, so the check only asks for the first line of an HTTPS answer.
-      test:
-        - CMD
-        - python
-        - -c
-        - >-
-          import socket, ssl;
-          context = ssl.create_default_context();
-          context.check_hostname = False;
-          context.verify_mode = ssl.CERT_NONE;
-          connection = context.wrap_socket(socket.create_connection(("127.0.0.1", ${WSIM_PORT:-8443}), timeout=5));
-          connection.sendall(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
-          raise SystemExit(0 if connection.recv(12).startswith(b"HTTP/") else 1)
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
-    # Every run is made inside the gateway's own process, and reads no device. Nothing of the
-    # host is handed in beyond the store's volume, and the gateway's process may not gain a
-    # privilege it was not started with.
-    security_opt:
-      - no-new-privileges:true
+
+  # The gateway with the GPU stack: the image deploy/README.md builds as wsim-gateway:gpu.
+  # In the commands of the guide, name this service in place of `gateway`.
+  gateway-gpu:
+    <<: *gateway
+    profiles:
+      - gpu
+    image: ${WSIM_IMAGE:-wsim-gateway:gpu}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        WSIM_VARIANT: gpu
+        TARGETARCH: amd64
+        BUILDARCH: amd64
+    # The GPU the gateway is given: one NVIDIA GPU. Where the server has none, or no NVIDIA
+    # container toolkit, this service cannot start: run the other variant.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities:
+                - gpu
 
 volumes:
   wsim-store:

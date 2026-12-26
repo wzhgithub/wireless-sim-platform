@@ -1,4 +1,4 @@
-"""The runner's sources and the two images.
+"""The runner's sources, the two images and the Compose file they are deployed from.
 
 Building an image compiles ns-3 and 5G-LENA or downloads several gigabytes, which takes longer
 than a test run may. What these tests do instead:
@@ -10,6 +10,9 @@ than a test run may. What these tests do instead:
   one, an image says which it is, neither carries the development tools, and only the variant
   with the GPU stack gets the sionna extra and the LLVM library. What each variant installs is
   read from the lock file with the Dockerfile's own export command;
+* they hold the Compose file to asking for a GPU for the gateway only where the variant with the
+  GPU stack is chosen, and to starting the gateway with the same settings in both variants and
+  under Kubernetes;
 * they hold the runner's sources to the protocol the Python side speaks — all nine commands, the
   handover algorithm, the schedulers and the channel the engine is asked for;
 * they keep the traces the runner writes in step with the platform: the Arrow schemas embedded
@@ -26,9 +29,11 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
 import pytest
+import yaml
 
 from wsim.contracts import (
     CapabilityMismatchError,
@@ -54,6 +59,8 @@ REPOSITORY = HERE.parents[1]
 RUNNER = REPOSITORY / "engine_lena" / "src"
 DOCKERFILE = REPOSITORY / "deploy" / "Dockerfile.ns3-lena"
 GATEWAY_DOCKERFILE = REPOSITORY / "deploy" / "Dockerfile"
+COMPOSE_FILE = REPOSITORY / "deploy" / "compose.yaml"
+KUBERNETES_FILE = REPOSITORY / "deploy" / "kubernetes" / "gateway.yaml"
 
 #: The two variants of the gateway's image (ADR-0016): without and with the GPU stack.
 CPU, GPU = "cpu", "gpu"
@@ -321,6 +328,103 @@ def test_nothing_of_the_installation_is_left_in_either_variant_of_the_gateway() 
         "rm -rf /root/.cache/uv",
     ):
         assert removal in installation
+
+
+# ---------------------------------------------------------------------------
+# The Compose file
+# ---------------------------------------------------------------------------
+
+#: What sets one variant of the gateway apart from the other in the Compose file.
+VARIANT_KEYS = {"profiles", "image", "build", "deploy"}
+
+
+def compose_services() -> dict[str, dict[str, Any]]:
+    document: dict[str, Any] = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
+    services: dict[str, dict[str, Any]] = document["services"]
+    return services
+
+
+def devices_asked_for(service: dict[str, Any]) -> list[dict[str, Any]]:
+    """The devices a service reserves or hands in, wherever in its definition they are."""
+    resources = service.get("deploy", {}).get("resources", {})
+    reserved = resources.get("reservations", {}).get("devices", [])
+    return [*reserved, *service.get("devices", [])]
+
+
+def test_the_gateway_asks_for_a_gpu_only_where_the_variant_with_the_gpu_stack_is_chosen() -> None:
+    services = compose_services()
+
+    with_gpu = [name for name, service in services.items() if devices_asked_for(service)]
+    without = [name for name, service in services.items() if not devices_asked_for(service)]
+    assert len(services) == 2 and len(with_gpu) == 1 and len(without) == 1
+    reservation = devices_asked_for(services[with_gpu[0]])
+    assert [device["driver"] for device in reservation] == ["nvidia"]
+    assert ["gpu"] in [device["capabilities"] for device in reservation]
+    assert all("nvidia" not in service.get("runtime", "") for service in services.values())
+    for name in without:
+        assert "deploy" not in services[name]  # the other variant reserves nothing at all
+
+
+def test_each_variant_of_the_gateway_is_chosen_by_a_profile_of_its_own_and_never_both() -> None:
+    services = compose_services()
+
+    profiles = {name: service["profiles"] for name, service in services.items()}
+    assert sorted(profiles.values()) == [[CPU], [GPU]]  # no variant runs unless it is chosen
+    for service in services.values():
+        assert service["profiles"] == [GPU if devices_asked_for(service) else CPU]
+
+
+def test_each_variant_of_the_gateway_runs_the_image_of_that_variant() -> None:
+    services = compose_services()
+
+    for service in services.values():
+        variant = service["profiles"][0]
+        # Without WSIM_IMAGE, each variant runs the image the README builds for it.
+        tag = "local" if variant == CPU else GPU
+        assert service["image"] == "${WSIM_IMAGE:-wsim-gateway:" + tag + "}"
+        build = service["build"]
+        assert (build["context"], build["dockerfile"]) == ("..", "deploy/Dockerfile")
+        assert build["args"]["WSIM_VARIANT"] == variant  # built as the variant that runs
+        assert (build["args"]["TARGETARCH"], build["args"]["BUILDARCH"]) == ("amd64", "amd64")
+
+
+def with_defaults(value: Any) -> Any:
+    """A setting of the Compose file with each variable replaced by its default, as a server
+    that has no .env gets it."""
+    if isinstance(value, list):
+        return [with_defaults(item) for item in value]
+    if isinstance(value, dict):
+        return {key: with_defaults(item) for key, item in value.items()}
+    if isinstance(value, str):
+        return re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", value)
+    return value
+
+
+def kubernetes_command() -> list[str]:
+    """The command line the gateway is started with under Kubernetes: the arguments of its
+    container, with the settings of the ConfigMap put in place of their names."""
+    documents = list(yaml.safe_load_all(KUBERNETES_FILE.read_text(encoding="utf-8")))
+    settings = next(doc["data"] for doc in documents if doc["kind"] == "ConfigMap")
+    deployment = next(doc for doc in documents if doc["kind"] == "Deployment")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    return [
+        re.sub(r"\$\((\w+)\)", lambda match: settings[match.group(1)], arg)
+        for arg in container["args"]
+    ]
+
+
+def test_the_gateway_is_started_with_the_same_settings_in_both_variants_and_under_kubernetes() -> (
+    None
+):
+    services = compose_services()
+
+    settings = {
+        name: {key: item for key, item in service.items() if key not in VARIANT_KEYS}
+        for name, service in services.items()
+    }
+    assert len({json.dumps(value, sort_keys=True) for value in settings.values()}) == 1
+    line = with_defaults(next(iter(settings.values()))["command"])
+    assert line == kubernetes_command()
 
 
 # ---------------------------------------------------------------------------
