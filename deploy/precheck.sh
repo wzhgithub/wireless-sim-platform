@@ -439,7 +439,7 @@ section_containers() {
             esac
         else
             DAEMON_FAILURE=$(did_not_answer "$LIMIT_FAST")
-            note "Docker 守护进程：没有应答（$DAEMON_FAILURE）"
+            note "Docker 守护进程：$DAEMON_FAILURE"
         fi
 
         probe "$LIMIT_FAST" docker compose version
@@ -802,7 +802,7 @@ section_summary() {
             fi
             ;;
         client)
-            missing "Docker 守护进程" "$DAEMON_FAILURE" "请启动 Docker，并确认当前用户可以使用它：把用户加入 docker 组，或者由 root 运行预检"
+            missing "Docker" "客户端已安装，但守护进程$DAEMON_FAILURE" "请启动 Docker，并确认当前用户可以使用它：把用户加入 docker 组，或者由 root 运行预检"
             ;;
         daemon) present "Docker，守护进程在运行" ;;
     esac
@@ -882,7 +882,7 @@ section_summary() {
         printf '%s\n' '- （无）'
     else
         for index in "${!ABSENT[@]}"; do
-            printf '%s\n' "- ${ABSENT[$index]}：${FOUND[$index]}。下一步：${NEXT_STEP[$index]}"
+            printf '%s\n' "- ${ABSENT[$index]}：${FOUND[$index]}。下一步：${NEXT_STEP[$index]}。"
         done
     fi
 }
