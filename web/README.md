@@ -146,6 +146,66 @@ this README (which names utilities only to speak of them).
   and colour is never the only sign of a state; every chart carries the same values as a table
   beside it. Text keeps a contrast of 4.5:1 with its ground in either scheme, and a mark of 3:1.
 
+## The three-dimensional scene
+
+The twin's scene is `src/twin/viewport3d/`, drawn from the same `TwinScene` as the plan
+(`src/twin/viewport2d/`), so that a node stands at the same place, is picked by the same id, and
+wears the same colour in both. It is drawn in the manner of the reference pages kept under
+`docs/reference/twin-console/` (ADR-0014), and what it shows is the place the venue names:
+
+- **The ground** is one picture, painted once by the console's own script from the venue's
+  scenery (`groundTexture.ts`): the streets with their pavements, kerbs and markings, the greens
+  and what each holds — a pond, a pitch or a plaza, by its name — the water with its banks, the
+  routes, and the places' names. Where a browser offers no canvas the same things are drawn as
+  flat shapes. Nothing is loaded: a texture is either painted by the script or shipped with the
+  build.
+- **The buildings** are solid. Their walls carry a facade painted by the script (`facades.ts`),
+  one tile to a floor of 3.8 m and a column of windows of 1.85 m, repeated in whole floors and
+  whole columns along each wall; the look follows the material the venue names — glass, metal,
+  concrete or wood — with variants chosen by each building's own name. The walls of every
+  building of one look are merged into one drawing and the roofs and their plant into one each
+  (`buildings.ts`), so the park's 312 buildings cost a few draws.
+- **The light** is a sky that is a gradient, a sun that casts shadows into a map drawn once for
+  the place and fitted again when the camera comes to look at another stretch of it, and a
+  distance that fades into the colour of the sky at its horizon (`sky.ts`).
+- **A node is known at any distance** by a mark drawn over the scene at a size in pixels, in the
+  shape the plan draws for its type and in the colour of its station (`marks.ts`); near the camera
+  a body stands under the mark (`bodies.ts`). A station stands on the roof under it, with a mast,
+  three panels and a tag that names it. Each station has a colour of its own, and its terminals
+  and their access lines wear it too.
+- **Access lines** are drawn in the station's colour, bright for the station or the terminal
+  chosen on the page, with dots of traffic that run towards the station for uplink and away from
+  it for downlink, as many of them as the traffic's rate. The dots are an illustration, and a word
+  under the scene says so. A handover rings the terminal and names the station it came to; a
+  chosen terminal whose way is blocked has the building outlined that blocks it, the ray through
+  it, and a tag that says so.
+- **The named views** are the whole place, a street close up, the river, the view from above,
+  following a node and a corner of the place; the camera flies between them, keeps the point it
+  looks at inside the place, and each view keeps it within a distance. The main view and the small
+  view can be exchanged, and a compass, zoom and full screen sit over the scene. One finger turns
+  the camera on a touch screen and two fingers pan and zoom it.
+- **The scene is drawn only when something changes** — a window of the run, a flight, a handover's
+  ring, the dots of traffic, the person's own turn — and for as long as it goes on changing. The
+  renderer's tone mapping, the page's colour space, the shadows and a pixel ratio kept within two
+  device pixels to a pixel are set once for the canvas.
+
+What a page passes the viewport (`Viewport3D`, which keeps every property it had):
+
+- `coverage`: a field to lay over the ground with its legend. A page makes it from the gateway's
+  answer with `coverageOfField(field)` for reference-signal power or throughput, or
+  `coverageOfDelta(delta)` for a difference against a baseline (`coverageOverlay.ts`); for a
+  throughput field it gives `mostMbps`, the top of the scale. The field is drawn with the legend
+  beside it, in the colours the plan gives the same points, and the legend says who computed the
+  field when the page says (`source`).
+- `trafficFlowing`: false stills the dots on the lines, as while a playback is paused; they run
+  unless a page says otherwise.
+- `onScene`: told the scene each time one is made for the viewport, for a page that wants to ask
+  it things while it is drawn.
+
+A page that knows a scenario's Traffic Flows tells the scene which way each terminal's traffic ran
+by passing `linkTraffic` to `buildTwinScene`; where it does not, a line is taken to carry what the
+window says towards its station.
+
 ## Testing
 
 The tests drive the console the way a user does, with `@testing-library/react` in jsdom. No test

@@ -65,6 +65,8 @@ import { glyphOf, nodeColour, stationOrderOf, trafficDotCount } from "../shared/
 import type { NodeGlyphShape } from "../shared/nodeGlyphs"
 import type { SceneNode, SceneObstacle, TwinScene } from "../shared/twinScene"
 import { venueOf, worldOf } from "./axes"
+import { BodyLayer, bodyKindOf } from "./bodies"
+import type { BodyEntry } from "./bodies"
 import { bodyUnder, firstBoxHit } from "./buildingHit"
 import { buildBuildings, placementOf, polygonBody } from "./buildings"
 import type { BuiltBuildings } from "./buildings"
@@ -201,6 +203,9 @@ export interface CoverageLegend {
 
 /** How long the ring of a handover takes to spread and fade, in seconds. */
 export const HANDOVER_RING_SECONDS = 1.4
+
+/** How near the point the camera looks at a node is drawn with a body under its mark, in metres. */
+export const BODY_RANGE_M = 120
 
 /** How long a dot of traffic takes to run along a line, in seconds. */
 const LINK_DOT_SECONDS = 1.6
@@ -406,6 +411,12 @@ export class TwinScene3D {
   #shadowDirty = true
   #marks: MarkLayer | null = null
   #tags: TagLayer | null = null
+  #bodies: BodyLayer | null = null
+  /** Where each node stood in the window before, to know which way it is moving. */
+  #before = new Map<string, Vec3>()
+  #headings = new Map<string, number>()
+  /** The bodies the nodes of the window would be given, drawn for those near where the camera stands. */
+  #bodyEntries: readonly BodyEntry[] = []
   #traffic: TrafficLayer | null = null
   #nodeAt = new Map<string, Vector3>()
   #nodeColour = new Map<string, string>()
@@ -856,6 +867,8 @@ export class TwinScene3D {
     this.#tags?.layout(this.camera, heightPx)
     this.#marks?.sizeInPixels(pixelRatio)
     this.#traffic?.sizeInPixels(pixelRatio)
+    // The camera may have come near nodes since the window was drawn: they get their bodies now.
+    this.#bodies?.set(this.#bodyEntries, this.camera.position, BODY_RANGE_M)
     // The lines are so many pixels wide, and need to know how many pixels the view has.
     const lineMaterials = [this.#linkMaterial, this.#linkMaterialBright, ...[...this.#rays.values()].map((line) => line.material as LineMaterial)]
     for (const material of lineMaterials) {
@@ -920,6 +933,7 @@ export class TwinScene3D {
       this.#nodeColour.set(node.id, nodeColour(node, this.#colours.theme, this.#stationOrder))
     }
     const drawnAt = this.#nodeAt
+    this.#drawBodies(twin, drawnAt)
     this.#drawMasts(twin, drawnAt)
     this.#beginPulses(twin, drawnAt)
     this.#drawMarks(twin, drawnAt, selectedNodeId)
@@ -934,10 +948,13 @@ export class TwinScene3D {
 
   /** Disposes of everything the scene holds, so that nothing is left for a renderer to keep. */
   dispose(): void {
-    this.scene.traverse(disposeOf)
+    // The layers let their own drawings go first, and take them out of the scene; the rest of
+    // the scene is let go as it is found.
     this.#marks?.dispose()
     this.#tags?.dispose()
+    this.#bodies?.dispose()
     this.#traffic?.dispose()
+    this.scene.traverse(disposeOf)
     this.scene.clear()
     this.#sky?.dispose()
     this.#forgetThePlace()
@@ -972,7 +989,11 @@ export class TwinScene3D {
     this.#followedAt = null
     this.#marks = null
     this.#tags = null
+    this.#bodies = null
     this.#traffic = null
+    this.#before.clear()
+    this.#headings.clear()
+    this.#bodyEntries = []
     this.#nodeAt.clear()
     this.#nodeColour.clear()
     this.#glyphs.clear()
@@ -981,6 +1002,7 @@ export class TwinScene3D {
   #clearPlace(): void {
     this.#marks?.dispose()
     this.#tags?.dispose()
+    this.#bodies?.dispose()
     this.#traffic?.dispose()
     for (const group of [this.#place, this.#effects, this.#selection, this.#overlay]) {
       group.traverse(disposeOf)
@@ -1080,8 +1102,10 @@ export class TwinScene3D {
       (glyph) => textureOf(paintPicture(64, 64, (drawing) => paintMarkFill(drawing, glyph)), false),
     )
     this.#tags = new TagLayer()
+    this.#bodies = new BodyLayer()
     this.#traffic = new TrafficLayer(textureOf(paintPicture(32, 32, (drawing) => paintDot(drawing)), false))
     this.#overlay.add(this.#marks.group, this.#tags.group, this.#traffic.points)
+    this.#place.add(this.#bodies.group)
 
     const ringGeometry = new RingGeometry(0.8, 1, 32)
     this.#selectionRing = flat(new Mesh(ringGeometry, new MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.95, side: DoubleSide, depthTest: false })))
@@ -1176,6 +1200,43 @@ export class TwinScene3D {
       group.add(plane)
     }
     return group
+  }
+
+  /** The ids of the nodes drawn with a body, because the camera stands near them. */
+  bodiesShown(): readonly string[] {
+    return this.#bodies?.shownIds() ?? []
+  }
+
+  /** Which way a node's body faces, in degrees clockwise from the place's north: the way the node is moving. */
+  bodyHeadingDeg(nodeId: string): number {
+    return this.#headings.get(nodeId) ?? 0
+  }
+
+  /** Draws a body under the mark of each node near where the camera looks, facing the way the node is moving. */
+  #drawBodies(twin: TwinScene, drawnAt: Map<string, Vector3>): void {
+    if (this.#bodies === null) {
+      return
+    }
+    const bodies: BodyEntry[] = []
+    for (const node of twin.nodes) {
+      const kind = bodyKindOf(node)
+      const at = drawnAt.get(node.id)
+      if (kind === null || at === undefined) {
+        continue
+      }
+      // Which way a node faces is the way it went since the window before; a node that stands
+      // still keeps the way it last went, or faces north.
+      const before = this.#before.get(node.id)
+      if (before !== undefined && (before[0] !== node.position[0] || before[1] !== node.position[1])) {
+        this.#headings.set(node.id, (Math.atan2(node.position[0] - before[0], node.position[1] - before[1]) * 180) / Math.PI)
+      }
+      bodies.push({ id: node.id, kind, at, colour: this.#nodeColour.get(node.id) ?? "#888888", headingDeg: this.#headings.get(node.id) ?? 0 })
+    }
+    this.#bodyEntries = bodies
+    this.#bodies.set(bodies, this.camera.position, BODY_RANGE_M)
+    for (const node of twin.nodes) {
+      this.#before.set(node.id, node.position)
+    }
   }
 
   // -- the stations ------------------------------------------------------------------------
@@ -1552,8 +1613,8 @@ export class TwinScene3D {
         ring.scale.setScalar(radius)
       }
     }
-    place(this.#selectionRing, 1.8)
-    place(this.#occlusionRing, 2.6)
+    place(this.#selectionRing, 1.3)
+    place(this.#occlusionRing, 1.9)
     if (this.#selectionRing !== null && selected !== null) {
       ;(this.#selectionRing.material as MeshBasicMaterial).color.set(this.#nodeColour.get(selected.id) ?? "#ffffff")
     }

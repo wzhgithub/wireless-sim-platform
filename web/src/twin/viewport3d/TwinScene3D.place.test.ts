@@ -7,6 +7,7 @@ import type { TwinScene } from "../shared/twinScene"
 import { coverageOfDelta, coverageOfField } from "./coverageOverlay"
 import { coverageColour } from "../workbench/coverageMath"
 import { PLACE_COLOURS } from "./placeColours"
+import { poseForPreset } from "./cameraRig"
 import { sceneColoursOf } from "./TwinScene3D"
 import { TwinScene3D } from "./TwinScene3D"
 
@@ -277,6 +278,52 @@ describe("what tells a node apart", () => {
     expect(rig.nodeColourHex(terminal.id)).toBe(rig.nodeColourHex("gnb-02"))
     expect(rig.nodeColourHex("gnb-01")).not.toBe(rig.nodeColourHex("gnb-02"))
     expect(rig.nodeColourHex("gnb-01")).toBe(theme.palette[0])
+  })
+})
+
+describe("the bodies near the camera", () => {
+  it("stand under the marks of the nodes the camera is near, and nowhere else", () => {
+    const scene = parkScene()
+    const rig = parkRig(scene)
+    const walker = scene.nodes.find((node) => node.id === terminalId(1))
+    if (walker === undefined) {
+      throw new Error("no pedestrian")
+    }
+    // From across the park, no node is near enough for a body: each is its mark.
+    rig.setPose(poseForPreset("top-down", scene.bounds))
+    rig.update(scene)
+    expect(rig.bodiesShown()).toEqual([])
+
+    // Come to a pedestrian: it and whatever stands within a hundred and twenty metres have bodies.
+    rig.setPose({ position: [walker.position[0] + 6, walker.position[1] - 9, walker.position[2] + 6], target: walker.position })
+    rig.update(scene)
+    expect(rig.bodiesShown()).toContain(walker.id)
+    const near = scene.nodes.filter((node) => node.kind === "terminal" && Math.hypot(node.position[0] - walker.position[0], node.position[1] - walker.position[1]) <= 110)
+    for (const node of near) {
+      expect(rig.bodiesShown()).toContain(node.id)
+    }
+    // A station is never one of them: it is drawn as a mast.
+    expect(rig.bodiesShown().some((id) => id.startsWith("gnb-"))).toBe(false)
+  })
+
+  it("face the way their node is moving, and keep facing it while it stands still", () => {
+    const scene = parkScene()
+    const rig = parkRig(scene)
+    const walker = scene.nodes.find((node) => node.id === terminalId(1))
+    if (walker === undefined) {
+      throw new Error("no pedestrian")
+    }
+    rig.setPose({ position: [walker.position[0] + 6, walker.position[1] - 9, walker.position[2] + 6], target: walker.position })
+    rig.update(scene)
+    // It has not moved yet: it faces north.
+    expect(rig.bodyHeadingDeg(walker.id)).toBe(0)
+
+    const moved: TwinScene = { ...scene, nodes: scene.nodes.map((node) => (node.id === walker.id ? { ...node, position: [node.position[0] + 2, node.position[1], node.position[2]] } : node)) }
+    rig.update(moved)
+    // It went east: it faces east.
+    expect(rig.bodyHeadingDeg(walker.id)).toBeCloseTo(90, 3)
+    rig.update(moved)
+    expect(rig.bodyHeadingDeg(walker.id)).toBeCloseTo(90, 3)
   })
 })
 

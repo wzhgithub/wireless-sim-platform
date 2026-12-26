@@ -102,7 +102,7 @@ export function distanceRangeOf(view: CameraView, reach: number): readonly [numb
     case "top-down":
       return [reach * 0.5, reach * 1.8]
     case "follow":
-      return [6, 40]
+      return [4, 12]
     case "street":
       return [30, 140]
     case "riverside":
@@ -141,9 +141,9 @@ function centreOf(bounds: SceneBounds): Vec3 {
   ]
 }
 
-/** How far the camera stands from a node it follows: near enough to read it by, and never far. */
+/** How far the camera stands from a node it follows: near enough to see the body under its mark, as the reference pages follow a walker, and never far. */
 function followDistance(bounds: SceneBounds): number {
-  return between(reachOf(bounds) * 0.08, 6, 40)
+  return between(reachOf(bounds) * 0.02, 5, 12)
 }
 
 /** The pose that looks at one node from behind and above it, with the place's north away from the camera. */
