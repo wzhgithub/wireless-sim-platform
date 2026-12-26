@@ -19,6 +19,13 @@ quantity the engine did not trace is absent — ``None`` — and never made up. 
 ``Physical Resource Block`` allocations, as one made on the containerized engine may not, answers
 the third tier with an empty list.
 
+Beside the windows, a folded run says of each ``Base Station`` over the whole run what it was
+granted and what it carried (:meth:`AggregatedRun.resources`): the blocks its scheduler granted,
+the blocks it had, the ``Resource Utilisation`` of the one over the other — the same share each
+window's ``prb_utilization`` is, over a longer time — and its ``Carrying Efficiency``, the payload
+it delivered on its grants divided by them. A station that granted no blocks, as one whose access
+is not scheduled in blocks does not, has no carrying efficiency: there is nothing to divide by.
+
 The aggregated windows of a run are kept in memory by :class:`AggregationCache`, under the run and
 the window length, and never past a bound. Two runs share nothing there, and a cache that is
 cleared holds nothing.
@@ -88,6 +95,7 @@ __all__ = [
     "AggregatedRun",
     "AggregationCache",
     "RunDirectory",
+    "StationResources",
     "TwinReplayService",
     "aggregate_run",
     "read_run_traces",
@@ -308,6 +316,43 @@ def _occlusions_of(channel_trace: Path) -> Iterator[OcclusionSample]:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class StationResources:
+    """What one ``Base Station`` was granted and carried over a whole run.
+
+    ``prb_granted`` counts the ``Physical Resource Block`` s its scheduler granted and
+    ``prb_available`` those of every slot of the run, so ``resource_utilisation`` is the share of
+    its blocks that were granted, as each window's is of that window's. The ``Carrying Efficiency``
+    is the payload the station delivered divided by the blocks it was granted: ``None`` when it was
+    granted none, since there is then nothing to divide by.
+    """
+
+    node_id: str
+    prb_granted: int
+    prb_available: float
+    payload_delivered_bytes: int
+
+    @property
+    def resource_utilisation(self) -> float:
+        return self.prb_granted / self.prb_available if self.prb_available else 0.0
+
+    @property
+    def carrying_efficiency_bytes_per_prb(self) -> float | None:
+        if self.prb_granted <= 0:
+            return None
+        return self.payload_delivered_bytes / self.prb_granted
+
+
+def _blocks_available(run: AggregatedRun, node_id: str) -> float:
+    """The blocks a station's scheduler had over the whole run: those of one slot, as many times as
+    the run holds slots; ``0.0`` for a station that schedules no blocks."""
+    blocks = run.traces_prb_blocks.get(node_id, 0)
+    if not blocks:
+        return 0.0
+    slot_s = run.traces_prb_slot_s.get(node_id, 0.0)
+    return blocks * math.floor(run.duration_s / slot_s + 1e-9) if slot_s > 0.0 else 0.0
+
+
 @dataclass
 class AggregatedRun:
     """A run folded into windows: the arrays the three tiers of the playback read.
@@ -335,6 +380,10 @@ class AggregatedRun:
     """Every ``Physical Resource Block`` span the engine traced, each with its window."""
     handovers: tuple[tuple[int, HandoverEventRecord], ...]
     columns: dict[str, Any]
+    traces_prb_blocks: Mapping[str, int] = field(default_factory=dict)
+    """``Physical Resource Block`` s in a slot, by the station whose interface schedules them."""
+    traces_prb_slot_s: Mapping[str, float] = field(default_factory=dict)
+    """Length of a slot of each such station's interface, in seconds."""
 
     @property
     def window_s(self) -> float:
@@ -354,6 +403,23 @@ class AggregatedRun:
         if not 0 <= index < self.frame_count:
             raise IndexError(f"window {index} is not one of the {self.frame_count} of this run")
         return _frame(self, index)
+
+    def resources(self) -> tuple[StationResources, ...]:
+        """What each ``Base Station`` was granted and carried over the whole run, in station order.
+
+        The blocks a station granted are those of every ``prb_allocation`` its scheduler traced,
+        and the blocks it had are those of every slot of the run: a station that schedules no
+        blocks had none and granted none. The payload is what the station sent that was delivered.
+        """
+        return tuple(
+            StationResources(
+                node_id=node_id,
+                prb_granted=int(round(self.columns["prb_granted"][:, column].sum())),
+                prb_available=_blocks_available(self, node_id),
+                payload_delivered_bytes=int(round(self.columns["downlink_bytes"][:, column].sum())),
+            )
+            for column, node_id in enumerate(self.stations)
+        )
 
     def detail(self, window_idx: int, node_id: str) -> PlaybackDetailResponse:
         """One node in one window: its ``Physical Resource Block`` s and its packets."""
@@ -487,6 +553,7 @@ class _Folder:
             "latency_sum",
             "latency_count",
             "prb_used",
+            "prb_granted",
             "handovers",
             "rsrp",
             "radio_count",
@@ -523,6 +590,8 @@ class _Folder:
             prb=tuple(self.prb),
             handovers=tuple(self.handovers),
             columns=c,
+            traces_prb_blocks=dict(self.traces.prb_blocks),
+            traces_prb_slot_s=dict(self.traces.prb_slot_s),
         )
 
     # -- the packet trace --------------------------------------------------------
@@ -779,6 +848,9 @@ class _Folder:
                 scheduler = event.target_id.removeprefix("iface:").partition(":")[0]
                 busy.setdefault((window, scheduler), set()).add(entry.slot_index)
                 granted[(window, scheduler)] = granted.get((window, scheduler), 0) + entry.prb_count
+                granted_column = self.station_column.get(scheduler)
+                if granted_column is not None:
+                    c["prb_granted"][window, granted_column] += entry.prb_count
             elif kind == _HANDOVER_EVENT:
                 record = _handover_of(at, event.target_id, payload)
                 if record is None:

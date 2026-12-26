@@ -40,6 +40,8 @@ Routes
     GET    /api/v1/twin/runs/{run_id}/playback/meta      the first tier of the playback
     GET    /api/v1/twin/runs/{run_id}/playback/frames    the second tier, one page
     GET    /api/v1/twin/runs/{run_id}/playback/detail    the third tier, one node in one window
+    GET    /api/v1/twin/runs/{run_id}/resources          each station's granted and carried
+                                                          blocks over the run, and its handovers
     GET    /api/v1/twin/runs/{run_id}/export?format=csv|json
     GET    /api/v1/twin/runs/{run_id}/correlation
     POST   /api/v1/twin/coverage  ·  /coverage/delta  ·  /coverage/bias-regression
@@ -103,6 +105,7 @@ from wsim.contracts.twin import (
     PlaybackDetailResponse,
     PlaybackFramesPage,
     PlaybackMeta,
+    Ratio,
     StationRecommendationRequest,
     StationRecommendationResponse,
     TwinFrozenModel,
@@ -123,6 +126,8 @@ __all__ = [
     "AlgorithmCompareRequest",
     "AlgorithmRegisterRequest",
     "GltfUploadResponse",
+    "RunResourcesResponse",
+    "StationResourcesResponse",
     "twin_router",
 ]
 
@@ -143,6 +148,33 @@ class AlgorithmCompareRequest(TwinFrozenModel):
     """What the algorithms are run on; the same input for each."""
     params: dict[str, Any] = {}
     """One set of parameters, given to every algorithm."""
+
+
+class StationResourcesResponse(TwinFrozenModel):
+    """What one ``Base Station`` of a run was granted and carried over the whole run.
+
+    ``prb_granted`` counts the ``Physical Resource Block`` s its scheduler granted and
+    ``prb_available`` those of every slot of the run. ``resource_utilisation`` is the share of the
+    latter that were granted — the measure of the windowed playback, over the whole run — and
+    ``carrying_efficiency_bytes_per_prb`` the payload the station delivered on its grants divided
+    by their number of blocks: absent when it was granted none.
+    """
+
+    node_id: str = Field(min_length=1)
+    prb_granted: int = Field(ge=0)
+    prb_available: float = Field(ge=0.0)
+    resource_utilisation: Ratio = 0.0
+    payload_delivered_bytes: int = Field(ge=0)
+    carrying_efficiency_bytes_per_prb: float | None = None
+    """``None`` for a station that granted no blocks: there is nothing to divide its payload by."""
+
+
+class RunResourcesResponse(TwinFrozenModel):
+    """A run's stations' resources over the whole run, and how many ``Cell Handover`` it had."""
+
+    run_id: str = Field(min_length=1)
+    handover_count: int = Field(ge=0)
+    stations: tuple[StationResourcesResponse, ...] = ()
 
 
 class AlgorithmRegisterRequest(TwinFrozenModel):
@@ -428,6 +460,29 @@ def twin_router(
     ) -> PlaybackDetailResponse:
         return analyses.playback_detail(
             actor, run_id, window_idx=window_idx, node_id=node_id, window_ms=window_ms
+        )
+
+    @router.get(
+        "/runs/{run_id}/resources",
+        response_model=RunResourcesResponse,
+        summary="What each station of a run was granted and carried, and the run's handovers",
+    )
+    def run_resources(run_id: str, actor: Actor) -> RunResourcesResponse:
+        folded = analyses.folded(run_id, analyses.visible_run(actor, run_id))
+        return RunResourcesResponse(
+            run_id=run_id,
+            handover_count=len(folded.handovers),
+            stations=tuple(
+                StationResourcesResponse(
+                    node_id=station.node_id,
+                    prb_granted=station.prb_granted,
+                    prb_available=station.prb_available,
+                    resource_utilisation=min(station.resource_utilisation, 1.0),
+                    payload_delivered_bytes=station.payload_delivered_bytes,
+                    carrying_efficiency_bytes_per_prb=station.carrying_efficiency_bytes_per_prb,
+                )
+                for station in folded.resources()
+            ),
         )
 
     @router.get("/runs/{run_id}/export", summary="A run's playback as CSV or JSON")
