@@ -228,10 +228,10 @@ def service_link_parameters(
     """The numbers the `Service Link` s of ``constellation`` use in ``band``, each with its source,
     so that a result can say what it used.
 
-    The frequencies are those of ``BAND_FREQUENCIES`` of :mod:`wsim.engine_ref.ntn_channel`. The
-    the set of TR 38.821 the preset takes it from, which holds for every shell of the constellation;
-    ``altitudes_km`` lists the altitudes of its shells, each of which makes its own footprint with
-    that antenna.
+    The frequencies are those of ``BAND_FREQUENCIES`` of :mod:`wsim.engine_ref.ntn_channel`.
+    ``payload`` is the set of TR 38.821 the preset takes its antenna from, which holds for every
+    shell of the constellation; ``altitudes_km`` lists the altitudes of its shells, each of which
+    makes its own footprint with that antenna.
     """
     altitudes_km = tuple(sorted({shell.altitude_km for shell in constellation.shells}))
     parameter_set, orbit, payload_source = _PAYLOAD_SOURCES[constellation.constellation_id]

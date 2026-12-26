@@ -24,7 +24,7 @@ TR 38.811 sends the reader on, ITU-R P.676, P.838 and P.618.
 | The scintillations | `ionospheric_scintillation_db`, `tropospheric_scintillation_db` | TR 38.811 clause 6.6.6.1.4 (`A_IS = P_fluc/√2`, scaled from 4 GHz by `(f/4)^−1.5`; 2.2 dB in S band) and Table 6.6.6.2.1-1 (the tropospheric loss at 99 percent of the time at 20 GHz), with the law `f^(7/12)` of ITU-R P.618 clause 2.4.1 below 20 GHz |
 | The bands | `BAND_FREQUENCIES`, `band_provenance` | Q33: S and Ka as the reports tabulate them; Ku interpolated and L extrapolated on the logarithm of the frequency, and marked so |
 | The link budget | `link_budget`, `cnir_db`, `calibration_link_budget` | TR 38.821 clause 6.1.3.1 (equations 6.1.3.1-1 to 6.1.3.1-6) and Table 6.1.3.2-1 |
-| The calibration | `calibration_cases`, `coupling_loss_samples`, `coupling_loss_statistics`, `ray_from_satellite` | TR 38.821 Table 6.1.1.1-9 (the thirty cases) and Table 6.1.1.1-5 (the placing of the terminals) |
+| The calibration | `calibration_cases`, `coupling_loss_samples`, `coupling_loss_statistics`, `ray_from_satellite`, `draw_terminal_in_cell` | TR 38.821 Table 6.1.1.1-9 (the thirty cases), Table 6.1.1.1-5 (the placing of the terminals: uniform over the Voronoi cell of each beam) and Table 6.1.1.1-6 (the boresight of the central beam) |
 
 The presets name the parameters their service links use in each band: `service_link_parameters`
 in `presets_examples/constellations.py` returns, for a constellation and a band, the frequencies,
@@ -41,6 +41,15 @@ engine's nodes work names them.
   `u` and `v` are direction cosines about the line towards the centre of the Earth, and a direction
   `(u, v)` is the unit vector `(u, v, −sqrt(1 − u² − v²))`. The central beam is at `(0, 0)` for a low
   orbit and at `(0.107, 0)` — the elevation of 45° — for the geostationary orbit.
+* A ray sent from the satellite in a direction of the UV plane meets the Earth at a slant range
+  and an elevation. The elevation is had by the law of sines in the triangle of the satellite,
+  the centre of the Earth and the place: `(R + h)·sin θ = R·cos ε`, with `θ` the angle off the
+  nadir. It is 90° at the nadir and 0° at the horizon; the boresight `(0.107, 0)` of the
+  geostationary orbit gives 44.9° for the report's target of 45°.
+* The cell of a beam is its Voronoi cell in the lattice of beams: a hexagon about the boresight
+  whose corners stand at `sin(HPBW/2)` from it, on the half-power contour, and at 30° from the
+  directions of the six neighbouring beams. Every point of it is nearer to the beam's own centre
+  than to any other's.
 * The two functions that draw take a `DeterministicRng` of the platform; the same seed gives the
   same distribution twice.
 * A table is read at the elevation nearest the one tabulated; a tie goes to the higher elevation,
@@ -52,69 +61,74 @@ engine's nodes work names them.
 
 The pass of ADR-0015: for the S-band and Ka-band cases of TR 38.821 Table 6.1.1.1-9, the median
 of the coupling loss within 2 dB of the 50 percent column of Table 6.1.1.2-1 (downlink).
-The model's worst case is 0.64 dB from the report, over the thirty cases; the uplink, set beside Table
-6.1.1.2-2 and not part of the pass, is within 0.46 dB. Each is held by
-`tests/test_satellite/test_ntn_channel.py`.
+The model's worst case is 0.52 dB from the report over the thirty cases (SC17); the uplink, set
+beside Table 6.1.1.2-2 and not part of the pass, is within 0.32 dB (SC2). Each is held by
+`tests/test_satellite/test_ntn_channel.py`, and the table below is read at that test's settings:
+seed 2024, 40 terminals in each of the 19 beams.
 
 | Case | Orbit, set, terminal, band | Downlink, report | Downlink, model | Δ median | Uplink, report | Uplink, model | Δ median |
-| --- | --- | --- | --- | --- | --- | --- |
-| SC1 | GEO, Set 1, VSAT, Ka | 109.3 / 113.6 / 117.9 | 108.1 / 113.1 / 118.1 | −0.51 | 109.2 / 113.5 / 117.8 | 108.0 / 113.3 / 118.2 | −0.25 |
-| SC2 | GEO, Set 1, VSAT, Ka | 109.2 / 113.6 / 118.0 | 108.1 / 113.4 / 118.8 | −0.22 | 109.2 / 113.5 / 117.8 | 108.2 / 113.3 / 118.3 | −0.23 |
-| SC3 | GEO, Set 1, VSAT, Ka | 109.3 / 113.7 / 118.0 | 108.2 / 113.1 / 118.3 | −0.64 | 109.2 / 113.5 / 117.8 | 108.0 / 113.2 / 118.5 | −0.32 |
-| SC4 | GEO, Set 1, handheld, S | 138.0 / 140.3 / 142.5 | 138.3 / 140.2 / 142.0 | −0.09 | 137.9 / 140.2 / 142.5 | 138.4 / 140.2 / 142.1 | +0.05 |
-| SC5 | GEO, Set 1, handheld, S | 138.0 / 140.3 / 142.5 | 138.4 / 140.2 / 142.0 | −0.07 | 138.0 / 140.3 / 142.5 | 138.2 / 140.2 / 142.1 | −0.10 |
-| SC6 | LEO-600, Set 1, VSAT, Ka | 96.2 / 97.5 / 98.9 | 91.7 / 97.3 / 102.9 | −0.18 | 96.1 / 97.4 / 98.8 | 91.9 / 97.3 / 103.0 | −0.13 |
-| SC7 | LEO-600, Set 1, VSAT, Ka | 96.2 / 97.5 / 98.9 | 91.4 / 97.2 / 103.0 | −0.26 | 96.1 / 97.4 / 98.8 | 91.4 / 97.2 / 103.0 | −0.22 |
-| SC8 | LEO-600, Set 1, VSAT, Ka | 96.2 / 97.5 / 98.9 | 91.2 / 97.2 / 102.9 | −0.25 | 96.1 / 97.4 / 98.8 | 91.5 / 97.3 / 103.2 | −0.14 |
-| SC9 | LEO-600, Set 1, handheld, S | 123.7 / 125.3 / 127.0 | 123.2 / 125.3 / 127.5 | +0.05 | 123.7 / 125.3 / 127.1 | 123.2 / 125.4 / 127.6 | +0.08 |
-| SC10 | LEO-600, Set 1, handheld, S | 123.7 / 125.3 / 127.0 | 123.2 / 125.4 / 127.6 | +0.05 | 123.7 / 125.4 / 127.1 | 123.4 / 125.4 / 127.6 | −0.02 |
-| SC11 | LEO-1200, Set 1, VSAT, Ka | 102.2 / 103.5 / 105.0 | 98.0 / 103.1 / 108.8 | −0.36 | 102.2 / 103.4 / 104.8 | 98.1 / 103.3 / 109.1 | −0.14 |
-| SC12 | LEO-1200, Set 1, VSAT, Ka | 102.2 / 103.5 / 105.0 | 98.0 / 103.2 / 109.1 | −0.28 | 102.2 / 103.4 / 104.8 | 97.7 / 103.2 / 108.9 | −0.19 |
-| SC13 | LEO-1200, Set 1, VSAT, Ka | 102.2 / 103.5 / 105.0 | 97.9 / 103.2 / 108.8 | −0.31 | 102.2 / 103.4 / 104.8 | 97.8 / 103.2 / 108.8 | −0.20 |
-| SC14 | LEO-1200, Set 1, handheld, S | 129.8 / 131.3 / 133.0 | 129.6 / 131.3 / 133.3 | +0.05 | 129.7 / 131.4 / 133.1 | 129.7 / 131.4 / 133.3 | −0.00 |
-| SC15 | LEO-1200, Set 1, handheld, S | 129.8 / 131.4 / 133.0 | 129.6 / 131.4 / 133.1 | −0.02 | 129.7 / 131.4 / 133.1 | 129.6 / 131.4 / 133.2 | −0.00 |
-| SC16 | GEO, Set 2, VSAT, Ka | 117.3 / 121.7 / 126.0 | 115.7 / 121.2 / 126.3 | −0.48 | 117.2 / 121.5 / 125.8 | 116.1 / 121.2 / 126.5 | −0.27 |
-| SC17 | GEO, Set 2, VSAT, Ka | 117.3 / 121.7 / 126.0 | 116.2 / 121.2 / 126.3 | −0.49 | 117.2 / 121.5 / 125.8 | 116.2 / 121.3 / 126.0 | −0.22 |
-| SC18 | GEO, Set 2, VSAT, Ka | 117.4 / 121.8 / 126.1 | 115.9 / 121.2 / 126.4 | −0.56 | 117.2 / 121.5 / 125.8 | 115.8 / 121.0 / 126.2 | −0.46 |
-| SC19 | GEO, Set 2, handheld, S | 143.4 / 145.8 / 148.1 | 143.9 / 145.7 / 147.5 | −0.07 | 143.4 / 145.7 / 148.1 | 143.9 / 145.7 / 147.6 | +0.04 |
-| SC20 | GEO, Set 2, handheld, S | 143.4 / 145.8 / 148.1 | 143.9 / 145.7 / 147.6 | −0.12 | 143.4 / 145.7 / 148.1 | 143.9 / 145.7 / 147.6 | −0.02 |
-| SC21 | LEO-600, Set 2, VSAT, Ka | 100.3 / 105.5 / 111.1 | 100.2 / 105.2 / 110.6 | −0.29 | 100.1 / 105.4 / 111.0 | 100.1 / 105.3 / 110.8 | −0.10 |
-| SC22 | LEO-600, Set 2, VSAT, Ka | 100.3 / 105.5 / 111.1 | 100.0 / 105.2 / 110.3 | −0.32 | 100.1 / 105.4 / 111.0 | 99.9 / 105.3 / 110.7 | −0.13 |
-| SC23 | LEO-600, Set 2, VSAT, Ka | 100.4 / 105.6 / 111.1 | 100.2 / 105.3 / 111.0 | −0.27 | 100.1 / 105.4 / 111.0 | 100.3 / 105.3 / 110.5 | −0.11 |
-| SC24 | LEO-600, Set 2, handheld, S | 129.8 / 131.5 / 133.3 | 129.3 / 131.5 / 134.0 | +0.05 | 129.8 / 131.5 / 133.4 | 129.2 / 131.6 / 133.8 | +0.11 |
-| SC25 | LEO-600, Set 2, handheld, S | 129.8 / 131.5 / 133.3 | 129.4 / 131.6 / 133.9 | +0.07 | 129.8 / 131.6 / 133.4 | 129.4 / 131.6 / 133.9 | −0.03 |
-| SC26 | LEO-1200, Set 2, VSAT, Ka | 106.1 / 111.6 / 117.3 | 106.3 / 111.3 / 116.5 | −0.32 | 106.0 / 111.4 / 117.1 | 106.1 / 111.3 / 116.7 | −0.10 |
-| SC27 | LEO-1200, Set 2, VSAT, Ka | 106.1 / 111.6 / 117.2 | 106.5 / 111.3 / 116.5 | −0.28 | 106.0 / 111.4 / 117.1 | 106.0 / 111.2 / 116.5 | −0.23 |
-| SC28 | LEO-1200, Set 2, VSAT, Ka | 106.2 / 111.6 / 117.3 | 106.2 / 111.5 / 116.8 | −0.13 | 106.0 / 111.4 / 117.1 | 106.0 / 111.4 / 116.8 | −0.02 |
-| SC29 | LEO-1200, Set 2, handheld, S | 135.8 / 137.6 / 139.4 | 135.2 / 137.6 / 140.0 | −0.05 | 135.8 / 137.6 / 139.5 | 135.1 / 137.6 / 140.1 | −0.02 |
-| SC30 | LEO-1200, Set 2, handheld, S | 135.8 / 137.6 / 139.4 | 135.3 / 137.6 / 140.0 | −0.01 | 135.8 / 137.6 / 139.5 | 135.3 / 137.6 / 140.1 | −0.01 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC1 | GEO, Set 1, VSAT, Ka | 109.3 / 113.6 / 117.9 | 109.3 / 113.3 / 117.4 | −0.27 | 109.2 / 113.5 / 117.8 | 109.3 / 113.4 / 117.3 | −0.08 |
+| SC2 | GEO, Set 1, VSAT, Ka | 109.2 / 113.6 / 118.0 | 109.1 / 113.1 / 117.2 | −0.46 | 109.2 / 113.5 / 117.8 | 108.8 / 113.2 / 117.7 | −0.32 |
+| SC3 | GEO, Set 1, VSAT, Ka | 109.3 / 113.7 / 118.0 | 109.2 / 113.3 / 117.5 | −0.39 | 109.2 / 113.5 / 117.8 | 109.0 / 113.2 / 117.5 | −0.32 |
+| SC4 | GEO, Set 1, handheld, S | 138.0 / 140.3 / 142.5 | 137.9 / 140.2 / 142.5 | −0.09 | 137.9 / 140.2 / 142.5 | 137.9 / 140.2 / 142.6 | +0.01 |
+| SC5 | GEO, Set 1, handheld, S | 138.0 / 140.3 / 142.5 | 137.8 / 140.3 / 142.5 | +0.00 | 138.0 / 140.3 / 142.5 | 138.1 / 140.2 / 142.4 | −0.13 |
+| SC6 | LEO-600, Set 1, VSAT, Ka | 96.2 / 97.5 / 98.9 | 96.0 / 97.2 / 98.5 | −0.28 | 96.1 / 97.4 / 98.8 | 96.0 / 97.2 / 98.6 | −0.21 |
+| SC7 | LEO-600, Set 1, VSAT, Ka | 96.2 / 97.5 / 98.9 | 95.9 / 97.3 / 98.6 | −0.25 | 96.1 / 97.4 / 98.8 | 95.9 / 97.3 / 98.6 | −0.08 |
+| SC8 | LEO-600, Set 1, VSAT, Ka | 96.2 / 97.5 / 98.9 | 96.0 / 97.3 / 98.7 | −0.25 | 96.1 / 97.4 / 98.8 | 95.9 / 97.2 / 98.6 | −0.16 |
+| SC9 | LEO-600, Set 1, handheld, S | 123.7 / 125.3 / 127.0 | 123.7 / 125.3 / 127.0 | +0.01 | 123.7 / 125.3 / 127.1 | 123.8 / 125.4 / 127.1 | +0.05 |
+| SC10 | LEO-600, Set 1, handheld, S | 123.7 / 125.3 / 127.0 | 123.7 / 125.3 / 127.0 | −0.01 | 123.7 / 125.4 / 127.1 | 123.6 / 125.4 / 127.1 | −0.01 |
+| SC11 | LEO-1200, Set 1, VSAT, Ka | 102.2 / 103.5 / 105.0 | 101.9 / 103.3 / 104.7 | −0.24 | 102.2 / 103.4 / 104.8 | 102.0 / 103.3 / 104.6 | −0.09 |
+| SC12 | LEO-1200, Set 1, VSAT, Ka | 102.2 / 103.5 / 105.0 | 101.9 / 103.2 / 104.6 | −0.31 | 102.2 / 103.4 / 104.8 | 101.9 / 103.3 / 104.7 | −0.12 |
+| SC13 | LEO-1200, Set 1, VSAT, Ka | 102.2 / 103.5 / 105.0 | 102.0 / 103.3 / 104.7 | −0.24 | 102.2 / 103.4 / 104.8 | 102.0 / 103.2 / 104.7 | −0.16 |
+| SC14 | LEO-1200, Set 1, handheld, S | 129.8 / 131.3 / 133.0 | 129.7 / 131.3 / 133.2 | +0.04 | 129.7 / 131.4 / 133.1 | 129.7 / 131.4 / 133.2 | +0.03 |
+| SC15 | LEO-1200, Set 1, handheld, S | 129.8 / 131.4 / 133.0 | 129.7 / 131.3 / 133.0 | −0.11 | 129.7 / 131.4 / 133.1 | 129.7 / 131.3 / 133.0 | −0.11 |
+| SC16 | GEO, Set 2, VSAT, Ka | 117.3 / 121.7 / 126.0 | 116.9 / 121.4 / 125.4 | −0.32 | 117.2 / 121.5 / 125.8 | 117.1 / 121.2 / 125.6 | −0.28 |
+| SC17 | GEO, Set 2, VSAT, Ka | 117.3 / 121.7 / 126.0 | 116.8 / 121.2 / 125.6 | −0.52 | 117.2 / 121.5 / 125.8 | 117.1 / 121.2 / 125.5 | −0.32 |
+| SC18 | GEO, Set 2, VSAT, Ka | 117.4 / 121.8 / 126.1 | 116.9 / 121.4 / 125.6 | −0.41 | 117.2 / 121.5 / 125.8 | 116.8 / 121.3 / 125.6 | −0.23 |
+| SC19 | GEO, Set 2, handheld, S | 143.4 / 145.8 / 148.1 | 143.4 / 145.7 / 148.1 | −0.10 | 143.4 / 145.7 / 148.1 | 143.2 / 145.7 / 148.1 | +0.04 |
+| SC20 | GEO, Set 2, handheld, S | 143.4 / 145.8 / 148.1 | 143.3 / 145.8 / 148.0 | −0.03 | 143.4 / 145.7 / 148.1 | 143.7 / 145.7 / 147.8 | +0.02 |
+| SC21 | LEO-600, Set 2, VSAT, Ka | 100.3 / 105.5 / 111.1 | 99.7 / 105.3 / 110.6 | −0.20 | 100.1 / 105.4 / 111.0 | 99.3 / 105.1 / 111.1 | −0.28 |
+| SC22 | LEO-600, Set 2, VSAT, Ka | 100.3 / 105.5 / 111.1 | 100.4 / 105.3 / 110.8 | −0.21 | 100.1 / 105.4 / 111.0 | 99.4 / 105.3 / 111.4 | −0.08 |
+| SC23 | LEO-600, Set 2, VSAT, Ka | 100.4 / 105.6 / 111.1 | 99.9 / 105.4 / 110.8 | −0.24 | 100.1 / 105.4 / 111.0 | 100.1 / 105.3 / 111.1 | −0.10 |
+| SC24 | LEO-600, Set 2, handheld, S | 129.8 / 131.5 / 133.3 | 129.8 / 131.6 / 133.4 | +0.07 | 129.8 / 131.5 / 133.4 | 129.9 / 131.5 / 133.3 | +0.02 |
+| SC25 | LEO-600, Set 2, handheld, S | 129.8 / 131.5 / 133.3 | 129.8 / 131.5 / 133.3 | +0.02 | 129.8 / 131.6 / 133.4 | 129.8 / 131.4 / 133.4 | −0.15 |
+| SC26 | LEO-1200, Set 2, VSAT, Ka | 106.1 / 111.6 / 117.3 | 106.1 / 111.1 / 116.7 | −0.50 | 106.0 / 111.4 / 117.1 | 105.5 / 111.3 / 116.8 | −0.12 |
+| SC27 | LEO-1200, Set 2, VSAT, Ka | 106.1 / 111.6 / 117.2 | 106.0 / 111.1 / 117.6 | −0.51 | 106.0 / 111.4 / 117.1 | 105.6 / 111.1 / 116.6 | −0.29 |
+| SC28 | LEO-1200, Set 2, VSAT, Ka | 106.2 / 111.6 / 117.3 | 106.5 / 111.2 / 116.4 | −0.38 | 106.0 / 111.4 / 117.1 | 105.8 / 111.3 / 117.3 | −0.09 |
+| SC29 | LEO-1200, Set 2, handheld, S | 135.8 / 137.6 / 139.4 | 135.7 / 137.5 / 139.4 | −0.12 | 135.8 / 137.6 / 139.5 | 135.7 / 137.5 / 139.4 | −0.10 |
+| SC30 | LEO-1200, Set 2, handheld, S | 135.8 / 137.6 / 139.4 | 135.8 / 137.6 / 139.4 | −0.04 | 135.8 / 137.6 / 139.5 | 135.9 / 137.6 / 139.4 | −0.02 |
 
-Each figure is the loss at 5 / 50 / 95 percent of the terminals, in dB. The model's column comes
-from 100 terminals in each of the 19 beams, in line of sight under a clear sky, with the shadowing
-of a rural link drawn at each terminal's own elevation.
+Each figure is the loss at 5 / 50 / 95 percent of the terminals, in dB; Δ median is the model's
+median less the report's. The model's columns come from 40 terminals in each of the 19 beams
+(760 in all), placed uniformly over the cell of their beam, in line of sight under a clear sky,
+with the shadowing of a rural link drawn at each terminal's own elevation and the gases of the
+atmosphere at it. With so few terminals the figures move from one seed to the next: over five
+other seeds the 5 and 95 percent figures of a case move by up to about 1 dB and its median by up
+to 0.4 dB.
 
-### The figure that is not reproduced
+### The 5 and 95 percent columns
 
-The 5 and 95 percent columns stand within about a decibel of the report's for 24 of the 30 cases,
-in both directions. The six that do not are the low-orbit VSAT cases with Set 1 — SC6, SC7, SC8,
-SC11, SC12 and SC13. The report prints a spread of about 1.4 dB either side of the median
-(96.2 / 97.5 / 98.9 at 600 km; 102.2 / 103.5 / 105.0 at 1,200 km); the model prints 5.6 dB
-(91.7 / 97.3 / 102.9; 98.0 / 103.1 / 108.8).
+All ninety figures of Tables 6.1.1.2-1 and 6.1.1.2-2 — 5, 50 and 95 percent, on the downlink and
+on the uplink, over the thirty cases — stand within 0.9 dB of the model's at the settings above:
+19 of the 30 cases within 0.5 dB at every percentile, 26 within 0.6 dB. Every case beyond has a
+VSAT in Ka band, as have the widest spreads of the report — 8.6 dB or more between the 5 and the
+95 percent figure — and their gaps are at 5 and 95 percent.
 
-The cause is in TR 38.811 Table 6.6.2-3, the rural scenario in Ka band and in line of sight: the
-deviation of the shadowing is 3.6 dB at 80° of elevation and 0.4 dB at 90°. With the narrow beams
-of Set 1 the twelve beams of the outer tier of the 19 put their terminals near 83° of elevation,
-where the nearest row printed is the one at 80°; they draw 3.6 dB, and the loss spreads. (The six
-beams of the first tier sit near 87°, nearest the row at 90°.)
-Without any shadowing the model gives 96.1 / 97.2 / 98.5 for SC6, within 0.4 dB of the report's
-three figures. So the report's figures for these six cases are consistent with a deviation near
-0.4 dB — the row at 90° — or with none, and not with the table as it stands read at each
-terminal's elevation. What the report assumed is not stated. The same reading reproduces the wide
-spread the report prints for the same cases with Set 2 (SC21 to SC23 and SC26 to SC28), whose wider
-beams put the terminals of the outer tiers lower still; and the medians, which the pass is about,
-are the same either way. The model keeps the literal reading as its default, because that is what
-the table says and what the engine will apply to a terminal at its own elevation; a caller sets one
-deviation for all terminals with `shadowing_std_db`.
+The six cases with the narrowest beams — SC6, SC7 and SC8 at 600 km and SC11, SC12 and SC13 at
+1,200 km, Set 1 with a VSAT in Ka band — are the ones to look at, because there the shadowing is
+read at the edge of a row of TR 38.811 Table 6.6.2-3: 3.6 dB at 80° of elevation against 0.4 dB at
+90°, the two rows meeting at 85°. Every terminal of their 19 cells stands above 85° — between
+about 85.4° (the corner of the farthest cell at 1,200 km) and 90° — so all of them read the row of
+0.4 dB, and the model's spread is the report's: for SC6 it gives 96.0 / 97.2 / 98.5 dB where the
+report prints 96.2 / 97.5 / 98.9, and for SC11 101.9 / 103.3 / 104.7 against 102.2 / 103.5 /
+105.0. A test holds the six cases within 0.4 dB of the three printed figures, in both directions.
+
+An earlier reading of these cases, which put the terminals of the outer beams near 83° and had
+their loss spread by more than 5 dB, came from an elevation that `ray_from_satellite` computed
+wrongly for every direction off the nadir, and is withdrawn: the report needs no unstated
+assumption for these six cases. The wider beams of Set 2 in the same orbits (SC21 to SC23 and SC26
+to SC28) do reach below 85°, and the report's wider spread for them is reproduced as well.
 
 ### Other figures, point by point
 

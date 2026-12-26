@@ -1759,8 +1759,8 @@ def calibration_link_budget(
 @dataclass(frozen=True)
 class NtnLinkParameters:
     """The numbers a `Service Link` of a constellation uses in one band, so that a result can say
-    what it used; a preset assembles it in ``presets_examples.constellations``; every figure names
-    every figure names its source.
+    what it used; a preset assembles it in ``presets_examples.constellations``, and every figure
+    names its source.
 
     ``channel_provenance`` is that of the tables of TR 38.811 — tabulated for S and Ka, interpolated
     for Ku, extrapolated for L. ``payload`` is the set of TR 38.821 the preset takes its antenna
