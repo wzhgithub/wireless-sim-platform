@@ -349,6 +349,43 @@ describe("the Constellation View's scene", () => {
     expect(rig.beamReachVertexCount()).toBe(satellites * 19 * BEAM_CIRCLE_POINTS * 2)
   })
 
+  it("draws the beams of a satellite as reaching as far on the ground as the outline of its reach", () => {
+    // Far from the park a satellite's reach is one outline; near it, every beam. The two must
+    // agree on how far the satellite reaches, or its coverage changes as the view closes in.
+    const rig = rigOf()
+    const earthRadius = data.earth_radius_m / 1000
+    const outlineVertices = BEAM_CIRCLE_POINTS * 2
+    const beamsVertices = 19 * outlineVertices
+
+    rig.setTime(0)
+    const seen = rig.satellitesWithBeams()
+    expect(seen.length).toBeGreaterThan(0)
+    /** The farthest of a satellite's ``per`` drawn vertices from the point on the ground below it. */
+    const farthestOf = (satellite: number, per: number): number => {
+      const below = rig.satellitePosition(seen[satellite]!)!.clone().setLength(earthRadius)
+      let farthest = 0
+      for (let vertex = satellite * per; vertex < (satellite + 1) * per; vertex += 1) {
+        farthest = Math.max(farthest, rig.beamReachPoint(vertex).distanceTo(below))
+      }
+      return farthest
+    }
+
+    rig.setBeamDetail("footprint")
+    const outlines = seen.map((_, satellite) => farthestOf(satellite, outlineVertices))
+
+    rig.setBeamDetail("beams")
+    expect(rig.beamReachVertexCount()).toBe(seen.length * beamsVertices)
+    seen.forEach((_, satellite) => {
+      // The satellite the park sees here is the higher shell's, 26,371 km up, where a ring placed
+      // by its angle from the nadir and one placed on a flat plane differ least: with the latter
+      // the beams stop 1.7 percent short of the outline on the ground (a fifth short for a shell
+      // 2,000 km up). A ring drawn from thirty-two points touches the outline only as closely as
+      // its points lie to the place where it does, so no closer than half a percent is asked.
+      expect(farthestOf(satellite, beamsVertices)).toBeGreaterThan(outlines[satellite]! * 0.995)
+      expect(farthestOf(satellite, beamsVertices)).toBeLessThanOrEqual(outlines[satellite]! * 1.001)
+    })
+  })
+
   it("draws the reach of the beams in the colour of each satellite's shell, and leaves it out when asked", () => {
     const rig = rigOf()
 

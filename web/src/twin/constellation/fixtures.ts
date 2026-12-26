@@ -133,24 +133,28 @@ function halfAngleDegOf(altitudeM: number): number {
   return reach / (3 * DEG)
 }
 
-/** The nineteen axes of a hexagonal pattern about the nadir, spaced as the beams are wide. */
+/** The nineteen axes of the pattern about the nadir, as the gateway assumes it until the task of
+ * the channel defines it (`beam_pattern` in `wsim/gateway/constellation_view.py`): the centre, a
+ * ring of six one beam's width from the nadir and a ring of twelve two widths from it, each ring
+ * at its angular distance from the nadir, so that the outermost beams end where the reach does. */
 function beamAxes(halfAngleDeg: number): readonly (readonly [number, number, number])[] {
-  const spacing = Math.tan(halfAngleDeg * DEG)
-  const axes: [number, number, number][] = []
+  const points: { readonly ring: number; readonly bearing: number; readonly axis: readonly [number, number, number] }[] = []
   for (let row = -2; row <= 2; row += 1) {
     for (let column = -2; column <= 2; column += 1) {
-      if (Math.floor((Math.abs(row) + Math.abs(column) + Math.abs(row + column)) / 2) > 2) {
+      const ring = Math.floor((Math.abs(row) + Math.abs(column) + Math.abs(row + column)) / 2)
+      if (ring > 2) {
         continue
       }
-      const along = spacing * (column + row / 2)
-      const across = spacing * ((Math.sqrt(3) / 2) * row)
-      const length = Math.hypot(1, along, across)
-      axes.push([1 / length, along / length, across / length])
+      const bearing = Math.atan2((Math.sqrt(3) / 2) * row, column + row / 2)
+      const turn = ring * halfAngleDeg * DEG
+      points.push({
+        ring,
+        bearing,
+        axis: [Math.cos(turn), Math.sin(turn) * Math.cos(bearing), Math.sin(turn) * Math.sin(bearing)],
+      })
     }
   }
-  return axes.sort(
-    (first, second) => first[1] ** 2 + first[2] ** 2 - (second[1] ** 2 + second[2] ** 2),
-  )
+  return points.sort((first, second) => first.ring - second.ring || first.bearing - second.bearing).map((point) => point.axis)
 }
 
 const beamPatternOf = (shellId: string, halfAngleDeg: number): BeamPatternJson => ({

@@ -210,6 +210,27 @@ def test_the_view_names_the_beams_of_each_shell_and_says_that_their_width_is_ass
     assert lowest["half_angle_deg"] > pattern["half_angle_deg"]
 
 
+def test_the_beams_of_a_satellite_together_reach_as_far_as_its_reach(client: TestClient) -> None:
+    # A satellite's reach is every place that sees it at the pattern's least elevation. Drawn as
+    # one outline it is a cone three beams wide about the nadir; drawn beam by beam it is nineteen
+    # cones. The outermost of them ends where the outline does, or the two drawings disagree
+    # wherever the view changes from one to the other. A coarse step is asked for: the pattern is
+    # the shell's, whatever the span.
+    for ref in (LEO_1200_REF, ref_of("starlink-gen1"), ref_of("geo")):
+        view = client.get(f"/api/v1/constellations/{ref}/view", params={"step_s": 300}).json()
+
+        for pattern in view["beams"]:
+            half = pattern["half_angle_deg"]
+            from_nadir = [math.degrees(math.acos(axis[0])) for axis in pattern["axes"]]
+            assert max(from_nadir) + half == pytest.approx(3 * half, abs=0.1)
+            # And no beam reaches beyond the reach.
+            assert all(angle + half <= 3 * half + 0.1 for angle in from_nadir)
+            # The centre looks straight down, a ring of six stands one beam's width from it and a
+            # ring of twelve two widths from it, each at its angular distance from the nadir.
+            rings = [round(angle / half) for angle in from_nadir]
+            assert sorted(rings) == [0] + [1] * 6 + [2] * 12
+
+
 def test_a_constellation_nobody_ships_is_not_found(client: TestClient) -> None:
     answer = client.get("/api/v1/constellations/nobody@1.0.0/view")
 

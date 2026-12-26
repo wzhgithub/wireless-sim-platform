@@ -346,13 +346,15 @@ def beam_pattern(shell: OrbitalShell) -> BeamPattern:
     """The ``Beam`` s of a satellite of ``shell``, until the task of the channel defines them.
 
     A satellite carries :data:`BEAM_COUNT_DEFAULT` beams in a hexagonal pattern about the
-    nadir: one looking straight down, a ring of six about it and a ring of twelve about those.
-    Their width follows from the shell's altitude alone: together they are drawn as reaching
-    every place on the ground that sees the satellite at
-    :data:`BEAM_REACH_MIN_ELEVATION_DEG` above its horizon or more, and each beam is a cone
-    half as wide as the spacing of the pattern. The task of the channel is to replace this with
-    the width and the directions its antenna model gives, per altitude; the pattern says by its
-    ``basis`` that it is the assumption.
+    nadir: one looking straight down, a ring of six one beam's width from it and a ring of twelve
+    two widths from it, each ring at its angular distance from the nadir and not at its distance
+    on a flat plane. Their width follows from the shell's altitude alone: the pattern is drawn as
+    reaching every place on the ground that sees the satellite at
+    :data:`BEAM_REACH_MIN_ELEVATION_DEG` above its horizon or more, and a beam is a cone a third
+    as wide as the angle at which the satellite sees the nearest of those places — so the
+    outermost beams end at that angle, and fall a little short of it between them. The task of the
+    channel is to replace this with the width and the directions its antenna model gives, per
+    altitude; the pattern says by its ``basis`` that it is the assumption.
     """
     altitude_m = shell.altitude_km * 1000.0
     radius_m = EARTH_RADIUS_M + altitude_m
@@ -361,19 +363,34 @@ def beam_pattern(shell: OrbitalShell) -> BeamPattern:
     # least elevation, from the triangle of the satellite, that place and the centre of the Earth.
     reach = math.degrees(math.asin(EARTH_RADIUS_M * math.cos(elevation) / radius_m))
     spacing_deg = reach / 3.0
-    spacing = math.tan(math.radians(spacing_deg))
-    axes: list[tuple[float, float, float]] = []
+    spacing = math.radians(spacing_deg)
+    points: list[tuple[int, float, tuple[float, float, float]]] = []
     # The points of the hexagonal lattice within two steps of its centre: 1, then 6, then 12.
     for row in range(-2, 3):
         for column in range(-2, 3):
-            if (abs(row) + abs(column) + abs(row + column)) // 2 > 2:
+            ring = (abs(row) + abs(column) + abs(row + column)) // 2
+            if ring > 2:
                 continue
-            along = spacing * (column + row / 2.0)
-            across = spacing * (math.sqrt(3.0) / 2.0) * row
-            length = math.sqrt(1.0 + along * along + across * across)
-            axes.append((1.0 / length, along / length, across / length))
-    # The centre of the pattern first, then the rings outwards.
-    axes.sort(key=lambda axis: axis[1] * axis[1] + axis[2] * axis[2])
+            # Where a point stands in the lattice gives the direction it looks in from the nadir,
+            # and its ring gives how far from the nadir it looks. Given as an angle, the cone of
+            # the outermost ring ends ``ring + 1`` widths from the nadir: at the reach.
+            along = column + row / 2.0
+            across = (math.sqrt(3.0) / 2.0) * row
+            bearing = math.atan2(across, along)
+            turn = ring * spacing
+            points.append(
+                (
+                    ring,
+                    bearing,
+                    (
+                        math.cos(turn),
+                        math.sin(turn) * math.cos(bearing),
+                        math.sin(turn) * math.sin(bearing),
+                    ),
+                )
+            )
+    # The centre of the pattern first, then each ring outwards, around from one bearing.
+    axes = tuple(axis for _, _, axis in sorted(points, key=lambda point: (point[0], point[1])))
     return BeamPattern(
         shell_id=shell.shell_id,
         beam_count=BEAM_COUNT_DEFAULT,

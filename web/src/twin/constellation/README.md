@@ -53,10 +53,14 @@ answer by arithmetic first — and a bound or a step that is not a finite number
 The width and the directions of a satellite's beams are, until the task of the channel (N3)
 defines them, an assumption the gateway makes and says it makes: `beam_pattern` in
 `wsim/gateway/constellation_view.py` draws nineteen beams per satellite in a hexagonal pattern
-about the nadir, each a cone as wide as the spacing of the pattern, together reaching every place
-on the ground that sees the satellite ten degrees above its horizon or more — a width that
-follows from the shell's altitude alone. The answer carries `basis: "assumed_from_altitude"` and
-the least elevation it was drawn down to.
+about the nadir — one looking straight down, a ring of six one beam's width from it and a ring of
+twelve two widths from it, each ring at its angular distance from the nadir. A beam is a cone a
+third as wide as the angle at which the satellite sees the nearest place on the ground that looks
+up at it ten degrees above its horizon, so the outermost beams end where that reach ends and fall
+a little short of it between them (3.5 degrees for the 550 km shells, in a reach of 65). The
+answer carries `basis: "assumed_from_altitude"` and the least elevation it was drawn down to. The
+scene draws the same reach as one outline far from the park and as the nineteen beams near it, and
+a test holds the two drawings to each other.
 
 The task of the channel is to replace that function with the width and the directions its
 antenna model gives, per altitude: for each shell, the number of beams (nineteen by default, as
