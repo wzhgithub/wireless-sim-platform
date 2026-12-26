@@ -121,3 +121,16 @@ def is_raw_per_packet_trigger(event_kind: str) -> bool:
         return True
     compact = "".join(tokens)
     return any(form in compact for form in _CALLBACK_COMPACT_FORMS)
+
+
+# --- the mobility of a satellite ------------------------------------------------
+
+#: The one mobility primitive that is a ``Satellite Node``'s. A satellite's place follows from the
+#: ``Constellation`` it claims a satellite of and from the simulation time, never from its
+#: ``position_m``: the primitive takes no parameters, and the engine builds it per node (ADR-0015).
+ORBIT_MOBILITY = "mob.orbit.v1"
+
+
+def is_orbit_mobility(model_type: str) -> bool:
+    """True when a mobility model is the mobility of an orbit (``mob.orbit.v1``)."""
+    return model_type.lower() == ORBIT_MOBILITY

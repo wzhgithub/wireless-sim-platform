@@ -1,7 +1,8 @@
 """The reference ``Engine Capability Manifest`` grows for the Digital Twin without losing anything.
 
-Seam S1: the three new ``Engine Primitive`` compile through ``compile_scenario`` and their
-parameters are refused there when invalid; Seam S2: a scenario naming each of them runs on
+Seam S1: the three ``Engine Primitive`` the Digital Twin added, and the mobility of an orbit that
+the satellite line added (ADR-0015), compile through ``compile_scenario`` and their parameters are
+refused there when invalid; Seam S2: a scenario naming each of the first three runs on
 ``ReferenceDiscreteEventAdapter``.
 """
 
@@ -50,6 +51,8 @@ NEW_PRIMITIVES = {
     "mob.waypoints.v1": PrimitiveCategory.MOBILITY,
     "prop.doppler_fast_fading.v1": PrimitiveCategory.CHANNEL,
     "mac.prb_ofdma.v1": PrimitiveCategory.MAC,
+    # Satellites (ADR-0015): the mobility of an orbit, built per node from the constellation.
+    "mob.orbit.v1": PrimitiveCategory.MOBILITY,
 }
 
 LEGACY_OBSERVABLES = {
@@ -72,6 +75,12 @@ NEW_OBSERVABLES = {
     "prb_utilization",
     "position_m",
     "velocity_mps",
+    # Satellites (ADR-0015): what a node on the ground observes of the satellites it is linked to.
+    "satellite_elevation_deg",
+    "satellite_slant_range_m",
+    "satellite_one_way_delay_s",
+    "satellite_carrier_doppler_shift_hz",
+    "satellite_visible",
 }
 
 LEGACY_KNOBS = {
@@ -130,7 +139,7 @@ def knobs_of() -> dict[str, Any]:
     return {knob.knob_id: knob for knob in reference_capability_manifest().knobs}
 
 
-def test_the_manifest_keeps_its_sixteen_primitives_and_adds_three() -> None:
+def test_the_manifest_keeps_its_sixteen_primitives_and_adds_four() -> None:
     manifest = reference_capability_manifest()
 
     declared = {item.primitive_id: (item.category, item.version) for item in manifest.primitives}
@@ -142,7 +151,7 @@ def test_the_manifest_keeps_its_sixteen_primitives_and_adds_three() -> None:
     assert {value[1] for value in declared.values()} == {"1.0.0"}
 
 
-def test_the_manifest_keeps_its_ten_observables_and_adds_six() -> None:
+def test_the_manifest_keeps_its_ten_observables_and_adds_eleven() -> None:
     manifest = reference_capability_manifest()
 
     assert set(manifest.observables) >= LEGACY_OBSERVABLES
@@ -170,6 +179,11 @@ def test_the_new_observables_refuse_values_of_the_wrong_shape() -> None:
         ("prb_utilization", 0.25, 1.5),
         ("position_m", [1.0, 2.0, 3.0], [1.0, 2.0]),
         ("velocity_mps", [0.0, -1.5, 0.25], "north"),
+        ("satellite_elevation_deg", {"sat-1": 48.25, "sat-2": -12.0}, {"sat-1": 91.0}),
+        ("satellite_slant_range_m", {"sat-1": 1_815_078.8}, {"sat-1": -1.0}),
+        ("satellite_one_way_delay_s", {"sat-1": 0.006054}, {"sat-1": "late"}),
+        ("satellite_carrier_doppler_shift_hz", {"sat-1": -43210.5}, {"sat-1": "fast"}),
+        ("satellite_visible", {"sat-1": True, "sat-2": False}, {"sat-1": "yes"}),
     ):
         validate_against_schema(good, observables[name], subject=f"a {name} of the right shape")
         with pytest.raises(SchemaValidationError, match="failed JSON Schema validation"):

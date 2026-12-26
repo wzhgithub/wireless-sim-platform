@@ -818,6 +818,9 @@ def _manifest_skeleton(
     # in the architecture of its image, which need not be this host's; an engine whose manifest
     # says none is taken to run in this host's.
     cpu_arch = getattr(manifest, "cpu_arch", None) or detect_cpu_arch()
+    # A run made under a constellation names it (ADR-0015); a run on the ground writes no
+    # ``constellation_ref`` at all, as a manifest recorded before satellites did.
+    constellation = build_plan.constellation
     return RunManifest(
         run_id="run-pending",
         scenario_id=scenario.scenario_id,
@@ -844,6 +847,7 @@ def _manifest_skeleton(
         # as it was recorded, so nothing is added to it afterwards.
         venue_ref=venue_ref,
         window_ms=window_ms if window_ms is not None else 100,
+        constellation_ref=None if constellation is None else constellation.ref,
     )
 
 

@@ -57,6 +57,9 @@ DEFAULT_FADING_EXPONENT = 3.0
 DEFAULT_WAYPOINT_SPEED_MPS = 1.0
 #: PRB schedulers of ``mac.prb_ofdma.v1``, by name.
 PRB_SCHEDULERS = ("rr", "pf", "priority")
+#: The mobility of a ``Satellite Node`` (ADR-0015): its place is the closed form of its orbit in
+#: the constellation, a function of the simulation time alone.
+ORBIT_MOBILITY = "mob.orbit.v1"
 
 # --- knob ids -----------------------------------------------------------------
 
@@ -361,6 +364,15 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
         ),
     ),
     PrimitiveSchema(
+        primitive_id=ORBIT_MOBILITY,
+        category=PrimitiveCategory.MOBILITY,
+        version="1.0.0",
+        # The orbit itself is not a parameter: a Satellite Node claims a satellite of the
+        # scenario's Constellation by its ``orbit``, and the engine builds the mobility from the
+        # constellation's orbital shell (ADR-0015).
+        params_json_schema=_EMPTY_OBJECT,
+    ),
+    PrimitiveSchema(
         primitive_id="traffic.cbr.v1",
         category=PrimitiveCategory.TRAFFIC,
         version="1.0.0",
@@ -469,6 +481,40 @@ OBSERVABLES: dict[str, dict[str, Any]] = {
     "velocity_mps": {
         **_vector3(),
         "description": "In ``extra``: how the node moves, as [vx, vy, vz] in metres per second.",
+    },
+    # Satellites (ADR-0015): what a node on the ground observes of each Satellite Node its Logical
+    # Links reach, by satellite node id. The Carrier Doppler Shift is signed and apart from the
+    # Doppler Spread of fast fading, which ``neighbor_doppler_hz`` carries as it always did.
+    "satellite_elevation_deg": {
+        "type": "object",
+        "additionalProperties": _number(minimum=-90.0, maximum=90.0),
+        "description": "In ``extra``: the elevation of each satellite the node is linked to, in"
+        " degrees above its horizon; negative while the satellite is below it.",
+    },
+    "satellite_slant_range_m": {
+        "type": "object",
+        "additionalProperties": _number(minimum=0.0),
+        "description": "In ``extra``: the length of the line of sight from the node to each"
+        " satellite it is linked to, in metres.",
+    },
+    "satellite_one_way_delay_s": {
+        "type": "object",
+        "additionalProperties": _number(minimum=0.0),
+        "description": "In ``extra``: the time a signal takes from the node to each satellite it is"
+        " linked to, in seconds: the slant range over the speed of light.",
+    },
+    "satellite_carrier_doppler_shift_hz": {
+        "type": "object",
+        "additionalProperties": _number(),
+        "description": "In ``extra``: the Carrier Doppler Shift of the link to each satellite the"
+        " node is linked to, in hertz, for the carrier of the node's own Radio Interface on that"
+        " link: positive while the range closes, negative while it opens.",
+    },
+    "satellite_visible": {
+        "type": "object",
+        "additionalProperties": {"type": "boolean"},
+        "description": "In ``extra``: whether the node sees each satellite it is linked to — at or"
+        " above the constellation's minimum elevation, with the Earth not between them.",
     },
 }
 

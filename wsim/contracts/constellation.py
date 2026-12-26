@@ -123,6 +123,10 @@ class Constellation(ConstellationFrozenModel):
     stations those links reach are ``feeder_stations``; a constellation that names none has one,
     in the city of the park — the default the owner chose, which a preset may replace by any
     number of stations anywhere.
+
+    A station on the ground sees a satellite of the constellation while it stands at least
+    ``min_elevation_deg`` above the station's horizon: 10°, the lowest elevation TR 38.811
+    evaluates a terminal at.
     """
 
     constellation_id: str = Field(min_length=1)
@@ -134,6 +138,7 @@ class Constellation(ConstellationFrozenModel):
     feeder_band: FrequencyBand
     shells: tuple[OrbitalShell, ...] = Field(min_length=1)
     feeder_stations: tuple[FeederStation, ...] = (PARK_FEEDER_STATION,)
+    min_elevation_deg: float = Field(default=10.0, ge=0.0, lt=90.0)
 
     @property
     def satellite_count(self) -> int:
@@ -158,3 +163,11 @@ class Constellation(ConstellationFrozenModel):
                     f" {', '.join(duplicated)}"
                 )
         return self
+
+
+# A ``BuildPlan`` carries the ``Constellation`` a scenario named, and names it as a string: the
+# models of the twin import those of the platform, and this module theirs, so the plan could not
+# name the class when it was defined. It is bound here, once the class exists.
+from wsim.contracts.models import BuildPlan  # noqa: E402
+
+BuildPlan.model_rebuild(_types_namespace={"Constellation": Constellation})
