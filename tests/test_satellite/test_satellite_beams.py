@@ -1,0 +1,377 @@
+"""The beams of a satellite: how many a constellation gives its satellites, where each lies, and
+which one holds a terminal as the beams sweep over it (ADR-0015, "Beams"; Q51).
+
+The beams move with the satellite — the owner's choice — so a terminal passes from beam to beam as
+its satellite goes over. That passage is a ``Cell Handover`` that follows the terminal's place,
+needs no policy, and is counted apart from a change of satellite. The geometry is pure
+(:mod:`wsim.engine_ref.beams`); what the engine makes of it is in :mod:`wsim.engine_ref.satellites`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+import numpy as np
+import pytest
+from test_engine_and_golden_phy.support import ScenarioBuilder, interface, profile
+
+from presets_examples.constellations import (
+    BUILTIN_CONSTELLATION_BUILDERS,
+    ConstellationBuilder,
+    service_link_parameters,
+)
+from test_satellite.support import (
+    S_BAND,
+    TEST_CONSTELLATION_REF,
+    orbiting_constellation,
+    satellite_node,
+)
+from wsim.contracts import LinkRole, NodeRole, ScenarioSpec
+from wsim.contracts.constellation import Constellation
+from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
+from wsim.engine_ref.beams import beam_layout, layout_of, satellite_axes, uv_coordinates
+from wsim.engine_ref.ntn_channel import SatelliteParameterSet, beam_boresights, payload_parameters
+from wsim.engine_ref.orbits import ground_position_m, local_axes, satellite_state, to_local_frame
+
+SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"
+OVERHEAD_PHASE_DEG = 30.0
+#: Where the terminal of the sweep stands: three kilometres east of the ground track, so that
+#: it crosses the edges of the cells and not the corners where three cells meet.
+TERMINAL_EAST_M = 3_000.0
+
+
+# ---------------------------------------------------------------------------
+# The contract: what a constellation says of its beams and its antenna
+# ---------------------------------------------------------------------------
+
+
+def constellation_document(**changes: Any) -> dict[str, Any]:
+    return {
+        "constellation_id": "leo-550",
+        "version": "1.0.0",
+        "name": "低轨 550 公里",
+        "service_band": "S",
+        "feeder_band": "Ka",
+        "shells": [
+            {
+                "shell_id": "shell-1",
+                "altitude_km": 550.0,
+                "inclination_deg": 53.0,
+                "plane_count": 1,
+                "satellites_per_plane": 1,
+            }
+        ],
+        **changes,
+    }
+
+
+def test_a_constellation_gives_its_satellites_nineteen_beams_by_default() -> None:
+    built = Constellation.model_validate(constellation_document())
+
+    assert built.beam_count == 19
+    assert built.antenna_parameter_set == "set_1"
+    assert built.antenna_orbit is None  # the tabulated orbit nearest each shell's altitude
+
+
+def test_a_constellation_may_name_another_count_of_beams_in_whole_tiers() -> None:
+    assert Constellation.model_validate(constellation_document(beam_count=7)).beam_count == 7
+    assert Constellation.model_validate(constellation_document(beam_count=37)).beam_count == 37
+    # A hexagonal layout holds 1 + 3·t·(t + 1) beams and no other count (TR 38.821 Table
+    # 6.1.1.1-4).
+    with pytest.raises(ValueError):
+        Constellation.model_validate(constellation_document(beam_count=18))
+    with pytest.raises(ValueError):
+        Constellation.model_validate(constellation_document(beam_count=0))
+    with pytest.raises(ValueError):
+        Constellation.model_validate(constellation_document(antenna_parameter_set="set_3"))
+
+
+def test_the_beam_fields_are_in_the_exported_schema_and_read_back_from_json() -> None:
+    document = orbiting_constellation().model_dump(mode="json")
+    schema: dict[str, Any] = json.loads(
+        (SCHEMAS_DIR / "constellation.schema.json").read_text(encoding="utf-8")
+    )
+
+    jsonschema.validate(instance=document, schema=schema)
+    assert {"beam_count", "antenna_parameter_set", "antenna_orbit"} <= set(schema["properties"])
+    assert Constellation.model_validate(document) == orbiting_constellation()
+
+
+@pytest.mark.parametrize("build", BUILTIN_CONSTELLATION_BUILDERS, ids=lambda b: b.__name__)
+def test_a_preset_lays_its_beams_out_as_its_service_link_parameters_say(
+    build: ConstellationBuilder,
+) -> None:
+    """The layout the engine draws for a preset's satellites is the one of TR 38.821 the preset
+    takes its antenna from: the same count of beams and the same width of beam, in each band."""
+    sky = build()
+    for band in ("S", "Ku", "Ka"):
+        parameters = service_link_parameters(sky, band=band)
+        layout = layout_of(sky, sky.shells[0].altitude_km, band=band)
+
+        assert layout.count == parameters.beam_count == 19
+        assert layout.half_power_beamwidth_deg == pytest.approx(parameters.payload.hpbw_deg)
+
+
+# ---------------------------------------------------------------------------
+# The geometry of the beams: pure functions
+# ---------------------------------------------------------------------------
+
+
+def test_the_beams_of_a_satellite_at_600_km_in_s_band_are_laid_out_as_tr_38_821_prints_them() -> (
+    None
+):
+    """TR 38.821 Tables 6.1.1.1-4 and 6.1.1.1-6: 19 beams in two tiers about a central beam at
+    the nadir, each neighbour of a beam at the adjacent beam spacing."""
+    layout = beam_layout(600.0, parameter_set=SatelliteParameterSet.SET_1, band="S")
+
+    assert layout.count == 19
+    assert layout.boresights.shape == (19, 2)
+    assert layout.boresights[0] == pytest.approx((0.0, 0.0))  # the central beam first
+    printed = beam_boresights(600.0, parameter_set=SatelliteParameterSet.SET_1, band="S")
+    assert (layout.boresights == printed).all()
+    payload = payload_parameters(SatelliteParameterSet.SET_1, "LEO-600", "S")
+    spacing = math.sqrt(3.0) * math.sin(math.radians(payload.hpbw_deg / 2.0))
+    distances = sorted(math.hypot(*row) for row in layout.boresights)
+    assert distances[1:7] == pytest.approx([spacing] * 6, rel=1e-9)
+    # A beam's cell reaches its half-power contour at its corners.
+    assert layout.cell_radius == pytest.approx(math.sin(math.radians(payload.hpbw_deg / 2.0)))
+    assert layout.tx_max_gain_db == pytest.approx(payload.tx_max_gain_db)
+    assert layout.rx_max_gain_db == pytest.approx(payload.rx_max_gain_db)
+
+
+def test_a_place_on_the_ground_is_one_point_of_the_uv_plane_of_the_satellite() -> None:
+    """The point beneath the satellite is the origin of the UV plane. The ``v`` axis points along
+    the satellite's track over the ground and the ``u`` axis across it, to the east of a satellite
+    that travels north: a place a hundred kilometres along the track lies on ``v``, and a place a
+    hundred kilometres east of it lies on ``u``, each at a hundredth of the altitude per
+    kilometre."""
+    constellation = orbiting_constellation()
+    state = satellite_state(constellation.shells[0], 0, 0, 0.0)
+    axes = satellite_axes(state)
+    east, north, up = local_axes(30.0, 120.0)
+
+    beneath = ground_position_m(30.0, 120.0)
+    assert uv_coordinates(state.position_m, axes, beneath) == pytest.approx((0.0, 0.0), abs=1e-12)
+    assert to_local_frame(state.position_m, 30.0, 120.0)[:2] == pytest.approx((0.0, 0.0), abs=1.0)
+
+    # Along the track: the satellite's motion over the ground, made horizontal at the place
+    # beneath it.
+    track = state.velocity_mps - float(state.velocity_mps @ up) * up
+    place = beneath + 100_000.0 * track / np.linalg.norm(track)
+    along_v, along_u = uv_coordinates(state.position_m, axes, place)[::-1]
+    assert along_u == pytest.approx(0.0, abs=1e-9)
+    expected_deg = math.degrees(math.atan(100_000.0 / 550_000.0))
+    assert math.degrees(math.asin(abs(along_v))) == pytest.approx(expected_deg, rel=0.02)
+
+    # Across the track, to the east. The track itself is tilted from geographic north by the
+    # Earth's turning — a few degrees at this latitude — so the place has a small ``v`` too.
+    u_coord, v_coord = uv_coordinates(state.position_m, axes, beneath + 100_000.0 * east)
+    assert u_coord > 0.0 and abs(v_coord) < 0.012
+    assert math.degrees(math.asin(math.hypot(u_coord, v_coord))) == pytest.approx(
+        expected_deg, rel=0.02
+    )
+
+
+def test_a_terminal_outside_every_beam_of_a_satellite_is_in_no_beam_of_it() -> None:
+    """The footprint of 19 beams of Set 1 in S band from 550 km is about a hundred kilometres
+    across; a terminal two hundred kilometres from the point beneath the satellite is in none."""
+    constellation = orbiting_constellation()
+    state = satellite_state(constellation.shells[0], 0, 0, 0.0)
+    axes = satellite_axes(state)
+    layout = layout_of(constellation, 550.0, band="S")
+    east, _, _ = local_axes(30.0, 120.0)
+
+    inside = layout.beam_at(
+        *uv_coordinates(state.position_m, axes, ground_position_m(30.0, 120.0) + 20_000.0 * east)
+    )
+    outside = layout.beam_at(
+        *uv_coordinates(state.position_m, axes, ground_position_m(30.0, 120.0) + 200_000.0 * east)
+    )
+
+    assert inside is not None and inside.off_axis_deg < layout.half_power_beamwidth_deg / 2.0
+    assert outside is None
+
+
+# ---------------------------------------------------------------------------
+# In the engine: the beam a terminal is in, and its passage from beam to beam
+# ---------------------------------------------------------------------------
+
+
+#: Where the satellite of the sweep stands at the start: 0.7° of phase, about 11 s of its flight,
+#: before the park's zenith. From there the terminal, three kilometres east of the ground track,
+#: is held by five beams in turn as the footprint passes over it from the north, and is left
+#: behind about 24 s after the start.
+SWEEP_PHASE_DEG = OVERHEAD_PHASE_DEG - 0.7
+SWEEP_DURATION_S = 28.0
+
+
+def sweep_scenario(*, duration_s: float = SWEEP_DURATION_S) -> ScenarioSpec:
+    """One terminal three kilometres east of the park's origin, linked to the satellite of the
+    sweep. No traffic."""
+    builder = ScenarioBuilder("beam-sweep", duration_s=duration_s)
+    builder.with_propagation("prop.free_space.v1")
+    builder.with_profiles(
+        profile("terminal", NodeRole.TERMINAL, interface("rf0", S_BAND)),
+        profile(
+            "satellite",
+            NodeRole.SATELLITE,
+            interface("service", S_BAND),
+            mobility="mob.orbit.v1",
+        ),
+    )
+    builder.with_node("ue", "terminal", position=(TERMINAL_EAST_M, 0.0, 1.5))
+    builder.nodes["sat-1"] = satellite_node()
+    builder.with_link("ue", "rf0", "sat-1", "service", link_id="service-up", role=LinkRole.SERVICE)
+    spec = builder.build()
+    return spec.model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+
+
+def prepared(
+    spec: ScenarioSpec, constellation: Constellation | None = None
+) -> ReferenceDiscreteEventAdapter:
+    from wsim.compiler import compile_scenario
+
+    sky = constellation if constellation is not None else orbiting_constellation()
+    plan = compile_scenario(
+        spec,
+        reference_capability_manifest(),
+        constellations={(sky.constellation_id, sky.version): sky},
+    )
+    adapter = ReferenceDiscreteEventAdapter()
+    adapter.prepare(plan, {}, spec.base_seed)
+    return adapter
+
+
+def beam_of(adapter: ReferenceDiscreteEventAdapter, satellite_id: str, node_id: str) -> Any:
+    world = adapter._require_world()
+    return world.satellites.beam_of(satellite_id, node_id, world.now)
+
+
+def ue_view(adapter: ReferenceDiscreteEventAdapter) -> Any:
+    return adapter.snapshot_views(["node:ue"])["node:ue"]
+
+
+def beam_handovers_of(adapter: ReferenceDiscreteEventAdapter) -> list[Any]:
+    return [
+        event for event in adapter.collect_trace_events() if event.event_kind == "beam_handover"
+    ]
+
+
+def test_a_terminal_under_the_central_beam_is_in_the_central_beam() -> None:
+    """The point beneath the satellite is the centre of its central beam. The terminal three
+    kilometres east of it is still in that beam, three kilometres off its axis — a third of a
+    degree — and so at the beam's greatest gain within a tenth of a decibel."""
+    adapter = prepared(sweep_scenario(), orbiting_constellation())
+    payload = payload_parameters(SatelliteParameterSet.SET_1, "LEO-600", "S")
+
+    beam = beam_of(adapter, "sat-1", "ue")
+
+    assert beam is not None
+    assert beam.index == 0
+    assert beam.off_axis_deg == pytest.approx(
+        math.degrees(math.atan(3_000.0 / 550_000.0)), rel=0.02
+    )
+    assert beam.gain_db == pytest.approx(payload.tx_max_gain_db, abs=0.1)
+
+
+def test_the_terminal_passes_from_beam_to_beam_as_the_beams_sweep_over_it() -> None:
+    """The satellite travels north at 7.6 km/s and its beams go with it, so the terminal, standing
+    still, is held by one beam after another. The footprint of 19 beams is about 190 km along the
+    track; the terminal crosses it in about 23 s through five cells — one of the outer tier at each
+    end and the central beam in the middle — and none of them twice."""
+    adapter = prepared(sweep_scenario(), orbiting_constellation(phase_offset_deg=SWEEP_PHASE_DEG))
+    layout = layout_of(orbiting_constellation(), 550.0, band="S")
+
+    held: list[tuple[float, int | None]] = []
+    for step in range(0, 281):
+        adapter.step_until(step * 0.1)
+        beam = beam_of(adapter, "sat-1", "ue")
+        held.append((adapter.current_time_s, None if beam is None else beam.index))
+
+    held_steps = [step for step, (_, beam) in enumerate(held) if beam is not None]
+    assert held[held_steps[0]][0] == pytest.approx(1.0, abs=1.5)
+    assert held[held_steps[-1]][0] == pytest.approx(24.0, abs=1.5)
+    cells: list[int] = []
+    for step in held_steps:
+        index = held[step][1]
+        assert index is not None
+        if not cells or cells[-1] != index:
+            cells.append(index)
+    assert len(cells) == 5
+    assert len(set(cells)) == 5
+    assert cells[2] == 0
+    distance = [math.hypot(*layout.boresights[index]) for index in cells]
+    assert distance[0] > 1.7 * layout.cell_radius and distance[-1] > 1.7 * layout.cell_radius
+    assert distance[2] == pytest.approx(0.0)
+
+
+def test_a_passage_from_beam_to_beam_is_a_cell_handover_counted_apart_and_traced() -> None:
+    spec = sweep_scenario()
+    adapter = prepared(spec, orbiting_constellation(phase_offset_deg=SWEEP_PHASE_DEG))
+
+    adapter.step_until(spec.duration_s)
+
+    events = beam_handovers_of(adapter)
+    assert len(events) == 4
+    assert ue_view(adapter).extra["beam_handover_count"] == 4
+    # A few seconds in each beam: the cells are 36 km wide across the track, at 7.6 km/s.
+    moments = [event.sim_time_s for event in events]
+    gaps = [later - earlier for earlier, later in zip(moments, moments[1:], strict=False)]
+    assert all(3.0 < gap < 9.0 for gap in gaps)
+    for count, event in enumerate(events, start=1):
+        assert event.target_id == "node:ue"
+        assert event.payload["satellite_node_id"] == "sat-1"
+        assert event.payload["handover_count"] == count
+    # A cell joins the next along its edge: the two beams are neighbours in the lattice, one
+    # beam's spacing apart.
+    layout = layout_of(orbiting_constellation(), 550.0, band="S")
+    spacing = math.sqrt(3.0) * layout.cell_radius
+    for event in events:
+        before = layout.boresights[event.payload["previous_beam_index"]]
+        after = layout.boresights[event.payload["target_beam_index"]]
+        assert math.hypot(*(after - before)) == pytest.approx(spacing, rel=1e-6)
+
+
+def test_a_change_of_beam_is_not_a_change_of_satellite() -> None:
+    spec = sweep_scenario()
+    adapter = prepared(spec, orbiting_constellation(phase_offset_deg=SWEEP_PHASE_DEG))
+
+    adapter.step_until(spec.duration_s)
+
+    view = ue_view(adapter)
+    assert view.extra["beam_handover_count"] == 4
+    assert view.extra["satellite_handover_count"] == 0
+    assert view.extra["handover_count"] == 0  # no Serving Base Station changed either
+    assert view.extra["serving_satellite_node_id"] == "sat-1"
+    kinds = {event.event_kind for event in adapter.collect_trace_events()}
+    assert "satellite_handover" not in kinds and "handover" not in kinds
+
+
+def test_a_terminal_sees_the_power_it_receives_from_its_satellite_fall_as_it_leaves_the_beam() -> (
+    None
+):
+    """The received power on the downlink is that of the link budget of TR 38.821 for the beam the
+    terminal stands in: greatest near the centre of a beam, lower at its rim, and nothing once the
+    footprint has passed."""
+    adapter = prepared(sweep_scenario(), orbiting_constellation(phase_offset_deg=SWEEP_PHASE_DEG))
+
+    powers: list[float | None] = []
+    for step in range(0, 281, 5):
+        adapter.step_until(step * 0.1)
+        powers.append(ue_view(adapter).extra["satellite_rx_power_dbm"].get("sat-1"))
+
+    received = [power for power in powers if power is not None]
+    assert len(received) > 20
+    assert powers[-1] is None
+    # The S-band handheld under Set 1 at 550 km receives about −46 dBm over 20 MHz near the
+    # zenith: the coupling loss of TR 38.821 Table 6.1.1.2-1 is 123.7 dB at its median there.
+    assert max(received) == pytest.approx(-46.0, abs=1.5)
+    # The cells are laid out so that a terminal is never far below the power at the centre of a
+    # beam: the corners of a cell stand on the half-power contour, 3 dB down, and the slant range
+    # changes little over a footprint. The power varies by more than half a decibel over the pass
+    # and by less than four.
+    assert max(received) - min(received) == pytest.approx(2.5, abs=0.8)

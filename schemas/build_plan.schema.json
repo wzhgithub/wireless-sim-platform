@@ -117,8 +117,40 @@
     },
     "Constellation": {
       "additionalProperties": false,
-      "description": "A named set of ``Satellite Node`` s in one or more ``Orbital Shell`` s, defined apart from\nthe ``ScenarioSpec`` that says what communicates through it.\n\nEvery satellite of the constellation carries the same ``payload``. Its `Service Link` s to the\nterminals use ``service_band`` and its `Feeder Link` s to the ground use ``feeder_band``. The\nstations those links reach are ``feeder_stations``; a constellation that names none has one,\nin the city of the park — the default the owner chose, which a preset may replace by any\nnumber of stations anywhere.\n\nA station on the ground sees a satellite of the constellation while it stands at least\n``min_elevation_deg`` above the station's horizon: 10°, the lowest elevation TR 38.811\nevaluates a terminal at.",
+      "description": "A named set of ``Satellite Node`` s in one or more ``Orbital Shell`` s, defined apart from\nthe ``ScenarioSpec`` that says what communicates through it.\n\nEvery satellite of the constellation carries the same ``payload``. Its `Service Link` s to the\nterminals use ``service_band`` and its `Feeder Link` s to the ground use ``feeder_band``. The\nstations those links reach are ``feeder_stations``; a constellation that names none has one,\nin the city of the park — the default the owner chose, which a preset may replace by any\nnumber of stations anywhere.\n\nA station on the ground sees a satellite of the constellation while it stands at least\n``min_elevation_deg`` above the station's horizon: 10°, the lowest elevation TR 38.811\nevaluates a terminal at.\n\nA satellite has ``beam_count`` ``Beam`` s — 19 by default, in whole tiers about a central beam\nas TR 38.821 lays them out — and each beam is a cell with its own ``Physical Resource Block``\ns. The antenna they come from is the set of TR 38.821 ``antenna_parameter_set`` names, read at\nthe orbit ``antenna_orbit`` names; when the constellation names no orbit, it is the one the\nreport tabulates nearest to each ``Orbital Shell``'s altitude. The beams move with the\nsatellite (ADR-0015, \"Beams\"; Q51). The terminals its ``Service Link`` s serve are of the kind\n``terminal_kind``; when the constellation names none, each band has the terminal the report\nserves it with — the handheld in S and L band, the VSAT in Ku and Ka band.",
       "properties": {
+        "antenna_orbit": {
+          "anyOf": [
+            {
+              "enum": [
+                "GEO",
+                "LEO-1200",
+                "LEO-600"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Antenna Orbit"
+        },
+        "antenna_parameter_set": {
+          "default": "set_1",
+          "enum": [
+            "set_1",
+            "set_2"
+          ],
+          "title": "Antenna Parameter Set",
+          "type": "string"
+        },
+        "beam_count": {
+          "default": 19,
+          "minimum": 1,
+          "title": "Beam Count",
+          "type": "integer"
+        },
         "constellation_id": {
           "minLength": 1,
           "title": "Constellation Id",
@@ -193,6 +225,22 @@
           "minItems": 1,
           "title": "Shells",
           "type": "array"
+        },
+        "terminal_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "handheld",
+                "vsat"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Terminal Kind"
         },
         "version": {
           "minLength": 1,

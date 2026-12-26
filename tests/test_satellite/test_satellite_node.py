@@ -452,6 +452,9 @@ def test_the_geometry_of_a_pass_is_traced_against_the_time_at_every_refresh_of_t
         "one_way_delay_s",
         "carrier_doppler_shift_hz",
         "visible",
+        # The beams (Q51): the power received on the downlink and the beam the node stands in.
+        "rx_power_dbm",
+        "beam_index",
     }
 
 

@@ -1,5 +1,5 @@
-"""Satellites in the world: where they are built, what the ground observes of them, and when they
-couple.
+"""Satellites in the world: where they are built, what the ground observes of them, when they
+couple, and the beams they carry.
 
 A ``Satellite Node`` is a node like any other once it is built — it has Radio Interfaces, it is
 joined by ``Logical Link`` s and a packet sent to it is judged as every packet is — with one
@@ -8,21 +8,52 @@ difference: its place is not read off the scenario but computed, as the closed f
 from one instant to the next, so a run that resumes from a checkpoint finds every satellite where
 it was, and a satellite is built whether or not anyone on the ground can see it.
 
-Three things here are the engine's own, and each is kept apart from the adjudication of a packet
+What is the engine's own here, and each part kept apart from the adjudication of a packet
 (ADR-0015, "Three milestones"):
 
 * :class:`OrbitMobility` is built for each ``Satellite Node`` from the satellite it claims
-  (:func:`orbit_mobility`);
-* what a node on the ground observes of the satellites its ``Logical Link`` s reach — the
-  elevation, the slant range, the one-way delay, the signed ``Carrier Doppler Shift`` and whether
-  it is visible — is in the node's view for a ``Control Policy Plugin`` to read
-  (:meth:`SatelliteGeometry.node_view`) and is traced against time at every refresh of the
-  coupling (:meth:`SatelliteGeometry.sample`), which is how the curves of an experiment are
-  written;
-* a satellite enters the ``Interference Coupling`` only while a node on the ground can see it
+  (:func:`orbit_mobility`).
+* What a node on the ground observes of the satellites it may use — the elevation, the slant
+  range, the one-way delay, the signed ``Carrier Doppler Shift``, whether it is visible, the
+  ``Beam`` of the satellite it stands in and the power it receives on the downlink — is in the
+  node's view for a ``Control Policy Plugin`` to read (:meth:`SatelliteGeometry.node_view`), and
+  what it observes of the satellites it is linked to is traced against time at every refresh of
+  the coupling (:meth:`SatelliteGeometry.sample`), which is how the curves of an experiment are
+  written. The satellites observed are the linked ones and, beyond them, the ones visible from
+  the node, found by the rule in "Which satellites are observed" below.
+* A satellite has ``beam_count`` ``Beam`` s that move with it (:mod:`wsim.engine_ref.beams`); the
+  beam a terminal stands in follows from its place, and its passage from one beam to the next is
+  a ``Cell Handover`` by beam — counted and traced on its own, apart from a ``Satellite
+  Handover``, which a ``Control Policy Plugin`` decides by writing ``routing.next_hop`` on the
+  terminal (:func:`note_route_change` in :mod:`wsim.engine_ref.measurements`).
+* Whether each terminal had service — a serving satellite it can see — is kept over the run, and
+  with the two counts of handovers goes into the run's results (:func:`terminal_service_records`).
+* A satellite enters the ``Interference Coupling`` only while a node on the ground can see it
   (:class:`SatelliteChannelAuthority`). That is a cut by geometry — the Earth stands between the
   two or it does not — and never by the ``Logical Link`` graph: a satellite above the horizon is
   judged by the pruning rules like any transmitter, and one below it is geometry alone.
+
+Which satellites are observed
+-----------------------------
+
+A policy of handover needs the candidates beyond the satellite of the moment, and a scenario may
+declare a whole shell of satellites as nodes: 4,408 satellites under 200 terminals are not to be
+examined pairwise ten times a second. The rule keeps the work where the geometry is:
+
+1. The ground nodes are filed in cells of a grid over the Earth, half a degree of latitude by half
+   a degree of longitude — about 55 km at the park. Once per sampling instant and per cell, the
+   sky is scanned: every satellite's elevation from the centre of the cell is computed at once,
+   and those standing within ``CANDIDATE_MARGIN_DEG`` of the constellation's minimum elevation —
+   below it as well as above, so that no node at the rim of the cell misses a satellite the
+   centre does not see — are the cell's candidates. The cost of this step is one per satellite
+   per cell, whatever the number of nodes in the cell; the park's 200 terminals lie in one.
+2. A node's candidates are its cell's candidates together with the satellites it is linked to,
+   which are observed whether or not they are visible. Each of those is observed exactly, from
+   the node's own place.
+
+So the pairs examined per instant are at most (cells × satellites) + Σ over nodes of (linked +
+candidates), and not nodes × satellites. :attr:`SatelliteGeometry.sky_scans` and
+:attr:`SatelliteGeometry.pair_samples` count the two, for a test and for a budget.
 
 Nothing here reads a clock or draws a random number: every quantity is a function of the run's
 state at one virtual time.
@@ -36,12 +67,32 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
+from pydantic import Field, ValidationError
 
-from wsim.contracts import CapabilityMismatchError
+from wsim.contracts import CapabilityMismatchError, FrozenModel, SchemaValidationError
 from wsim.contracts.constellation import PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG, Constellation
 from wsim.contracts.models import GroundOrigin, HeterogeneousNodeSpec
+from wsim.engine_ref.beams import (
+    BeamLayout,
+    BeamPosition,
+    layout_of,
+    nearest_tabulated_orbit,
+    satellite_axes,
+    uv_coordinates,
+)
 from wsim.engine_ref.channel import ChannelAuthority
 from wsim.engine_ref.dual_graph import CouplingSnapshot
+from wsim.engine_ref.ntn_channel import (
+    BAND_FREQUENCIES,
+    PayloadParameters,
+    SatelliteParameterSet,
+    TerminalKind,
+    atmospheric_gas_attenuation_db,
+    ionospheric_scintillation_db,
+    payload_parameters,
+    terminal_parameters,
+    tropospheric_scintillation_db,
+)
 from wsim.engine_ref.orbits import (
     EARTH_RADIUS_M,
     SatelliteState,
@@ -56,19 +107,41 @@ if TYPE_CHECKING:
     from wsim.engine_ref.world import SimulationWorld
 
 __all__ = [
+    "BEAM_HANDOVER_EVENT",
+    "CANDIDATE_MARGIN_DEG",
     "GEOMETRY_EVENT",
+    "SATELLITE_HANDOVER_EVENT",
+    "SCAN_CELL_DEG",
+    "BeamHandoverRecord",
     "SatelliteChannelAuthority",
     "SatelliteGeometry",
+    "SatelliteHandoverRecord",
     "SatelliteLink",
+    "ServiceState",
     "channel_authority",
     "ground_origin_of",
     "on_geometry_sample",
     "orbit_mobility",
+    "received_power_dbm",
 ]
 
 #: ``event_kind`` of the engine event that carries what one node on the ground observes of one
 #: satellite at one instant.
 GEOMETRY_EVENT = "satellite_geometry"
+#: ``event_kind`` of the engine event that carries one terminal's passage from one ``Beam`` of a
+#: satellite to the next: a ``Cell Handover`` by beam.
+BEAM_HANDOVER_EVENT = "beam_handover"
+#: ``event_kind`` of the engine event that carries one ``Satellite Handover``.
+SATELLITE_HANDOVER_EVENT = "satellite_handover"
+
+#: The side of a cell of the grid over which the sky is scanned, in degrees of latitude and of
+#: longitude: about 55 km at the park's latitude.
+SCAN_CELL_DEG = 0.5
+#: How far below the constellation's minimum elevation a satellite may stand at the centre of a
+#: cell and still be a candidate of every node in it. From the centre of a cell to its far corner
+#: is about 39 km, over which the elevation of a satellite at 550 km changes by less than 0.6°
+#: near the horizon, and less the higher the satellite.
+CANDIDATE_MARGIN_DEG = 2.0
 
 #: The names of the observables, as the manifest declares them, and the key of the same quantity
 #: in the payload of a :data:`GEOMETRY_EVENT`.
@@ -78,6 +151,8 @@ OBSERVABLES: dict[str, str] = {
     "satellite_one_way_delay_s": "one_way_delay_s",
     "satellite_carrier_doppler_shift_hz": "carrier_doppler_shift_hz",
     "satellite_visible": "visible",
+    "satellite_rx_power_dbm": "rx_power_dbm",
+    "satellite_beam_index": "beam_index",
 }
 
 #: An elevation at the mask is visible: this absorbs the rounding of a floating-point sum.
@@ -158,12 +233,148 @@ class SatelliteLink:
     carrier_hz: float
 
 
-class SatelliteGeometry:
-    """The satellites of one world, and what each node on the ground observes of them.
+@dataclass
+class ServiceState:
+    """What the run remembers of one node on the ground that is linked to a satellite.
 
-    The pairs observed are those a ``Logical Link`` joins, in either direction: a node is told of
-    the satellites it is linked to, and of no other. Which satellites a ``Satellite Handover``
-    may choose among is a later matter (ADR-0015, "Beams").
+    The two counts and the two sums of seconds cover the whole run, across a checkpoint; the
+    rest says where the node stood at the sampling instant last taken, so that the interval to the
+    next one is counted on the right side.
+    """
+
+    beam_index: int | None = None
+    """The ``Beam`` of the node's serving satellite it stood in at the last sample, if any."""
+    served: bool | None = None
+    """Whether the node had service at the last sample: a serving satellite it can see."""
+    sampled_at_s: float = -1.0
+    """The instant of the last sample; negative before the first."""
+    served_s: float = 0.0
+    unserved_s: float = 0.0
+    beam_handover_count: int = 0
+    satellite_handover_count: int = 0
+
+
+class ServiceStateTable(FrozenModel):
+    """What a checkpoint keeps of the run's memory of one node on the ground: a
+    :class:`ServiceState` as plain data. It is read back with the same checks wherever it is
+    read, so a number that is not finite, a negative count or a field that is not declared refuses
+    the checkpoint."""
+
+    beam_index: int | None = Field(default=None, ge=0)
+    served: bool | None = None
+    sampled_at_s: float = Field(default=-1.0, allow_inf_nan=False)
+    served_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    unserved_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    beam_handover_count: int = Field(default=0, ge=0)
+    satellite_handover_count: int = Field(default=0, ge=0)
+
+
+@dataclass(frozen=True)
+class Observation:
+    """What one node on the ground sees of one satellite at one instant."""
+
+    satellite_node_id: str
+    elevation_deg: float
+    azimuth_deg: float
+    slant_range_m: float
+    range_rate_mps: float
+    one_way_delay_s: float
+    carrier_doppler_shift_hz: float
+    visible: bool
+    beam: BeamPosition | None
+    rx_power_dbm: float | None
+
+    def payload(self) -> dict[str, Any]:
+        """As the payload of a :data:`GEOMETRY_EVENT`."""
+        return {
+            "satellite_node_id": self.satellite_node_id,
+            "elevation_deg": self.elevation_deg,
+            "azimuth_deg": self.azimuth_deg,
+            "slant_range_m": self.slant_range_m,
+            "range_rate_mps": self.range_rate_mps,
+            "one_way_delay_s": self.one_way_delay_s,
+            "carrier_doppler_shift_hz": self.carrier_doppler_shift_hz,
+            "visible": self.visible,
+            "rx_power_dbm": self.rx_power_dbm,
+            "beam_index": None if self.beam is None else self.beam.index,
+        }
+
+    def value(self, key: str) -> Any:
+        """The value of one observable, by its key in :data:`OBSERVABLES`."""
+        if key == "beam_index":
+            return None if self.beam is None else self.beam.index
+        return getattr(self, key)
+
+
+@dataclass(frozen=True)
+class BeamHandoverRecord:
+    """One ``Cell Handover`` by beam: a terminal's passage from one ``Beam`` of a satellite to the
+    next, as its beams sweep over it."""
+
+    sim_time_s: float
+    node_id: str
+    satellite_node_id: str
+    previous_beam_index: int
+    target_beam_index: int
+
+
+@dataclass(frozen=True)
+class SatelliteHandoverRecord:
+    """One ``Satellite Handover``: a terminal's service passing from one ``Satellite Node`` to
+    another, as a ``Control Policy Plugin`` decided."""
+
+    sim_time_s: float
+    node_id: str
+    previous_satellite_node_id: str | None
+    target_satellite_node_id: str
+    reason: str = ""
+
+
+def received_power_dbm(
+    *,
+    eirp_density_dbw_per_mhz: float,
+    bandwidth_hz: float,
+    beam_gain_db: float,
+    downlink_hz: float,
+    terminal_rx_gain_db: float,
+    slant_range_m: float,
+    elevation_deg: float,
+    latitude_deg: float,
+) -> float:
+    """The power a terminal receives on the downlink from a satellite's beam, in dBm, under a clear
+    sky and in line of sight, by the functions of :mod:`wsim.engine_ref.ntn_channel`.
+
+    The satellite emits its EIRP density (TR 38.821 Tables 6.1.1.1-1 and -2, per beam) over the
+    channel the terminal receives in; the beam's gain towards the terminal and the terminal's own
+    antenna gain are added; the free space loss at the slant range, the attenuation of the gases
+    and the scintillations at the elevation — the ionosphere in S band, the troposphere elsewhere,
+    as the link budget of TR 38.821 Table 6.1.3.3-1 takes them — are taken. No shadowing is drawn:
+    this is the median figure a policy compares candidates by.
+    """
+    eirp_dbm = eirp_density_dbw_per_mhz + 10.0 * math.log10(bandwidth_hz / 1e6) + 30.0
+    frequency_hz = downlink_hz
+    if frequency_hz < 6e9:
+        scintillation_db = ionospheric_scintillation_db(frequency_hz, latitude_deg=latitude_deg)
+    else:
+        scintillation_db = tropospheric_scintillation_db(frequency_hz, elevation_deg)
+    loss_db = (
+        32.45
+        + 20.0 * math.log10(frequency_hz / 1e9)
+        + 20.0 * math.log10(slant_range_m)
+        + atmospheric_gas_attenuation_db(frequency_hz, elevation_deg)
+        + scintillation_db
+    )
+    return eirp_dbm + beam_gain_db + terminal_rx_gain_db - loss_db
+
+
+class SatelliteGeometry:
+    """The satellites of one world, their beams, and what each node on the ground observes of
+    them.
+
+    The pairs observed are those a ``Logical Link`` joins, in either direction, and — for a node on
+    the ground — the satellites visible from it, found by the rule the module sets out. Which of
+    them a ``Satellite Handover`` may choose among is the policy's to say; a target must be one
+    the node is linked to, as its next hop must be.
     """
 
     def __init__(self, world: SimulationWorld) -> None:
@@ -178,10 +389,26 @@ class SatelliteGeometry:
             for node_id, node in sorted(world.nodes.items())
             if isinstance(node.mobility, OrbitMobility)
         }
+        self._altitudes_km: dict[str, float] = {
+            node_id: mobility.shell.altitude_km for node_id, mobility in self._satellites.items()
+        }
+        self._constellation = constellation
+        self._layouts: dict[float, BeamLayout | None] = {}
         # The links are read the first time they are needed, and not here: a world builds its
         # nodes before it builds its links, and this is made between the two.
         self._links: dict[str, tuple[SatelliteLink, ...]] | None = None
         self._ground_ids: tuple[str, ...] | None = None
+        #: What the run remembers of each node on the ground linked to a satellite.
+        self._service: dict[str, ServiceState] = {}
+        #: ``Cell Handover`` s by beam and ``Satellite Handover`` s since the run started or was
+        #: resumed, in virtual-time order.
+        self.beam_handovers: list[BeamHandoverRecord] = []
+        self.satellite_handovers: list[SatelliteHandoverRecord] = []
+        #: How many satellite elevations the scans of the sky have computed, and how many
+        #: (node, satellite) pairs have been observed exactly: the two costs of the rule above.
+        self.sky_scans = 0
+        self.pair_samples = 0
+        self._scans: dict[tuple[int, int], tuple[float, tuple[str, ...]]] = {}
 
     def _read_links(self) -> None:
         """Index, by ground node, the links that join it to a satellite."""
@@ -219,17 +446,25 @@ class SatelliteGeometry:
 
     @property
     def is_sampled(self) -> bool:
-        """True while there is a pair whose geometry to trace: a node on the ground linked to a
-        satellite."""
+        """True while there is a node on the ground linked to a satellite."""
         self._read_links()
         assert self._ground_ids is not None
         return bool(self._ground_ids)
+
+    @property
+    def beam_count(self) -> int:
+        """How many beams each satellite has."""
+        return self._constellation.beam_count if self._constellation is not None else 1
 
     def links_of(self, node_id: str) -> tuple[SatelliteLink, ...]:
         """The links that join ``node_id`` to a satellite, by satellite id."""
         self._read_links()
         assert self._links is not None
         return self._links.get(node_id, ())
+
+    def service_state(self, node_id: str) -> ServiceState:
+        """What the run remembers of the ground node ``node_id``."""
+        return self._service.setdefault(node_id, ServiceState())
 
     def satellite_state(self, satellite_id: str, at_s: float) -> SatelliteState:
         return self._satellites[satellite_id].state_at(at_s)
@@ -250,75 +485,376 @@ class SatelliteGeometry:
         east, north, up = self._world.nodes[node_id].velocity_at(at_s)
         return np.asarray(east * self._east + north * self._north + up * self._up, dtype=np.float64)
 
-    def observe(self, link: SatelliteLink, at_s: float) -> dict[str, Any]:
-        """What the ground node of ``link`` sees of its satellite at ``at_s``."""
-        state = self.satellite_state(link.satellite_node_id, at_s)
-        ground = self.ground_position_m(link.ground_node_id, at_s)
+    def latitude_longitude(self, node_id: str, at_s: float) -> tuple[float, float]:
+        """Where the node ``node_id`` stands on Earth at ``at_s``, as ``(latitude, longitude)``
+        in degrees."""
+        return self._to_lat_lon(self.ground_position_m(node_id, at_s))
+
+    # -- the beams ---------------------------------------------------------------
+
+    def layout_of(self, satellite_id: str) -> BeamLayout | None:
+        """The beams of ``satellite_id`` as its shell and the constellation lay them out; ``None``
+        when the world was built without a constellation, which no satellite can be."""
+        if self._constellation is None:
+            return None
+        altitude_km = self._altitudes_km[satellite_id]
+        if altitude_km not in self._layouts:
+            self._layouts[altitude_km] = layout_of(
+                self._constellation, altitude_km, band=self._constellation.service_band
+            )
+        return self._layouts[altitude_km]
+
+    def payload_of(self, satellite_id: str) -> PayloadParameters:
+        """The antenna parameters of ``satellite_id``'s beams, per beam, as TR 38.821 tabulates
+        them for the set and orbit the constellation names."""
+        constellation = self._constellation
+        assert constellation is not None
+        orbit = constellation.antenna_orbit or nearest_tabulated_orbit(
+            self._altitudes_km[satellite_id]
+        )
+        return payload_parameters(
+            SatelliteParameterSet(constellation.antenna_parameter_set),
+            orbit,
+            constellation.service_band,
+        )
+
+    def beam_of(self, satellite_id: str, ground_node_id: str, at_s: float) -> BeamPosition | None:
+        """The ``Beam`` of ``satellite_id`` whose cell holds the node ``ground_node_id`` at
+        ``at_s``; ``None`` when the node stands in none of its beams."""
+        layout = self.layout_of(satellite_id)
+        if layout is None:
+            return None
+        state = self.satellite_state(satellite_id, at_s)
+        axes = satellite_axes(state)
+        u, v = uv_coordinates(state.position_m, axes, self.ground_position_m(ground_node_id, at_s))
+        return layout.beam_at(float(u), float(v))
+
+    def serving_satellite(self, node_id: str) -> str | None:
+        """The ``Satellite Node`` that serves the ground node ``node_id``: the one a
+        ``routing.next_hop`` override on the node names and a ``Logical Link`` joins it to, or,
+        without one, the first satellite its links name. ``None`` when it is linked to none."""
+        node = self._world.nodes[node_id]
+        linked = tuple(link.satellite_node_id for link in self.links_of(node_id))
+        for destination in ("*", *sorted(key for key in node.next_hop_overrides if key != "*")):
+            next_hop = node.next_hop_overrides.get(destination)
+            if next_hop in linked:
+                return next_hop
+        return linked[0] if linked else None
+
+    # -- the rule: which satellites are observed ----------------------------------
+
+    @staticmethod
+    def _to_lat_lon(position_m: npt.NDArray[np.float64]) -> tuple[float, float]:
+        radius = float(np.linalg.norm(position_m))
+        return (
+            math.degrees(math.asin(float(position_m[2]) / radius)),
+            math.degrees(math.atan2(float(position_m[1]), float(position_m[0]))),
+        )
+
+    def _cell_of(self, position_m: npt.NDArray[np.float64]) -> tuple[int, int]:
+        latitude, longitude = self._to_lat_lon(position_m)
+        return (
+            math.floor(latitude / SCAN_CELL_DEG),
+            math.floor(longitude / SCAN_CELL_DEG),
+        )
+
+    def _cell_candidates(self, cell: tuple[int, int], at_s: float) -> tuple[str, ...]:
+        """The satellites that may be visible from anywhere in ``cell`` at ``at_s``, found by one
+        scan of the sky from the centre of the cell."""
+        cached = self._scans.get(cell)
+        if cached is not None and cached[0] == at_s:
+            return cached[1]
+        latitude = (cell[0] + 0.5) * SCAN_CELL_DEG
+        longitude = (cell[1] + 0.5) * SCAN_CELL_DEG
+        centre = ground_position_m(latitude, longitude)
+        up = centre / float(np.linalg.norm(centre))
+        ids = sorted(self._satellites)
+        positions = np.asarray(
+            [self.satellite_state(satellite_id, at_s).position_m for satellite_id in ids]
+        )
+        offset = positions - centre
+        distance = np.linalg.norm(offset, axis=-1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            sine = (offset @ up) / distance
+        elevation = np.degrees(np.arcsin(np.clip(sine, -1.0, 1.0)))
+        self.sky_scans += len(ids)
+        found = tuple(
+            satellite_id
+            for satellite_id, value in zip(ids, elevation, strict=True)
+            if value >= self._min_elevation_deg - CANDIDATE_MARGIN_DEG
+        )
+        self._scans = {cell: (at_s, found)}  # only the instant being sampled is kept
+        return found
+
+    def candidates_of(self, node_id: str, at_s: float) -> tuple[str, ...]:
+        """The satellites ``node_id`` observes at ``at_s``: those it is linked to, and the
+        candidates of the cell of the grid it stands in, by satellite id."""
+        self._read_links()
+        linked = {link.satellite_node_id for link in self.links_of(node_id)}
+        cell = self._cell_of(self.ground_position_m(node_id, at_s))
+        return tuple(sorted(linked | set(self._cell_candidates(cell, at_s))))
+
+    # -- observing ----------------------------------------------------------------
+
+    def _carrier_hz(self, node_id: str) -> tuple[float, float]:
+        """``(centre frequency, bandwidth)`` of the ground node's Radio Interface on its first link
+        to a satellite."""
+        links = self.links_of(node_id)
+        if not links:
+            return (0.0, 0.0)
+        interface = self._world.interface((node_id, links[0].ground_interface_id))
+        return interface.center_freq_hz, interface.bandwidth_hz
+
+    def observe(self, ground_node_id: str, satellite_id: str, at_s: float) -> Observation:
+        """What the ground node ``ground_node_id`` sees of ``satellite_id`` at ``at_s``."""
+        self.pair_samples += 1
+        self._read_links()
+        state = self.satellite_state(satellite_id, at_s)
+        ground = self.ground_position_m(ground_node_id, at_s)
         offset = state.position_m - ground
         slant_range = float(np.linalg.norm(offset))
-        closing = state.velocity_mps - self.ground_velocity_mps(link.ground_node_id, at_s)
+        closing = state.velocity_mps - self.ground_velocity_mps(ground_node_id, at_s)
         range_rate = float(offset @ closing) / slant_range
         up = ground / float(np.linalg.norm(ground))
         elevation = math.degrees(math.asin(float(np.clip(offset @ up / slant_range, -1.0, 1.0))))
         in_sight = elevation >= -_AT_MASK_TOLERANCE_DEG and _segment_is_clear(
             ground, state.position_m
         )
-        return {
-            "satellite_node_id": link.satellite_node_id,
-            "elevation_deg": elevation,
-            "azimuth_deg": math.degrees(
+        layout = self.layout_of(satellite_id)
+        beam: BeamPosition | None = None
+        if layout is not None:
+            axes = satellite_axes(state)
+            u, v = uv_coordinates(state.position_m, axes, ground)
+            beam = layout.beam_at(float(u), float(v))
+        carrier_hz, bandwidth_hz = self._carrier_hz(ground_node_id)
+        power: float | None = None
+        if beam is not None and self._constellation is not None and bandwidth_hz > 0.0:
+            payload = self.payload_of(satellite_id)
+            terminal = terminal_parameters(
+                TerminalKind(self._constellation.terminal_in(self._constellation.service_band))
+            )
+            power = received_power_dbm(
+                eirp_density_dbw_per_mhz=payload.eirp_density_dbw_per_mhz,
+                bandwidth_hz=bandwidth_hz,
+                beam_gain_db=beam.gain_db,
+                downlink_hz=BAND_FREQUENCIES[self._constellation.service_band].downlink_hz,
+                terminal_rx_gain_db=terminal.rx_gain_db(
+                    BAND_FREQUENCIES[self._constellation.service_band].downlink_hz
+                ),
+                slant_range_m=slant_range,
+                elevation_deg=elevation,
+                latitude_deg=self._to_lat_lon(ground)[0],
+            )
+        links = {link.satellite_node_id: link for link in self.links_of(ground_node_id)}
+        link = links.get(satellite_id)
+        if link is not None:
+            carrier_hz = link.carrier_hz
+        return Observation(
+            satellite_node_id=satellite_id,
+            elevation_deg=elevation,
+            azimuth_deg=math.degrees(
                 math.atan2(float(offset @ self._east), float(offset @ self._north))
             )
             % 360.0,
-            "slant_range_m": slant_range,
-            "range_rate_mps": range_rate,
-            "one_way_delay_s": float(one_way_delay_s(slant_range)),
-            "carrier_doppler_shift_hz": float(
-                carrier_doppler_shift_hz(range_rate, link.carrier_hz)
-            ),
-            "visible": bool(
+            slant_range_m=slant_range,
+            range_rate_mps=range_rate,
+            one_way_delay_s=float(one_way_delay_s(slant_range)),
+            carrier_doppler_shift_hz=float(carrier_doppler_shift_hz(range_rate, carrier_hz)),
+            visible=bool(
                 in_sight and elevation >= self._min_elevation_deg - _AT_MASK_TOLERANCE_DEG
             ),
-        }
+            beam=beam,
+            rx_power_dbm=power,
+        )
 
     def node_view(self, owners: set[str]) -> dict[str, Any]:
         """The satellite observables of a view whose nodes are ``owners``, each by satellite id.
 
-        A view of several nodes reports, of a satellite more than one of them is linked to, the
+        A view of several nodes reports, of a satellite more than one of them observes, the
         geometry of the first of them in id order. A view of a satellite, or of nodes linked to no
-        satellite, carries none of them.
+        satellite, carries none of them. Besides the observables by satellite, a view of one node
+        says which satellite serves it and how many ``Cell Handover`` s by beam and ``Satellite
+        Handover`` s it has had.
         """
         self._read_links()
         assert self._links is not None and self._ground_ids is not None
-        if not owners or not self._links:
-            return {}
-        observed: dict[str, dict[str, SatelliteLink]] = {}
+        observed: dict[str, dict[str, Observation]] = {}
         for node_id in sorted(owners):
-            for link in self.links_of(node_id):
-                observed.setdefault(link.satellite_node_id, {}).setdefault(node_id, link)
+            if node_id in self._satellites or not self.links_of(node_id):
+                continue
+            now = self._world.now
+            for satellite_id in self.candidates_of(node_id, now):
+                observed.setdefault(satellite_id, {}).setdefault(
+                    node_id, self.observe(node_id, satellite_id, now)
+                )
         if not observed:
             return {}
-        now = self._world.now
         seen = {
-            satellite_id: self.observe(next(iter(by_ground.values())), now)
+            satellite_id: next(iter(by_ground.values()))
             for satellite_id, by_ground in observed.items()
         }
-        return {
-            name: {satellite_id: values[key] for satellite_id, values in seen.items()}
+        view: dict[str, Any] = {
+            name: {
+                satellite_id: observation.value(key)
+                for satellite_id, observation in seen.items()
+                if observation.value(key) is not None
+            }
             for name, key in OBSERVABLES.items()
         }
+        if len(owners) == 1:
+            node_id = next(iter(owners))
+            state = self.service_state(node_id)
+            view["serving_satellite_node_id"] = self.serving_satellite(node_id)
+            view["beam_handover_count"] = state.beam_handover_count
+            view["satellite_handover_count"] = state.satellite_handover_count
+        return view
 
     def sample(self) -> list[tuple[str, dict[str, Any]]]:
-        """What every node on the ground linked to a satellite observes of it now, as
-        ``(target id, payload)`` in node and satellite order: one :data:`GEOMETRY_EVENT` each."""
+        """Take the sampling instant: observe every node on the ground linked to a satellite, keep
+        its service and its beam, trace what it sees of the satellites it is linked to and of the
+        one that serves it.
+
+        Returns the traced ``(target id, payload)`` in node and satellite order: one
+        :data:`GEOMETRY_EVENT` each. Between two instants the node is taken to have had the service
+        it had at the earlier one, so the seconds of service and of no service are counted.
+        """
         self._read_links()
         assert self._ground_ids is not None
         now = self._world.now
-        return [
-            (f"node:{node_id}", self.observe(link, now))
-            for node_id in self._ground_ids
-            for link in self.links_of(node_id)
-        ]
+        traced: list[tuple[str, dict[str, Any]]] = []
+        for node_id in self._ground_ids:
+            state = self.service_state(node_id)
+            observations = {
+                satellite_id: self.observe(node_id, satellite_id, now)
+                for satellite_id in self.candidates_of(node_id, now)
+            }
+            serving = self.serving_satellite(node_id)
+            served = serving is not None and observations[serving].visible
+            self._account_service(state, served, now)
+            if serving is not None:
+                self._follow_the_beam(state, node_id, serving, observations[serving].beam, now)
+            for satellite_id, observation in observations.items():
+                if satellite_id == serving or any(
+                    link.satellite_node_id == satellite_id for link in self.links_of(node_id)
+                ):
+                    traced.append((f"node:{node_id}", observation.payload()))
+        return traced
+
+    def _account_service(self, state: ServiceState, served: bool, now: float) -> None:
+        """Count the interval since the last sample on the side of the service the node had then,
+        and keep what it has now."""
+        if state.served is not None and now > state.sampled_at_s:
+            interval = now - state.sampled_at_s
+            if state.served:
+                state.served_s += interval
+            else:
+                state.unserved_s += interval
+        state.served = served
+        state.sampled_at_s = now
+
+    def _follow_the_beam(
+        self,
+        state: ServiceState,
+        node_id: str,
+        satellite_id: str,
+        beam: BeamPosition | None,
+        now: float,
+    ) -> None:
+        """A passage from one ``Beam`` of the serving satellite to the next is a ``Cell Handover``
+        by beam: counted and traced. Coming into a first beam, or leaving the last one, is not
+        one."""
+        index = None if beam is None else beam.index
+        previous = state.beam_index
+        state.beam_index = index
+        if index is None or previous is None or index == previous:
+            return
+        state.beam_handover_count += 1
+        self.beam_handovers.append(
+            BeamHandoverRecord(
+                sim_time_s=now,
+                node_id=node_id,
+                satellite_node_id=satellite_id,
+                previous_beam_index=previous,
+                target_beam_index=index,
+            )
+        )
+        self._world.emit(
+            BEAM_HANDOVER_EVENT,
+            f"node:{node_id}",
+            satellite_node_id=satellite_id,
+            previous_beam_index=previous,
+            target_beam_index=index,
+            handover_count=state.beam_handover_count,
+        )
+
+    def note_satellite_handover(
+        self,
+        node_id: str,
+        previous: str | None,
+        target: str | None,
+        reason: str,
+    ) -> None:
+        """Record a ``Satellite Handover`` when a routing change moved a terminal from one satellite
+        to another.
+
+        As for a ``Cell Handover`` between stations, coming to a first satellite is not a
+        handover, and neither is a change that leaves the terminal with none: the terminal then has
+        no service, which the seconds without service count.
+        """
+        if previous is None or target is None or previous == target:
+            return
+        state = self.service_state(node_id)
+        state.satellite_handover_count += 1
+        state.beam_index = None  # the beam remembered belongs to the satellite left
+        self.satellite_handovers.append(
+            SatelliteHandoverRecord(
+                sim_time_s=self._world.now,
+                node_id=node_id,
+                previous_satellite_node_id=previous,
+                target_satellite_node_id=target,
+                reason=reason,
+            )
+        )
+        self._world.emit(
+            SATELLITE_HANDOVER_EVENT,
+            f"node:{node_id}",
+            previous_satellite_node_id=previous,
+            target_satellite_node_id=target,
+            reason=reason,
+            handover_count=state.satellite_handover_count,
+        )
+
+    # -- results ------------------------------------------------------------------
+
+    def terminal_service_records(self) -> list[dict[str, Any]]:
+        """The measures of each node on the ground linked to a satellite, as plain data for the
+        run's results: its share of time with service, its seconds without, its two counts of
+        handovers kept apart, and its traffic."""
+        world = self._world
+        now = world.now
+        records: list[dict[str, Any]] = []
+        for node_id in sorted(self._service):
+            state = self._service[node_id]
+            served_s, unserved_s = state.served_s, state.unserved_s
+            if state.served is not None and now > state.sampled_at_s:
+                # The run went on after the last sample: count that interval on the side of the
+                # service the node had at the sample.
+                if state.served:
+                    served_s += now - state.sampled_at_s
+                else:
+                    unserved_s += now - state.sampled_at_s
+            total_s = served_s + unserved_s
+            records.append(
+                {
+                    "node_id": node_id,
+                    "service_share": served_s / total_s if total_s > 0.0 else 0.0,
+                    "served_s": served_s,
+                    "no_service_s": unserved_s,
+                    "beam_handover_count": state.beam_handover_count,
+                    "satellite_handover_count": state.satellite_handover_count,
+                }
+            )
+        return records
 
     # -- the coupling -------------------------------------------------------------
 
@@ -376,6 +912,59 @@ class SatelliteGeometry:
             dtype=np.bool_,
         )
 
+    # -- the state a checkpoint keeps ---------------------------------------------
+
+    def export_service(self) -> dict[str, dict[str, Any]]:
+        """What the run remembers of each node on the ground, as plain data by node id."""
+        return {
+            node_id: {
+                "beam_index": state.beam_index,
+                "served": state.served,
+                "sampled_at_s": state.sampled_at_s,
+                "served_s": state.served_s,
+                "unserved_s": state.unserved_s,
+                "beam_handover_count": state.beam_handover_count,
+                "satellite_handover_count": state.satellite_handover_count,
+            }
+            for node_id, state in sorted(self._service.items())
+        }
+
+    def import_service(self, tables: Any) -> None:
+        """Take back what :meth:`export_service` wrote.
+
+        Nothing of this state exists in a checkpoint written before it did, and then the run
+        starts its measures afresh. Anything written that is not sound is a typed refusal, as the
+        rest of a checkpoint's state is.
+        """
+        self._service.clear()
+        if not isinstance(tables, dict):
+            raise _unsound("satellite_service is not an object")
+        for node_id, table in tables.items():
+            if node_id not in self._world.nodes:
+                raise _unsound(
+                    f"satellite_service names node {node_id!r}, which the plan does not hold"
+                )
+            try:
+                written = ServiceStateTable.model_validate(table)
+            except ValidationError as error:
+                raise _unsound(f"satellite_service[{node_id!r}] is not sound: {error}") from error
+            self._service[node_id] = ServiceState(
+                beam_index=written.beam_index,
+                served=written.served,
+                sampled_at_s=written.sampled_at_s,
+                served_s=written.served_s,
+                unserved_s=written.unserved_s,
+                beam_handover_count=written.beam_handover_count,
+                satellite_handover_count=written.satellite_handover_count,
+            )
+
+
+def _unsound(message: str) -> SchemaValidationError:
+    return SchemaValidationError(
+        f"the state of the checkpoint does not fit this engine: {message}",
+        details={"reason": "checkpoint_state_invalid"},
+    )
+
 
 def _segment_is_clear(from_m: npt.ArrayLike, to_m: npt.ArrayLike) -> bool:
     """Whether the straight line from ``from_m`` to ``to_m`` passes through the Earth."""
@@ -402,8 +991,7 @@ def _segments_are_clear(
 
 
 def on_geometry_sample(world: SimulationWorld, payload: Any) -> None:
-    """A sampling instant was reached: trace what the ground sees of each satellite now, and arm
-    the next one.
+    """A sampling instant was reached: observe the ground's satellites now, and arm the next one.
 
     The period is the engine's coupling refresh interval: the geometry of a satellite is traced
     each time the engine looks at it again to refresh the coupling.
