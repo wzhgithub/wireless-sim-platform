@@ -146,22 +146,33 @@ this README (which names utilities only to speak of them).
   address it had (`twin/workspace/workspaceRoutes.ts`): `/twin` opens a place — the Binjiang park
   first, the laboratory second — as its venue and its scene's script set it out, with no run on
   screen; `/twin/workbench` opens it on the scene library and the edits (the workbench, as
-  `WorkbenchMode`); `/twin/playback?run_id=…` plays that run (`PlaybackMode`); and the addresses of
-  the high-speed corridor, the algorithm engines, the job pipeline, the run data centre, the live
-  data and the demonstrations open the sheet that holds what each page held. The frame
+  `WorkbenchMode`); `/twin/playback?run_id=…` plays that run (`PlaybackMode`); `/twin/high-speed`
+  opens the workspace on the high-speed corridor (`CorridorMode`: the corridor drawn in the
+  workspace's own scene, the way to run it on either engine and the inspection of the run in the
+  panel, the thousand terminals in a list, the breakdown of the nodes and — as a drawer — the
+  comparison of two runs, and live data bound to the nodes); and the addresses of the algorithm
+  engines, the job pipeline, the run data centre, the live data and the demonstrations open the
+  sheet that holds what each page held. The frame
   (`TwinWorkspaceFrame`) lays the screen out: the scene fills the room; the controls of the view,
   the layers and the playback float over it on frosted grounds; a panel is docked at the right
   with five pages as tabs — 概览, 基站, 终端, 实验, 数据 — the numbers of the scene always in reach
   above them; the experiment's timeline is docked under the scene; and the laboratory's workflow
   (the scene library, the action director, the recommendation of stations, the scheduling
   strategies, the origin of the data, the curves of a run) opens from the scene as drawers
-  (`WorkspaceDrawer`), which leave the scene worked beside them. Below 760 pixels of width the
-  scene stands above and the panels below. The bar above the scene is the console's own bar: the
+  (`WorkspaceDrawer`), which leave the scene worked beside them. A drawer is named once: the
+  panel it holds that carries the drawer's own name draws no heading of its own (`Panel`'s
+  `unheaded`), and the Escape key is the drawer's alone while it is open — it is marked as
+  handled, so the playback's own Escape stands down. Below 760 pixels of width the scene stands
+  above and the panels below. The bar above the scene is the console's own bar: the
   workspace claims the place of the way to the page in it (`src/layout/consoleBar.ts`) and draws
   there the place, the run, the simulation time, the engine, the load of the host and one line on
   what the scene simplifies — taken from how the scene's numbers stand (`EditStatus`) and how far
-  they may be trusted (`ConfidenceBadge`), never a sentence written into the page. The choice of
-  words stands once, in that bar. A page's panels keep the names and roles their tests address: a
+  they may be trusted (`ConfidenceBadge`), never a sentence written into the page; in the opening
+  view it names the place and the scene that are drawn and what is left out (no run, no engine
+  result). The state word follows the engine before the run: while a session's exact
+  recomputation or a job is going it reads 计算中, whatever run is on screen. The place is chosen
+  once, in that bar's select; the dock's panel shows the chosen place's card (`VenueCard`) at the
+  panel's width, and never a second select. The choice of words stands once, in that bar. A page's panels keep the names and roles their tests address: a
   panel that is not the page chosen is hidden by the `hidden` attribute, so what is folded for a
   person is folded for a test. The viewports are used as they are: a viewport is mounted only once
   its place is read, as its camera is posed when it is drawn.
@@ -218,10 +229,13 @@ it was handed over, so a test can read its parts back.
   walks, the scene's script on the timeline docked under the scene, and the drawers of the
   laboratory's workflow. A run played shows, in the window at the playhead, every station with its
   load, every terminal, the handovers as they happen, the curves of the run and its exports. Every
-  number says where it comes from and how far it may be trusted. The six sheets the workspace
-  gathers — the high-speed corridor's workbench, the comparison of the algorithm engines, the job
-  pipeline's orchestration, the run data centre, the live data of a Live Site and the factory's
-  demonstrations — hold what their pages held.
+  number says where it comes from and how far it may be trusted. `/twin/high-speed` opens the
+  high-speed corridor in the same screen: its preset drawn in the scene before any run, a run
+  launched on either engine from the panel and followed, as a job, to the run it makes, which is
+  then played in that scene; the comparison of two runs is a drawer over it. The five sheets the
+  workspace gathers — the comparison of the algorithm engines, the job pipeline's orchestration,
+  the run data centre, the live data of a Live Site and the factory's demonstrations — hold what
+  their pages held.
 
 - **计算主机** (`/host`, any signed-in user): the host's architecture and GPU model, the jobs
   pending and running, the jobs the host executes at once, and the GPU inference slots in use
