@@ -691,20 +691,31 @@ def test_the_record_reaches_the_manifest_through_the_executor_even_under_another
     assert run.manifest.metrics_summary.control_fallback_count == 0
 
 
-def test_the_record_survives_the_gateways_own_pool_which_wraps_the_pool_it_serves(
+def test_the_record_of_a_run_is_read_from_the_gateways_pool_that_computed_the_batch(
     store: Any, torch_calls: list[tuple[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The gateway hands each job a pool of its own that wraps a ``SharedGpuInferencePool`` and
-    forwards only the serving calls. The record must still be made, from the host's device."""
-    from wsim.gateway.compute import HostGpuSlots
-    from wsim.gpu_pool import detect_compute_device
+    serves its batches on the host's slots. The record of the run is read from that pool: it names
+    the device the pool handed the instance that computed the batches — here a second card, which
+    the bridge would not name for the host it sees — and the digest of the weights."""
+    from wsim.gateway.compute import HostGpuSlots, HostMultiplexedPool
 
     monkeypatch.setitem(sys.modules, "torch", standin_torch(cuda=True, calls=torch_calls))
     plan, manifests = model_plan(store)
-    slots = HostGpuSlots(
-        total_slots=2, policies={KEY: DevicePolicy}, device=detect_compute_device()
+    served_on = ComputeDevice(
+        backend="torch-cuda",
+        device="cuda:1",
+        gpu_model=STANDIN_GPU,
+        torch_version="0.0-standin",
+        cuda_version="99.0",
+        numpy_version="2.0",
     )
-    with slots.job_pool(1) as pool:
+    slots = HostGpuSlots(total_slots=2, policies={KEY: DevicePolicy}, device=served_on)
+    with slots.job_pool(1) as served:
+        assert isinstance(served, HostMultiplexedPool)  # the gateway's own wrapper
+        pool = served
+        assert pool.model_policies() == {}  # the pool has built no instance yet
+
         # Built as the executor builds it: the policy's class for the fallbacks, the pool
         # for the batches.
         bridge = TickBatchedControlBridge(
@@ -713,18 +724,19 @@ def test_the_record_survives_the_gateways_own_pool_which_wraps_the_pool_it_serve
         from wsim.engine_ref import ReferenceDiscreteEventAdapter
 
         manifest = run_simulation(plan, ReferenceDiscreteEventAdapter(), store, control_hook=bridge)
+        handed = pool.model_policies()[KEY]
 
-    assert not hasattr(pool, "model_policies")  # the wrapper does not forward what the pool knows
+    assert handed.device == served_on and handed.model_sha256 == DIGEST
     assert manifest.model_policies == {
         f"{PLUGIN}@1.0.0": PolicyModelRecord(
-            device="cuda:0", backend="torch-cuda", model_sha256=DIGEST
+            device="cuda:1", backend="torch-cuda", model_sha256=DIGEST
         )
     }
-    # The pool's instance and its batches went to the device, as the stand-in saw them; the copy
-    # the bridge keeps for the fallbacks went to the CPU, before any of them.
+    # The pool's instance and its batches went to the card the pool serves on, as the stand-in saw
+    # them; the copy the bridge keeps for the fallbacks went to the CPU, before any of them.
     placed = devices_of(torch_calls, "as_tensor")
     assert placed[0] == "torch.device('cpu')"
-    assert placed[1:] and set(placed[1:]) == {"torch.device('cuda:0')"}
+    assert placed[1:] and set(placed[1:]) == {"torch.device('cuda:1')"}
 
 
 def test_an_isolated_worker_hands_the_model_policy_the_device_of_the_host(store: Any) -> None:
