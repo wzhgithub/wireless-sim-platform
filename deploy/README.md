@@ -81,8 +81,8 @@ bash precheck.sh --registry https://registry.example.com:5000 > precheck-report.
 
 | 变体 | `WSIM_VARIANT` | 镜像名 | 内容 |
 | --- | --- | --- | --- |
-| 不带 GPU 依赖 | `cpu`（默认，不写这个参数时就是它） | `wsim-gateway:local` | 平台运行所需的 Python 依赖，按锁文件固定的版本安装。不含开发工具（pytest、mypy、ruff），也不含 Sionna RT，覆盖场和信道追踪由内置的射线投射器计算。 |
-| 带 GPU 依赖 | `gpu` | `wsim-gateway:gpu` | 不带 GPU 依赖的变体的全部内容，再加上 Sionna RT、Mitsuba、Dr.Jit、PyTorch 及其 CUDA 库，以及 Dr.Jit 需要的两个 Debian 系统库：它在处理器上计算时加载的 LLVM 库（`libllvm15`），和它的线程库所链接的 `libatomic1`。在有 NVIDIA GPU 的服务器上，覆盖场和信道追踪由 Sionna RT 计算。 |
+| 不带 GPU 依赖 | `cpu`（默认，不写这个参数时就是它） | `wsim-gateway:local` | 平台运行所需的 Python 依赖，按锁文件固定的版本安装。不含开发工具（pytest、mypy、ruff），也不含 Sionna RT。请求里不写计算方法的覆盖场由内置的射线投射器计算；仿真运行里的信道追踪由场景绑定的追踪插件计算，绑定 Sionna RT 适配器的场景在这类主机上由内置的射线投射器代算。 |
+| 带 GPU 依赖 | `gpu` | `wsim-gateway:gpu` | 不带 GPU 依赖的变体的全部内容，再加上 Sionna RT、Mitsuba、Dr.Jit、PyTorch 及其 CUDA 库，以及 Dr.Jit 需要的两个 Debian 系统库：它在处理器上计算时加载的 LLVM 库（`libllvm15`），和它的线程库所链接的 `libatomic1`。请求里不写计算方法的覆盖场由 Sionna RT 计算；仿真运行里的信道追踪仍由场景绑定的追踪插件计算，其中 Sionna RT 适配器默认使用 Sionna RT。 |
 
 两个变体都不需要在镜像里编译任何东西，只需要安装依赖。带 GPU 依赖的变体比另一个多下载约 3.3 GB，构建时间也更长。
 
@@ -296,21 +296,33 @@ docker compose -f deploy/compose.yaml cp gateway:/var/lib/wsim/tls/cert.pem ./ws
 
 **覆盖场。** 请求里不写计算方法时，由所在主机决定：装有 Sionna RT 的主机（带 GPU 依赖的变体）上由 Sionna RT 计算，其余主机上由内置的射线投射器计算。请求里明确写了方法时，按请求的来，这样可以把 Sionna RT 的结果和内置射线投射器的结果放在一起比较。主机缺少 Sionna RT 而请求要求用它时，内置的射线投射器代为计算，返回的覆盖场在 `source` 里如实写明是内置射线投射器算的，不会冒充 Sionna RT 的结果。
 
-**信道追踪。** 仿真运行里的信道追踪由场景自己决定：场景绑定哪一个追踪插件，就由那一个计算。绑定 Sionna RT 适配器（`plugins_examples.sionna_rt_channel`）的场景，在装有 Sionna RT 的主机上由 Sionna RT 计算；在没有的主机上，由内置的射线投射器代算，原因写进运行清单的 `tracer_fallback_reasons`。绑定内置射线投射器（`plugins_examples.geometry_propagation`）的场景，在任何主机上都由内置的射线投射器计算，主机不会替场景改选。场景声明“必须使用 Sionna RT”、缺少时拒绝运行的做法还没有实现；目前缺少 Sionna RT 时，一律按上面的方式代算。
+**信道追踪。** 仿真运行里的信道追踪由场景自己决定，在哪台主机上都一样：场景绑定哪一个追踪插件，就由那一个计算，主机不改写场景的绑定。原因是，同一个绑定如果在两台主机上含义不同，同一份场景的结果就会取决于它在哪台主机上运行。
+
+- 绑定 Sionna RT 适配器（`plugins_examples.sionna_rt_channel`）的场景，在装有 Sionna RT 的主机上由 Sionna RT 计算，因为适配器默认使用 Sionna RT（参数 `use_sionna_rt` 默认为 `true`）；带 GPU 依赖的变体里就是这样。在没有 Sionna RT 的主机上，适配器由内置的射线投射器代算，原因写进运行清单的 `tracer_fallback_reasons`。
+- 绑定内置射线投射器（`plugins_examples.geometry_propagation`）的场景，在任何主机上都由内置的射线投射器计算。即使主机装有 Sionna RT，也不会改由 Sionna RT 计算。要让信道追踪用上 Sionna RT，场景需要绑定 Sionna RT 适配器。
+
+**要求使用 Sionna RT。** 场景可以在场景规格（`ScenarioSpec`）里把 `requires_sionna_rt` 设为 `true`，声明它必须由 Sionna RT 计算。不写时为 `false`，之前写好的场景照旧运行。设为 `true` 之后：
+
+- 主机上没有 Sionna RT 时，编译器拒绝这个场景，错误码是 `CAPABILITY_MISMATCH`（HTTP 422），原因写明缺少 Sionna RT。拒绝发生在计算任何信道追踪之前，所以场景不会有任何部分由内置的射线投射器代算。通过网关提交这样的场景时，网关在编译之前就拒绝作业：接口返回这个错误，作业记为已取消，不产生运行。
+- 主机上有 Sionna RT 时，场景照常编译和运行。绑定 Sionna RT 适配器的信道追踪由 Sionna RT 计算，运行清单的 `tracers` 里是 `sionna_rt`，`tracer_fallback_reasons` 为空。主机同样不改写场景的绑定。这项要求保证的是主机上装有 Sionna RT；装了却算不了某个场景时（例如对某条链路找不到路径），适配器仍由内置的射线投射器代算，原因照常写进 `tracer_fallback_reasons`。
 
 **每一次运行。** 运行清单（`RunManifest`）记录下面几项，都带默认值，旧记录照常可读。其中 `tracers` 和 `tracer_fallback_reasons` 是新增的字段；`gpu_model` 和 `cuda_version` 原来就有，现在由运行填入：
 
 | 字段 | 内容 |
 | --- | --- |
-| `gpu_model`、`cuda_version` | 运行这次仿真时主机上的 GPU 型号和 CUDA 版本，由 PyTorch 报告；主机没有 GPU 时为空，运行照常进行 |
+| `gpu_model`、`cuda_version` | 运行这次仿真时主机上的 GPU 型号和 CUDA 版本，由 PyTorch 报告；主机没有 GPU 时为空，运行照常进行。这两项只说明这次运行是在哪台机器上做的，不说明它计算了什么 |
 | `tracers` | 这次运行用到的信道追踪由谁计算：`sionna_rt`（Sionna RT）、`builtin_ray_caster`（内置射线投射器）、`measured`（实测数据）、`estimate`（由模型估算：没有信道追踪时由传播模型估算，或者信道追踪里有些采样没有实测值、由模型补上）。用到几种就列出几种；一份信道追踪里既有实测采样又有模型补上的采样时，`measured` 和 `estimate` 都列出 |
 | `tracer_fallback_reasons` | 场景要求用 Sionna RT、而实际由内置射线投射器代算时的原因，例如 `sionna_rt_not_installed` 表示主机上没有安装 Sionna RT。场景自己把 Sionna RT 关掉（`use_sionna_rt` 为 `false`）不算代算，这里不会写 |
 
 这些内容保存在数据目录的 `authority.sqlite3` 中，每次运行的 `runs` 表里既有完整的运行清单，也有 `gpu_model`、`cuda_version`、`tracers` 几列。升级平台后第一次打开数据目录时，会自动补上新增的列。
 
+一个已经成功的运行，如果带着同一个运行编号再次提交，而其余内容与已保存的记录不同，存储会拒绝覆盖它（`succeeded_run_immutable`），因为运行编号对应一个结果。比较时不看 `gpu_model` 和 `cuda_version`：同一个运行在另一台 GPU 或另一版 CUDA 的主机上再次提交，算出的仍是同一个结果，记录里保留的是第一次运行所在的机器。
+
 **查看方法。** 网关提供下面两个接口：`GET /api/v1/runs/{run_id}` 返回完整的运行清单；`GET /api/v1/twin/tracers` 返回当前主机有哪些计算者、覆盖场默认由谁计算，以及 GPU 型号和 CUDA 版本。网页控制台据此在每个数旁边标注来源，这部分由外观线完成，目前还没有接上。
 
-在接上之前，覆盖场是这样计算的：网页控制台的覆盖场面板默认选中内置射线投射器，发出的请求也就写明用它；在面板里改选 Sionna RT 之后，请求才写明用 Sionna RT，此时主机装有 Sionna RT 就由它计算。因此，在装有 Sionna RT 的主机上，只有改选之后的覆盖场由 Sionna RT 计算，留在默认选项上的覆盖场仍由内置射线投射器计算；上面说的“请求里不写计算方法时由主机决定”，对这样的覆盖场不起作用。要让默认选项也跟随主机，控制台需要在用户没有选择时不写计算方法，或者提供“按主机默认”的选项。
+目前，覆盖场是这样计算的：网页控制台的覆盖场面板默认选中内置射线投射器，发出的请求也就写明用它；在面板里改选 Sionna RT 之后，请求才写明用 Sionna RT，此时主机装有 Sionna RT 就由它计算。因此，在装有 Sionna RT 的主机上，只有改选之后的覆盖场由 Sionna RT 计算，留在默认选项上的覆盖场仍由内置射线投射器计算；上面说的“请求里不写计算方法时由主机决定”，对这样的覆盖场不起作用。
+
+控制台需要这样改：只有在使用者选择了计算方法时，请求里才写计算方法（`method`）；使用者没有选择时不写，交给主机决定。这样，没有选择时的覆盖场在装有 Sionna RT 的主机上由 Sionna RT 计算，在其他主机上由内置的射线投射器计算。这项改动在 `web/` 里，属于外观线。
 
 ## 数据保存在哪里
 
@@ -334,9 +346,13 @@ docker compose -f deploy/compose.yaml cp gateway:/var/lib/wsim/tls/cert.pem ./ws
 
 如果是覆盖场，有三种可能：请求里明确写了用内置射线投射器（网页控制台的覆盖场面板默认选中它，不改选时发出的请求就是这样写的）；Sionna RT 虽然装了，但在这台机器上无法启动（显卡驱动或 CUDA 的版本不满足要求）；或者 Sionna RT 对场景里的某条链路找不到路径。无论哪一种，返回的覆盖场都会在 `source` 里写明实际的计算者，不会把内置射线投射器的结果标成 Sionna RT 的。
 
-如果是某次运行的信道追踪，说明场景绑定的是内置射线投射器的插件，或者绑定的是 Sionna RT 适配器而它代算了，具体原因见这次运行的运行清单里的 `tracer_fallback_reasons`。
+如果是某次运行的信道追踪，说明场景绑定的是内置射线投射器的插件，或者绑定的是 Sionna RT 适配器而它代算了，具体原因见这次运行的运行清单里的 `tracer_fallback_reasons`。场景绑定内置射线投射器时，即使服务器装有 Sionna RT，也由内置的射线投射器计算：主机不改写场景的绑定。要让信道追踪用上 Sionna RT，场景需要绑定 Sionna RT 适配器。
 
 想确认主机上是否有 Sionna RT，可以查看 `GET /api/v1/twin/tracers` 的返回。
+
+**要求使用 Sionna RT 的场景被拒绝（`CAPABILITY_MISMATCH`）**
+
+场景把 `requires_sionna_rt` 设为了 `true`，而网关所在的主机上没有安装 Sionna RT。带 GPU 依赖的变体装有它，不带 GPU 依赖的变体没有。换到装有 Sionna RT 的主机上运行，或者去掉场景里的这项要求；去掉之后，绑定 Sionna RT 适配器的信道追踪在没有 Sionna RT 的主机上会由内置的射线投射器代算，运行清单会如实记录。
 
 **浏览器提示连接不安全**
 
