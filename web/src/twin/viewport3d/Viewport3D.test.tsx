@@ -329,6 +329,17 @@ describe("the 3D viewport where WebGL is to be had", () => {
     expect(() => unmount()).not.toThrow()
   })
 
+  it("falls back cleanly to the plan without console errors when WebGL globals exist but context creation returns null", async () => {
+    HTMLCanvasElement.prototype.getContext = vi.fn().mockReturnValue(null) as unknown as HTMLCanvasElement["getContext"]
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+
+    render(<Harness />)
+
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("compat"))
+    expect(screen.getByRole("application", { name: "场所平面图" })).toBeDefined()
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
   it("moves its scene to a named view when one is asked for, without an error", async () => {
     render(<Harness />)
     const compass = screen.getByRole("status", { name: "指南针" })

@@ -67,7 +67,7 @@ export function SubpageShell({ title, description, extra, children }: SubpageShe
         {description !== undefined && <p>{description}</p>}
         <p className="subpage-report-context">{contextSummary(searchParams)}</p>
       </header>
-      <main className="subpage-content">{children}</main>
+      <div className="subpage-content">{children}</div>
     </div>
   )
 }

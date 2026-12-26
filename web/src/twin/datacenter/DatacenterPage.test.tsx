@@ -588,3 +588,17 @@ describe("where a slot is numbered", () => {
     expect(slotNumberOf(empty, 99, 12, 100)).toBe(12099)
   })
 })
+
+describe("when the gateway has no runs yet", () => {
+  it("asks for neither playback frames nor slot detail for an empty run id", async () => {
+    const gateway = new FakeGateway()
+    serve(gateway)
+    gateway.answer("GET", "/api/v1/runs", () => ({ status: 200, body: [] }))
+
+    renderDatacenter(gateway, "/twin/datacenter")
+
+    await screen.findByText(/共 \d+ 个字段/)
+    const playbackCalls = gateway.requests.filter((request) => request.path.includes("/playback/"))
+    expect(playbackCalls).toEqual([])
+  })
+})

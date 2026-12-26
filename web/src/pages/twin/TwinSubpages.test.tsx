@@ -312,4 +312,15 @@ describe("the library of the factory's demonstrations", () => {
     view.unmount()
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  it("renders no nested main landmark inside the console shell", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <SubpageShell title="无嵌套主区域">
+          <p>内容</p>
+        </SubpageShell>
+      </MemoryRouter>,
+    )
+    expect(container.querySelectorAll("main")).toHaveLength(0)
+  })
 })

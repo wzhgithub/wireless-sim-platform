@@ -122,10 +122,25 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
       canvas.current = fresh
       element = fresh
     }
+    // Ask this canvas for a WebGL context before constructing Three's renderer: on a browser that
+    // exposes WebGL globals without a usable GPU context (such as headless --disable-gpu),
+    // `new WebGLRenderer` logs multiple console errors before throwing. Checking here keeps the
+    // exact same one-context-per-canvas lifecycle while falling back to the 2D plan silently.
+    const contextAttrs: WebGLContextAttributes = { alpha: false, antialias: true }
+    let context: WebGLRenderingContext | WebGL2RenderingContext | null
+    try {
+      context = (element.getContext("webgl2", contextAttrs) ??
+        element.getContext("webgl", contextAttrs)) as WebGLRenderingContext | WebGL2RenderingContext | null
+    } catch {
+      context = null
+    }
+    if (context === null) {
+      latest.current.onUnavailable()
+      return
+    }
     let drawing: WebGLRenderer
     try {
-      // This is where the graphics context is opened: for this canvas, now that it is drawn on.
-      drawing = new WebGLRenderer({ canvas: element, antialias: true })
+      drawing = new WebGLRenderer({ canvas: element, context, antialias: true })
     } catch {
       // No context to draw with, or one the renderer cannot work with: the viewport draws the plan.
       latest.current.onUnavailable()

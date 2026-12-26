@@ -74,6 +74,11 @@ export function WindowTraceStepper({ runId, meta, manifest, windowIndex, onWindo
 
   // The window is read when the playhead reaches it, and never before.
   useEffect(() => {
+    if (runId === "") {
+      setFrame(null)
+      setFrameFailure(null)
+      return
+    }
     let current = true
     setFrameFailure(null)
     fetchPlaybackFrames(client, runId, { fromIdx: windowIndex, limit: 1 }).then(
@@ -97,7 +102,7 @@ export function WindowTraceStepper({ runId, meta, manifest, windowIndex, onWindo
   useEffect(() => {
     setDetail(null)
     setSlotIndex(0)
-    if (nodeId === "") {
+    if (runId === "" || nodeId === "") {
       return
     }
     let current = true
