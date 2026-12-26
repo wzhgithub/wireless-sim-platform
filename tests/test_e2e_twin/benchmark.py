@@ -93,7 +93,8 @@ class ScaleBenchmark:
     duration_s: float
     nodes: int
     base_stations: int
-    """The nodes whose profile is a base station's."""
+    """The nodes whose profile is a base station's, a gateway's or a relay's (GLOSSARY.md): a
+    gateway that terminals send to directly, and a relay that carries a cell for them."""
     terminals: int
     """The nodes whose profile is a terminal's; a scene's other nodes are neither."""
     window_ms: int
@@ -314,7 +315,8 @@ def measure_scene(
             venue_id=scene.venue.venue_id,
             duration_s=scene.scenario.duration_s,
             nodes=len(scene.scenario.nodes),
-            base_stations=_nodes_with_role(scene, NodeRole.GATEWAY),
+            base_stations=_nodes_with_role(scene, NodeRole.GATEWAY)
+            + _nodes_with_role(scene, NodeRole.RELAY),
             terminals=_nodes_with_role(scene, NodeRole.TERMINAL),
             window_ms=window_ms,
             frames=int(meta.json()["frame_count"]),

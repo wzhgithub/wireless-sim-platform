@@ -117,10 +117,11 @@ beside the park's (`campus_small.py`, `lab_studio.py`, `factory_demo.py`), each 
   street the page paints through its north backdrop; three parks; the river along the south with
   two bridges over it; and 1,474 trees;
 - **five rooftop base stations** on the page's five sites, each on a mast 4 m above the roof of the
-  core building its site names;
+  core building its site names, and a **core gateway** on the roof of the central site, under the
+  mast of its station, to which every station hands what it receives;
 - **200 terminals** where the page starts them — 144 pedestrians, 32 vehicles and 24 fixed cameras —
-  walking the page's loops, driving its rings or standing at their posts, each sending its uplink to
-  one of the five stations;
+  walking the page's loops, driving its rings or standing at their posts, each sending its uplink
+  to the core through one of the five stations;
 - the page's **32 routes**: 24 loops a walker goes around a block on, and 8 loops a car drives.
 
 The venue's frame is the page's: the district's centre is the origin, x runs east and y runs north
@@ -147,23 +148,41 @@ it, by the engine's waypoint mobility (`mob.waypoints.v1`): each mover's `Node P
 corners of its loop as offsets from where the page starts it, so it goes round the loop and comes
 back to where it began. Its route, its phase on it and its speed stay in its `metadata`.
 
-Which station serves a terminal is still fixed when the scene is built, and no handover happens in
-the park yet. A camera sends to the base station nearest to it; a pedestrian or a vehicle, which
-keeps one station for the whole run, to the one that stays nearest to it over its route during the
-run. A handover decided from a terminal's measurements by the engine's A3 policy
-(`plugins_examples/handover_a3.py`) is held back by the engine: a packet whose flow ends at one
-gateway and reaches another, as a terminal's packets do after a handover, is recorded `NO_ROUTE`
-there, because the engine forwards it towards the gateway the flow names and no path leads from
-one of the park's stations to another. The park's scene binds no handover policy until the engine
-delivers such a packet at the station that serves its sender.
+Which station serves a terminal is decided while the run lasts, as the owner asked (Q24). A camera
+is linked to the base station nearest to it. A pedestrian or a vehicle is linked to all five
+stations, the one nearest to where the page starts it named first, since the engine takes the first
+of a terminal's `Logical Link`s as its `Serving Base Station` when the run begins. From there the
+engine's A3 policy (`plugins_examples/handover_a3.py`), bound over every terminal of the park and
+asked every 200 ms, hands a terminal to the neighbouring station it hears 3 dB stronger than its
+serving station for 1 s — the reference page's own thresholds. The `Interference Coupling` of a
+terminal is built from the band and the received power and never from its links (ADR-0004), so the
+station a terminal is handed to is coupled with it already. A sixty-second run of the park hands
+over 55 times, 45 of them vehicles and 10 pedestrians, all by Event A3.
 
-For the same reason the park's stations show no resource utilisation. Their access is not
-scheduled in blocks: every Radio Interface of the park has one transmit slot in each frame of
-200 ms and sends in it, and the engine's `mac.prb_ofdma.v1` schedules a base station's downlink
-while a terminal schedules its own uplink. A park run therefore answers `0` blocks granted for
-every station on `GET /api/v1/twin/runs/{run_id}/resources`, and no carrying efficiency; three
-load levels of its traffic would not change that. Both need the engine to let a base station
-grant uplink blocks to the terminals it serves.
+Every terminal's traffic ends at the core, so a packet reaches the core through whichever station
+serves its sender when it is sent, before a handover and after it. The stations are `RELAY` nodes
+that carry the cells and forward to the core; the core is the park's one `GATEWAY`. A backhaul
+joins each station to the core on 5.8 GHz, 40 MHz, apart from the access band: a dish of 30 dBi at
+the station pointed at the core, and a frame of five slots of 0.8 ms, one for each station, so that
+the stations hand packets to the core one at a time. Each station can hand the core 250 packets a
+second; the busiest is handed 107 a second over a sixty-second run. A terminal's own transmit slot
+in the access frame caps what it can send at five packets a second. A traffic level that offered a
+station more than 250 packets a second would wait at the backhaul; that is a limit of this
+backhaul and not of the park's access.
+
+In the twin's playback the core is listed with the five stations, as a sixth `Base Station` with no
+terminal attached to it, since it is a `GATEWAY`: its uplink throughput is the whole park's.
+
+The park's stations still show no resource utilisation. Their access is not scheduled in blocks:
+every Radio Interface of the park has one transmit slot in each frame of 200 ms and sends in it,
+and the engine's `mac.prb_ofdma.v1` schedules a base station's downlink while a terminal schedules
+its own uplink. A park run therefore answers `0` blocks granted for every station on
+`GET /api/v1/twin/runs/{run_id}/resources`, and no carrying efficiency; three load levels of its
+traffic would not change that. Both need the engine to let a base station grant uplink blocks to
+the terminals it serves. The carrying efficiency counts, as a station's payload, only what the
+station itself sent and what arrived — for a station of the park, what it handed to the core — and
+never what the terminals sent it; whether a station is also to be credited with the uplink it
+receives on blocks it grants is a question the owner has yet to answer.
 
 The park is version `2.0.0` and its scene is `campus-binjiang-riverfront`. The store keeps a version
 of a venue, and the name of a scene, for the content it was first stored with, so the park rebuilt

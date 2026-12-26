@@ -33,6 +33,7 @@ from wsim.contracts import (
     ModelSpecRef,
     NodeProfile,
     NodeRole,
+    PluginBinding,
     RadioInterfaceSpec,
     ScenarioSpec,
     TrafficFlowSpec,
@@ -268,8 +269,13 @@ def scenario(
     jammers: Mapping[str, JammerSpec] | None = None,
     faults: Mapping[str, FaultSpec] | None = None,
     max_interference_distance_m: float | None = None,
+    plugin_bindings: Mapping[str, PluginBinding] | None = None,
 ) -> ScenarioSpec:
-    """A ``ScenarioSpec`` over log-distance propagation, keyed by the id of everything it holds."""
+    """A ``ScenarioSpec`` over log-distance propagation, keyed by the id of everything it holds.
+
+    ``plugin_bindings`` are the ``Control Policy Plugin`` bindings the scene runs with, by instance
+    id; a scene without any decides nothing while it runs.
+    """
     pruning = (
         InterferencePruningPolicy(max_distance_m=max_interference_distance_m)
         if max_interference_distance_m is not None
@@ -289,6 +295,7 @@ def scenario(
         faults=dict(faults or {}),
         interference_pruning=pruning,
         base_seed=base_seed,
+        plugin_bindings=dict(plugin_bindings or {}),
     )
 
 

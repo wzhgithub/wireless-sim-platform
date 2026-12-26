@@ -28,9 +28,12 @@ the railings and the street lamps, and the five facade styles of the buildings.
 
 The network
 -----------
-The network is the park's as it was before the place was rebuilt. Of the 200 terminals, 144 are
-pedestrians, 32 are vehicles and 24 are fixed cameras. The stations stand on the five sites of the
-page, on a mast 4 m above the roof each site names.
+The network is the park's as it was before the place was rebuilt, with the core its traffic ends
+at. Of the 200 terminals, 144 are pedestrians, 32 are vehicles and 24 are fixed cameras. The
+stations stand on the five sites of the page, on a mast 4 m above the roof each site names, and
+carry the park's five cells; the core gateway stands on the roof of the central site, under the
+mast of its station, and every station hands what it receives to the core over a backhaul of its
+own on another band.
 
 A pedestrian walks the loop the page starts it on and a vehicle drives its ring, each from its own
 place on its route, at the page's own speed for it, by the engine's waypoint mobility
@@ -40,15 +43,20 @@ where it began. Each pedestrian and vehicle therefore has a ``Node Profile`` of 
 it, which also lets the twin change the speed of one terminal without touching another. A camera
 stands where the page places it, 4.4 m up its pole.
 
-Which station serves a terminal is still fixed when the scenario is built: a camera sends to the
-base station nearest to it, and a pedestrian or a vehicle to the one that stays nearest to it over
-the whole of its route during the run, and each keeps its station for the whole run. A handover
-decided from the terminal's measurements by the engine's
-A3 policy (``plugins_examples.handover_a3``) needs the engine to deliver a packet at whichever
-gateway serves its sender: today a packet whose flow ends at one gateway and reaches another, as
-one does after a handover, is forwarded towards its destination and recorded ``NO_ROUTE`` when no
-path leads there, as none does between the park's stations. Until the engine settles that, the
-park's scene binds no handover policy.
+Which station serves a terminal is decided while the run lasts. A camera is linked to the station
+nearest to it. A pedestrian or a vehicle is linked to all five stations, the one nearest to where
+the page starts it named first, since the engine takes the first of a terminal's ``Logical Link``s
+as its ``Serving Base Station`` until a routing change says otherwise; from there the engine's A3
+policy (``plugins_examples.handover_a3``), asked every 200 ms what the terminal measures of its
+neighbouring cells, hands it to whichever it hears better for long enough. A terminal's traffic
+ends at the core, so it reaches the core through whichever station serves it: before a handover
+and after it alike. The ``Interference Coupling`` of a terminal is built from the band and the
+received power and never from its links (ADR-0004), so the station a terminal is handed to is
+coupled with it already.
+
+The park's access is not scheduled in blocks: its stations are granted no ``Physical Resource
+Block`` and show no ``Resource Utilisation`` or ``Carrying Efficiency`` until the engine lets a
+station grant uplink blocks to the terminals it serves.
 """
 
 from __future__ import annotations
@@ -63,12 +71,12 @@ from typing import Any
 from presets_examples.venues._common import (
     Band,
     Position,
-    along,
     base_station_radio,
     building,
     flow,
     link,
     loop_from,
+    nearest,
     node,
     path_length,
     profile,
@@ -81,14 +89,19 @@ from presets_examples.venues._common import (
 )
 from wsim.contracts import (
     BindingMap,
+    ControlScope,
     HeterogeneousNodeSpec,
     LogicalLinkSpec,
-    ModelSpecRef,
+    LinkRole,
     NodeProfile,
     NodeRole,
+    PluginBinding,
+    RadioInterfaceSpec,
     ScenarioSpec,
     TimelineAction,
     TrafficFlowSpec,
+    TriggerKind,
+    TriggerPolicy,
     TwinSceneBundle,
     TwinVenue,
     TwinVenueRef,
@@ -200,6 +213,48 @@ _SUBNET = "bj-air"
 
 #: How high a base station's antenna stands above the roof it is mounted on.
 _MAST_HEIGHT_M = 4.0
+
+# -- the core and the backhaul --------------------------------------------------
+
+#: The id of the core gateway every terminal's traffic ends at.
+CORE_ID = "core"
+#: The page's site whose roof carries the core: the central one, 中央创新区, from which no other
+#: site is farther than 443 m. The core stands on that roof, at the foot of its station's mast.
+CORE_SITE_INDEX = 2
+_BACKHAUL_SUBNET = "bj-backhaul"
+
+#: The band of the backhauls that join the five stations to the core: 5.8 GHz, as one 40 MHz
+#: block of it, apart from the access band, so that a station handing a packet to the core never
+#: interferes with what it or another station receives from the terminals.
+BACKHAUL_BAND: Band = (5.8e9, 40e6)
+BACKHAUL_TX_POWER_DBM = 30.0
+
+#: The backhauls share their band in a frame with a slot for each station, so that the stations
+#: hand packets to the core one at a time and none speaks over another. A slot is 0.8 ms, longer
+#: than the 0.704 ms a packet of the park is on the air for, and a station may start one packet
+#: in each of its slots: 250 a second. The busiest station is handed 107 packets a second over a
+#: sixty-second run. A station's access interface has a transmit slot of its own and sends
+#: nothing on it, since no traffic in the park goes down to a terminal.
+BACKHAUL_FRAME_S = 0.004
+
+#: The backhaul antenna of a station: a dish of 30 dBi and 6° of beamwidth, as a dish of 0.6 m
+#: has at 5.8 GHz, pointed from the station at the core. The station farthest from the core is
+#: 443 m away, where its 30 dBm would arrive at −97 dBm without the dish, under the −93 dBm of
+#: noise in 40 MHz; with it, at −67 dBm.
+BACKHAUL_DISH: Mapping[str, float] = {
+    "max_gain_db": 30.0,
+    "beamwidth_3db_deg": 6.0,
+    "front_to_back_db": 30.0,
+}
+
+#: The engine's own handover policy, ``plugins_examples/handover_a3.py``, which decides from a
+#: terminal's measurements of its neighbouring cells which station serves it, and how often it is
+#: asked. Its thresholds are the policy's defaults, which are the reference page's own: a
+#: neighbour 3 dB stronger than the serving station for 1 s.
+HANDOVER_PLUGIN_ID = "plugins_examples.handover_a3"
+HANDOVER_PLUGIN_VERSION = "1.0.0"
+HANDOVER_INSTANCE_ID = "handover"
+HANDOVER_INTERVAL_MS = 200.0
 
 
 # -- the reference document -----------------------------------------------------
@@ -529,14 +584,78 @@ def _movers() -> tuple[tuple[NodeProfile, HeterogeneousNodeSpec], ...]:
     return tuple(movers)
 
 
-def binjiang_profiles() -> dict[str, NodeProfile]:
-    """The park's ``Node Profile``s: a base station, a camera, and one for each pedestrian and each
-    vehicle, named for it, that walks or drives its own route at its own speed."""
+def station_profile_id(index: int) -> str:
+    """The id of the ``Node Profile`` of the base station on the page's ``index``-th site. Each
+    station has one of its own: its backhaul dish is pointed from where the station stands, and
+    it has a slot of its own in the backhaul frame."""
+    return f"bj-base-station-{index}"
+
+
+def core_position() -> Position:
+    """Where the core stands: on the roof of the central site, at the foot of its station's mast."""
+    x, y, mast_top = park_sites()[station_id(CORE_SITE_INDEX)][0]
+    return (x, y, snap(mast_top - _MAST_HEIGHT_M))
+
+
+def _dish_towards(position: Position, core: Position) -> Mapping[str, float]:
+    """A backhaul dish on a station at ``position``, pointed at the core at ``core``: the dish's
+    pattern and the direction it is pointed in, as the engine's antenna takes them."""
+    dx, dy, dz = (core[axis] - position[axis] for axis in range(3))
     return {
-        "bj-base-station": profile(
-            "bj-base-station",
-            NodeRole.GATEWAY,
+        **BACKHAUL_DISH,
+        "pointing_az_deg": snap(math.degrees(math.atan2(dy, dx)) % 360.0),
+        "pointing_el_deg": snap(math.degrees(math.atan2(dz, math.hypot(dx, dy)))),
+    }
+
+
+def _backhaul(position: Position, core: Position, slot: int) -> RadioInterfaceSpec:
+    """The backhaul Radio Interface of the station at ``position``: the shared band, the ``slot``
+    of the backhaul frame as the only one it transmits in, and a dish pointed at the core."""
+    return radio(
+        "rf1",
+        BACKHAUL_BAND,
+        tx_power_dbm=BACKHAUL_TX_POWER_DBM,
+        mac_params={
+            "frame_duration_s": BACKHAUL_FRAME_S,
+            "slots_per_frame": BASE_STATION_COUNT,
+            "tx_slots": [slot],
+        },
+        antenna="ant.directional.v1",
+        antenna_params=_dish_towards(position, core),
+    )
+
+
+def binjiang_profiles() -> dict[str, NodeProfile]:
+    """The park's ``Node Profile``s: a base station for each of the five sites, with its access
+    radio and its backhaul to the core; the core, which receives the backhauls and sends nothing;
+    a camera; and one for each pedestrian and each vehicle, named for it, that walks or drives its
+    own route at its own speed."""
+    sites = park_sites()
+    core = core_position()
+    stations = {
+        station_profile_id(index): profile(
+            station_profile_id(index),
+            NodeRole.RELAY,
             base_station_radio("rf0", ACCESS_BAND, tx_power_dbm=30.0, **ACCESS_TDMA),
+            _backhaul(position, core, index),
+        )
+        for index, (position, _district) in enumerate(sites.values())
+    }
+    return {
+        **stations,
+        "bj-core": profile(
+            "bj-core",
+            NodeRole.GATEWAY,
+            radio(
+                "rf0",
+                BACKHAUL_BAND,
+                tx_power_dbm=0.0,
+                mac_params={
+                    "frame_duration_s": BACKHAUL_FRAME_S,
+                    "slots_per_frame": BASE_STATION_COUNT,
+                    "tx_slots": [],
+                },
+            ),
         ),
         "bj-camera": profile(
             "bj-camera",
@@ -569,51 +688,51 @@ def park_terminals() -> tuple[HeterogeneousNodeSpec, ...]:
     return (*(terminal for _, terminal in _movers()), *cameras)
 
 
-#: Instants of the run at which a mover's place is read to choose the station that serves it.
-_SERVING_SAMPLES = 16
+def park_links() -> tuple[LogicalLinkSpec, ...]:
+    """Every ``Logical Link`` of the park.
 
-
-def _run_positions(terminal: HeterogeneousNodeSpec, mobility: ModelSpecRef) -> tuple[Position, ...]:
-    """Where a terminal stands at instants spread evenly over the run, its first and last
-    included: where it was placed when it does not move, and otherwise along its loop, read off
-    the corners and the speed its profile's mobility holds."""
-    x, y, z = terminal.position_m
-    if mobility.type != "mob.waypoints.v1":
-        return ((x, y, z),)
-    corners = [(0.0, 0.0, 0.0), *(tuple(point) for point in mobility.params["waypoints_m"])]
-    speed = float(mobility.params["speed_mps"])
-    placed: list[Position] = []
-    for sample in range(_SERVING_SAMPLES + 1):
-        along_x, along_y, _ = along(
-            corners, speed * DURATION_S * sample / _SERVING_SAMPLES, closed=True
-        )
-        placed.append((x + along_x, y + along_y, z))
-    return tuple(placed)
-
-
-def _serving_station(
-    terminal: HeterogeneousNodeSpec,
-    spec_profiles: Mapping[str, NodeProfile],
-    stations: Mapping[str, Position],
-) -> str:
-    """The base station that serves a terminal for the whole run.
-
-    A camera is served by the station nearest to where it stands. A pedestrian or a vehicle keeps
-    one station while it goes round its route, so it is served by the station that stays nearest
-    at its farthest: of the five, the one whose greatest distance from the terminal over the run
-    is the least.
+    A camera is linked to the station nearest to it and a mover to all five stations, the nearest
+    first, as :func:`_stations_of` says; a link is named for its terminal, for the station's place
+    in that order and for the station, so that the nearest station's link comes first in id order
+    too. Each station is joined to the core over its backhaul.
     """
-    places = _run_positions(terminal, spec_profiles[terminal.profile_id].mobility)
-    return min(
-        stations,
-        key=lambda station: (
-            max(math.dist(place[:2], stations[station][:2]) for place in places),
+    stations = {placed: position for placed, (position, _district) in park_sites().items()}
+    links = [
+        link(f"{terminal.node_id}-{rank}-{station}", terminal.node_id, station)
+        for terminal in park_terminals()
+        for rank, station in enumerate(_stations_of(terminal, stations))
+    ]
+    links.extend(
+        link(
+            f"{station}-core",
             station,
-        ),
+            CORE_ID,
+            src_interface="rf1",
+            dst_interface="rf0",
+            role=LinkRole.BACKBONE,
+        )
+        for station in stations
     )
+    return tuple(links)
 
 
-def _traffic_of(terminal: HeterogeneousNodeSpec, station_id: str) -> TrafficFlowSpec:
+def _stations_of(terminal: HeterogeneousNodeSpec, stations: Mapping[str, Position]) -> list[str]:
+    """The stations a terminal is linked to, the one that serves it when the run begins first.
+
+    The engine takes the first of a terminal's ``Logical Link``s, in id order, as its ``Serving
+    Base Station`` until a handover names another, so the station nearest to where the terminal
+    stands comes first. A camera stands still and is linked to that station alone. A pedestrian or
+    a vehicle is linked to all five, since the handover policy may move it to any of them.
+    """
+    nearest_station = nearest(terminal.position_m, stations)
+    if terminal.metadata["terminal_type"] == "fixed_camera":
+        return [nearest_station]
+    return [nearest_station, *(other for other in sorted(stations) if other != nearest_station)]
+
+
+def _traffic_of(terminal: HeterogeneousNodeSpec) -> TrafficFlowSpec:
+    """A terminal's uplink: it ends at the core, so that it is carried by whichever station serves
+    the terminal when each of its packets is sent."""
     kind = terminal.metadata["terminal_type"]
     rate_pps, arrives_at_random = {
         "pedestrian": (1.0, True),
@@ -623,7 +742,7 @@ def _traffic_of(terminal: HeterogeneousNodeSpec, station_id: str) -> TrafficFlow
     return flow(
         f"{terminal.node_id}-up",
         terminal.node_id,
-        station_id,
+        CORE_ID,
         rate_pps=rate_pps,
         stop_s=DURATION_S,
         poisson=arrives_at_random,
@@ -632,42 +751,65 @@ def _traffic_of(terminal: HeterogeneousNodeSpec, station_id: str) -> TrafficFlow
     )
 
 
+def park_flows() -> tuple[TrafficFlowSpec, ...]:
+    """The uplink of each of the park's 200 terminals, by the kind of terminal it is."""
+    return tuple(_traffic_of(terminal) for terminal in park_terminals())
+
+
+def handover_binding() -> PluginBinding:
+    """The park's binding of the A3 handover policy: over every terminal of the park, asked every
+    200 ms, with the policy's own thresholds."""
+    return PluginBinding(
+        instance_id=HANDOVER_INSTANCE_ID,
+        plugin_id=HANDOVER_PLUGIN_ID,
+        plugin_version=HANDOVER_PLUGIN_VERSION,
+        scope=ControlScope(roles=(NodeRole.TERMINAL,)),
+        trigger=TriggerPolicy(kind=TriggerKind.PERIODIC, interval_ms=HANDOVER_INTERVAL_MS),
+        params={},
+    )
+
+
 def build_campus_binjiang_scenario() -> ScenarioSpec:
-    """The park's network: 200 terminals, each sending to the base station nearest it."""
-    profiles = binjiang_profiles()
+    """The park's network: 200 terminals, each sending its uplink to the core through whichever
+    of the five base stations the engine's handover policy keeps as the best it hears."""
     sites = park_sites()
-    stations = {placed: position for placed, (position, _district) in sites.items()}
     base_stations = tuple(
         node(
             placed,
-            "bj-base-station",
+            station_profile_id(index),
             position,
             _SUBNET,
+            _BACKHAUL_SUBNET,
             metadata={"terminal_type": "base_station", "district": district},
         )
-        for placed, (position, district) in sites.items()
+        for index, (placed, (position, district)) in enumerate(sites.items())
     )
-    terminals = park_terminals()
-    links: list[LogicalLinkSpec] = []
-    flows: list[TrafficFlowSpec] = []
-    for terminal in terminals:
-        chosen = _serving_station(terminal, profiles, stations)
-        links.append(link(f"{terminal.node_id}-up", terminal.node_id, chosen))
-        flows.append(_traffic_of(terminal, chosen))
+    core = node(
+        CORE_ID,
+        "bj-core",
+        core_position(),
+        _BACKHAUL_SUBNET,
+        metadata={
+            "terminal_type": "core_gateway",
+            "district": sites[station_id(CORE_SITE_INDEX)][1],
+        },
+    )
     return scenario(
         SCENARIO_ID,
         duration_s=DURATION_S,
         path_loss_exponent=3.0,
-        profiles=profiles.values(),
-        nodes=(*base_stations, *terminals),
-        links=links,
-        flows=flows,
+        profiles=binjiang_profiles().values(),
+        nodes=(*base_stations, core, *park_terminals()),
+        links=park_links(),
+        flows=park_flows(),
         base_seed=SEED,
+        plugin_bindings={HANDOVER_INSTANCE_ID: handover_binding()},
     )
 
 
 def build_campus_binjiang_bundle(venue: TwinVenue | None = None) -> TwinSceneBundle:
-    """The park as a scene: its 200 terminals at work, with a reading taken of each kind."""
+    """The park as a scene: its 200 terminals at work, handed from station to station as they
+    move, with a reading taken of each kind."""
     venue = venue if venue is not None else build_campus_binjiang_venue()
     readings = (
         TimelineAction(
@@ -696,8 +838,9 @@ def build_campus_binjiang_bundle(venue: TwinVenue | None = None) -> TwinSceneBun
         bundle_id=BUNDLE_ID,
         name="滨江科创园：滨河园区与五座楼顶基站",
         description="按参考页面内嵌的场所数据重建的滨江科创园：核心区 63 栋楼，外围 249 栋背景楼，"
-        "街道排成 6 × 5 的网格，南面是滨江。144 名行人、32 辆车和 24 路固定监控共 200 个终端，"
-        "各自把上行业务发给离它最近的楼顶基站。",
+        "街道排成 6 × 5 的网格，南面是滨江。144 名行人、32 辆车和 24 路固定监控共 200 个终端："
+        "固定监控接入离它最近的楼顶基站；行人和车辆从离它们最近的基站接入，沿路线移动时由引擎"
+        "按终端的测量结果决定切换到哪座基站。各基站把收到的上行数据交给园区的核心网关。",
         venue=TwinVenueRef(
             venue_id=venue.venue_id, version=venue.version, sha256=sha256_canonical(venue)
         ),

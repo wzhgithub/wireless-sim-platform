@@ -1,10 +1,10 @@
 """Seam S1 — the scenes the platform ships, compiled for the Python engine as it is today.
 
 Every built-in scene is compiled with ``compile_scenario`` against the reference engine's
-capability manifest, with no plugin and no materializer injected: nothing the platform ships
-may need a primitive that does not exist yet. The structure of each network is written out
-here from the design — what it holds, what moves, and that no ``Logical Link`` joins a Radio
-Interface to itself.
+capability manifest, with the platform's own plugin registry and no materializer injected:
+nothing the platform ships may need a primitive or a plugin that does not exist yet. The
+structure of each network is written out here from the design — what it holds, what moves, which
+station serves a terminal, and that no ``Logical Link`` joins a Radio Interface to itself.
 """
 
 from __future__ import annotations
@@ -40,16 +40,19 @@ from presets_examples.venues import (
 from presets_examples.venues.campus_binjiang import reference_document
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
+    LinkRole,
     ModelSpecRef,
     NodeRole,
     ScenarioSpec,
     TrafficFlowSpec,
+    TriggerKind,
     TwinSceneBundle,
     TwinVenue,
     sha256_canonical,
 )
 from wsim.engine_ref import reference_capability_manifest
 from wsim.engine_ref.primitives import build_mobility
+from wsim.scheduler.official import official_plugins
 
 #: The ``Engine Primitive``s the Python engine provides in the wave these scenes are written.
 PRIMITIVES_OF_THE_PYTHON_ENGINE = frozenset(
@@ -176,7 +179,9 @@ def test_every_builtin_scene_compiles_for_the_python_engine(
 ) -> None:
     scene = bundles[bundle_id]
 
-    plan = compile_scenario(scene.scenario, reference_capability_manifest())
+    plan = compile_scenario(
+        scene.scenario, reference_capability_manifest(), plugins=official_plugins().manifests
+    )
 
     assert plan.expanded_scenario == scene.scenario
     assert plan.scenario_canonical_digest == sha256_canonical(scene.scenario)
@@ -249,23 +254,26 @@ def test_a_scene_built_twice_has_one_digest() -> None:
 # -- 滨江科创园 -------------------------------------------------------------
 
 
-def test_binjiang_has_five_rooftop_base_stations_and_200_terminals_of_three_kinds(
+def test_binjiang_has_five_rooftop_base_stations_a_core_and_200_terminals_of_three_kinds(
     venues: Mapping[str, TwinVenue],
 ) -> None:
+    """The park's network is five base stations on the reference page's five sites, a core gateway
+    on the roof of the central site, and 200 terminals. The stations carry the park's cells and
+    hand what they receive to the core."""
     spec = build_campus_binjiang_scenario()
     by_role = roles(spec)
 
-    assert len(by_role[NodeRole.GATEWAY]) == 5
+    assert by_role[NodeRole.RELAY] == [f"bs-{index}" for index in range(5)]
+    assert by_role[NodeRole.GATEWAY] == ["core"]
     assert len(by_role[NodeRole.TERMINAL]) == 200
     assert types(spec) == Counter(
-        {"pedestrian": 144, "vehicle": 32, "fixed_camera": 24, "base_station": 5}
+        {"pedestrian": 144, "vehicle": 32, "fixed_camera": 24, "base_station": 5, "core_gateway": 1}
     )
 
     # Each station stands on one of the reference page's five sites: at the site's own place over
     # the footprint of the core building the site names, on a mast 4 m above that roof.
     document = reference_document()
     roofs = {obstacle.obstacle_id: obstacle for obstacle in venues["campus-binjiang"].obstacles}
-    assert by_role[NodeRole.GATEWAY] == [f"bs-{index}" for index in range(5)]
     for index, site in enumerate(document["sites"]):
         station = spec.nodes[f"bs-{index}"]
         roof = roofs[site["roof"]]
@@ -276,6 +284,13 @@ def test_binjiang_has_five_rooftop_base_stations_and_200_terminals_of_three_kind
         roof_top = roof.position_m[2] + roof.size_m[2] / 2
         assert abs(z - roof_top - 4.0) < 1e-9, site["id"]
         assert station.metadata == {"terminal_type": "base_station", "district": site["district"]}
+
+    # The core stands on the roof of the central site, under the mast of the station there.
+    core, central = spec.nodes["core"], spec.nodes["bs-2"]
+    assert core.metadata == {"terminal_type": "core_gateway", "district": "中央创新区"}
+    assert core.position_m[:2] == central.position_m[:2]
+    assert central.metadata["district"] == "中央创新区"
+    assert abs(core.position_m[2] - (central.position_m[2] - 4.0)) < 1e-9
 
 
 def point_along(waypoints: Sequence[tuple[float, float, float]], share: float) -> tuple[float, ...]:
@@ -475,42 +490,54 @@ def test_a_binjiang_vehicle_is_on_a_street_of_the_park_at_every_moment_of_the_ru
             ), (terminal_id, place)
 
 
-def test_every_binjiang_terminal_sends_its_traffic_to_one_station_for_the_whole_run() -> None:
-    """Which station serves a terminal is fixed when the scenario is built. A camera sends to the
-    base station nearest to where it stands. A pedestrian or a vehicle, which keeps one station
-    while it goes round its route, sends to the one that stays nearest at its farthest point over
-    the run."""
+def test_a_binjiang_terminal_starts_with_its_nearest_station_and_may_be_handed_to_any_other() -> (
+    None
+):
+    """A terminal's traffic ends at the park's core, and it reaches the core through whichever
+    station serves it at the time. A camera is linked to the base station nearest to where it
+    stands. A pedestrian or a vehicle is linked to all five stations, the one nearest to where the
+    page starts it first — the engine takes the first of a terminal's links as the station that
+    serves it when the run begins — so that the handover policy may move it to any other. Every
+    station is joined to the core."""
     spec = build_campus_binjiang_scenario()
-    by_role = roles(spec)
-    stations = {
-        station_id: spec.nodes[station_id].position_m for station_id in by_role[NodeRole.GATEWAY]
+    stations = roles(spec)[NodeRole.RELAY]
+    where = {station_id: spec.nodes[station_id].position_m for station_id in stations}
+    backbones = {
+        (link.src_node_id, link.dst_node_id)
+        for link in spec.logical_links.values()
+        if link.link_role is LinkRole.BACKBONE
     }
+    assert backbones == {(station_id, "core") for station_id in stations}
 
-    for terminal_id in by_role[NodeRole.TERMINAL]:
+    for terminal_id in roles(spec)[NodeRole.TERMINAL]:
+        terminal = spec.nodes[terminal_id]
+        own = sorted(uplinks(spec, terminal_id, set(stations)))
+        nearest = min(
+            stations,
+            key=lambda station_id: (
+                math.dist(terminal.position_m[:2], where[station_id][:2]),
+                station_id,
+            ),
+        )
+        assert spec.logical_links[own[0]].dst_node_id == nearest, terminal_id
+        moves = terminal.metadata["terminal_type"] != "fixed_camera"
+        linked = {spec.logical_links[link_id].dst_node_id for link_id in own}
+        assert linked == (set(stations) if moves else {nearest}), terminal_id
         flows = [flow for flow in spec.traffic_flows.values() if flow.src_node_id == terminal_id]
-        assert len(flows) == 1 and flows[0].dst_node_id in stations, terminal_id
-        assert len(uplinks(spec, terminal_id, set(stations))) == 1, terminal_id
+        assert len(flows) == 1 and flows[0].dst_node_id == "core", terminal_id
 
-        if spec.nodes[terminal_id].metadata["terminal_type"] == "fixed_camera":
-            expected = min(
-                stations,
-                key=lambda station_id: (
-                    math.dist(spec.nodes[terminal_id].position_m[:2], stations[station_id][:2]),
-                    station_id,
-                ),
-            )
-        else:
-            expected = min(
-                stations,
-                key=lambda station_id: (
-                    max(
-                        math.dist(place[:2], stations[station_id][:2])
-                        for place in places_over_run(spec, terminal_id, 64)
-                    ),
-                    station_id,
-                ),
-            )
-        assert flows[0].dst_node_id == expected, terminal_id
+
+def test_the_park_binds_the_a3_handover_policy_over_its_terminals() -> None:
+    """Which station serves a terminal is decided while the run lasts: the park binds the engine's
+    A3 policy, asked every 200 ms about every terminal of the park from its own measurements."""
+    spec = build_campus_binjiang_scenario()
+
+    (binding,) = spec.plugin_bindings.values()
+    assert binding.plugin_id == "plugins_examples.handover_a3"
+    assert binding.scope.roles == (NodeRole.TERMINAL,)
+    assert binding.trigger is not None
+    assert binding.trigger.kind is TriggerKind.PERIODIC
+    assert binding.trigger.interval_ms == 200.0
 
 
 # -- 小园区 -------------------------------------------------------------------
