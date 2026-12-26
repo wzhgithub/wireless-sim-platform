@@ -403,12 +403,14 @@ export class TrafficLayer {
   }
 }
 
-/** A tag as it is drawn: its picture, where it is anchored in the place, and its size in pixels of the page. */
+/** A tag as it is drawn: its picture, where it is anchored in the place, its size in pixels of the page, and where the camera last saw it. */
 interface DrawnTag {
   readonly key: string
   readonly sprite: Sprite
   readonly pixels: { readonly width: number; readonly height: number }
   anchor: Vector3
+  /** Where its middle lies as the camera last saw it; null before the camera has, and while the tag is behind the camera. */
+  onPage: OnPage | null
 }
 
 /** A tag to draw. */
@@ -421,10 +423,28 @@ export interface TagEntry {
   readonly pixels: { readonly width: number; readonly height: number }
 }
 
+/** Where a tag is drawn on the page, in pixels of the page: its top left corner and its size. */
+export interface TagRect {
+  readonly left: number
+  readonly top: number
+  readonly width: number
+  readonly height: number
+}
+
+/** A tag's middle as the camera last saw it: in the renderer's own normalised coordinates, and how far in front of the camera it is. */
+interface OnPage {
+  readonly x: number
+  readonly y: number
+  readonly depth: number
+}
+
 /** The tags that name what is in the place, each a size in pixels whatever its distance. */
 export class TagLayer {
   readonly group = new Group()
   readonly #tags = new Map<string, DrawnTag>()
+  /** Two points lent to the layout, so that it makes none from one tag to the next. */
+  readonly #seen = new Vector3()
+  readonly #projected = new Vector3()
 
   constructor() {
     this.group.name = "tags"
@@ -449,9 +469,10 @@ export class TagLayer {
       }
       const material = new SpriteMaterial({ map: tag.texture, transparent: true, sizeAttenuation: false, depthTest: false, depthWrite: false, fog: false })
       const sprite = new Sprite(material)
+      sprite.name = tag.key
       sprite.renderOrder = 21
       this.group.add(sprite)
-      this.#tags.set(tag.key, { key: tag.key, sprite, anchor: tag.anchor.clone(), pixels: tag.pixels })
+      this.#tags.set(tag.key, { key: tag.key, sprite, anchor: tag.anchor.clone(), pixels: tag.pixels, onPage: null })
     }
   }
 
@@ -489,6 +510,8 @@ export class TagLayer {
   /**
    * Stands each tag over its anchor by so many pixels, as the camera sees it: a tag is as wide,
    * and as far above its anchor, on the page whether the anchor is near or across the park.
+   * Where each tag's middle then lies on the page is kept, so that the tag can be found again
+   * by a pixel a person clicks.
    */
   layout(camera: PerspectiveCamera, heightPx: number): void {
     if (heightPx <= 0) {
@@ -503,7 +526,59 @@ export class TagLayer {
       const worldPerPixel = (unitsPerPixel * camera.position.distanceTo(tag.anchor)) / 2
       tag.sprite.position.copy(tag.anchor).setY(tag.anchor.y + worldPerPixel * (TAG_HEIGHT_PX + 12))
       tag.sprite.scale.set(unitsPerPixel * tag.pixels.width, unitsPerPixel * tag.pixels.height, 1)
+      // In front of the camera, its middle is where the renderer puts it; behind the camera it
+      // is on no page, whatever a projection of it may say.
+      tag.onPage = null
+      this.#seen.copy(tag.sprite.position).applyMatrix4(camera.matrixWorldInverse)
+      if (this.#seen.z < 0) {
+        this.#projected.copy(tag.sprite.position).project(camera)
+        tag.onPage = { x: this.#projected.x, y: this.#projected.y, depth: -this.#seen.z }
+      }
     }
+  }
+
+  /** The rectangle of a page `widthPx` by `heightPx` a tag is drawn in, as the camera last saw it; null where no tag of that key is drawn in front of the camera. */
+  rectOf(key: string, widthPx: number, heightPx: number): TagRect | null {
+    const tag = this.#tags.get(key)
+    if (tag === undefined || tag.onPage === null) {
+      return null
+    }
+    // The renderer draws the tag as many pixels wide and high as it was made, wherever it stands.
+    return {
+      left: ((tag.onPage.x + 1) / 2) * widthPx - tag.pixels.width / 2,
+      top: ((1 - tag.onPage.y) / 2) * heightPx - tag.pixels.height / 2,
+      width: tag.pixels.width,
+      height: tag.pixels.height,
+    }
+  }
+
+  /**
+   * How far a pixel of a page lies outside the tag of a key — nothing where it lies inside —
+   * in pixels of the page; null where no tag of that key is drawn in front of the camera.
+   */
+  distanceTo(key: string, pixelX: number, pixelY: number, widthPx: number, heightPx: number): number | null {
+    const rect = this.rectOf(key, widthPx, heightPx)
+    if (rect === null) {
+      return null
+    }
+    return Math.max(rect.left - pixelX, pixelX - (rect.left + rect.width), rect.top - pixelY, pixelY - (rect.top + rect.height), 0)
+  }
+
+  /**
+   * The key of the tag drawn at a pixel of a page, or within `marginPx` of one; where several
+   * are, the nearest to the camera, which is drawn over the others. Null where none is.
+   */
+  keyAtPixel(pixelX: number, pixelY: number, widthPx: number, heightPx: number, marginPx = 0): string | null {
+    let nearest: { readonly key: string; readonly depth: number } | null = null
+    for (const tag of this.#tags.values()) {
+      const outside = this.distanceTo(tag.key, pixelX, pixelY, widthPx, heightPx)
+      const depth = tag.onPage?.depth ?? 0
+      if (outside === null || outside > marginPx || (nearest !== null && nearest.depth <= depth)) {
+        continue
+      }
+      nearest = { key: tag.key, depth }
+    }
+    return nearest?.key ?? null
   }
 
   /** Lets the pictures and the drawings go. */

@@ -161,31 +161,38 @@ export function AccessLineMark({
   const [start, end] = line.direction === "uplink" ? [from, to] : [to, from]
   const path = `M ${start.position[0]} ${start.position[1]} L ${end.position[0]} ${end.position[1]}`
   const dots = trafficFlowing ? trafficDotCount(line) : 0
+  // The line and its dots stand under one group, the dots in a group of their own: an SVG line
+  // is no container, and a browser paints nothing that is put inside it.
   return (
-    <line
-      data-access-line={`${line.terminalId}>${line.stationId}`}
-      data-direction={line.direction}
-      x1={from.position[0]}
-      y1={from.position[1]}
-      x2={to.position[0]}
-      y2={to.position[1]}
-      stroke={colour}
-      strokeOpacity={line.active ? 0.55 : 0.18}
-      strokeWidth={line.active ? 1.5 : 1}
-      {...outline}
-    >
-      {Array.from({ length: dots }, (_, index) => (
-        <circle key={index} data-traffic-dot={`${line.terminalId}>${line.stationId}`} r={2.5} fill={colour}>
-          <animateMotion
-            dur={`${TRAFFIC_DOT_SECONDS}s`}
-            begin={`${-(index / dots) * TRAFFIC_DOT_SECONDS}s`}
-            repeatCount="indefinite"
-            path={path}
-          />
-          <animate attributeName="r" values="0;2.5;0" dur={`${TRAFFIC_DOT_SECONDS}s`} begin={`${-(index / dots) * TRAFFIC_DOT_SECONDS}s`} repeatCount="indefinite" />
-        </circle>
-      ))}
-    </line>
+    <g>
+      <line
+        data-access-line={`${line.terminalId}>${line.stationId}`}
+        data-direction={line.direction}
+        x1={from.position[0]}
+        y1={from.position[1]}
+        x2={to.position[0]}
+        y2={to.position[1]}
+        stroke={colour}
+        strokeOpacity={line.active ? 0.55 : 0.18}
+        strokeWidth={line.active ? 1.5 : 1}
+        {...outline}
+      />
+      {dots > 0 && (
+        <g>
+          {Array.from({ length: dots }, (_, index) => (
+            <circle key={index} data-traffic-dot={`${line.terminalId}>${line.stationId}`} r={2.5} fill={colour}>
+              <animateMotion
+                dur={`${TRAFFIC_DOT_SECONDS}s`}
+                begin={`${-(index / dots) * TRAFFIC_DOT_SECONDS}s`}
+                repeatCount="indefinite"
+                path={path}
+              />
+              <animate attributeName="r" values="0;2.5;0" dur={`${TRAFFIC_DOT_SECONDS}s`} begin={`${-(index / dots) * TRAFFIC_DOT_SECONDS}s`} repeatCount="indefinite" />
+            </circle>
+          ))}
+        </g>
+      )}
+    </g>
   )
 }
 

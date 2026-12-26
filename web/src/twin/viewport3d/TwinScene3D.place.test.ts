@@ -6,7 +6,7 @@ import type { CoverageFieldResponseJson, PlaybackMetaJson, TerminalWindowSampleJ
 import { HANDOVER, OCCLUSION, playbackFrameFixture, playbackMetaFixture, stationSampleFixture, terminalId, terminalSampleFixture, venueFixture } from "../api/twinFixtures"
 import { buildTwinScene } from "../shared/twinScene"
 import type { TwinScene } from "../shared/twinScene"
-import { coverageOfDelta, coverageOfField } from "./coverageOverlay"
+import { coverageCellsOf, coverageOfDelta, coverageOfField } from "./coverageOverlay"
 import { coverageColour } from "../workbench/coverageMath"
 import { MARK_PX, TRAFFIC_DOT_PX } from "./marks"
 import { PLACE_COLOURS } from "./placeColours"
@@ -274,7 +274,7 @@ describe("what tells a node apart", () => {
     return points.material as PointsMaterial
   }
 
-  it("is a mark of a size in pixels, whatever the distance and the screen: drawn without shrinking with distance, and as wide on a screen of two device pixels to a pixel as on one", () => {
+  it("is a mark of a size set in pixels of the page, which does not shrink with distance", () => {
     const rig = parkRig()
     // The renderer scales a point's size by the screen's device pixels itself, so the size stays in pixels of the page.
     expect(pointsMaterialOf(rig, "mark-dot").size).toBe(MARK_PX.dot)
@@ -565,6 +565,62 @@ describe("a coverage field over the ground", () => {
     expect(rig.coverageColourAt(-10, -10)).toBe(coverageColour(-110, theme))
     expect(rig.coverageColourAt(0, 0)).toBe(coverageColour(-70, theme))
     expect(rig.coverageColourAt(0, 0)).not.toBe(rig.coverageColourAt(-10, -10))
+  })
+
+  it("lays the same cells as the plan, from the grid's first point: one cell of the grid's step for each of its points", () => {
+    // A field the gateway answers for a grid of two points by two, and one for three by three.
+    const fields: CoverageFieldResponseJson[] = [
+      fieldFixture(),
+      { ...fieldFixture(), values: [
+        [-110, -95, -80],
+        [-105, -90, -75],
+        [-100, -85, -70],
+      ] },
+    ]
+    for (const field of fields) {
+      const rig = parkRig()
+      const spec = coverageOfField(field)
+      rig.setCoverage(spec)
+      const mesh = rig.scene.getObjectByName("coverage")
+      if (!(mesh instanceof Mesh)) {
+        throw new Error("no coverage field is drawn")
+      }
+      mesh.geometry.computeBoundingBox()
+      const box = mesh.geometry.boundingBox
+      if (box === null) {
+        throw new Error("the field has no plane")
+      }
+      // The plane lies flat, its own width running east and its own height running north.
+      /** The two ends of a stretch of ground, in metres. */
+      type Ends = readonly [number, number]
+      const drawn: { readonly east: Ends; readonly north: Ends } = {
+        east: [mesh.position.x + box.min.x, mesh.position.x + box.max.x],
+        north: [-mesh.position.z + box.min.y, -mesh.position.z + box.max.y],
+      }
+      const cells = coverageCellsOf(spec)
+      const plan: { readonly east: Ends; readonly north: Ends } = {
+        east: [Math.min(...cells.map((cell) => cell.x)), Math.max(...cells.map((cell) => cell.x + spec.stepM))],
+        north: [Math.min(...cells.map((cell) => cell.y)), Math.max(...cells.map((cell) => cell.y + spec.stepM))],
+      }
+      const pairs: readonly (readonly [Ends, Ends])[] = [
+        [drawn.east, plan.east],
+        [drawn.north, plan.north],
+      ]
+      for (const [asDrawn, asPlanned] of pairs) {
+        expect(asDrawn).toEqual([expect.closeTo(asPlanned[0], 6), expect.closeTo(asPlanned[1], 6)])
+      }
+    }
+  })
+
+  it("gives a point the colour of the cell it lies in, as the plan paints that cell: the colour of the point the cell starts from", () => {
+    const rig = parkRig()
+    rig.setCoverage(coverageOfField(fieldFixture()))
+
+    // Halfway between two points of the grid is still the cell of the point to its west and south.
+    expect(rig.coverageColourAt(-5, -5)).toBe(coverageColour(-110, theme))
+    expect(rig.coverageColourAt(5, 5)).toBe(coverageColour(-70, theme))
+    // Past the last cell there is no field.
+    expect(rig.coverageColourAt(11, 0)).toBeNull()
   })
 
   it("lays a difference against a baseline in the two hues of a difference", () => {

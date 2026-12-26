@@ -8,6 +8,7 @@ import { focusPose, poseForPreset } from "./cameraRig"
 import type { CameraPose } from "./cameraRig"
 import { TwinScene3D } from "./TwinScene3D"
 import { MarkLayer } from "./marks"
+import type { TagRect } from "./marks"
 
 const shape = { stationCount: 2, terminalCount: 6 }
 
@@ -107,6 +108,123 @@ describe("the three-dimensional scene", () => {
     // The ring spreads for a moment and is gone.
     rig.advance(2)
     expect(rig.handoverPulseIds()).toEqual([])
+  })
+})
+
+/** The scene of the laboratory with the terminals named standing at other points of its ground. */
+function sceneWithTerminalsAt(places: Readonly<Record<string, readonly [number, number, number]>>): TwinScene {
+  const frame = playbackFrameFixture(0, shape)
+  return buildTwinScene({
+    venue: venueFixture(),
+    meta: playbackMetaFixture(shape),
+    frame: { ...frame, terminals: frame.terminals.map((sample) => (sample.node_id in places ? { ...sample, position_m: places[sample.node_id] ?? sample.position_m } : sample)) },
+    selectedNodeId: null,
+  })
+}
+
+/** The tag of a station as it is drawn at the rig's camera: its rectangle on a viewport 800 by 600. */
+function tagOf(rig: TwinScene3D, stationId: string): TagRect {
+  rig.syncOverlay(800, 600)
+  const tag = rig.tagRectOf(stationId, 800, 600)
+  if (tag === null) {
+    throw new Error(`no tag over ${stationId}`)
+  }
+  return tag
+}
+
+/** The pixel a share of the way across a tag and a share of the way down it. */
+function inTag(tag: TagRect, across: number, down: number): readonly [number, number] {
+  return [tag.left + tag.width * across, tag.top + tag.height * down]
+}
+
+describe("the tag that names a station", () => {
+  const named = "gnb-01"
+  const stationIn = (scene: TwinScene) => {
+    const station = scene.nodes.find((node) => node.id === named)
+    if (station === undefined) {
+      throw new Error("no station")
+    }
+    return station
+  }
+
+  it("stands over the station's mast, above its top: a pill as wide as its words and as high as a tag is read", () => {
+    const scene = sceneOf()
+    const rig = rigOf(scene)
+    rig.setPose(poseForPreset("overview", scene.bounds))
+
+    const tag = tagOf(rig, named)
+
+    // Over the mast — which stands under it — and above its top, so that the mast is not hidden
+    // by its own name.
+    const [mastX, mastY] = pixelOf(rig, stationIn(scene).position)
+    expect(tag.left).toBeLessThan(mastX)
+    expect(tag.left + tag.width).toBeGreaterThan(mastX)
+    expect(tag.top + tag.height).toBeLessThan(mastY)
+    expect(mastY - tag.top).toBeLessThan(60)
+    expect(tag.height).toBeGreaterThan(16)
+    expect(tag.height).toBeLessThan(40)
+    expect(tag.width).toBeGreaterThan(tag.height)
+  })
+
+  it("picks the station at its middle and at the ends of its words, from the whole place and from near", () => {
+    const scene = sceneOf()
+    const rig = rigOf(scene)
+
+    rig.setPose(poseForPreset("overview", scene.bounds))
+    const over = tagOf(rig, named)
+    const acrossAndDown = [
+      [0.5, 0.5],
+      [0.04, 0.5],
+      [0.96, 0.5],
+      [0.5, 0.1],
+      [0.5, 0.9],
+    ] as const
+    for (const [across, down] of acrossAndDown) {
+      const [x, y] = inTag(over, across, down)
+      expect(rig.pick(x, y, 800, 600)).toBe(named)
+    }
+
+    // A click that misses the tag by a little still picks the station; further off, it does not.
+    const [offX, offY] = inTag(over, 0, 0.5)
+    expect(rig.pick(offX - 2, offY, 800, 600)).toBe(named)
+    expect(rig.pick(offX - 12, offY, 800, 600)).not.toBe(named)
+
+    rig.setPose(focusPose(stationIn(scene).position, scene.bounds))
+    const near = tagOf(rig, named)
+    for (const [across, down] of [
+      [0.5, 0.5],
+      [0.04, 0.5],
+      [0.96, 0.5],
+    ] as const) {
+      const [x, y] = inTag(near, across, down)
+      expect(rig.pick(x, y, 800, 600)).toBe(named)
+    }
+  })
+
+  it("is picked before a terminal whose mark is drawn under it, and leaves a terminal beside it to be picked", () => {
+    const scene = sceneOf()
+    const rig = rigOf(scene)
+    rig.setPose(poseForPreset("overview", scene.bounds))
+    const tag = tagOf(rig, named)
+    // The ground a pixel shows, as a point a vehicle stands at.
+    const groundUnder = (x: number, y: number): readonly [number, number, number] => {
+      const point = rig.groundPointAt(x, y, 800, 600)
+      if (point === null) {
+        throw new Error("the pixel shows the sky")
+      }
+      return [point[0], point[1], 0.6]
+    }
+    const [middleX, middleY] = inTag(tag, 0.5, 0.5)
+    const [endX] = inTag(tag, 0.96, 0.5)
+    const besideX = tag.left + tag.width + 10
+
+    // A vehicle stands under the tag's middle, and another beside the tag.
+    rig.update(sceneWithTerminalsAt({ "ue-001": groundUnder(middleX, middleY), "ue-002": groundUnder(besideX, middleY) }))
+
+    expect(tagOf(rig, named)).toEqual(tag)
+    expect(rig.pick(middleX, middleY, 800, 600)).toBe(named)
+    expect(rig.pick(endX, middleY, 800, 600)).toBe(named)
+    expect(rig.pick(besideX, middleY, 800, 600)).toBe("ue-002")
   })
 })
 

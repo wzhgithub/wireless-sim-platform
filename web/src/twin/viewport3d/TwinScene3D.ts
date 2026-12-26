@@ -78,6 +78,7 @@ import { facadeStyleOf, hashOf, paintFacade, paintRoof } from "./facades"
 import type { FacadeStyle } from "./facades"
 import { greenFeatureOf, groundRegionOf, groundTextureSize, paintGround } from "./groundTexture"
 import { MARK_PX, MarkLayer, TAG_HEIGHT_PX, TagLayer, TrafficLayer, paintDot, paintMarkFill, paintMarkOutline, paintTag } from "./marks"
+import type { TagRect } from "./marks"
 import type { ShapeGlyph, TagEntry, TagLook } from "./marks"
 import { PLACE_COLOURS } from "./placeColours"
 import { SkyAndLight, sunDirectionWorld } from "./sky"
@@ -215,6 +216,9 @@ const BLOCKAGE_WASH_GROWTH = 1.004
 
 /** How high above a station its tag is anchored, in metres. */
 const TAG_LIFT_M = 2.5
+
+/** How many pixels outside its edge a tag still picks what it names: a click that misses the pill by a little. */
+const TAG_MARGIN_PX = 4
 
 /** The height a tag's picture is painted at, in pixels of the picture; it is drawn `TAG_HEIGHT_PX` high. */
 const TAG_PICTURE_PX = 72
@@ -648,21 +652,33 @@ export class TwinScene3D {
     return firstBoxHit(this.#obstacles, this.camera.position, this.#raycaster.ray.direction, far) ?? (hit === undefined ? null : idOf(hit.object) ?? null)
   }
 
-  /** The node whose mark, or tag, lies at one pixel of the viewport or near it; null where none does. */
+  /**
+   * The node whose mark, or tag, lies at one pixel of the viewport or near it; null where none
+   * does. A pixel inside a tag picks the node the tag names before anything else, for the tag
+   * is drawn over whatever else is at that pixel; then the nearest mark, or a station's mast top;
+   * then a tag a few pixels outside its edge, for a click that misses it by a little.
+   */
   #nodeNear(pixelX: number, pixelY: number, width: number, height: number): string | null {
+    const tagged = (marginPx: number): string | null => {
+      const key = this.#tags?.keyAtPixel(pixelX, pixelY, width, height, marginPx) ?? null
+      const id = key === null ? null : nodeIdOfTagKey(key)
+      return id !== null && this.#nodeAt.has(id) ? id : null
+    }
+    const inside = tagged(0)
+    if (inside !== null) {
+      return inside
+    }
     let best: { readonly id: string; readonly distance: number } | null = null
     for (const [id, at] of this.#nodeAt) {
       const [x, y] = this.#pixelOf(at, width, height)
-      const isStation = this.#stationOrder.includes(id)
-      // A station is picked by its mast's top and by the tag that stands a tag's height over it.
-      const dy = isStation ? Math.min(Math.abs(y - pixelY), Math.abs(y - TAG_HEIGHT_PX - 12 - pixelY)) : y - pixelY
-      const distance = Math.hypot(x - pixelX, dy)
-      const reach = isStation ? 16 : 11
+      // A station is picked by the top of its mast, and by its tag, not by the body of the mast.
+      const distance = Math.hypot(x - pixelX, y - pixelY)
+      const reach = this.#stationOrder.includes(id) ? 16 : 11
       if (distance <= reach && (best === null || distance < best.distance)) {
         best = { id, distance }
       }
     }
-    return best?.id ?? null
+    return best?.id ?? tagged(TAG_MARGIN_PX)
   }
 
   #pixelOf(at: Vector3, width: number, height: number): readonly [number, number] {
@@ -824,6 +840,17 @@ export class TwinScene3D {
     return this.#tagTexts.get(`node:${nodeId}`) ?? this.#tagTexts.get(`handover:${nodeId}`) ?? null
   }
 
+  /** The rectangle of a viewport, in pixels of the page, where the tag over a node is drawn as the camera last saw it; null where the node has no tag in front of the camera. */
+  tagRectOf(nodeId: string, width: number, height: number): TagRect | null {
+    for (const key of tagKeysOf(nodeId)) {
+      const rect = this.#tags?.rectOf(key, width, height) ?? null
+      if (rect !== null) {
+        return rect
+      }
+    }
+    return null
+  }
+
   /** The access lines as they are drawn: their colour, their dots and the way these run. */
   accessLines(): readonly DrawnAccessLine[] {
     return [...this.#lines]
@@ -861,15 +888,16 @@ export class TwinScene3D {
     return this.#coverageMesh !== null
   }
 
-  /** The colour one point of the coverage field is drawn in, as the page writes it; null where none is laid there. */
+  /** The colour one point of the ground is drawn in under the coverage field: that of the cell it lies in, as the plan paints it; null where no field is laid there. */
   coverageColourAt(x: number, y: number): string | null {
     const coverage = this.#coverage
     if (coverage === null) {
       return null
     }
     const [minX, , minY] = coverage.bounds
-    const column = Math.round((x - minX) / coverage.stepM)
-    const row = Math.round((y - minY) / coverage.stepM)
+    // A cell runs from its point to the next one.
+    const column = Math.floor((x - minX) / coverage.stepM)
+    const row = Math.floor((y - minY) / coverage.stepM)
     const value = coverage.values[row]?.[column]
     return value === undefined ? null : coverageColourOf(coverage.scale, value, this.#colours.theme, coverage.mostMbps)
   }
@@ -1730,22 +1758,38 @@ export class TwinScene3D {
     texture.magFilter = NearestFilter
     texture.minFilter = NearestFilter
     texture.needsUpdate = true
-    const [minX, maxX, minY, maxY] = coverage.bounds
-    // The picture's first row is the grid's southernmost, as the grid's values are; the plane's
-    // near edge is its south, so nothing is turned.
-    const mesh = new Mesh(
-      new PlaneGeometry(Math.max(maxX - minX, coverage.stepM), Math.max(maxY - minY, coverage.stepM)),
-      new MeshLambertMaterial({ map: texture, transparent: true, opacity: 0.62, depthWrite: false }),
-    )
+    const [minX, , minY] = coverage.bounds
+    // As the plan lays the field: one cell, of the grid's step, for each point of the grid, from
+    // the grid's first point — so the same value lies over the same ground in both. The picture's
+    // first row is the grid's southernmost, as the grid's values are; the plane's near edge is its
+    // south, so nothing is turned.
+    const width = columns * coverage.stepM
+    const depth = rows * coverage.stepM
+    const mesh = new Mesh(new PlaneGeometry(width, depth), new MeshLambertMaterial({ map: texture, transparent: true, opacity: 0.62, depthWrite: false }))
     mesh.name = "coverage"
     mesh.rotation.x = -Math.PI / 2
-    mesh.position.set((minX + maxX) / 2 + coverage.stepM / 2, this.#groundHeight + 0.25, -(minY + maxY) / 2 - coverage.stepM / 2)
+    mesh.position.set(minX + width / 2, this.#groundHeight + 0.25, -(minY + depth / 2))
     mesh.receiveShadow = true
     mesh.renderOrder = 5
     this.#place.add(mesh)
     this.#coverageMesh = mesh
     this.#coverageLegend = { ...coverageLegendOf(coverage), source: coverage.source ?? "" }
   }
+}
+
+/** The keys of the tags that name a node, in the order they stand over it: its station's tag, its own, and the mark of a handover. */
+function tagKeysOf(nodeId: string): readonly string[] {
+  return [`station:${nodeId}`, `node:${nodeId}`, `handover:${nodeId}`]
+}
+
+/** The node a tag's key names, by the prefix it was drawn under; null for a key of another kind. */
+function nodeIdOfTagKey(key: string): string | null {
+  for (const prefix of ["station:", "node:", "handover:"]) {
+    if (key.startsWith(prefix)) {
+      return key.slice(prefix.length)
+    }
+  }
+  return null
 }
 
 export { worldOf, venueOf }

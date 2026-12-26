@@ -51,7 +51,11 @@ export class SkyAndLight {
         uniform vec3 ground;
         varying float vHeight;
         void main() {
-          vec3 colour = vHeight < 0.0 ? mix(horizon, ground, smoothstep(0.0, -0.2, vHeight)) : mix(horizon, zenith, pow(smoothstep(0.0, 0.9, vHeight), 0.7));
+          // Below the horizon the sky sinks into the colour of the ground beyond the place. The
+          // step's edges rise from the first to the second, as GLSL asks: the other way round, it
+          // leaves the result undefined.
+          float below = 1.0 - smoothstep(-0.2, 0.0, vHeight);
+          vec3 colour = vHeight < 0.0 ? mix(horizon, ground, below) : mix(horizon, zenith, pow(smoothstep(0.0, 0.9, vHeight), 0.7));
           gl_FragColor = vec4(colour, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>

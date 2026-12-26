@@ -176,8 +176,9 @@ wears the same colour in both. It is drawn in the manner of the reference pages 
   page, the same on a screen of two device pixels to a pixel as on one, in the shape the plan
   draws for its type and in the colour of its station (`marks.ts`); near the camera a body stands
   under the mark (`bodies.ts`). A station stands on the roof under it, with a mast, three panels
-  and a tag that names it. Each station has a colour of its own, and its terminals and their
-  access lines wear it too.
+  and a tag that names it; a click on a mark picks its node, and a click anywhere in a station's
+  tag picks the station — over whatever stands behind the tag. Each station has a colour of its
+  own, and its terminals and their access lines wear it too.
 - **Access lines** are drawn in the station's colour, bright for the station or the terminal
   chosen on the page, with dots of traffic that run towards the station for uplink and away from
   it for downlink, as many of them as the traffic's rate. The dots are an illustration, and a word
@@ -200,8 +201,8 @@ What a page passes the viewport (`Viewport3D`, which keeps every property it had
   answer with `coverageOfField(field)` for reference-signal power or throughput, or
   `coverageOfDelta(delta)` for a difference against a baseline (`coverageOverlay.ts`); for a
   throughput field it gives `mostMbps`, the top of the scale. The field is drawn with the legend
-  beside it, in the colours the plan gives the same points, and the legend says who computed the
-  field when the page says (`source`).
+  beside it, over the same ground as the plan lays the same cells and in the colours the plan
+  gives them, and the legend says who computed the field when the page says (`source`).
 - `trafficFlowing`: false stills the dots on the lines, as while a playback is paused — in the
   scene and, where the plan stands in for it, in the plan alike; they run unless a page says
   otherwise.

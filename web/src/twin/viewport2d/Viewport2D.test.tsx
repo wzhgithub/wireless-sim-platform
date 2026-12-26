@@ -227,8 +227,10 @@ describe("the two-dimensional viewport", () => {
       linkTraffic: { "ue-001": { uplinkMbps: 0.5, downlinkMbps: 0 }, "ue-002": { uplinkMbps: 0, downlinkMbps: 3.5 } },
     })
     render(<Viewport2D scene={scene} selectedNodeId={null} onSelect={() => undefined} />)
+    // What is drawn with a line: the line, and the group its dots are drawn in beside it.
+    const drawnWith = (line: string): Element | null => document.querySelector(`[data-access-line="${line}"]`)?.parentElement ?? null
     const dotPaths = (line: string): (string | null)[] =>
-      [...(document.querySelector(`[data-access-line="${line}"]`)?.querySelectorAll("animateMotion") ?? [])].map((motion) => motion.getAttribute("path"))
+      [...(drawnWith(line)?.querySelectorAll("animateMotion") ?? [])].map((motion) => motion.getAttribute("path"))
     const node = (id: string) => scene.nodes.find((candidate) => candidate.id === id)?.position
     if (node("ue-001") === undefined || node("ue-002") === undefined) {
       throw new Error("no terminals")
@@ -244,6 +246,22 @@ describe("the two-dimensional viewport", () => {
     expect(downlink).toHaveLength(4)
     for (const path of downlink) {
       expect(path?.startsWith(`M ${node("gnb-02")![0]} ${node("gnb-02")![1]} L ${node("ue-002")![0]} ${node("ue-002")![1]}`)).toBe(true)
+    }
+  })
+
+  it("draws each dot of traffic in a group beside its line, where a browser paints it: a line is no container, and paints nothing put inside it", () => {
+    render(<Viewport2D scene={sceneOf(0)} selectedNodeId={null} onSelect={() => undefined} />)
+    const dots = [...document.querySelectorAll("[data-traffic-dot]")]
+    expect(dots.length).toBeGreaterThan(0)
+    for (const dot of dots) {
+      expect(dot.parentElement?.tagName).toBe("g")
+    }
+    // Each line and its dots are drawn under one group, where the dots run along it.
+    const lines = [...document.querySelectorAll("[data-access-line]")]
+    expect(lines.length).toBeGreaterThan(0)
+    for (const line of lines) {
+      expect(line.tagName).toBe("line")
+      expect(line.parentElement?.tagName).toBe("g")
     }
   })
 
