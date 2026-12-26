@@ -80,7 +80,8 @@ RTX_5090 = ComputeDevice(
 GEOMETRY = geometry_propagation_manifest()
 SIONNA_RT = sionna_rt_manifest()
 #: A run's record as the platform wrote it before a manifest said who computed its channel: the
-#: fields its model had then, and none of those added since.
+#: fields its model had then, ``gpu_model`` and ``cuda_version`` among them, left empty because
+#: nothing filled them; and none of those added since.
 MANIFEST_BEFORE_DATA_ORIGIN: dict[str, Any] = {
     "run_id": "run-before",
     "scenario_id": "smoke-64",
@@ -89,6 +90,8 @@ MANIFEST_BEFORE_DATA_ORIGIN: dict[str, Any] = {
     "engine_capability_api": "1.0.0",
     "sdk_version": "1.0.0",
     "cpu_arch": "darwin/arm64",
+    "gpu_model": None,
+    "cuda_version": None,
     "scenario_canonical_digest": "a" * 64,
     "build_plan_digest": "b" * 64,
     "runner_state": "succeeded",
@@ -468,13 +471,14 @@ def test_the_store_keeps_the_tracers_of_a_run_in_its_own_columns(
     assert (kept.tracers, kept.tracer_fallback_reasons) == (("builtin_ray_caster",), ())
 
 
-def _store_from_before_data_origin(tmp_path: Path) -> Path:
+def _store_from_before_data_origin(tmp_path: Path, **on_host: dict[str, Any]) -> Path:
     """A data directory written before a manifest said who computed its channel: it holds one
-    succeeded run whose record has none of the fields added since, and whose ``runs`` table has
-    no column for them."""
+    succeeded run made on ``on_host``, whose record has none of the fields added since, and whose
+    ``runs`` table has no column for them."""
     from wsim.contracts import DB_SCHEMA_PATH
     from wsim.store.sqlite_store import DB_FILENAME
 
+    recorded = {**MANIFEST_BEFORE_DATA_ORIGIN, **on_host}
     store_root = tmp_path / "store"
     store_root.mkdir()
     with closing(sqlite3.connect(store_root / DB_FILENAME)) as raw:
@@ -489,14 +493,14 @@ def _store_from_before_data_origin(tmp_path: Path) -> Path:
             " termination_reason, confidence_level, manifest_json)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                MANIFEST_BEFORE_DATA_ORIGIN["run_id"],
+                recorded["run_id"],
                 "b" * 64,
                 "darwin/arm64",
                 "live_reexec",
                 "succeeded",
                 "completed",
                 "model_assumption",
-                json.dumps(MANIFEST_BEFORE_DATA_ORIGIN),
+                json.dumps(recorded),
             ),
         )
         raw.commit()
@@ -536,6 +540,44 @@ def test_a_run_recorded_before_data_origin_and_made_again_is_the_same_run(tmp_pa
         with pytest.raises(ArtifactIntegrityError) as refused:
             store.save_run_manifest(again.model_copy(update={"termination_reason": "another"}))
 
+    assert refused.value.details["reason"] == "succeeded_run_immutable"
+
+
+#: The accelerator of the image with the GPU stack, as a run's manifest names it there.
+ON_THE_GPU_HOST: dict[str, Any] = {"gpu_model": "NVIDIA GeForce RTX 5090", "cuda_version": "12.8"}
+#: The same run on the image without it: nothing to name.
+ON_THE_PLAIN_HOST: dict[str, Any] = {"gpu_model": None, "cuda_version": None}
+
+
+@pytest.mark.parametrize(
+    ("recorded_on", "offered_from"),
+    [
+        (ON_THE_PLAIN_HOST, ON_THE_GPU_HOST),
+        (ON_THE_GPU_HOST, ON_THE_PLAIN_HOST),
+        (ON_THE_GPU_HOST, {"gpu_model": "NVIDIA RTX 6000 Ada Generation", "cuda_version": "13.0"}),
+    ],
+)
+def test_a_succeeded_run_offered_again_from_a_host_with_another_gpu_is_the_same_run(
+    tmp_path: Path, recorded_on: dict[str, Any], offered_from: dict[str, Any]
+) -> None:
+    """``gpu_model`` and ``cuda_version`` say on which machine a run was made, not what it
+    computed. A succeeded run offered again from a host with another GPU or another version of
+    CUDA computed the same thing: the store keeps the record it has and refuses nothing, and the
+    record still names the machine of the first attempt. A difference in what the run computed is
+    still refused."""
+    store_root = _store_from_before_data_origin(tmp_path, **recorded_on)
+    again = RunManifest.model_validate({**MANIFEST_BEFORE_DATA_ORIGIN, **offered_from})
+
+    with SqliteArtifactStore(store_root) as store:
+        store.save_run_manifest(again)
+        kept = store.get_run_manifest("run-before")
+        with pytest.raises(ArtifactIntegrityError) as refused:
+            store.save_run_manifest(again.model_copy(update={"termination_reason": "another"}))
+
+    assert (kept.gpu_model, kept.cuda_version) == (
+        recorded_on["gpu_model"],
+        recorded_on["cuda_version"],
+    )
     assert refused.value.details["reason"] == "succeeded_run_immutable"
 
 

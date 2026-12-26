@@ -106,6 +106,12 @@ _DATA_ORIGIN_RUN_COLUMNS: tuple[tuple[str, str], ...] = (
     ("tracer_fallback_reasons", "TEXT"),
 )
 
+#: Fields of a ``RunManifest`` that say on which machine a run was made and not what it computed.
+#: A succeeded run offered again from a host with another GPU or another version of CUDA is the
+#: same computation, and these are left out when the store decides whether a second attempt
+#: computed something else for one run id.
+_NOT_WHAT_THE_RUN_COMPUTED: frozenset[str] = frozenset({"gpu_model", "cuda_version"})
+
 
 class ExperimentRow(NamedTuple):
     """One row of the experiments table with what became of its runs, for the console's views.
@@ -139,13 +145,21 @@ def _says_something_else(manifest: RunManifest, kept_json: str) -> bool:
     The comparison is over what the record holds. A record written before a field was added to
     the manifest lacks that field, and a manifest made now carries it at its default: that is
     the same computation made again, not something else. Every field the record holds is
-    compared, and so is one it holds that the manifest no longer has.
+    compared, and so is one it holds that the manifest no longer has — except the fields that say
+    on which machine a run was made (:data:`_NOT_WHAT_THE_RUN_COMPUTED`), which are compared
+    nowhere: the same run made on another host computed the same thing.
     """
     kept = json.loads(kept_json)
     offered = json.loads(_json_text(manifest))
-    compared = {field: value for field, value in offered.items() if field in kept}
-    return set(kept) != set(compared) or canonical_json_bytes(compared) != canonical_json_bytes(
-        kept
+    not_computed = _NOT_WHAT_THE_RUN_COMPUTED
+    held = {field: value for field, value in kept.items() if field not in not_computed}
+    compared = {
+        field: value
+        for field, value in offered.items()
+        if field in kept and field not in not_computed
+    }
+    return set(held) != set(compared) or canonical_json_bytes(compared) != canonical_json_bytes(
+        held
     )
 
 
@@ -986,7 +1000,10 @@ class SqliteArtifactStore(ArtifactStore):
         that stopped early — cancelled, timed out, failed — does not replace it
         (:class:`ArtifactIntegrityError`, 409), and neither does one that succeeded with other
         content: a run's id names one result, and overwriting it would hide that the second
-        attempt computed something else. Saving the very same record again changes nothing.
+        attempt computed something else. Saving the very same record again changes nothing. The
+        GPU and the CUDA version a manifest names are not content — they say on which machine the
+        run was made — so a second attempt from another host is the same run, and the record keeps
+        naming the machine of the first.
         """
         with self._write() as conn:
             kept = conn.execute(
