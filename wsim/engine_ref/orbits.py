@@ -16,7 +16,7 @@ Frames
   a satellite is given in this frame, in metres, and its velocity in it too.
 * *The frame of a place*: metres from a place on the ground, ``x`` to the east, ``y`` to the
   north and ``z`` up. It is the frame of a ``Twin Venue``, and the one the engine reads a node's
-  ``position_m`` in: its antennas take ``z`` as up.
+  ``position_m`` in: its antennas take ``z`` as up and count an azimuth from ``x`` towards ``y``.
 
 The Earth is a sphere of 6,371 km, as in TR 38.811. A satellite's `Orbit` is a circle of radius
 ``R_E + h`` about the centre of the Earth, in a plane of one inclination, travelled at the
@@ -92,7 +92,9 @@ class SatelliteState:
 
 
 def _rotate_about_z(vector: NDArrayF, angle_rad: float) -> NDArrayF:
-    """``vector`` turned about ``z`` by ``angle_rad``, counter-clockwise seen from ``+z``."""
+    """``vector`` turned about ``z`` by ``angle_rad``, clockwise seen from ``+z``: the way a
+    direction fixed in the sky turns in the frame fixed to the Earth, as the Earth turns eastwards
+    under it."""
     cosine, sine = math.cos(angle_rad), math.sin(angle_rad)
     return np.array(
         [
@@ -286,7 +288,14 @@ class LinkGeometry:
     """The angle the satellite stands above the horizon of the place; negative when it is below."""
     azimuth_deg: float
     """The direction of the satellite from the place, in degrees clockwise from north, in
-    ``[0, 360)``."""
+    ``[0, 360)``.
+
+    The engine points an antenna by another convention: an azimuth counted from ``+x`` towards
+    ``+y`` (:func:`wsim.engine_ref.physics.boresight_vector`). In the frame of a place, where ``x``
+    is east and ``y`` is north, that angle is ``(90 − azimuth_deg) mod 360``: a satellite to the
+    east is at 90° here and at 0° for the engine, and one to the north at 0° here and at 90° for
+    the engine.
+    """
     slant_range_m: float
     """The length of the line of sight from the place to the satellite."""
     range_rate_mps: float

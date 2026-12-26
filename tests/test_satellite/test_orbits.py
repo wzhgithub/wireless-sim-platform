@@ -51,6 +51,7 @@ from wsim.engine_ref.orbits import (
     to_local_frame,
     transparent_payload_round_trip_s,
 )
+from wsim.engine_ref.physics import boresight_vector
 
 SPEED_OF_LIGHT_MPS = 299_792_458.0
 S_BAND_HZ = 2e9
@@ -491,6 +492,30 @@ def test_a_place_sees_a_satellite_overhead_at_the_zenith_and_one_beside_it_on_th
     northward = SatelliteState(place + 1_000_000.0 * north, np.zeros(3))
     assert link_geometry(northward, *PARK).azimuth_deg == pytest.approx(0.0, abs=1e-6)
     assert slant_range_m(northward.position_m, *PARK) == pytest.approx(1_000_000.0)
+
+
+def test_the_azimuth_a_place_reports_is_the_engines_turned_by_ninety_degrees() -> None:
+    """The engine points an antenna by an azimuth counted from ``+x`` towards ``+y``. In the frame
+    of a place, where ``x`` is east and ``y`` is north, that is 90° less than the azimuth a place
+    reports, which is counted clockwise from north: the vector the engine points at that angle is
+    the one from the place to the satellite."""
+    place = ground_position_m(*PARK)
+    east, north, up = local_axes(*PARK)
+    seen_at_deg, towards_the_deg = 30.0, 40.0
+    horizontal = math.cos(math.radians(seen_at_deg))
+    towards = (
+        horizontal * math.cos(math.radians(towards_the_deg)) * north
+        + horizontal * math.sin(math.radians(towards_the_deg)) * east
+        + math.sin(math.radians(seen_at_deg)) * up
+    )
+    satellite = SatelliteState(place + 1_000_000.0 * towards, np.zeros(3))
+
+    seen = link_geometry(satellite, *PARK)
+
+    assert seen.azimuth_deg == pytest.approx(towards_the_deg, abs=1e-6)
+    assert seen.elevation_deg == pytest.approx(seen_at_deg, abs=1e-6)
+    pointed = boresight_vector((90.0 - seen.azimuth_deg) % 360.0, seen.elevation_deg)
+    assert pointed == pytest.approx(seen.position_m / np.linalg.norm(seen.position_m))
 
 
 def test_the_earth_hides_a_satellite_that_is_on_its_far_side() -> None:
