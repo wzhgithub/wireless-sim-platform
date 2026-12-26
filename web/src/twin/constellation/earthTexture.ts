@@ -13,9 +13,10 @@ import type { Texture } from "three"
 import { LAND, WATER } from "./continents"
 import type { Outline } from "./continents"
 
-/** The texture's size in pixels: four to a degree of longitude, which is as fine as the
- * outlines are. */
-export const TEXTURE_WIDTH = 1440
+/** The texture's size in pixels: eight to a degree of longitude. The outlines are coarser than
+ * that, but the ground is read from four hundred kilometres up in the region of the park, where
+ * a degree spans a fifth of the view, and four pixels to a degree blurred the coasts there. */
+export const TEXTURE_WIDTH = 2880
 export const TEXTURE_HEIGHT = TEXTURE_WIDTH / 2
 
 /**
@@ -36,7 +37,7 @@ export function earthTexture(ocean: string, land: string): Texture | null {
   paintEarth(context, TEXTURE_WIDTH, TEXTURE_HEIGHT, ocean, land)
   const texture = new CanvasTexture(canvas)
   texture.colorSpace = SRGBColorSpace
-  texture.anisotropy = 4
+  texture.anisotropy = 8
   return texture
 }
 

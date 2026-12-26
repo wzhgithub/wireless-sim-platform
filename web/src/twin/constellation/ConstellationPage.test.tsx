@@ -137,6 +137,22 @@ describe("the Constellation View page", () => {
     })
   })
 
+  it("switches the reach of the beams off and on again from its legend", async () => {
+    serveConstellations()
+
+    renderPage()
+    await screen.findByRole("region", { name: "星座视图场景" })
+
+    const toggle = screen.getByRole("checkbox", { name: "波束的覆盖范围" }) as HTMLInputElement
+    expect(toggle.checked).toBe(true)
+
+    fireEvent.click(toggle)
+    expect(toggle.checked).toBe(false)
+
+    fireEvent.click(toggle)
+    expect(toggle.checked).toBe(true)
+  })
+
   it("says what is assumed: where the park stands, and how wide a beam is drawn", async () => {
     serveConstellations()
 

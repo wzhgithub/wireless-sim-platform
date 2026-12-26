@@ -15,7 +15,7 @@ merged without having been written against the console the appearance line is re
 | The orbits | One line of positions for every orbital plane of every shell (`LineLoop`), as the gateway gives it at the first instant of the span, turned about the Earth's axis by the angle the gateway gives as time moves. |
 | The satellites | A point of a fixed size in pixels (`sizeAttenuation: false`), a disc, so that a satellite is as visible from beyond the highest orbit as from the region of the park. |
 | The Feeder Stations and the park | Points of a fixed size in pixels — a square for a station, a diamond for the park — with labels placed where they are drawn, and hidden when the Earth is in the way. |
-| The reach of the beams | The line where each beam's cone meets the ground, drawn for every satellite the park sees at or above the least elevation of its shell's pattern. |
+| The reach of the beams | The line where each beam's cone meets the ground, drawn for every satellite the park sees at or above the least elevation of its shell's pattern. Near the park (within 2,500 km of it) every beam is drawn; beyond that each satellite's reach is one outline, since from there the nineteen beams of each of a hundred satellites cannot be told apart. The layer can be switched off from the legend. |
 
 Marks of a kind are told apart by shape as well as by colour. Every colour is the value of a
 design token of `web/src/index.css`, read by the token's name (`colours.ts`); the stylesheet of

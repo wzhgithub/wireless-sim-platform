@@ -1,5 +1,5 @@
-import { LineLoop, Points, Vector3 } from "three"
-import type { PointsMaterial } from "three"
+import { LineLoop, LineSegments, Points, Vector3 } from "three"
+import type { LineBasicMaterial, PointsMaterial } from "three"
 import type { MarkKind } from "./marks"
 import { describe, expect, it } from "vitest"
 import { coloursFromTokens } from "./colours"
@@ -63,6 +63,17 @@ function marksOf(rig: ConstellationScene, kind: MarkKind): Points[] {
   const found: Points[] = []
   rig.scene.traverse((object) => {
     if (object instanceof Points && object.userData["markKind"] === kind) {
+      found.push(object)
+    }
+  })
+  return found
+}
+
+/** The lines of the scene that are the reach of the beams, in whichever group they stand. */
+function beamsOf(rig: ConstellationScene): LineSegments[] {
+  const found: LineSegments[] = []
+  rig.scene.traverse((object) => {
+    if (object instanceof LineSegments && object.userData["part"] === "beamReach") {
       found.push(object)
     }
   })
@@ -316,9 +327,18 @@ describe("the Constellation View's scene", () => {
     // are below the park's horizon at that instant, and have none drawn.
     expect(rig.satellitesWithBeams()).toContain(OVERHEAD_SATELLITE_ID)
     expect(rig.satellitesWithBeams()).not.toContain(lowSatelliteId(0))
-    // Nineteen beams to a satellite, each one circle of points on the ground.
-    const circles = rig.satellitesWithBeams().length * 19
-    expect(rig.beamReachVertexCount()).toBe(circles * BEAM_CIRCLE_POINTS * 2)
+
+    // Seen from the whole constellation, each satellite's reach is one outline on the ground.
+    expect(rig.beamDetail()).toBe("footprint")
+    const satellites = rig.satellitesWithBeams().length
+    expect(rig.beamReachVertexCount()).toBe(satellites * BEAM_CIRCLE_POINTS * 2)
+    for (let vertex = 0; vertex < rig.beamReachVertexCount(); vertex += 7) {
+      expect(rig.beamReachPoint(vertex).length()).toBeCloseTo(earthRadius, 0)
+    }
+
+    // Near the park, every beam of each satellite is drawn: nineteen circles to a satellite.
+    rig.setBeamDetail("beams")
+    expect(rig.beamReachVertexCount()).toBe(satellites * 19 * BEAM_CIRCLE_POINTS * 2)
     for (let vertex = 0; vertex < rig.beamReachVertexCount(); vertex += 37) {
       expect(rig.beamReachPoint(vertex).length()).toBeCloseTo(earthRadius, 0)
     }
@@ -326,7 +346,23 @@ describe("the Constellation View's scene", () => {
     // At another instant the same satellites are seen, from elsewhere along their orbit.
     rig.setTime(0)
     expect(rig.satellitesWithBeams()).toContain(OVERHEAD_SATELLITE_ID)
-    expect(rig.beamReachVertexCount()).toBe(circles * BEAM_CIRCLE_POINTS * 2)
+    expect(rig.beamReachVertexCount()).toBe(satellites * 19 * BEAM_CIRCLE_POINTS * 2)
+  })
+
+  it("draws the reach of the beams in the colour of each satellite's shell, and leaves it out when asked", () => {
+    const rig = rigOf()
+
+    const reach = (shellId: string): LineSegments | undefined =>
+      beamsOf(rig).find((lines) => lines.userData["shellId"] === shellId)
+    expect((reach(LOW_SHELL_ID)?.material as LineBasicMaterial).color.getHex()).toBe(0x010203)
+    expect((reach(HIGH_SHELL_ID)?.material as LineBasicMaterial).color.getHex()).toBe(0x040506)
+    expect(beamsOf(rig).every((lines) => lines.visible)).toBe(true)
+
+    rig.showBeams(false)
+    expect(beamsOf(rig).every((lines) => !lines.visible)).toBe(true)
+
+    rig.showBeams(true)
+    expect(beamsOf(rig).every((lines) => lines.visible)).toBe(true)
   })
 
   it("dims the other shells when one is named, and restores them when none is", () => {

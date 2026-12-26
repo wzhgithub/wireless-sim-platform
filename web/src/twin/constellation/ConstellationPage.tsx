@@ -96,6 +96,7 @@ export function ConstellationPage(): ReactElement {
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(DEFAULT_SPEED)
   const [nearPark, setNearPark] = useState(false)
+  const [beamsShown, setBeamsShown] = useState(true)
   // The simulation time is written to the scrubber and the clock as it moves, frame by frame,
   // without the page being drawn again for each of them.
   const scrub = useRef<HTMLInputElement | null>(null)
@@ -263,6 +264,7 @@ export function ConstellationPage(): ReactElement {
             data={state.view}
             colours={colours}
             playing={playing}
+            beamsShown={beamsShown}
             speed={speed}
             view={order}
             onTime={showTime}
@@ -319,8 +321,15 @@ export function ConstellationPage(): ReactElement {
               园区（假设位置）
             </li>
             <li>
-              <span className="constellation-swatch constellation-swatch--beam" style={swatchOf(colours.shells[0])} />
-              {MARK_NAMES.beam}
+              <label className="constellation-toggle">
+                <input
+                  type="checkbox"
+                  checked={beamsShown}
+                  onChange={(event) => setBeamsShown(event.target.checked)}
+                />
+                <span className="constellation-swatch constellation-swatch--beam" style={swatchOf(colours.shells[0])} />
+                {MARK_NAMES.beam}
+              </label>
             </li>
             {shells.map((shell, index) => (
               <li key={shell.shell_id}>

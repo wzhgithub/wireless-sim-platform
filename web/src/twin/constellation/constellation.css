@@ -117,11 +117,13 @@
   pointer-events: none;
 }
 
+/* A station's label sits above its mark and the park's below it, so that where the two stand in
+ * one city, as the default does, each label is read on its own. */
 .constellation-label {
   position: absolute;
   top: 0;
   left: 0;
-  margin: -0.9rem 0 0 0.6rem;
+  margin: 0.5rem 0 0 0.6rem;
   padding: 1px 6px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -130,6 +132,10 @@
   font-size: 0.75rem;
   line-height: 1.4;
   white-space: nowrap;
+}
+
+.constellation-label[data-kind="station"] {
+  margin: -1.8rem 0 0 0.6rem;
 }
 
 /* A control floating over the scene: a translucent card of the console's, kept apart by a hairline. */
@@ -205,6 +211,19 @@
   align-items: center;
   gap: 8px;
   color: var(--foreground);
+}
+
+/* A layer of the legend that can be switched off: the reach of the beams, which over a
+ * constellation of thousands covers the ground it is drawn on. */
+.constellation-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.constellation-toggle input {
+  accent-color: var(--control);
 }
 
 /* A swatch of the legend: the shape of the mark it stands for, in the colour of its token. */

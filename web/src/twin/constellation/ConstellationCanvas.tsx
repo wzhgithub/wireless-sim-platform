@@ -22,7 +22,7 @@ import type { ReactElement, RefObject } from "react"
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js"
 import { Color, WebGLRenderer } from "three"
 import type { ConstellationColours } from "./colours"
-import { ConstellationScene } from "./ConstellationScene"
+import { BEAM_DETAIL_KM, ConstellationScene } from "./ConstellationScene"
 import type { NamedView } from "./ConstellationScene"
 import type { ConstellationViewJson } from "./types"
 
@@ -44,6 +44,8 @@ export interface ConstellationCanvasProps {
   readonly colours: ConstellationColours
   /** Whether the simulation time is carried forward. */
   readonly playing: boolean
+  /** Whether the reach of the beams is drawn on the ground; drawn unless told not to. */
+  readonly beamsShown?: boolean
   /** How many seconds of the simulation pass per second of the clock: 1 is real time. */
   readonly speed: number
   readonly view: ViewOrder
@@ -76,7 +78,7 @@ export const ASSUMED_PLACE_SUFFIX = "（假设位置）"
  */
 export const ConstellationCanvas = forwardRef<ConstellationCanvasHandle, ConstellationCanvasProps>(
   function ConstellationCanvas(
-    { data, colours, playing, speed, view, onTime, onNearPark, onUnavailable },
+    { data, colours, playing, beamsShown = true, speed, view, onTime, onNearPark, onUnavailable },
     ref,
   ): ReactElement {
     const host = useRef<HTMLDivElement | null>(null)
@@ -114,6 +116,11 @@ export const ConstellationCanvas = forwardRef<ConstellationCanvasHandle, Constel
         requestDraw.current?.()
       }
     }, [playing, speed])
+
+    useEffect(() => {
+      scene.current?.showBeams(beamsShown)
+      requestDraw.current?.()
+    }, [beamsShown, scene])
 
     const ordered = view.serial
     useEffect(() => {
@@ -162,6 +169,7 @@ export const ConstellationCanvas = forwardRef<ConstellationCanvasHandle, Constel
       const drawn = new ConstellationScene(data, colours)
       drawn.setTime(clock.current.time)
       latest.current.onTime(drawn.time())
+      const parkPosition = drawn.parkPosition()
       const control = new OrbitControls(drawn.camera, element)
       control.enableDamping = true
       control.dampingFactor = 0.08
@@ -216,6 +224,9 @@ export const ConstellationCanvas = forwardRef<ConstellationCanvasHandle, Constel
           drawn.adoptCamera(drawn.camera.position, control.target)
           again = true
         }
+        drawn.setBeamDetail(
+          drawn.camera.position.distanceTo(parkPosition) < BEAM_DETAIL_KM ? "beams" : "footprint",
+        )
         placeLabels()
         const near = drawn.nearPark()
         if (near !== lastNear) {
@@ -270,7 +281,13 @@ export const ConstellationCanvas = forwardRef<ConstellationCanvasHandle, Constel
         <canvas ref={canvas} className="constellation-canvas__drawing" />
         <div ref={labels} className="constellation-canvas__labels">
           {[...data.feeder_stations, data.park].map((place) => (
-            <span key={place.place_id} data-label-id={place.place_id} className="constellation-label" hidden>
+            <span
+              key={place.place_id}
+              data-label-id={place.place_id}
+              data-kind={place.assumed ? "park" : "station"}
+              className="constellation-label"
+              hidden
+            >
               {place.name}
               {place.assumed ? ASSUMED_PLACE_SUFFIX : ""}
             </span>
