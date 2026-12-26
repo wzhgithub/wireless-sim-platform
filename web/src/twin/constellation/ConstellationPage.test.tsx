@@ -164,6 +164,44 @@ describe("the Constellation View page", () => {
     expect(within(notes).getByText(/由引擎的轨道模型计算/)).toBeDefined()
   })
 
+  it("says where the park stands and how many beams a satellite has from the view it was given", async () => {
+    // The note follows the data: the task of the channel changes the beams, and the park the
+    // platform assumes may move. A fixed sentence would contradict the drawing.
+    const view = viewFixture()
+    gateway.answer("GET", "/api/v1/constellations", () => ({ status: 200, body: listFixture() }))
+    gateway.answer("GET", VIEW_PATH, () => ({
+      status: 200,
+      body: {
+        ...view,
+        park: { ...view.park, latitude_deg: -33.87, longitude_deg: 151.21 },
+        beams: view.beams.map((pattern) => ({ ...pattern, beam_count: 37 })),
+      },
+    }))
+
+    renderPage()
+
+    const notes = await screen.findByRole("region", { name: "数据来源与假设" })
+    expect(await within(notes).findByText(/园区的位置是假设的：南纬 33.87°、东经 151.21°/)).toBeDefined()
+    // The width is still an assumption, as the patterns say, and the count is theirs.
+    expect(within(notes).getByText(/波束的宽度暂按轨道高度估算，每颗卫星 37 个波束/)).toBeDefined()
+  })
+
+  it("does not say the width of a beam is assumed once the patterns say it is not", async () => {
+    const view = viewFixture()
+    gateway.answer("GET", "/api/v1/constellations", () => ({ status: 200, body: listFixture() }))
+    gateway.answer("GET", VIEW_PATH, () => ({
+      status: 200,
+      body: { ...view, beams: view.beams.map((pattern) => ({ ...pattern, basis: "antenna_model_v1" })) },
+    }))
+
+    renderPage()
+
+    const notes = await screen.findByRole("region", { name: "数据来源与假设" })
+    expect(await within(notes).findByText(/每颗卫星 19 个波束/)).toBeDefined()
+    expect(within(notes).queryByText(/暂按轨道高度估算/)).toBeNull()
+    expect(within(notes).queryByText(/待链路模型定义后替换/)).toBeNull()
+  })
+
   it("says what the gateway answered when it refuses the view, and draws nothing", async () => {
     gateway.answer("GET", "/api/v1/constellations", () => ({ status: 200, body: listFixture() }))
     gateway.answer("GET", VIEW_PATH, () => ({

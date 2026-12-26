@@ -22,7 +22,12 @@ import type { ConstellationColours } from "./colours"
 import { ConstellationCanvas } from "./ConstellationCanvas"
 import type { ConstellationCanvasHandle, ViewOrder } from "./ConstellationCanvas"
 import type { NamedView } from "./ConstellationScene"
-import type { ConstellationSummaryJson, ConstellationViewJson, ShellSummaryJson } from "./types"
+import type {
+  BeamPatternJson,
+  ConstellationSummaryJson,
+  ConstellationViewJson,
+  ShellSummaryJson,
+} from "./types"
 import "./constellation.css"
 
 /** The route the page is mounted at for the time being: the point of attachment that moves at
@@ -72,6 +77,41 @@ export function formatSimTime(seconds: number): string {
   const minutes = Math.floor((whole % 3600) / 60)
   const rest = String(whole % 60).padStart(2, "0")
   return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${rest}` : `${minutes}:${rest}`
+}
+
+/** A latitude as the console writes it: north or south of the equator, and no more digits than
+ * it has. */
+export function formatLatitude(degrees: number): string {
+  return `${degrees < 0 ? "南纬" : "北纬"} ${Math.abs(degrees).toLocaleString("zh-CN", { maximumFractionDigits: 4 })}°`
+}
+
+/** A longitude as the console writes it: east or west of Greenwich, and no more digits than it
+ * has. */
+export function formatLongitude(degrees: number): string {
+  return `${degrees < 0 ? "西经" : "东经"} ${Math.abs(degrees).toLocaleString("zh-CN", { maximumFractionDigits: 4 })}°`
+}
+
+/** What the basis of a beam pattern says while its width is taken from the shell's altitude alone,
+ * and not from a model of the antenna. */
+const ASSUMED_BEAM_BASIS = "assumed_from_altitude"
+
+/** How many beams a satellite has, by the patterns of a view: one count when every shell's is the
+ * same, and each of them when they differ. */
+function beamCounts(patterns: readonly BeamPatternJson[]): string {
+  return [...new Set(patterns.map((pattern) => pattern.beam_count))].sort((one, other) => one - other).join("、")
+}
+
+/** How the notes speak of a satellite's beams. The width is said to be an assumption only while
+ * every pattern says it is one: the task of the channel replaces the assumption, and the note
+ * must not outlive it. */
+export function beamNote(patterns: readonly BeamPatternJson[]): string | null {
+  if (patterns.length === 0) {
+    return null
+  }
+  const perSatellite = `每颗卫星 ${beamCounts(patterns)} 个波束`
+  return patterns.every((pattern) => pattern.basis === ASSUMED_BEAM_BASIS)
+    ? `波束的宽度暂按轨道高度估算，${perSatellite}；待链路模型定义后替换。`
+    : `${perSatellite}，宽度与方向按网关给出的波束模型绘制。`
 }
 
 /** The query parameter that names the constellation the page opens on. */
@@ -198,6 +238,9 @@ export function ConstellationPage(): ReactElement {
       : namedShell === undefined
         ? VIEW_NAMES.whole
         : `${VIEW_NAMES.shell}：${shellLabel(namedShell)}`
+  // What the notes say of a satellite's beams is read from the view, so that it cannot contradict
+  // the drawing when the task of the channel changes the beams.
+  const beamsNote = state.view === null ? null : beamNote(state.view.beams)
 
   return (
     <section className="constellation-page twin-page" aria-labelledby="constellation-view-title">
@@ -356,8 +399,13 @@ export function ConstellationPage(): ReactElement {
         <h2>数据来源与假设</h2>
         <ul>
           <li>卫星和轨道的位置由引擎的轨道模型计算，视图与运行结果不会不一致；两个采样时刻之间按直线插值。</li>
-          <li>园区的位置是假设的：北纬 30°、东经 120°。</li>
-          <li>波束的宽度暂按轨道高度估算，每颗卫星 19 个波束；待链路模型定义后替换。</li>
+          {/* Where the park stands is read from the view too, for the same reason. */}
+          <li>
+            {state.view === null
+              ? "园区的位置是假设的。"
+              : `园区的位置是假设的：${formatLatitude(state.view.park.latitude_deg)}、${formatLongitude(state.view.park.longitude_deg)}。`}
+          </li>
+          {beamsNote !== null && <li>{beamsNote}</li>}
           <li>波束的覆盖范围只画出园区上空可见的卫星。</li>
         </ul>
       </section>
