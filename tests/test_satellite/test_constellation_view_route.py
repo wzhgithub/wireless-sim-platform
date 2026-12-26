@@ -353,13 +353,26 @@ def test_a_step_too_small_to_sample_the_span_is_refused_before_any_instant_is_bu
 
 
 def test_the_view_of_a_constellation_is_the_same_whenever_it_is_asked(client: TestClient) -> None:
-    first = client.get(VIEW, params={"from_s": 100, "to_s": 160, "step_s": 10}).json()
-    again = client.get(VIEW, params={"from_s": 100, "to_s": 160, "step_s": 10}).json()
+    # A view built once is kept by the gateway and answered again. A second ask that finds it kept
+    # proves nothing about the view: it is handed the very object the first ask built. The cache is
+    # let go before each ask, so that each answer is built again, from the constellation and the
+    # span alone — and the cache's own account says so: a miss each time, never a hit.
+    span = {"from_s": 100, "to_s": 160, "step_s": 10}
+    constellation_view_cache_clear()
+    first = client.get(VIEW, params=span).json()
+    constellation_view_cache_clear()
+
+    again = client.get(VIEW, params=span).json()
 
     assert again == first
     # Both were answers of the view, and not one refusal twice.
     assert first["times_s"] == [100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0]
     assert len(first["satellites"]) == 72
+    # The second answer was built again: nothing was kept when it was asked for, and what is kept
+    # now is the one view that ask built, of seven instants and 72 satellites.
+    kept = constellation_view_cache_info()
+    assert (kept.hits, kept.misses, kept.currsize) == (0, 1, 1)
+    assert kept.positions == 7 * 72
 
 
 def test_the_route_answers_a_view_asked_for_again_from_a_cache_bounded_by_what_it_holds(
