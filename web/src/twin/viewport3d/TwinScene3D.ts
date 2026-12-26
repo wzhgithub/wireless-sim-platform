@@ -76,7 +76,7 @@ import { coverageColourOf, coverageLegendOf, sharesOf } from "./coverageOverlay"
 import type { CoverageOverlaySpec, LegendTick } from "./coverageOverlay"
 import { facadeStyleOf, hashOf, paintFacade, paintRoof } from "./facades"
 import type { FacadeStyle } from "./facades"
-import { greenFeatureOf, groundTextureSize, paintGround } from "./groundTexture"
+import { greenFeatureOf, groundRegionOf, groundTextureSize, paintGround } from "./groundTexture"
 import { MARK_PX, MarkLayer, TAG_HEIGHT_PX, TagLayer, TrafficLayer, paintDot, paintMarkFill, paintMarkOutline, paintTag } from "./marks"
 import type { ShapeGlyph, TagEntry, TagLook } from "./marks"
 import { PLACE_COLOURS } from "./placeColours"
@@ -1039,8 +1039,6 @@ export class TwinScene3D {
     const { minX, maxX, minY, maxY, minZ } = twin.bounds
     this.#bounds = boundsOfScene(twin.bounds)
     this.#groundHeight = minZ
-    const width = Math.max(maxX - minX, 1)
-    const depth = Math.max(maxY - minY, 1)
     const reach = reachOf(twin.bounds)
     const centre = worldOf([(minX + maxX) / 2, (minY + maxY) / 2, minZ])
     const colours = PLACE_COLOURS
@@ -1051,15 +1049,19 @@ export class TwinScene3D {
     this.#shadowFocus = ""
     this.#shadowDirty = true
 
-    // The ground: one picture painted from the venue's own scenery, where a canvas can be painted on.
+    // The ground: one picture painted from the venue's own scenery, where a canvas can be painted
+    // on. It covers the place and an apron of ground beyond it, so that the place does not end at
+    // a line: a street or the water that runs the width of the place runs on to the edge of the
+    // picture, and the land beyond is the paving's own colour.
+    const region = groundRegionOf(twin.bounds)
     const size = groundTextureSize(twin.bounds)
-    const picture = paintPicture(size.width, size.height, (drawing) => paintGround(drawing, twin, colours, size))
+    const picture = paintPicture(size.width, size.height, (drawing) => paintGround(drawing, twin, colours, size, region))
     const groundTexture = textureOf(picture, false)
     this.#groundTextured = groundTexture !== null
-    const ground = new Mesh(new PlaneGeometry(width, depth), new MeshLambertMaterial({ color: groundTexture === null ? colours.paving : "#ffffff", map: groundTexture }))
+    const ground = new Mesh(new PlaneGeometry(region.maxX - region.minX, region.maxY - region.minY), new MeshLambertMaterial({ color: groundTexture === null ? colours.paving : "#ffffff", map: groundTexture }))
     ground.name = "ground"
     ground.rotation.x = -Math.PI / 2
-    ground.position.copy(centre)
+    ground.position.copy(worldOf([(region.minX + region.maxX) / 2, (region.minY + region.maxY) / 2, minZ]))
     ground.receiveShadow = true
     this.#place.add(ground)
     this.#groundLayers = groundLayersOf(twin)

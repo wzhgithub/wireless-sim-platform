@@ -42,12 +42,34 @@ export interface GroundDrawing {
 /** A pavement is this wide on either side of a carriageway. */
 export const PAVEMENT_WIDTH_M = 4
 
-/** The long side of the ground's picture, by the size of the place: enough pixels that a street close up is crisp, and no more than an ordinary graphics card keeps comfortably. */
+/**
+ * How far the ground's picture reaches beyond the venue's bounds on every side, as a share of
+ * the place's longer side. A place seen from above does not end at a line: the ground goes on
+ * past its last building, and a street or a stretch of water that runs the width of the place
+ * runs on to the edge of the picture, as a city's streets do.
+ */
+export const GROUND_APRON_SHARE = 0.15
+
+/** The longest side the picture of the ground is made: no more than an ordinary graphics card keeps comfortably. */
+const MOST_PICTURE_PX = 6144
+
+/** The ground the picture is painted over: the venue's bounds grown by {@link GROUND_APRON_SHARE} of the place's longer side on every side. */
+export function groundRegionOf(bounds: SceneBounds): SceneBounds {
+  const apron = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY, 1e-6) * GROUND_APRON_SHARE
+  return { minX: bounds.minX - apron, maxX: bounds.maxX + apron, minY: bounds.minY - apron, maxY: bounds.maxY + apron, minZ: bounds.minZ, maxZ: bounds.maxZ }
+}
+
+/**
+ * The size of the ground's picture: enough pixels that a street close up is crisp, and no more
+ * than an ordinary graphics card keeps comfortably. The picture covers the ground beyond the
+ * bounds too ({@link groundRegionOf}), at the same pixels to the metre as the place itself.
+ */
 export function groundTextureSize(bounds: SceneBounds): { readonly width: number; readonly height: number } {
+  const region = groundRegionOf(bounds)
   const reach = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY, 1)
-  const long = reach > 600 ? 4096 : 2048
-  const share = (side: number): number => Math.max(64, Math.round((long * Math.min(side, reach)) / reach))
-  return { width: share(bounds.maxX - bounds.minX), height: share(bounds.maxY - bounds.minY) }
+  const pixelsPerMetre = Math.min(MOST_PICTURE_PX / (reach * (1 + 2 * GROUND_APRON_SHARE)), (reach > 600 ? 4096 : 2048) / reach)
+  const side = (metres: number): number => Math.max(64, Math.round(metres * pixelsPerMetre))
+  return { width: side(region.maxX - region.minX), height: side(region.maxY - region.minY) }
 }
 
 /** Whether a green's name says it holds water, a pitch or a plaza, as the reference park's three parks do. */
@@ -65,19 +87,60 @@ export function greenFeatureOf(name: string): "pond" | "pitch" | "plaza" | "lawn
 }
 
 /**
- * Paints the ground of a place into `drawing`, which is `size` pixels over the place's bounds:
- * north at the top, as a map is drawn. What the place stands on is painted first and what lies
- * on top last, so that a shadow falls over a pavement and a marking over a carriageway.
+ * Paints the ground of a place into `drawing`, which is `size` pixels over `region` — the
+ * place's bounds, or the ground beyond them too ({@link groundRegionOf}): north at the top, as
+ * a map is drawn. What the place stands on is painted first and what lies on top last, so that
+ * a shadow falls over a pavement and a marking over a carriageway. A street, a stretch of water
+ * or a green that runs the whole width of the place runs on to the edge of the region as well.
  */
-export function paintGround(drawing: GroundDrawing, scene: TwinScene, colours: PlaceColours, size: { readonly width: number; readonly height: number }): void {
-  const { minX, maxX, maxY } = scene.bounds
-  const width = Math.max(maxX - minX, 1e-6)
+export function paintGround(drawing: GroundDrawing, scene: TwinScene, colours: PlaceColours, size: { readonly width: number; readonly height: number }, region: SceneBounds = scene.bounds): void {
+  const { minX, maxX } = scene.bounds
+  const width = Math.max(region.maxX - region.minX, 1e-6)
   const scale = size.width / width
-  const px = (x: number): number => (x - minX) * scale
-  const py = (y: number): number => (maxY - y) * scale
+  const px = (x: number): number => (x - region.minX) * scale
+  const py = (y: number): number => (region.maxY - y) * scale
   const metres = (value: number): number => value * scale
+  // How far the region reaches past the place on each axis: a thing that spans the place runs on
+  // by as much at each of its ends, to the edge of the ground.
+  const beyondX = region.maxX - maxX
+  const beyondY = region.maxY - scene.bounds.maxY
+  const placeX = maxX - minX
+  const placeY = scene.bounds.maxY - scene.bounds.minY
+  /**
+   * A rectangle's two sides as it is painted: its own, made a metre where the venue gives it
+   * none; and where it runs the whole width of the place, or very nearly, its side along that
+   * way is made longer by the ground beyond the place at each end, so that it runs on to the
+   * edge of the ground as the streets of a city do.
+   */
+  const sidesOf = (item: SceneScenery): readonly [number, number] => {
+    const turn = (item.rotationDeg[2] * Math.PI) / 180
+    const sideways = Math.abs(Math.cos(turn))
+    const endways = Math.abs(Math.sin(turn))
+    const [ownAcross, ownAlong] = item.size[0] > 0 || item.size[1] > 0 ? item.size : [1, 1]
+    let across = ownAcross
+    let along = ownAlong
+    // The rectangle's own across lies along the venue's x where it is not turned much, and along its y otherwise.
+    const acrossAlongX = sideways >= endways
+    const extentX = ownAcross * sideways + ownAlong * endways
+    const extentY = ownAcross * endways + ownAlong * sideways
+    if (beyondX > 0 && extentX >= placeX * 0.9) {
+      if (acrossAlongX) {
+        across += 2 * beyondX
+      } else {
+        along += 2 * beyondX
+      }
+    }
+    if (beyondY > 0 && extentY >= placeY * 0.9) {
+      if (acrossAlongX) {
+        along += 2 * beyondY
+      } else {
+        across += 2 * beyondY
+      }
+    }
+    return [across, along]
+  }
   const rect = (item: SceneScenery): void => {
-    const [across, along] = item.size[0] > 0 || item.size[1] > 0 ? [item.size[0], item.size[1]] : [1, 1]
+    const [across, along] = sidesOf(item)
     drawing.save()
     drawing.translate(px(item.position[0]), py(item.position[1]))
     drawing.rotate(-((item.rotationDeg[2] * Math.PI) / 180))
@@ -166,10 +229,11 @@ export function paintGround(drawing: GroundDrawing, scene: TwinScene, colours: P
       continue
     }
     drawing.fillStyle = colours.bank
+    const [waterAcross, waterAlong] = sidesOf(item)
     drawing.save()
     drawing.translate(px(item.position[0]), py(item.position[1]))
     const bank = metres(PAVEMENT_WIDTH_M / 2)
-    drawing.fillRect(-metres(item.size[0]) / 2 - bank, -metres(item.size[1]) / 2 - bank, metres(item.size[0]) + 2 * bank, metres(item.size[1]) + 2 * bank)
+    drawing.fillRect(-metres(waterAcross) / 2 - bank, -metres(waterAlong) / 2 - bank, metres(waterAcross) + 2 * bank, metres(waterAlong) + 2 * bank)
     drawing.restore()
     drawing.fillStyle = colours.water
     rect(item)
@@ -190,10 +254,11 @@ export function paintGround(drawing: GroundDrawing, scene: TwinScene, colours: P
       drawing.stroke()
       continue
     }
-    const [across, along] = item.size
-    if (across <= 0 || along <= 0) {
+    if (!(item.size[0] > 0 && item.size[1] > 0)) {
       continue
     }
+    // A street that runs the width of the place is painted to the edge of the ground, markings and all.
+    const [across, along] = sidesOf(item)
     drawing.fillStyle = colours.pavement
     drawing.save()
     drawing.translate(px(item.position[0]), py(item.position[1]))
@@ -204,10 +269,11 @@ export function paintGround(drawing: GroundDrawing, scene: TwinScene, colours: P
     drawing.fillRect(-metres(across) / 2 - Math.max(1, metres(0.5)), -metres(along) / 2 - Math.max(1, metres(0.5)), metres(across) + 2 * Math.max(1, metres(0.5)), metres(along) + 2 * Math.max(1, metres(0.5)))
     drawing.fillStyle = colours.asphalt
     drawing.fillRect(-metres(across) / 2, -metres(along) / 2, metres(across), metres(along))
-    // The markings run along the street's longer side.
+    // The markings run along the street's longer side, and are set off from its middle by its breadth:
+    // the breadth is the street's across where it runs north to south, and its along otherwise.
     const runsNorthSouth = along >= across
     const run = metres(Math.max(across, along))
-    const acrossPx = metres(across)
+    const breadthPx = metres(runsNorthSouth ? across : along)
     const line = (offset: number, width: number, dash: readonly number[] | null): void => {
       drawing.setLineDash(dash === null ? [] : dash.map(metres))
       drawing.lineWidth = Math.max(1.2, metres(width))
@@ -229,12 +295,12 @@ export function paintGround(drawing: GroundDrawing, scene: TwinScene, colours: P
     line(-Math.max(1.5, metres(0.35)), 0.3, null)
     drawing.strokeStyle = colours.marking
     for (let lane = 1; lane < eachWay; lane += 1) {
-      const offset = (acrossPx / 2) * (lane / eachWay)
+      const offset = (breadthPx / 2) * (lane / eachWay)
       line(offset, 0.25, [3, 4])
       line(-offset, 0.25, [3, 4])
     }
-    line(acrossPx / 2 - Math.max(1.5, metres(0.6)), 0.2, null)
-    line(-(acrossPx / 2) + Math.max(1.5, metres(0.6)), 0.2, null)
+    line(breadthPx / 2 - Math.max(1.5, metres(0.6)), 0.2, null)
+    line(-(breadthPx / 2) + Math.max(1.5, metres(0.6)), 0.2, null)
     drawing.setLineDash([])
     drawing.restore()
   }

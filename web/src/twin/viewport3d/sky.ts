@@ -24,11 +24,12 @@ export function sunDirectionWorld(bearingDeg: number = SUN.bearingDeg, elevation
 /** The sky and the lights of a scene, and the fog the distance fades into. */
 export class SkyAndLight {
   readonly sun: DirectionalLight
+  /** The light the sky gives from above and the ground from below: what a shadow is lit by. */
+  readonly skylight: HemisphereLight
   readonly sky: Mesh
   readonly fog: Fog
   readonly #dome: ShaderMaterial
   readonly #scene: Scene
-  readonly #lights: HemisphereLight
 
   constructor(scene: Scene, colours: PlaceColours = PLACE_COLOURS, shadowMapSize = 2048) {
     this.#scene = scene
@@ -66,17 +67,21 @@ export class SkyAndLight {
     this.sky.renderOrder = -10
     scene.add(this.sky)
 
-    // The sun: a directional light that casts shadows, standing where the place's sun does.
-    this.sun = new DirectionalLight(new Color(colours.sun), 1.9)
+    // The sun: a directional light that casts shadows, standing where the place's sun does. Its
+    // edge is spread over a few texels of the shadow map, so that it reads soft and not cut out.
+    this.sun = new DirectionalLight(new Color(colours.sun), 1.6)
     this.sun.castShadow = true
     this.sun.shadow.mapSize.set(shadowMapSize, shadowMapSize)
     this.sun.shadow.bias = -0.0004
     this.sun.shadow.normalBias = 0.8
+    this.sun.shadow.radius = 3
     scene.add(this.sun, this.sun.target)
 
-    // The light the sky gives from above and the ground from below.
-    this.#lights = new HemisphereLight(new Color(colours.skyLight), new Color(colours.groundLight), 0.85)
-    scene.add(this.#lights)
+    // The light the sky gives from above and the ground from below. It stands to the sun's as
+    // four to five: a shadow keeps most of the colour of what it falls on, and reads as the
+    // street's own blue-grey rather than as a hole, as the reference page's shadows do.
+    this.skylight = new HemisphereLight(new Color(colours.skyLight), new Color(colours.groundLight), 1.3)
+    scene.add(this.skylight)
 
     // The distance fades into the colour of the sky at its horizon.
     this.fog = new Fog(horizon.clone(), 1000, 3000)
@@ -134,7 +139,7 @@ export class SkyAndLight {
 
   /** Takes the sky, the sun and the sky's light out of the scene, and lets what they held go. */
   dispose(): void {
-    this.#scene.remove(this.sky, this.sun, this.sun.target, this.#lights)
+    this.#scene.remove(this.sky, this.sun, this.sun.target, this.skylight)
     this.sky.geometry.dispose()
     this.#dome.dispose()
     this.sun.shadow.map?.dispose()

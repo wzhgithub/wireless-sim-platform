@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { playbackMetaFixture, venueFixture } from "../api/twinFixtures"
 import { buildTwinScene } from "../shared/twinScene"
 import type { TwinScene } from "../shared/twinScene"
-import { greenFeatureOf, groundTextureSize, paintGround } from "./groundTexture"
+import { greenFeatureOf, groundRegionOf, groundTextureSize, paintGround } from "./groundTexture"
 import type { GroundDrawing } from "./groundTexture"
 import { PLACE_COLOURS } from "./placeColours"
 
@@ -116,7 +116,17 @@ describe("the ground of a place, painted from its scenery", () => {
     // A street of four lanes has a yellow line down its middle and white ones between the lanes.
     const strokes = drawing.shapes.filter((shape) => shape.kind === "stroke")
     expect(strokes.some((shape) => shape.style === PLACE_COLOURS.centreLine)).toBe(true)
-    expect(strokes.some((shape) => shape.style === PLACE_COLOURS.marking)).toBe(true)
+    const markings = strokes.filter((shape) => shape.style === PLACE_COLOURS.marking)
+    expect(markings.length).toBeGreaterThan(0)
+    // Every marking lies on the carriageway: the street is 10 m broad and 40 m long, and its
+    // markings are drawn in its own frame, from its middle, so none is set off from that middle
+    // by more than half its breadth, nor runs past either end.
+    for (const marking of markings) {
+      for (const [x, y] of marking.points) {
+        expect(Math.abs(x)).toBeLessThanOrEqual(20 * scale)
+        expect(Math.abs(y)).toBeLessThan(5 * scale)
+      }
+    }
   })
 
   it("paints water where the venue has water, with a bank around it", () => {
@@ -174,8 +184,39 @@ describe("the ground of a place, painted from its scenery", () => {
 describe("the picture the ground is painted into", () => {
   it("is large enough that a street of a great park is crisp, and no larger than a room needs", () => {
     const park = { minX: -896, maxX: 896, minY: -768, maxY: 768, minZ: 0, maxZ: 128 }
-    expect(groundTextureSize(park)).toEqual({ width: 4096, height: 3511 })
-    expect(groundTextureSize({ minX: 0, maxX: 40, minY: 0, maxY: 24, minZ: 0, maxZ: 4 })).toEqual({ width: 2048, height: 1229 })
+    const size = groundTextureSize(park)
+    // The picture covers the ground beyond the bounds too, at the same pixels to the metre as the place itself.
+    const region = groundRegionOf(park)
+    expect(size.width / (region.maxX - region.minX)).toBeCloseTo(4096 / 1792, 3)
+    expect(size.width).toBeLessThanOrEqual(6144)
+    expect(groundTextureSize({ minX: 0, maxX: 40, minY: 0, maxY: 24, minZ: 0, maxZ: 4 }).width).toBeCloseTo(2048 * 1.3, 0)
+  })
+})
+
+describe("the ground beyond the venue's bounds", () => {
+  it("is painted by an apron on every side, so that the place does not end at a line; a street that spans the place runs on to the edge of the picture, and a lawn that does not stays where it is", () => {
+    const scene = sceneOf()
+    const region = groundRegionOf(scene.bounds)
+    // Fifteen hundredths of the place's longer side, on every side.
+    expect(region).toEqual({ minX: -6, maxX: 46, minY: -6, maxY: 30, minZ: 0, maxZ: 4 })
+
+    const drawing = new Recording()
+    paintGround(drawing, scene, PLACE_COLOURS, { width: 520, height: 360 }, region)
+
+    // The paved ground covers the whole picture, the apron with it.
+    expect(drawing.rects[0]).toMatchObject({ x: 0, y: 0, width: 520, height: 360, style: PLACE_COLOURS.paving })
+    // The street is as long as the place: it is painted from one edge of the picture to the other.
+    const carriageway = drawing.rects.find((rect) => rect.style === PLACE_COLOURS.asphalt)!
+    expect(carriageway.x).toBe(0)
+    expect(carriageway.width).toBe(520)
+    // The lawn is a corner of the place, and is left where the venue put it.
+    const lawn = drawing.rects.find((rect) => rect.style === PLACE_COLOURS.lawn)!
+    expect(lawn.x).toBeCloseTo((6 - 4 - region.minX) * 10, 6)
+    expect(lawn.width).toBeCloseTo(80, 6)
   })
 
+  it("paints the ground of the venue's bounds alone where no apron is asked for", () => {
+    const drawing = painted(sceneOf())
+    expect(drawing.rects[0]).toMatchObject({ width: 400, height: 240 })
+  })
 })

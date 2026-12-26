@@ -118,6 +118,32 @@ describe("the street and the river views", () => {
     expect(Math.min(bearing, 360 - bearing)).toBeLessThan(60)
   })
 
+  it("stands low over the water for the river view, so that the water fills the foreground as the reference page shows it", () => {
+    const scene = sceneWith(true, true, park)
+    const landmarks = landmarksOf(scene)
+    const pose = poseForPreset("riverside", park, null, landmarks)
+    const river = landmarks.river
+    if (river === null) {
+      throw new Error("no water")
+    }
+    const height = pose.position[2] - park.minZ
+    const ahead = Math.hypot(pose.target[0] - pose.position[0], pose.target[1] - pose.position[1])
+    // Low over the water: the camera stands no higher than a fifth of the way to what it looks at,
+    // and looks a little down, so that the far bank is seen well above the foot of the view.
+    expect(height).toBeLessThan(ahead / 5)
+    expect(pose.target[2]).toBeLessThan(pose.position[2])
+    const farBank = river.centre[1] + river.halfAcross
+    const share = (farBank - pose.position[1]) / (pose.target[1] - pose.position[1])
+    const drop = height - (pose.target[2] - park.minZ)
+    const angleDown = (Math.atan((height - share * drop) / (share * ahead)) * 180) / Math.PI
+    // Within fifteen degrees of the horizon: the water covers the lower fifth of the view.
+    expect(angleDown).toBeLessThan(15)
+    expect(angleDown).toBeGreaterThan(1)
+    // The camera stands over the water itself, by its near bank.
+    expect(pose.position[1]).toBeLessThan(river.centre[1])
+    expect(pose.position[1]).toBeGreaterThan(farBank - 2 * river.halfAcross)
+  })
+
   it("is still a view of the place where it has no street or no water", () => {
     const scene = sceneWith(false, false)
     const landmarks = landmarksOf(scene)

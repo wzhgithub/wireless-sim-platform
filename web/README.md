@@ -156,9 +156,11 @@ wears the same colour in both. It is drawn in the manner of the reference pages 
 - **The ground** is one picture, painted once by the console's own script from the venue's
   scenery (`groundTexture.ts`): the streets with their pavements, kerbs and markings, the greens
   and what each holds — a pond, a pitch or a plaza, by its name — the water with its banks, the
-  routes, and the places' names. Where a browser offers no canvas the same things are drawn as
-  flat shapes. Nothing is loaded: a texture is either painted by the script or shipped with the
-  build.
+  routes, and the places' names. The picture covers the place and an apron of ground beyond it,
+  and a street or a stretch of water that runs the width of the place runs on to the edge of the
+  picture, so that a place seen from above does not end at a line. Where a browser offers no
+  canvas the same things are drawn as flat shapes. Nothing is loaded: a texture is either painted
+  by the script or shipped with the build.
 - **The buildings** are solid. Their walls carry a facade painted by the script (`facades.ts`),
   one tile to a floor of 3.8 m and a column of windows of 1.85 m, repeated in whole floors and
   whole columns along each wall; the look follows the material the venue names — glass, metal,
@@ -167,18 +169,21 @@ wears the same colour in both. It is drawn in the manner of the reference pages 
   (`buildings.ts`), so the park's 312 buildings cost a few draws.
 - **The light** is a sky that is a gradient, a sun that casts shadows into a map drawn once for
   the place and fitted again when the camera comes to look at another stretch of it, and a
-  distance that fades into the colour of the sky at its horizon (`sky.ts`).
-- **A node is known at any distance** by a mark drawn over the scene at a size in pixels, in the
-  shape the plan draws for its type and in the colour of its station (`marks.ts`); near the camera
-  a body stands under the mark (`bodies.ts`). A station stands on the roof under it, with a mast,
-  three panels and a tag that names it. Each station has a colour of its own, and its terminals
-  and their access lines wear it too.
+  distance that fades into the colour of the sky at its horizon (`sky.ts`). The light the sky and
+  the ground give from every side stands to the sun's as four to five, so that a shadow keeps the
+  colour of what it falls on and a shadowed street reads as blue-grey, not as black.
+- **A node is known at any distance** by a mark drawn over the scene at a size in pixels of the
+  page, the same on a screen of two device pixels to a pixel as on one, in the shape the plan
+  draws for its type and in the colour of its station (`marks.ts`); near the camera a body stands
+  under the mark (`bodies.ts`). A station stands on the roof under it, with a mast, three panels
+  and a tag that names it. Each station has a colour of its own, and its terminals and their
+  access lines wear it too.
 - **Access lines** are drawn in the station's colour, bright for the station or the terminal
   chosen on the page, with dots of traffic that run towards the station for uplink and away from
   it for downlink, as many of them as the traffic's rate. The dots are an illustration, and a word
-  under the scene says so. A handover rings the terminal and names the station it came to; a
-  chosen terminal whose way is blocked has the building outlined that blocks it, the ray through
-  it, and a tag that says so.
+  under the scene says so. A handover rings the terminal once in the window it happened in, and
+  names the station it came to; a chosen terminal whose way is blocked has the building outlined
+  that blocks it, the ray through it, and a tag that says so.
 - **The named views** are the whole place, a street close up, the river, the view from above,
   following a node and a corner of the place; the camera flies between them, keeps the point it
   looks at inside the place, and each view keeps it within a distance. The main view and the small
@@ -197,8 +202,9 @@ What a page passes the viewport (`Viewport3D`, which keeps every property it had
   throughput field it gives `mostMbps`, the top of the scale. The field is drawn with the legend
   beside it, in the colours the plan gives the same points, and the legend says who computed the
   field when the page says (`source`).
-- `trafficFlowing`: false stills the dots on the lines, as while a playback is paused; they run
-  unless a page says otherwise.
+- `trafficFlowing`: false stills the dots on the lines, as while a playback is paused — in the
+  scene and, where the plan stands in for it, in the plan alike; they run unless a page says
+  otherwise.
 - `onScene`: told the scene each time one is made for the viewport, for a page that wants to ask
   it things while it is drawn.
 

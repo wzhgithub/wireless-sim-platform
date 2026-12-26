@@ -187,8 +187,9 @@ export function poseForPreset(
       return poseFrom(target, between(reach * 0.09, ...distanceRangeOf("street", reach)), along, bounds.minZ)
     }
     case "riverside": {
-      // Over the water, near its far bank, looking back across it at the place: the water fills
-      // the foreground and the place stands behind it, as the reference page shows its river.
+      // Low over the water by its near bank, a little to one side of its middle, looking across
+      // and along it at the place behind: the water fills the foreground and the place rises
+      // beyond it, as the reference page shows its river.
       const river = landmarks.river
       const distance = between(reach * 0.3, ...distanceRangeOf("riverside", reach))
       if (river === null) {
@@ -196,8 +197,10 @@ export function poseForPreset(
         return poseFrom(clampTarget(bounds, target), distance, [0.22, -0.9, 0.42], bounds.minZ)
       }
       const [cx, cy] = river.centre
-      const target = clampTarget(bounds, [cx, cy + river.halfAcross * 2 + distance * 0.18, bounds.minZ])
-      const position: Vec3 = [cx + distance * 0.15, cy - river.halfAcross * 0.7, bounds.minZ + distance * 0.42]
+      const farBank = cy + river.halfAcross
+      const height = Math.max(3, distance * 0.1)
+      const position: Vec3 = [cx - distance * 0.22, cy - river.halfAcross * 0.75, bounds.minZ + height]
+      const target = clampTarget(bounds, [cx + distance * 0.1, farBank + distance * 0.42, bounds.minZ + Math.max(2, distance * 0.04)])
       return { position, target }
     }
     case "corner": {

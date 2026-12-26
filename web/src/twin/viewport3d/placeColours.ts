@@ -44,7 +44,9 @@ export interface PlaceColours {
 
 export const PLACE_COLOURS: PlaceColours = {
   paving: "#dcdcd4",
-  beyond: "#cfd6cf",
+  // The land far outside the place is the paving's own colour, so that the ground of the place
+  // and the land beyond it are one surface, which the distance fades into the sky.
+  beyond: "#dcdcd4",
   pavement: "#e6e3da",
   asphalt: "#5c6066",
   kerb: "#c9c6bc",

@@ -1,4 +1,4 @@
-import { LineSegments, Mesh, Points, Vector3 } from "three"
+import { LineSegments, Mesh, Points, Scene, Vector3 } from "three"
 import type { PointsMaterial } from "three"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { chartThemeFor } from "../../ui/chartTheme"
@@ -10,6 +10,7 @@ import { coverageOfDelta, coverageOfField } from "./coverageOverlay"
 import { coverageColour } from "../workbench/coverageMath"
 import { MARK_PX, TRAFFIC_DOT_PX } from "./marks"
 import { PLACE_COLOURS } from "./placeColours"
+import { SkyAndLight } from "./sky"
 import { poseForPreset } from "./cameraRig"
 import { sceneColoursOf } from "./TwinScene3D"
 import { HANDOVER_RING_SECONDS, TwinScene3D } from "./TwinScene3D"
@@ -241,6 +242,14 @@ describe("the light of the place", () => {
     expect(rig.fogColourHex()).toBe(PLACE_COLOURS.horizon)
     expect(rig.skyZenithHex()).toBe(PLACE_COLOURS.zenith)
     expect(rig.skyZenithHex()).not.toBe(rig.fogColourHex())
+  })
+
+  it("gives a shadow most of the light of the sun, so that the shadowed side of a street keeps its colour and does not read as black", () => {
+    const sky = new SkyAndLight(new Scene())
+
+    // The light the sky and the ground give from every side stands to the sun's as two to three at least.
+    expect(sky.skylight.intensity).toBeGreaterThanOrEqual(sky.sun.intensity * (2 / 3))
+    sky.dispose()
   })
 
   it("keeps the shadows fine near the camera and over the whole place far from it, drawing them again only when the view moves elsewhere", () => {
