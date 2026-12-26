@@ -63,9 +63,13 @@ this README (which names utilities only to speak of them).
     takes the light values whatever scheme it was shown in, the browser's own parts of a control
     included (the arrow of a drop-down, the edge of a box): the print rules of `src/index.css` tell
     the browser the page is light, by a rule that outweighs the scheme the page's script writes on
-    the root. The dark scheme keeps the same roles on
-    deep blue-grey grounds, with the same accents lightened; it is kept usable and its contrast is
-    checked, and is not drawn to match the reference pages.
+    the root. The dark scheme keeps the same roles on deep blue-grey grounds, with the same accents
+    lightened; it is kept usable and its contrast is checked, and is not drawn to match the
+    reference pages. The console does not yet open in the
+    light scheme on every machine: on a first visit, with nothing chosen on that machine, it is
+    drawn in the scheme the system asks for, and the switch in the bar above the page then offers
+    light, dark or the system's own setting and remembers the choice. Whether a first visit is to
+    be light instead is an open question put to the owner.
   - **Colours that mean one thing.** Blue leads — the action a page mainly offers, the active page,
     the uplink, what is still going. Teal is what runs and what went right. Purple is the downlink.
     Orange warns. Red is what went wrong and what takes something away. Each comes in three steps —
