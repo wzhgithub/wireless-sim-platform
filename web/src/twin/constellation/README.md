@@ -48,6 +48,13 @@ small for its span is refused before any instant is built — the gateway finds 
 answer by arithmetic first — and a bound or a step that is not a finite number (`nan`, `inf`) is a
 400 that names the parameter.
 
+A view built once is kept by the gateway to be answered again, as it cannot change: the view of
+the first generation of Starlink takes 1.4 s to build. The cache is bounded by what it holds and
+not by how many answers it counts (`ConstellationViewCache`, `MAX_CACHED_POSITIONS`): no more
+positions in all than one answer may, about 86 MB, giving up the span asked for longest ago first.
+Sixteen answers of the largest constellation would otherwise have been held for good, more than a
+gigabyte of them.
+
 ### What the task of the channel must provide
 
 The width and the directions of a satellite's beams are, until the task of the channel (N3)

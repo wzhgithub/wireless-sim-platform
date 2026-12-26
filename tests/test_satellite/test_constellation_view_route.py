@@ -32,6 +32,13 @@ from wsim.engine_ref.orbits import (
     satellite_state,
 )
 from wsim.gateway import GatewayService, create_gateway_app
+from wsim.gateway.constellation_view import (
+    MAX_POSITIONS,
+    ConstellationViewCache,
+    constellation_view,
+    constellation_view_cache_clear,
+    constellation_view_cache_info,
+)
 from wsim.scheduler import RunExecutor
 from wsim.store import SqliteArtifactStore
 from wsim.store.identity import UserRecord
@@ -353,6 +360,54 @@ def test_the_view_of_a_constellation_is_the_same_whenever_it_is_asked(client: Te
     # Both were answers of the view, and not one refusal twice.
     assert first["times_s"] == [100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0]
     assert len(first["satellites"]) == 72
+
+
+def test_the_route_answers_a_view_asked_for_again_from_a_cache_bounded_by_what_it_holds(
+    client: TestClient,
+) -> None:
+    constellation_view_cache_clear()
+
+    first = client.get(VIEW, params={"from_s": 0, "to_s": 60, "step_s": 20}).json()
+    again = client.get(VIEW, params={"from_s": 0, "to_s": 60, "step_s": 20}).json()
+
+    assert again == first
+    kept = constellation_view_cache_info()
+    # The second answer was the first, kept: one view, of four instants and 72 satellites.
+    assert (kept.hits, kept.misses, kept.currsize) == (1, 1, 1)
+    assert kept.positions == 4 * 72
+    # What the cache may hold in all is no more positions than one answer may.
+    assert kept.budget == MAX_POSITIONS
+    assert kept.positions <= kept.budget
+
+
+def test_the_cache_gives_up_the_view_asked_for_longest_ago_once_it_holds_more_than_it_may() -> None:
+    # A view of the first generation of Starlink retains 39 MB, and one near the bound of an
+    # answer about twice that. A cache that counted views and not their size could be made to
+    # hold sixteen of them, more than a gigabyte for good, by whoever asked for sixteen spans.
+    # The cache holds no more positions in all than it is given room for, and when a view would
+    # take it past that, gives up the view asked for longest ago first.
+    leo = build_leo_1200_constellation()
+    views = [constellation_view(leo, 60.0 * start, 60.0 * (start + 1), 10.0) for start in range(3)]
+    positions = len(views[0].times_s) * len(views[0].satellites)
+    cache = ConstellationViewCache(budget=2 * positions)
+
+    cache.keep("a", views[0])
+    cache.keep("b", views[1])
+    assert cache.info().currsize == 2
+    assert cache.info().positions == 2 * positions
+
+    # Asking for a view is asking for it: ``a`` was asked for more recently than ``b``.
+    assert cache.get("a") is views[0]
+    cache.keep("c", views[2])
+    assert cache.info().positions <= cache.info().budget
+    assert cache.get("b") is None
+    assert cache.get("a") is views[0]
+    assert cache.get("c") is views[2]
+
+    # A view larger than all the room is not kept at all, and nothing else is kept beside it.
+    cache.keep("vast", constellation_view(build_starlink_gen1_constellation(), 0.0, 600.0, 300.0))
+    assert cache.get("vast") is None
+    assert cache.info().currsize == 0
 
 
 def test_an_ordinary_user_reads_the_constellations_and_needs_no_right_beyond_being_signed_in(

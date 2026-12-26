@@ -25,14 +25,18 @@ What the route answers
 
 Everything here is a pure function of the constellation and of the span asked for. Nothing reads
 a clock or a file, so the same request is answered with the same document on every host; a view
-built once is kept in a small cache, as it cannot change.
+built once is kept to be answered again, as it cannot change, in a cache that is small by what it
+holds and not by how many views it counts (:class:`ConstellationViewCache`).
 """
 
 from __future__ import annotations
 
 import math
+import threading
+from collections import OrderedDict
+from collections.abc import Hashable
 from fractions import Fraction
-from functools import lru_cache
+from typing import NamedTuple
 
 from pydantic import Field
 
@@ -69,12 +73,17 @@ __all__ = [
     "BUILTIN_CONSTELLATIONS",
     "ConstellationSummary",
     "ConstellationView",
+    "ConstellationViewCache",
+    "ConstellationViewCacheInfo",
+    "MAX_CACHED_POSITIONS",
     "MAX_POSITIONS",
     "ORBIT_LINE_POINTS",
     "THE_STEPS_A_VIEW_ASKS_BY",
     "beam_pattern",
     "built_in_constellation",
     "constellation_view",
+    "constellation_view_cache_clear",
+    "constellation_view_cache_info",
     "list_constellations",
     "satellite_id",
 ]
@@ -95,6 +104,12 @@ BEAM_BASIS_ASSUMED = "assumed_from_altitude"
 #: The most positions one answer holds: a view of thousands of satellites over a long span asks
 #: for a longer step rather than for an answer no browser can take in.
 MAX_POSITIONS = 400_000
+
+#: The most positions the views kept in cache hold in all: no more than one answer may. A view
+#: of the first Starlink generation retains about 39 MB, and one near the bound of an answer about
+#: twice that, so a cache that counted views and not their size would hold a gigabyte for whoever
+#: asked for enough spans of the largest constellation.
+MAX_CACHED_POSITIONS = MAX_POSITIONS
 
 #: The steps, in seconds, a view asks by — the ones a person reads on a control of time. The
 #: refusal of an answer that would be too large names the least of these that fits.
@@ -461,7 +476,109 @@ def _ground_place(
     )
 
 
-@lru_cache(maxsize=16)
+def _positions_held(view: ConstellationView) -> int:
+    """How many positions a built view holds: one to a satellite at each of its instants."""
+    return len(view.satellites) * len(view.times_s)
+
+
+class ConstellationViewCacheInfo(NamedTuple):
+    """What a :class:`ConstellationViewCache` holds and has been asked, as
+    :func:`functools.lru_cache` reports a cache of its own."""
+
+    hits: int
+    """Asks answered by a view already kept."""
+    misses: int
+    """Asks no kept view answered."""
+    currsize: int
+    """The views kept."""
+    positions: int
+    """The positions the views kept hold in all."""
+    budget: int
+    """The most positions the views kept may hold in all."""
+
+
+class ConstellationViewCache:
+    """The views built once, kept to be answered again without being built.
+
+    Together the views kept hold no more positions than ``budget``. A view of thousands of
+    satellites over a long span is tens of megabytes, so the cache is bounded by what it holds
+    and not by how many views it counts: when keeping a view would take it past its budget, the
+    view asked for longest ago is given up first, and as many more as it takes. A view that does
+    not fit in the whole budget is not kept.
+
+    A view is asked for by the key it was kept under: anything hashable that names the
+    constellation and the span. Asking for a view is asking for it — a view asked for again is
+    the last to go. The cache may be used from several threads at once; a view is built outside
+    it, and two threads that ask for the same view at the same time may both build it, and the
+    first built is the one kept.
+    """
+
+    def __init__(self, budget: int) -> None:
+        self.budget = budget
+        self._lock = threading.Lock()
+        self._views: OrderedDict[Hashable, ConstellationView] = OrderedDict()
+        self._positions = 0
+        self._hits = 0
+        self._misses = 0
+
+    def get(self, key: Hashable) -> ConstellationView | None:
+        """The view kept under ``key``, or ``None`` when none is; asking for one marks it as
+        asked for now."""
+        with self._lock:
+            view = self._views.get(key)
+            if view is None:
+                self._misses += 1
+                return None
+            self._views.move_to_end(key)
+            self._hits += 1
+            return view
+
+    def keep(self, key: Hashable, view: ConstellationView) -> None:
+        """Keeps ``view`` under ``key``, giving up views asked for longest ago until what is
+        kept holds within the budget; a view already kept under ``key`` is left as it is."""
+        with self._lock:
+            if key in self._views:
+                return
+            self._views[key] = view
+            self._positions += _positions_held(view)
+            while self._positions > self.budget and self._views:
+                _, given_up = self._views.popitem(last=False)
+                self._positions -= _positions_held(given_up)
+
+    def clear(self) -> None:
+        """Lets go of every view kept, and counts the asks from again."""
+        with self._lock:
+            self._views.clear()
+            self._positions = 0
+            self._hits = 0
+            self._misses = 0
+
+    def info(self) -> ConstellationViewCacheInfo:
+        """What the cache holds and has been asked."""
+        with self._lock:
+            return ConstellationViewCacheInfo(
+                hits=self._hits,
+                misses=self._misses,
+                currsize=len(self._views),
+                positions=self._positions,
+                budget=self.budget,
+            )
+
+
+#: The views the gateway keeps, for :func:`constellation_view`.
+_VIEWS_KEPT = ConstellationViewCache(MAX_CACHED_POSITIONS)
+
+
+def constellation_view_cache_clear() -> None:
+    """Lets go of every view :func:`constellation_view` kept."""
+    _VIEWS_KEPT.clear()
+
+
+def constellation_view_cache_info() -> ConstellationViewCacheInfo:
+    """What the views :func:`constellation_view` kept hold, and how often they answered."""
+    return _VIEWS_KEPT.info()
+
+
 def constellation_view(
     constellation: Constellation, from_s: float, to_s: float, step_s: float
 ) -> ConstellationView:
@@ -473,7 +590,8 @@ def constellation_view(
     asked for and the least step a view asks by whose answer fits. The size of the answer is
     found by arithmetic before any instant is built, so a step too small to sample the span is
     refused at once. The document is a pure function of its arguments, so a view built once is
-    answered again from the cache.
+    answered again from :class:`ConstellationViewCache`, which keeps views together worth no more
+    positions than :data:`MAX_CACHED_POSITIONS`.
     """
     instants = instant_count(from_s, to_s, step_s)
     positions = positions_of(constellation, instants)
@@ -494,8 +612,12 @@ def constellation_view(
                 "least_step_s": least,
             },
         )
+    key: Hashable = (constellation, from_s, to_s, step_s)
+    kept = _VIEWS_KEPT.get(key)
+    if kept is not None:
+        return kept
     times_s = sampled_times(from_s, to_s, step_s)
-    return ConstellationView(
+    view = ConstellationView(
         constellation_ref=constellation.ref,
         constellation=constellation,
         earth_radius_m=EARTH_RADIUS_M,
@@ -525,3 +647,5 @@ def constellation_view(
         ),
         beams=tuple(beam_pattern(shell) for shell in constellation.shells),
     )
+    _VIEWS_KEPT.keep(key, view)
+    return view
