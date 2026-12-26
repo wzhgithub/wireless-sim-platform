@@ -33,14 +33,20 @@ from presets_examples.high_speed_heterogeneous import (
 from presets_examples.venues import (
     build_all_builtin_bundles,
     build_all_builtin_venues,
+    build_campus_binjiang_bundles,
     build_campus_binjiang_scenario,
     build_campus_small_scenario,
     build_lab_scenario,
 )
-from presets_examples.venues.campus_binjiang import reference_document
+from presets_examples.venues.campus_binjiang import (
+    LOAD_FACTOR,
+    reference_document,
+    station_profile_id,
+)
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
     LinkRole,
+    LoadLevel,
     ModelSpecRef,
     NodeRole,
     ScenarioSpec,
@@ -63,6 +69,7 @@ PRIMITIVES_OF_THE_PYTHON_ENGINE = frozenset(
         "mac.tdma.v1",
         "mac.csma.v1",
         "mac.tx_only.v1",
+        "mac.ul_grant.v1",
         "prop.log_distance.v1",
         "prop.free_space.v1",
         "ant.isotropic.v1",
@@ -78,6 +85,8 @@ PRIMITIVES_OF_THE_PYTHON_ENGINE = frozenset(
 
 BUNDLE_IDS = (
     "campus-binjiang-handover",
+    "campus-binjiang-handover-at-the-edge",
+    "campus-binjiang-handover-over-capacity",
     "campus-small-walk",
     "lab-studio-patrol",
     "factory-demo-agv-inspection",
@@ -88,7 +97,7 @@ BUNDLE_IDS = (
     "high-speed-hetero",
 )
 
-FACTORY_DEMONSTRATIONS = BUNDLE_IDS[3:8]
+FACTORY_DEMONSTRATIONS = BUNDLE_IDS[5:10]
 
 
 @pytest.fixture(scope="module")
@@ -160,12 +169,14 @@ def uplinks(spec: ScenarioSpec, terminal_id: str, stations: set[str]) -> list[st
 # -- every scene -----------------------------------------------------------
 
 
-def test_nine_scenes_are_shipped_for_the_five_venues(
+def test_eleven_scenes_are_shipped_for_the_five_venues(
     bundles: Mapping[str, TwinSceneBundle],
 ) -> None:
+    """The park ships at each of its three ``Load Level`` s, within capacity first; every other
+    venue ships one scene, or the demonstrations it is made of."""
     assert list(bundles) == list(BUNDLE_IDS)
     assert [bundle.venue.venue_id for bundle in bundles.values()] == [
-        "campus-binjiang",
+        *["campus-binjiang"] * 3,
         "campus-small",
         "lab-studio",
         *["factory-demo"] * 5,
@@ -525,6 +536,67 @@ def test_a_binjiang_terminal_starts_with_its_nearest_station_and_may_be_handed_t
         assert linked == (set(stations) if moves else {nearest}), terminal_id
         flows = [flow for flow in spec.traffic_flows.values() if flow.src_node_id == terminal_id]
         assert len(flows) == 1 and flows[0].dst_node_id == "core", terminal_id
+
+
+def test_the_park_s_stations_grant_its_uplink_in_slots_of_fifty_blocks() -> None:
+    """The access of the park is an uplink the stations grant: every station's access Radio
+    Interface and every terminal's mount ``mac.ul_grant.v1``, the stations in slots of 5 ms and 50
+    blocks, granted in turn, with the grids of the five stations staggered by a millisecond each.
+    Each backhaul has a channel of its own into the core, which listens on five Radio Interfaces."""
+    spec = build_campus_binjiang_scenario()
+    stations = [f"bs-{index}" for index in range(5)]
+
+    channels = set()
+    for index, station in enumerate(stations):
+        access, backhaul = spec.node_profiles[station_profile_id(index)].interfaces
+        assert access.protocol_stack.type == "mac.ul_grant.v1"
+        assert access.protocol_stack.params == {
+            "slot_duration_s": 0.005,
+            "total_prbs": 50,
+            "scheduler": "rr",
+            "slot_offset_s": index * 0.001,
+        }
+        assert (backhaul.interface_id, backhaul.protocol_stack.type) == ("rf1", "mac.tdma.v1")
+        assert backhaul.protocol_stack.params["tx_slots"] == [0]
+        assert backhaul.bandwidth_hz == 20e6
+        channels.add(backhaul.band_center_hz)
+        (link,) = [link for link in spec.logical_links.values() if link.src_node_id == station]
+        assert link.dst_interface_id == f"rf{index}"
+    assert len(channels) == 5
+    core = spec.node_profiles["bj-core"].interfaces
+    assert [interface.interface_id for interface in core] == [f"rf{index}" for index in range(5)]
+    assert {interface.band_center_hz for interface in core} == channels
+    assert all(interface.protocol_stack.params["tx_slots"] == [] for interface in core)
+    for node_id, node in spec.nodes.items():
+        if spec.node_profiles[node.profile_id].role is NodeRole.TERMINAL:
+            (interface,) = spec.node_profiles[node.profile_id].interfaces
+            assert interface.protocol_stack.type == "mac.ul_grant.v1", node_id
+            assert interface.protocol_stack.params == {}, node_id
+
+
+def test_the_park_is_built_at_three_load_levels_that_scale_every_terminal_s_traffic() -> None:
+    """Each ``Load Level`` scales what every terminal sends by the park's factor for it, and the
+    scenario states its level. The factors are chosen against the blocks the stations have: a
+    station grants at most six packets in a slot of 5 ms."""
+    rates = {"pedestrian": 1.0, "vehicle": 3.0, "fixed_camera": 4.0}
+    for level in (LoadLevel.WITHIN_CAPACITY, LoadLevel.AT_THE_EDGE, LoadLevel.OVER_CAPACITY):
+        spec = build_campus_binjiang_scenario(level)
+        factor = LOAD_FACTOR[level]
+
+        assert spec.load_level is level
+        for flow in spec.traffic_flows.values():
+            terminal = spec.nodes[flow.src_node_id]
+            assert (
+                flow.model.params["rate_pps"] == rates[terminal.metadata["terminal_type"]] * factor
+            )
+    assert set(LOAD_FACTOR.values()) == {2.0, 5.0, 12.0}
+    # Within capacity is the default, and each level is shipped as a scene of its own.
+    assert build_campus_binjiang_scenario().load_level is LoadLevel.WITHIN_CAPACITY
+    assert [bundle.bundle_id for bundle in build_campus_binjiang_bundles()] == [
+        "campus-binjiang-handover",
+        "campus-binjiang-handover-at-the-edge",
+        "campus-binjiang-handover-over-capacity",
+    ]
 
 
 def test_the_park_binds_the_a3_handover_policy_over_its_terminals() -> None:

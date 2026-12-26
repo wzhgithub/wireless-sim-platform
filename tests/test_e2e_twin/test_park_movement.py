@@ -21,7 +21,7 @@ import pytest
 
 from presets_examples.venues import build_campus_binjiang_scenario
 from wsim.compiler import compile_scenario
-from wsim.contracts import FailureReasonCode, NodeRole, RunManifest
+from wsim.contracts import FailureReasonCode, LoadLevel, NodeRole, RunManifest
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.runtime.trace import CONTROL_LOG_CATEGORY, EVENT_TRACE_CATEGORY, PACKET_TRACE_CATEGORY
 from wsim.scheduler.executor import RunExecutor
@@ -34,17 +34,23 @@ from wsim.twin.replay import AggregatedRun, RunTraces, aggregate_run, read_run_t
 #: terminals that have moved, and for the first vehicles to be handed from one station to another.
 SHORT_RUN_S = 6.0
 
-#: The most the park's sixty seconds may take on the engine, in seconds of wall time.
+#: The most the park's sixty seconds may take on the engine at each ``Load Level``, in seconds
+#: of wall time.
 #:
-#: The budget was set before the moving park was first run for sixty seconds, from the park as it
-#: stood at commit 7573c31, whose pedestrians stood still: on this Mac, ten seconds of it took
-#: 5.7 s to 6.0 s on the engine through the run executor, so sixty took about 36 s. Ten seconds
-#: of the moving park took 6.5 s to 6.7 s measured the same way. The budget is five times the
-#: standing park's figure, to leave room for a host that other lines are testing on at the same
-#: time: the same measurement has taken four times as long on a loaded host. The park's handover
-#: policy and the backhaul of its stations were added under the same budget, which stood before
-#: the first sixty-second run that had them.
-SIXTY_SECONDS_BUDGET_S = 180.0
+#: The budgets were set before the park whose uplink its stations grant was first run for sixty
+#: seconds, from ten seconds of each level measured the same way on this Mac: within capacity took
+#: 10.9 s to 11.0 s on the engine through the run executor, at the edge 14.9 s and over it 23.9 s,
+#: so sixty seconds takes about 66 s, 90 s and 145 s. Each budget is five times its figure, to
+#: leave room for a host that other lines are testing on at the same time: the same measurement
+#: has taken four times as long on a loaded host. The budgets before these stood at 180 s for the
+#: one level the park then had, whose terminals each transmitted in a slot of their own.
+SIXTY_SECONDS_BUDGET_S: dict[LoadLevel, float] = {
+    LoadLevel.WITHIN_CAPACITY: 330.0,
+    LoadLevel.AT_THE_EDGE: 450.0,
+    LoadLevel.OVER_CAPACITY: 725.0,
+}
+#: Every ``Load Level`` of the park, in the order they are shipped.
+LOAD_LEVELS = (LoadLevel.WITHIN_CAPACITY, LoadLevel.AT_THE_EDGE, LoadLevel.OVER_CAPACITY)
 
 SIXTY_SECONDS_ASKED_FOR = os.environ.get("WSIM_SCALE_60S", "") == "1"
 asked_for_sixty_seconds = pytest.mark.skipif(
@@ -68,10 +74,13 @@ class ParkRun:
     traces: RunTraces
 
 
-def run_park(duration_s: float) -> ParkRun:
-    """Run the park for ``duration_s`` of virtual time on a store of its own; return its manifest,
-    how many seconds of wall time the engine took, and the traces the run archived."""
-    scenario = build_campus_binjiang_scenario().model_copy(update={"duration_s": duration_s})
+def run_park(duration_s: float, load_level: LoadLevel = LoadLevel.WITHIN_CAPACITY) -> ParkRun:
+    """Run the park at ``load_level`` for ``duration_s`` of virtual time on a store of its own;
+    return its manifest, how many seconds of wall time the engine took, and the traces the run
+    archived."""
+    scenario = build_campus_binjiang_scenario(load_level).model_copy(
+        update={"duration_s": duration_s}
+    )
     executor = RunExecutor()
     with tempfile.TemporaryDirectory() as scratch:
         store = SqliteArtifactStore(Path(scratch) / "store")
@@ -116,13 +125,87 @@ def test_a_run_of_the_park_made_twice_with_one_seed_gives_the_same_results() -> 
 
 
 @asked_for_sixty_seconds
-def test_the_park_sixty_seconds_end_within_their_budget() -> None:
-    run = run_park(60.0)
+@pytest.mark.parametrize("load_level", LOAD_LEVELS)
+def test_the_park_s_sixty_seconds_end_within_their_budget(load_level: LoadLevel) -> None:
+    run = run_park(60.0, load_level)
 
     assert run.manifest.termination_reason == "completed"
-    assert run.wall_s < SIXTY_SECONDS_BUDGET_S, f"the park took {run.wall_s:.1f} s on the engine"
+    budget = SIXTY_SECONDS_BUDGET_S[load_level]
+    assert run.wall_s < budget, f"{load_level}: the park took {run.wall_s:.1f} s on the engine"
     # The whole run hands terminals over, as the owner asked of the park.
     assert [event for event in run.traces.events if event.event_kind == "handover"]
+
+
+# -- the load levels and the stations' resources ----------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def level_runs() -> dict[LoadLevel, ParkRun]:
+    """The park run once at each ``Load Level`` for the tests that read its resources."""
+    return {level: run_park(SHORT_RUN_S, level) for level in LOAD_LEVELS}
+
+
+def utilisation_of(run: ParkRun) -> dict[str, float]:
+    """The ``Resource Utilisation`` of each station of a run, by station."""
+    folded = aggregate_run(run.traces, window_ms=100)
+    return {
+        station.node_id: station.resource_utilisation
+        for station in folded.resources()
+        if station.node_id.startswith("bs-")
+    }
+
+
+def test_the_three_load_levels_are_granted_three_different_shares_of_their_blocks(
+    level_runs: dict[LoadLevel, ParkRun],
+) -> None:
+    """Within capacity every station is granted less than a quarter of its blocks; at the edge the
+    busiest station is granted nearly all of its blocks while the others are granted half or
+    fewer; over it every station is granted nearly all of them. So the three levels read as three
+    different utilisations, and the one within capacity, which is the default, leaves room to
+    spare."""
+    busiest = {level: max(utilisation_of(run).values()) for level, run in level_runs.items()}
+
+    assert busiest[LoadLevel.WITHIN_CAPACITY] < busiest[LoadLevel.AT_THE_EDGE]
+    assert busiest[LoadLevel.AT_THE_EDGE] <= busiest[LoadLevel.OVER_CAPACITY]
+    within = utilisation_of(level_runs[LoadLevel.WITHIN_CAPACITY])
+    edge = utilisation_of(level_runs[LoadLevel.AT_THE_EDGE])
+    over = utilisation_of(level_runs[LoadLevel.OVER_CAPACITY])
+    assert len(within) == len(edge) == len(over) == 5
+    assert max(within.values()) < 0.25
+    assert busiest[LoadLevel.AT_THE_EDGE] > 0.8
+    assert min(edge.values()) < 0.75
+    assert min(over.values()) > 0.9
+    # A scenario of the park states the level it was built for.
+    for level, run in level_runs.items():
+        flows = run.traces.scenario.traffic_flows if run.traces.scenario is not None else {}
+        assert run.traces.scenario is not None and run.traces.scenario.load_level is level
+        assert flows
+
+
+def test_every_station_of_the_park_has_a_resource_utilisation_and_a_carrying_efficiency(
+    level_runs: dict[LoadLevel, ParkRun],
+) -> None:
+    """Each station's utilisation is its blocks granted over its blocks available, and its carrying
+    efficiency the uplink its terminals sent it that arrived, over the blocks it granted: a
+    number no greater than the bytes of a packet over the blocks of its grant, since a grant
+    carries one packet."""
+    packet_bytes = 64
+    blocks_per_grant = 8
+    for run in level_runs.values():
+        for station in aggregate_run(run.traces, window_ms=100).resources():
+            if not station.node_id.startswith("bs-"):
+                continue
+            assert station.prb_available > 0
+            assert station.resource_utilisation == pytest.approx(
+                station.prb_granted / station.prb_available
+            )
+            assert station.carrying_efficiency_bytes_per_prb is not None
+            assert (
+                0.0 < station.carrying_efficiency_bytes_per_prb <= packet_bytes / blocks_per_grant
+            )
+            assert station.carrying_efficiency_bytes_per_prb == pytest.approx(
+                station.payload_delivered_bytes / station.prb_granted
+            )
 
 
 # -- the handover ----------------------------------------------------------------------------

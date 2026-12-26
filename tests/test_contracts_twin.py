@@ -371,6 +371,7 @@ def test_a_job_submitted_as_the_console_submitted_it_reads_as_it_did() -> None:
     assert restored.scenario == ScenarioSpec.model_validate(JOB_SUBMIT_BEFORE_THE_TWIN["scenario"])
     assert restored.model_dump(mode="json") == {
         **JOB_SUBMIT_BEFORE_THE_TWIN,
+        "scenario": {**JOB_SUBMIT_BEFORE_THE_TWIN["scenario"], "load_level": None},
         "submitted_host": "dgx-spark",
         "experiment": None,
         "parent_run_id": None,
@@ -409,10 +410,11 @@ def test_an_engine_backend_is_one_of_the_two_the_platform_runs(
 
 
 def test_a_scenario_spec_is_what_it_was() -> None:
-    """A venue is described by a document of its own: nothing of it was added to a scenario."""
+    """A venue is described by a document of its own: nothing of it was added to a scenario. A
+    scenario stored before the twin reads as it did, with the one field added since unstated."""
     restored = ScenarioSpec.model_validate(SCENARIO_BEFORE_THE_TWIN)
 
-    assert restored.model_dump(mode="json") == SCENARIO_BEFORE_THE_TWIN
+    assert restored.model_dump(mode="json") == {**SCENARIO_BEFORE_THE_TWIN, "load_level": None}
     assert list(ScenarioSpec.model_fields) == [
         "scenario_id",
         "version",
@@ -431,6 +433,7 @@ def test_a_scenario_spec_is_what_it_was() -> None:
         "remove_ids",
         "output_level",
         "base_seed",
+        "load_level",
     ]
 
 

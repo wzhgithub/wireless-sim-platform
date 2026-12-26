@@ -60,9 +60,13 @@ left to a change of the engine's. The ``Interference Coupling`` of a terminal is
 and the received power and never from its links (ADR-0004), so the station a terminal is handed to
 is coupled with it already.
 
-The park's access is not scheduled in blocks: its stations are granted no ``Physical Resource
-Block`` and show no ``Resource Utilisation`` or ``Carrying Efficiency`` until the engine lets a
-station grant uplink blocks to the terminals it serves.
+The park's access is an uplink the stations grant (``mac.ul_grant.v1``): each station divides
+every slot of its cell into ``Physical Resource Blocks`` and grants them, in turn, to the terminals
+attached to it that have something to send, and a terminal transmits only with a grant. So each
+station shows a ``Resource Utilisation`` and a ``Carrying Efficiency``. The park is built in three
+``Load Level`` s (Q37): within capacity, which is the default, at the edge, and over it; the level
+scales the traffic of every terminal, and the factors are chosen against the blocks the stations
+have (``README.md``).
 """
 
 from __future__ import annotations
@@ -75,9 +79,9 @@ from pathlib import Path
 from typing import Any
 
 from presets_examples.venues._common import (
+    BASE_STATION_ACCESS_ANTENNA,
     Band,
     Position,
-    base_station_radio,
     building,
     flow,
     link,
@@ -98,6 +102,7 @@ from wsim.contracts import (
     ControlScope,
     HeterogeneousNodeSpec,
     LinkRole,
+    LoadLevel,
     LogicalLinkSpec,
     NodeProfile,
     NodeRole,
@@ -133,6 +138,37 @@ SCENARIO_ID = VENUE_ID
 #: with its terminals standing still is ``campus-binjiang-riverfront``, and this one is stored
 #: beside it in a store seeded before the park's terminals moved.
 BUNDLE_ID = "campus-binjiang-handover"
+#: The MAC by which the stations of the park grant the uplink and the terminals wait for grants.
+GRANTED_UPLINK = "mac.ul_grant.v1"
+#: The identifier of the scene of each ``Load Level``.
+BUNDLE_IDS: Mapping[LoadLevel, str] = {
+    LoadLevel.WITHIN_CAPACITY: BUNDLE_ID,
+    LoadLevel.AT_THE_EDGE: "campus-binjiang-handover-at-the-edge",
+    LoadLevel.OVER_CAPACITY: "campus-binjiang-handover-over-capacity",
+}
+
+#: How much traffic each ``Load Level`` offers (Q37), as a multiple of the traffic the park's
+#: terminals were first given: a pedestrian a packet a second, a vehicle three and a camera four.
+#: The factors are chosen against the blocks the stations have. A station grants at most six
+#: packets in a slot of 5 ms — 1,200 a second, 48 of the 50 blocks of every slot — and the busiest
+#: of the five, the station on the central site, is handed about a third of the park's traffic.
+#: Measured over ten seconds of a run:
+#:
+#: * within capacity, ``2`` — the busiest station is granted a fifth of its blocks and the others
+#:   a tenth or less, and the terminals' queues stay empty between reports;
+#: * at the edge, ``5`` — the busiest station is granted 94 of every 100 of its blocks and the
+#:   others half or fewer; its terminals wait a few slots for a grant, but their queues do not grow;
+#: * over it, ``12`` — every station is granted 95 or more of every 100 of its blocks, and the
+#:   terminals' queues grow for as long as the run lasts.
+#:
+#: The five cells share one channel, so the more a station grants the more its terminals' packets
+#: meet the packets of other cells at the station; ``README.md`` says what that does to the
+#: ``Carrying Efficiency``.
+LOAD_FACTOR: Mapping[LoadLevel, float] = {
+    LoadLevel.WITHIN_CAPACITY: 2.0,
+    LoadLevel.AT_THE_EDGE: 5.0,
+    LoadLevel.OVER_CAPACITY: 12.0,
+}
 
 #: The identifier of the reference page's document, and the copy of it shipped beside this module.
 DOCUMENT_ID = "riverfront-v1"
@@ -202,17 +238,34 @@ VEHICLE_COUNT = 32
 CAMERA_COUNT = 24
 TERMINAL_COUNT = PEDESTRIAN_COUNT + VEHICLE_COUNT + CAMERA_COUNT
 
-#: Band n78, as one 20 MHz block of it. The access frame gives a transmit slot to every Radio
-#: Interface of the park and leaves room for a few more, so no two of them share a slot.
+#: Band n78, as one 20 MHz block of it, shared by the five cells of the park.
 ACCESS_BAND: Band = (3.5e9, 20e6)
-ACCESS_TDMA: Mapping[str, float] = {"frame_duration_s": 0.2, "slots_per_frame": 256}
+#: The access of the park: the station grants the uplink. It divides each slot of
+#: :data:`ACCESS_SLOT_S` into :data:`ACCESS_TOTAL_PRBS` ``Physical Resource Block`` s and grants
+#: them to the terminals attached to it that have something to send, in turn (``rr``). A packet is
+#: on the air for 0.704 ms, 8 of the 50 blocks of a 5 ms slot, so six fit in a slot, 48 of its 50
+#: blocks: a station can grant its terminals 1,200 packets a second. Two blocks of a full slot
+#: are left over — a seventh packet would need 56 — which is the most these packets can make of a
+#: slot. A terminal that mounts the MAC transmits only with a grant.
+ACCESS_SLOT_S = 0.005
+ACCESS_TOTAL_PRBS = 50
+#: The five cells share the channel, as the terminals must hear every station to be handed over
+#: from one to another; so two terminals transmitting at once in different cells interfere with
+#: each other's station. The stations' slot grids are staggered by this much from one station to
+#: the next, so that the grants of a lightly loaded cell do not begin on the same symbols as the
+#: grants of its neighbours. A cell that is full still shares the channel with the others.
+ACCESS_SLOT_STAGGER_S = 0.001
 
 #: How a terminal reports: in the most robust modulation, which alone carries a pedestrian
-#: or a camera at the edge of a cell cleanly, and in packets short enough to leave the air
-#: within the transmit slot. A packet is on the air for 0.192 ms and then for its bytes at
-#: the modulation's rate, and a slot of the access frame is 0.78 ms.
+#: or a camera at the edge of a cell cleanly, and in packets short enough for six to leave the
+#: air within one slot of the access. A packet is on the air for 0.192 ms and then for its bytes
+#: at the modulation's rate: 0.704 ms in all, of a slot of 5 ms.
 UPLINK_MCS = 0
 UPLINK_PACKET_BYTES = 64
+
+#: A camera reports four times a second; the reports of the 24 cameras are spread over one
+#: period of that rate.
+CAMERA_REPORT_PERIOD_S = 0.25
 
 #: Where the page measures a terminal's antenna: 1.5 m up for a walker or a car, and 4.4 m for
 #: a camera on its pole.
@@ -233,24 +286,30 @@ CORE_ID = "core"
 CORE_SITE_INDEX = 2
 _BACKHAUL_SUBNET = "bj-backhaul"
 
-#: The band of the backhauls that join the five stations to the core: 5.8 GHz, as one 40 MHz
-#: block of it, apart from the access band, so that a station handing a packet to the core never
-#: interferes with what it or another station receives from the terminals.
-BACKHAUL_BAND: Band = (5.8e9, 40e6)
+#: The bands of the backhauls that join the five stations to the core: 5.8 GHz, one channel of
+#: 20 MHz for each station, apart from the access band, so that a station handing a packet to the
+#: core never interferes with what it or another station receives from the terminals, nor with
+#: what the core receives from another station. The core has a Radio Interface on each channel.
+BACKHAUL_BANDWIDTH_HZ = 20e6
+BACKHAUL_CHANNELS_HZ: tuple[float, ...] = (5.74e9, 5.765e9, 5.79e9, 5.815e9, 5.84e9)
 BACKHAUL_TX_POWER_DBM = 30.0
 
-#: The backhauls share their band in a frame with a slot for each station, so that the stations
-#: hand packets to the core one at a time and none speaks over another. A slot is 0.8 ms, longer
-#: than the 0.704 ms a packet of the park is on the air for, and a station may start one packet
-#: in each of its slots: 250 a second. The busiest station is handed 107 packets a second over a
-#: sixty-second run. A station's access interface has a transmit slot of its own and sends
-#: nothing on it, since no traffic in the park goes down to a terminal.
-BACKHAUL_FRAME_S = 0.004
+#: A backhaul sends one packet in every slot of its own, and a slot is 0.72 ms: 0.704 ms for the
+#: packet of the park to be on the air and 16 µs to spare. So a station can hand the core 1,389
+#: packets a second, more than the 1,200 its access can grant, and the access, not the backhaul,
+#: is what a ``Load Level`` is measured against. A station's access interface sends nothing
+#: itself, since no traffic in the park goes down to a terminal, and the core's interfaces send
+#: nothing at all.
+BACKHAUL_SLOT_S = 0.00072
+_BACKHAUL_FRAME: Mapping[str, float | int] = {
+    "frame_duration_s": BACKHAUL_SLOT_S,
+    "slots_per_frame": 1,
+}
 
 #: The backhaul antenna of a station: a dish of 30 dBi and 6° of beamwidth, as a dish of 0.6 m
 #: has at 5.8 GHz, pointed from the station at the core. The station farthest from the core is
-#: 443 m away, where its 30 dBm would arrive at −97 dBm without the dish, under the −93 dBm of
-#: noise in 40 MHz; with it, at −67 dBm.
+#: 443 m away, where its 30 dBm would arrive at −100 dBm without the dish, under the −96 dBm of
+#: noise in 20 MHz; with it, at −70 dBm.
 BACKHAUL_DISH: Mapping[str, float] = {
     "max_gain_db": 30.0,
     "beamwidth_3db_deg": 6.0,
@@ -575,7 +634,7 @@ def _movers() -> tuple[tuple[NodeProfile, HeterogeneousNodeSpec], ...]:
                     profile(
                         profile_id,
                         NodeRole.TERMINAL,
-                        radio("rf0", ACCESS_BAND, tx_power_dbm=23.0, mac_params=ACCESS_TDMA),
+                        radio("rf0", ACCESS_BAND, tx_power_dbm=23.0, mac=GRANTED_UPLINK),
                         mobility=waypoint_loop(corners, speed_mps=speed),
                     ),
                     node(
@@ -593,6 +652,18 @@ def _movers() -> tuple[tuple[NodeProfile, HeterogeneousNodeSpec], ...]:
                 )
             )
     return tuple(movers)
+
+
+def access_grant(station: int) -> Mapping[str, float | int | str]:
+    """The parameters of the uplink the station ``station`` (in the page's order of the sites)
+    grants: slots of :data:`ACCESS_SLOT_S` and :data:`ACCESS_TOTAL_PRBS` blocks, granted in turn,
+    opening :data:`ACCESS_SLOT_STAGGER_S` later for each station after the first."""
+    return {
+        "slot_duration_s": ACCESS_SLOT_S,
+        "total_prbs": ACCESS_TOTAL_PRBS,
+        "scheduler": "rr",
+        "slot_offset_s": station * ACCESS_SLOT_STAGGER_S,
+    }
 
 
 def station_profile_id(index: int) -> str:
@@ -619,59 +690,64 @@ def _dish_towards(position: Position, core: Position) -> Mapping[str, float]:
     }
 
 
-def _backhaul(position: Position, core: Position, slot: int) -> RadioInterfaceSpec:
-    """The backhaul Radio Interface of the station at ``position``: the shared band, the ``slot``
-    of the backhaul frame as the only one it transmits in, and a dish pointed at the core."""
+def _backhaul(position: Position, core: Position, channel: int) -> RadioInterfaceSpec:
+    """The backhaul Radio Interface of the station at ``position``: the channel of its own, a slot
+    to itself in every frame, and a dish pointed at the core."""
     return radio(
         "rf1",
-        BACKHAUL_BAND,
+        (BACKHAUL_CHANNELS_HZ[channel], BACKHAUL_BANDWIDTH_HZ),
         tx_power_dbm=BACKHAUL_TX_POWER_DBM,
-        mac_params={
-            "frame_duration_s": BACKHAUL_FRAME_S,
-            "slots_per_frame": BASE_STATION_COUNT,
-            "tx_slots": [slot],
-        },
+        mac_params={**_BACKHAUL_FRAME, "tx_slots": [0]},
         antenna="ant.directional.v1",
         antenna_params=_dish_towards(position, core),
     )
 
 
+def _core_interfaces() -> tuple[RadioInterfaceSpec, ...]:
+    """The Radio Interfaces of the core: one for each backhaul channel, each receiving its own
+    station and transmitting in no slot."""
+    return tuple(
+        radio(
+            f"rf{channel}",
+            (center_hz, BACKHAUL_BANDWIDTH_HZ),
+            tx_power_dbm=0.0,
+            mac_params={**_BACKHAUL_FRAME, "tx_slots": []},
+        )
+        for channel, center_hz in enumerate(BACKHAUL_CHANNELS_HZ)
+    )
+
+
 def binjiang_profiles() -> dict[str, NodeProfile]:
-    """The park's ``Node Profile``s: a base station for each of the five sites, with its access
-    radio and its backhaul to the core; the core, which receives the backhauls and sends nothing;
-    a camera; and one for each pedestrian and each vehicle, named for it, that walks or drives its
-    own route at its own speed."""
+    """The park's ``Node Profile``s: a base station for each of the five sites, with the access
+    radio that grants its uplink and its backhaul to the core; the core, which receives the five
+    backhauls and sends nothing; a camera; and one for each pedestrian and each vehicle, named for
+    it, that walks or drives its own route at its own speed."""
     sites = park_sites()
     core = core_position()
     stations = {
         station_profile_id(index): profile(
             station_profile_id(index),
             NodeRole.RELAY,
-            base_station_radio("rf0", ACCESS_BAND, tx_power_dbm=30.0, **ACCESS_TDMA),
+            radio(
+                "rf0",
+                ACCESS_BAND,
+                tx_power_dbm=30.0,
+                antenna=BASE_STATION_ACCESS_ANTENNA[0],
+                antenna_params=BASE_STATION_ACCESS_ANTENNA[1],
+                mac=GRANTED_UPLINK,
+                mac_params=dict(access_grant(index)),
+            ),
             _backhaul(position, core, index),
         )
         for index, (position, _district) in enumerate(sites.values())
     }
     return {
         **stations,
-        "bj-core": profile(
-            "bj-core",
-            NodeRole.GATEWAY,
-            radio(
-                "rf0",
-                BACKHAUL_BAND,
-                tx_power_dbm=0.0,
-                mac_params={
-                    "frame_duration_s": BACKHAUL_FRAME_S,
-                    "slots_per_frame": BASE_STATION_COUNT,
-                    "tx_slots": [],
-                },
-            ),
-        ),
+        "bj-core": profile("bj-core", NodeRole.GATEWAY, *_core_interfaces()),
         "bj-camera": profile(
             "bj-camera",
             NodeRole.TERMINAL,
-            radio("rf0", ACCESS_BAND, tx_power_dbm=23.0, mac_params=ACCESS_TDMA),
+            radio("rf0", ACCESS_BAND, tx_power_dbm=23.0, mac=GRANTED_UPLINK),
         ),
         **{own.profile_id: own for own, _ in _movers()},
     }
@@ -705,7 +781,8 @@ def park_links() -> tuple[LogicalLinkSpec, ...]:
     A camera is linked to the station nearest to it and a mover to all five stations, the nearest
     first, as :func:`_stations_of` says; a link is named for its terminal, for the station's place
     in that order and for the station, so that the nearest station's link comes first in id order
-    too. Each station is joined to the core over its backhaul.
+    too. Each station is joined to the core over its backhaul, into the interface of the core
+    that listens on the station's own channel.
     """
     stations = {placed: position for placed, (position, _district) in park_sites().items()}
     links = [
@@ -719,10 +796,10 @@ def park_links() -> tuple[LogicalLinkSpec, ...]:
             station,
             CORE_ID,
             src_interface="rf1",
-            dst_interface="rf0",
+            dst_interface=f"rf{channel}",
             role=LinkRole.BACKBONE,
         )
-        for station in stations
+        for channel, station in enumerate(stations)
     )
     return tuple(links)
 
@@ -741,30 +818,37 @@ def _stations_of(terminal: HeterogeneousNodeSpec, stations: Mapping[str, Positio
     return [nearest_station, *(other for other in sorted(stations) if other != nearest_station)]
 
 
-def _traffic_of(terminal: HeterogeneousNodeSpec) -> TrafficFlowSpec:
-    """A terminal's uplink: it ends at the core, so that it is carried by whichever station serves
-    the terminal when each of its packets is sent."""
+def _traffic_of(terminal: HeterogeneousNodeSpec, load_level: LoadLevel) -> TrafficFlowSpec:
+    """A terminal's uplink at a ``Load Level``: it ends at the core, so that it is carried by
+    whichever station serves the terminal when each of its packets is sent."""
     kind = terminal.metadata["terminal_type"]
     rate_pps, arrives_at_random = {
         "pedestrian": (1.0, True),
         "vehicle": (3.0, True),
         "fixed_camera": (4.0, False),
     }[kind]
+    # A camera reports at a constant rate, from its own phase of the period: were every camera to
+    # start together, each station would have several reports waiting at the same instant.
+    first_report_s = 0.0
+    if kind == "fixed_camera":
+        first_report_s = int(terminal.node_id.split("-")[1]) * CAMERA_REPORT_PERIOD_S / CAMERA_COUNT
     return flow(
         f"{terminal.node_id}-up",
         terminal.node_id,
         CORE_ID,
-        rate_pps=rate_pps,
+        rate_pps=rate_pps * LOAD_FACTOR[load_level],
         stop_s=DURATION_S,
+        start_s=first_report_s,
         poisson=arrives_at_random,
         packet_size_bytes=UPLINK_PACKET_BYTES,
         mcs=UPLINK_MCS,
     )
 
 
-def park_flows() -> tuple[TrafficFlowSpec, ...]:
-    """The uplink of each of the park's 200 terminals, by the kind of terminal it is."""
-    return tuple(_traffic_of(terminal) for terminal in park_terminals())
+def park_flows(load_level: LoadLevel = LoadLevel.WITHIN_CAPACITY) -> tuple[TrafficFlowSpec, ...]:
+    """The uplink of each of the park's 200 terminals at a ``Load Level``, by the kind of terminal
+    it is."""
+    return tuple(_traffic_of(terminal, load_level) for terminal in park_terminals())
 
 
 def handover_binding() -> PluginBinding:
@@ -780,9 +864,12 @@ def handover_binding() -> PluginBinding:
     )
 
 
-def build_campus_binjiang_scenario() -> ScenarioSpec:
-    """The park's network: 200 terminals, each sending its uplink to the core through whichever
-    of the five base stations the engine's handover policy keeps as the best it hears."""
+def build_campus_binjiang_scenario(
+    load_level: LoadLevel = LoadLevel.WITHIN_CAPACITY,
+) -> ScenarioSpec:
+    """The park's network at a ``Load Level``: 200 terminals, each sending its uplink to the core
+    through whichever of the five base stations the engine's handover policy keeps as the best it
+    hears, and each sending ``LOAD_FACTOR[load_level]`` times the traffic it was first given."""
     sites = park_sites()
     base_stations = tuple(
         node(
@@ -812,15 +899,43 @@ def build_campus_binjiang_scenario() -> ScenarioSpec:
         profiles=binjiang_profiles().values(),
         nodes=(*base_stations, core, *park_terminals()),
         links=park_links(),
-        flows=park_flows(),
+        flows=park_flows(load_level),
         base_seed=SEED,
         plugin_bindings={HANDOVER_INSTANCE_ID: handover_binding()},
+        load_level=load_level,
     )
 
 
-def build_campus_binjiang_bundle(venue: TwinVenue | None = None) -> TwinSceneBundle:
-    """The park as a scene: its 200 terminals at work, handed from station to station as they
-    move, with a reading taken of each kind."""
+#: The scene of each ``Load Level`` of the park, by name: the one within capacity keeps the name
+#: the moving park has been shipped under, and the other two are named for their level.
+SCENE_NAMES: Mapping[LoadLevel, str] = {
+    LoadLevel.WITHIN_CAPACITY: "滨江科创园：行人车辆移动与基站切换",
+    LoadLevel.AT_THE_EDGE: "滨江科创园：行人车辆移动与基站切换（临界）",
+    LoadLevel.OVER_CAPACITY: "滨江科创园：行人车辆移动与基站切换（过载）",
+}
+_LEVEL_NOTES: Mapping[LoadLevel, str] = {
+    LoadLevel.WITHIN_CAPACITY: "",
+    LoadLevel.AT_THE_EDGE: "业务量设在临界档：最忙的基站几乎用尽了它能够分配的资源块。",
+    LoadLevel.OVER_CAPACITY: "业务量设为过载：终端要发的多于基站能够分配的资源块，"
+    "终端处的排队持续增长。",
+}
+
+
+def build_campus_binjiang_bundles(
+    venue: TwinVenue | None = None,
+) -> tuple[TwinSceneBundle, ...]:
+    """The park as a scene at each of its three ``Load Level`` s, within capacity first."""
+    return tuple(
+        build_campus_binjiang_bundle(venue, load_level=level)
+        for level in (LoadLevel.WITHIN_CAPACITY, LoadLevel.AT_THE_EDGE, LoadLevel.OVER_CAPACITY)
+    )
+
+
+def build_campus_binjiang_bundle(
+    venue: TwinVenue | None = None, *, load_level: LoadLevel = LoadLevel.WITHIN_CAPACITY
+) -> TwinSceneBundle:
+    """The park as a scene at one ``Load Level``: its 200 terminals at work, handed from station
+    to station as they move, with a reading taken of each kind."""
     venue = venue if venue is not None else build_campus_binjiang_venue()
     readings = (
         TimelineAction(
@@ -846,16 +961,17 @@ def build_campus_binjiang_bundle(venue: TwinVenue | None = None) -> TwinSceneBun
         ),
     )
     return TwinSceneBundle(
-        bundle_id=BUNDLE_ID,
-        name="滨江科创园：行人车辆移动与基站切换",
+        bundle_id=BUNDLE_IDS[load_level],
+        name=SCENE_NAMES[load_level],
         description="按参考页面内嵌的场所数据重建的滨江科创园：核心区 63 栋楼，外围 249 栋背景楼，"
         "街道排成 6 × 5 的网格，南面是滨江。144 名行人、32 辆车和 24 路固定监控共 200 个终端："
         "固定监控接入离它最近的楼顶基站；行人和车辆从离它们最近的基站接入，沿路线移动时由引擎"
-        "按终端的测量结果决定切换到哪座基站。各基站把收到的上行数据交给园区的核心网关。",
+        "按终端的测量结果决定切换到哪座基站。各基站按终端的请求分配上行资源块，把收到的上行数据"
+        "交给园区的核心网关。" + _LEVEL_NOTES[load_level],
         venue=TwinVenueRef(
             venue_id=venue.venue_id, version=venue.version, sha256=sha256_canonical(venue)
         ),
-        scenario=build_campus_binjiang_scenario(),
+        scenario=build_campus_binjiang_scenario(load_level),
         timeline_actions=readings,
         binding_map=BindingMap(
             raw_to_node_id={"CAM-01": "cam-00", "VEH-01": "veh-00", "PED-001": "ped-000"},

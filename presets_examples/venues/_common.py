@@ -29,6 +29,7 @@ from wsim.contracts import (
     InterferencePruningPolicy,
     JammerSpec,
     LinkRole,
+    LoadLevel,
     LogicalLinkSpec,
     ModelSpecRef,
     NodeProfile,
@@ -110,6 +111,13 @@ def base_station_radio(
         antenna_params=BASE_STATION_ANTENNA,
         mac_params=tdma or None,
     )
+
+
+BASE_STATION_ACCESS_ANTENNA: tuple[str, Mapping[str, Any]] = (
+    "ant.directional.v1",
+    BASE_STATION_ANTENNA,
+)
+"""The antenna of a base station's access Radio Interface, as :func:`radio` takes it."""
 
 
 def profile(
@@ -271,11 +279,13 @@ def scenario(
     faults: Mapping[str, FaultSpec] | None = None,
     max_interference_distance_m: float | None = None,
     plugin_bindings: Mapping[str, PluginBinding] | None = None,
+    load_level: LoadLevel | None = None,
 ) -> ScenarioSpec:
     """A ``ScenarioSpec`` over log-distance propagation, keyed by the id of everything it holds.
 
     ``plugin_bindings`` are the ``Control Policy Plugin`` bindings the scene runs with, by instance
-    id; a scene without any decides nothing while it runs.
+    id; a scene without any decides nothing while it runs. ``load_level`` states the ``Load Level``
+    the traffic was built for, where the place offers more than one.
     """
     pruning = (
         InterferencePruningPolicy(max_distance_m=max_interference_distance_m)
@@ -297,6 +307,7 @@ def scenario(
         interference_pruning=pruning,
         base_seed=base_seed,
         plugin_bindings=dict(plugin_bindings or {}),
+        load_level=load_level,
     )
 
 

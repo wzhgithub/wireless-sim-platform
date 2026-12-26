@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import jsonschema
 import pytest
@@ -20,6 +21,7 @@ from wsim.contracts import (
     EnvironmentSpec,
     HeterogeneousNodeSpec,
     KnobTargetLevel,
+    LoadLevel,
     MaterializedIrKind,
     ModelSpecRef,
     NodeProfile,
@@ -301,3 +303,56 @@ def test_upgrade_schema_attributes_experiments_on_a_database_from_an_earlier_rel
             " submitted_by_user_id) VALUES ('e2', 's@1.0.0', 'succeeded', '{}', 'missing-user')"
         )
     conn.close()
+
+
+def _scenario_without_traffic(**fields: Any) -> ScenarioSpec:
+    """The smallest valid scenario, with ``fields`` overriding its sections."""
+    sections: dict[str, Any] = {
+        "scenario_id": "load-level",
+        "duration_s": 1.0,
+        "environment": EnvironmentSpec(
+            propagation=ModelSpecRef(type="prop.log_distance.v1", version="1.0.0"),
+        ),
+        "node_profiles": {
+            "term": NodeProfile(
+                profile_id="term",
+                role=NodeRole.TERMINAL,
+                mobility=ModelSpecRef(type="mob.static.v1", version="1.0.0"),
+                interfaces=(
+                    RadioInterfaceSpec(
+                        interface_id="rf0",
+                        band_center_hz=2.4e9,
+                        bandwidth_hz=20e6,
+                        tx_power_dbm=20.0,
+                        antenna=ModelSpecRef(type="ant.isotropic.v1", version="1.0.0"),
+                        protocol_stack=ModelSpecRef(type="mac.tdma.v1", version="1.0.0"),
+                    ),
+                ),
+            )
+        },
+        "nodes": {"n0": HeterogeneousNodeSpec(node_id="n0", profile_id="term")},
+    }
+    sections.update(fields)
+    return ScenarioSpec(**sections)
+
+
+def test_a_scenario_states_its_load_level_or_leaves_it_unstated() -> None:
+    """``load_level`` is the ``Load Level`` a scenario's traffic was built for (Q37): within
+    capacity, at the edge, or over it. A scenario that says nothing about it is unstated, since the
+    engine does not measure it; any other word is refused; and the exported schema says the same."""
+    assert _scenario_without_traffic().load_level is None
+    for level in LoadLevel:
+        spec = _scenario_without_traffic(load_level=level)
+        assert spec.load_level is level
+        assert ScenarioSpec.model_validate_json(spec.model_dump_json()) == spec
+    with pytest.raises(ValueError):
+        _scenario_without_traffic(load_level="busy")
+    schema = json.loads((SCHEMAS_DIR / "scenario_spec.schema.json").read_text(encoding="utf-8"))
+    jsonschema.validate(
+        instance=_scenario_without_traffic(load_level=LoadLevel.AT_THE_EDGE).model_dump(
+            mode="json"
+        ),
+        schema=schema,
+    )
+    assert schema["properties"]["load_level"]["default"] is None
+    assert schema["$defs"]["LoadLevel"]["enum"] == [level.value for level in LoadLevel]

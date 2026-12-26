@@ -169,50 +169,84 @@ terminal sent after a handover arrived at the station it was handed to and was r
 there. The other way — five gateways, and an engine that routes between them — is a change to the
 engine, and has not been taken.
 
-A backhaul joins each station to the core on 5.8 GHz, 40 MHz, apart from the access band: a dish
-of 30 dBi at the station pointed at the core, and a frame of five slots of 0.8 ms, one for each
-station, so that the stations hand packets to the core one at a time. Each station can hand the
-core 250 packets a second; the busiest is handed 107 a second over a sixty-second run. A
-terminal's own transmit slot in the access frame caps what it can send at five packets a second. A
-traffic level that offered a station more than 250 packets a second would wait at the backhaul;
-that is a limit of this backhaul and not of the park's access.
+### The access: an uplink the stations grant
 
-The reference page lists five stations and no core. In the twin's playback the core is listed with
-the five stations, as a sixth `Base Station` with no terminal attached to it, since it is a
-`GATEWAY`: its uplink throughput is the whole park's. That listing follows from the decision above.
-The console is to draw a `GATEWAY` that no terminal is linked to differently from the five
-stations, so that the core does not pass for a sixth station of the park as the reference page
-lists them; that is a task of the line of work that owns the console, and the listing here does
-not wait for it.
+The park's access is granted by its stations. Every Radio Interface of the access band mounts the
+engine's `mac.ul_grant.v1`: a station divides each slot of 5 ms into 50 `Physical Resource Block`s
+and grants them, in turn, to the terminals attached to it that have something to send; a terminal
+transmits only with a grant, and asks its station for blocks when a packet is queued. A report of
+64 bytes in the most robust modulation is on the air for 0.704 ms, 8 of the 50 blocks of a slot,
+so six fit in a slot — 48 of its 50 blocks — and a station can grant its terminals 1,200 packets a
+second. The grants of a slot go out one after another, and each is adjudicated at the station like
+any other packet. The 24 cameras report at a constant rate, each from its own phase of the period,
+so that no station has several reports waiting at one instant.
 
-The park's stations still show no resource utilisation, so they carry no carrying efficiency and
-the park has no load levels. A park run answers `0` blocks granted and `0` blocks available for
-every station on `GET /api/v1/twin/runs/{run_id}/resources`, and three load levels of its traffic
-would not change that, because the park's access is not scheduled in blocks: every Radio Interface
-of the park has one transmit slot in each frame of 200 ms and sends in it. The engine's
-`mac.prb_ofdma.v1` schedules the queue of the interface that mounts it — a base station's
-downlink, or a terminal's own uplink, in blocks that are then the terminal's own — and nothing in
-the engine lets a base station divide the blocks of its cell among the uplinks of the terminals it
-serves. The reference page relies on exactly that: it counts a site's utilisation as the blocks
-its terminals demand over the blocks the site has, capped at all of them. The platform counts the
-blocks granted instead (Q38), and the two agree where a station grants its blocks on demand. The
-park's three `Load Level` s — within capacity, at the edge and over it, the default within
-capacity (Q37) — therefore wait on a decision that is not the park's to take: whether the engine
-is to schedule the uplink of a cell from its station. With that decision come the factors of the
-levels, chosen against the blocks a station has, and what a station's payload is to count for its
-carrying efficiency, which today is what the station itself sent and what arrived — for a station
-of the park, what it handed to the core — and never what the terminals sent it.
+The five cells share the one 20 MHz block of n78, because a terminal must hear every station to be
+handed over from one to another. So two terminals transmitting at once in different cells interfere
+at each other's station, and the more a station grants, the more its terminals' packets meet the
+packets of other cells. The grids of the five stations are staggered by a millisecond from one
+station to the next, so that the grants of a lightly loaded cell do not begin on the same symbols
+as the grants of its neighbours; a cell that is full still shares the channel with the rest.
 
-The park is version `2.0.0`, and the scene of the park whose terminals move and are handed over is
-`campus-binjiang-handover`. The store keeps a version of a venue, and the name of a scene, for the
-content it was first stored with, so a scene of the park that changes is shipped under a name of
-its own: the park rebuilt from the page, its terminals standing still, is
-`campus-binjiang-riverfront`, and the park that moves is stored beside it in a store seeded before
-its terminals moved. (The park shipped before the rebuild is `campus-binjiang`.) Where a store
-already holds another scene under the name of one the platform ships, the gateway keeps the scene
+A backhaul joins each station to the core on 5.8 GHz, on a channel of 20 MHz of its own, apart
+from the access band: a dish of 30 dBi at the station pointed at the core, and on the core a Radio
+Interface for each channel. A backhaul sends one packet in every slot of 0.72 ms — 0.704 ms for the
+packet and 16 µs to spare — so a station can hand the core 1,389 packets a second, more than its
+access can grant: the access, and not the backhaul, is what a `Load Level` is measured against.
+(Before the stations granted the uplink, the five shared one channel in a frame of five slots,
+which handed each 250 packets a second.)
+
+### The three Load Levels (Q37)
+
+The park is built at three `Load Level`s, each shipped as a scene of its own, and each terminal's
+traffic is scaled by the level's factor. The factors are chosen against the blocks the stations
+have. A station grants at most six packets in a slot of 5 ms, 1,200 a second; the busiest of the
+five, the station on the central site, is handed about a third of the park's traffic, and the least
+busy about a tenth. Measured over ten seconds of a run at each level:
+
+| Level | Scene | Factor | What the stations are granted | Delivered to the core |
+| --- | --- | --- | --- | --- |
+| within capacity, the default | `campus-binjiang-handover` | 2 | the busiest station a fifth of its blocks, the others an eighth or less; the terminals' queues stay empty between reports | 99% of the packets |
+| at the edge | `campus-binjiang-handover-at-the-edge` | 5 | the busiest station 94 of every 100 of its blocks, the others half or fewer; its terminals wait a few slots for a grant, and their queues do not grow | 87% |
+| over it | `campus-binjiang-handover-over-capacity` | 12 | every station 95 or more of every 100 of its blocks, and the terminals' queues grow for as long as the run lasts | 47% |
+
+The traffic the park was first given — a pedestrian a packet a second, a vehicle three and a
+camera four — left the busiest station granted a tenth of its blocks: the park's traffic was very
+light, as the owner noted (Q37). Twice that leaves room to spare and still shows a utilisation
+that can rise. The edge is where the busiest station's blocks run out; over it, every station's.
+
+### What a run of the park shows (Q38)
+
+For each station, a run of the park reports its `Resource Utilisation` — the blocks it granted
+over the blocks of every slot of the run — and its `Carrying Efficiency`: the payload its terminals
+sent it that arrived, divided by the blocks it granted, in bytes to a block. A grant carries one
+packet of 64 bytes on 8 blocks, so the most a station can carry is 8 bytes to a block. The core,
+which grants nothing, has no carrying efficiency. Both are read over
+`GET /api/v1/twin/runs/{run_id}/resources`, beside the count of the run's `Cell Handover`s, and
+the scene states its level in its scenario's `load_level`.
+
+Because the cells share one channel, the utilisation rises with the load and the carrying
+efficiency falls. Over the same ten seconds: within capacity each station carries 6.6 to 7.5 bytes
+to a block and one packet in ten is sent again; at the edge the busiest station carries 2.9 bytes
+to a block and the others up to 5.0; over it, the busiest carries under one and the others under
+3.5. The utilisation says how much of the resource was taken; the carrying efficiency says how much
+of what was taken carried a packet through — the two questions Q38 keeps apart. Terminals that
+turned their power down near their station, as a real network's do, would interfere less with the
+cells around them; the engine has no such control yet, and the park's cells are as they stand.
+
+The park is version `2.0.0`, and its three scenes are `campus-binjiang-handover`,
+`campus-binjiang-handover-at-the-edge` and `campus-binjiang-handover-over-capacity`. The store
+keeps a version of a venue, and the name of a scene, for the content it was first stored with, so
+a scene of the park that changes has been shipped under a name of its own: the park rebuilt from
+the page, its terminals standing still, is `campus-binjiang-riverfront`, and the park that moves is
+stored beside it in a store seeded before its terminals moved. (The park shipped before the
+rebuild is `campus-binjiang`.) The scene within capacity keeps the name `campus-binjiang-handover`
+that the moving park was first shipped under, although its access and its traffic have changed
+since; where a store already holds another scene under the name of one the platform ships — that
+one, as an earlier build of this line of work shipped it, or a user's — the gateway keeps the scene
 that is there, writes which scene it could not store under that name and whose scene stands in its
-place — the platform's own, as an earlier build shipped it, or a user's — and starts all the same.
+place, and starts all the same.
 The workbench opens the first scene of its library when its address names none, and in a store
 that holds the earlier park's scene `campus-binjiang` that is the one it opens; until the
 workbench follows the `venue` parameter the overview sends, the park that moves is chosen by name
-in the workbench's scene picker.
+in the workbench's scene picker, among its three levels.

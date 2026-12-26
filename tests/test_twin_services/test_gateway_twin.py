@@ -61,7 +61,7 @@ def warnings_of(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 def test_the_gateway_seeds_what_the_platform_ships_when_it_opens(as_alice: TestClient) -> None:
-    """Four venues of the Digital Twin and the corridor of the high-speed preset, nine scenes and
+    """Four venues of the Digital Twin and the corridor of the high-speed preset, eleven scenes and
     five vocabularies are there for the first user who asks."""
     venues = as_alice.get("/api/v1/twin/venues").json()["venues"]
     assert {venue["venue_id"] for venue in venues} == {
@@ -73,7 +73,7 @@ def test_the_gateway_seeds_what_the_platform_ships_when_it_opens(as_alice: TestC
     }
     assert all(venue["owner_user_id"] is None for venue in venues)
     scenes = as_alice.get("/api/v1/twin/scenes").json()["bundles"]
-    assert len(scenes) == 9 and all(scene["owner_user_id"] is None for scene in scenes)
+    assert len(scenes) == 11 and all(scene["owner_user_id"] is None for scene in scenes)
     profiles = as_alice.get("/api/v1/twin/terminology").json()["profiles"]
     assert {profile["profile"]["profile_id"] for profile in profiles} == {
         "canonical",

@@ -27,8 +27,10 @@ from wsim.engine_ref import reference_capability_manifest
 from wsim.store import SeededRng
 
 #: The canonical digest of the two-cluster network of the first test, made from the seed 42
-#: without monitors, as the generator made it before the defects were fixed.
-SMALL_NETWORK_DIGEST = "396f92b81696969c082d96c03e035d46b5b5aa6bc899855bcdf59d4523d36573"
+#: without monitors, as the generator made it before the defects were fixed. It moved once since,
+#: when ``load_level`` joined ``ScenarioSpec`` (unstated in every generated network): with that one
+#: field left out the network digests to ``396f92b8...36573``, what it was before.
+SMALL_NETWORK_DIGEST = "f579bcbce275fb8c1c6e9c9b1e7d414a9523990e114dea9da188d3dffe49ce93"
 
 
 def generated(**settings: Any) -> ScenarioSpec:

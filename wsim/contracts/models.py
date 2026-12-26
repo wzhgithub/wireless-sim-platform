@@ -24,6 +24,7 @@ from wsim.contracts.enums import (
     JobStatus,
     KnobTargetLevel,
     LinkRole,
+    LoadLevel,
     MaterializedIrKind,
     NodeRole,
     OutOfRangePolicy,
@@ -363,6 +364,10 @@ class ScenarioSpec(FrozenModel):
     remove_ids: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     output_level: OutputLevel = OutputLevel.SAMPLED_TRACE
     base_seed: int = 42
+    load_level: LoadLevel | None = None
+    """The ``Load Level`` the scenario's traffic was built for, when it states one (Q37); ``None``
+    when it does not. The engine does not read it: it scales nothing, and a preset that offers
+    several levels builds a scenario for each."""
 
 
 class ExperimentSpec(FrozenModel):
