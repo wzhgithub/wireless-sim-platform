@@ -375,8 +375,10 @@ def test_the_doppler_variation_at_1500_km_is_3gpps_within_one_percent() -> None:
     model gives 180.7 Hz/s at 1,500 km where the report prints 180. The report rounds its figure
     from curves sampled its own way, and it does not say where its samples fall about the
     crossing: between the least and the most that place can make of the one-minute change lie
-    176.5 and 180.8 Hz/s at 1,500 km, and 470.6 and 546.4 Hz/s at 600 km, and no one placing
-    gives both of the report's figures to half a unit. The shift is not part of the pass
+    176.5 and 180.8 Hz/s at 1,500 km, and 470.6 and 546.4 Hz/s at 600 km; 544 Hz/s is met to
+    half a unit only by a minute centred 4.5 to 5.5 s from the crossing, and 180 Hz/s only by one
+    centred 8 to 16.5 s from it, so no one placing gives both of the report's figures to half a
+    unit. The shift is not part of the pass
     (ADR-0015). This test holds the figure to one percent and to nothing else: if the reading
     or the model ever came closer to the report, nothing here would fail."""
     printed_rate_hz_per_s = TR_38_811_DOPPLER[1500.0][1]
