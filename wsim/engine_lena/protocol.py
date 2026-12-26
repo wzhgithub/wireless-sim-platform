@@ -378,10 +378,10 @@ def checked_hello(frame: Mapping[str, Any], *, seed: int) -> Hello:
 def checked_manifest(frame: Mapping[str, Any]) -> EngineCapabilityManifest:
     """The capability manifest an answer to ``capability`` carries, checked against the contract.
 
-    The manifest is the answer's member ``manifest`` — the answer is
+    The manifest is the answer's member ``manifest``: the answer is
     ``{"req_id": N, "ok": true, "manifest": {...}}``. An engine that answers with the manifest's
-    own members in place of the answer, the form the runner had before it was repaired, is told
-    so by name: that identifies the engine's build.
+    own members in place of the answer, which is the form the runner had before it was repaired,
+    is refused with a reason that says so: that identifies the engine's build.
 
     @raises EngineExecutionError: when the answer carries none, or one that is not a manifest of
         the frozen form. A manifest the platform cannot read is a faulty engine, not a bad request.
