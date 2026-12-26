@@ -1442,6 +1442,16 @@ def ray_from_satellite(u: float, v: float, altitude_m: float) -> tuple[float, fl
 
     The Earth is the sphere of 6,371 km. A direction whose closest approach to the centre of the
     Earth passes outside the sphere misses it and is refused.
+
+    The slant range is the near root of the ray's meeting with the sphere. The elevation comes
+    from the triangle of the satellite, the centre of the Earth and the place, by the law of
+    sines: the angle at the place, between the direction to the centre and the direction to the
+    satellite, is 90° plus the elevation, and the side opposite it is the distance of the
+    satellite from the centre, ``(R + h)``; so ``(R + h)·sin θ = R·cos(elevation)``, with ``θ``
+    the angle off the nadir, whose sine is ``sqrt(u² + v²)``. The elevation is 90° at the nadir
+    and 0° at the horizon, where the ratio ``(R + h)·sin θ / R`` reaches one. The boresight
+    ``(0.107, 0)`` that TR 38.821 Table 6.1.1.1-6 gives the central beam of the geostationary
+    orbit for its target of 45° gives 44.9° here, the direction being printed to three digits.
     """
     sine_off_nadir = math.hypot(u, v)
     if sine_off_nadir >= 1.0:
@@ -1452,8 +1462,8 @@ def ray_from_satellite(u: float, v: float, altitude_m: float) -> tuple[float, fl
     if closest_m >= EARTH_RADIUS_M:
         raise ValueError(f"the direction ({u}, {v}) passes the Earth by: it misses it")
     slant_range = radius_m * cosine_off_nadir - math.sqrt(EARTH_RADIUS_M**2 - closest_m**2)
-    sine_elevation = (radius_m * cosine_off_nadir - EARTH_RADIUS_M) / slant_range
-    return slant_range, math.degrees(math.asin(max(-1.0, min(1.0, sine_elevation))))
+    cosine_elevation = min(1.0, radius_m * sine_off_nadir / EARTH_RADIUS_M)
+    return slant_range, math.degrees(math.acos(cosine_elevation))
 
 
 def _direction(u: float, v: float) -> NDArrayF:
@@ -1465,7 +1475,9 @@ def _uniform_in_hexagon(rng: DeterministicRng, circumradius: float) -> tuple[flo
     """A point drawn uniformly over the hexagon of ``circumradius`` about the origin.
 
     The hexagon is three rhombi, each made of two neighbouring triangles of its six: one of the
-    three is drawn, then a point uniformly over it from its far vertex.
+    three is drawn, then a point uniformly over it from its far vertex. The hexagon is that of the
+    Voronoi cell of a beam: the neighbouring beams stand at 0°, 60°, 120° … from it, so its corners
+    stand at 30°, 90°, 150° …, each as far from the beam as from its two nearest neighbours.
     """
     vertex = 1 + 2 * rng.integers(0, 3)
     first, second = rng.random(), rng.random()
@@ -1479,8 +1491,30 @@ def _uniform_in_hexagon(rng: DeterministicRng, circumradius: float) -> tuple[flo
 
 
 def _hexagon_vertex(index: int, circumradius: float) -> tuple[float, float]:
-    angle = math.radians(60.0 * index)
+    """The ``index``-th corner of the Voronoi cell of a beam: 30° from the direction of the
+    neighbouring beams, and every 60° after."""
+    angle = math.radians(30.0 + 60.0 * index)
     return circumradius * math.cos(angle), circumradius * math.sin(angle)
+
+
+def draw_terminal_in_cell(
+    rng: DeterministicRng, u_beam: float, v_beam: float, *, half_power_beamwidth_deg: float
+) -> tuple[float, float]:
+    """Where one terminal of the beam whose boresight is ``(u_beam, v_beam)`` stands on the UV
+    plane: ``(u, v)``, drawn with ``rng`` uniformly over the cell of the beam.
+
+    The cell is the Voronoi cell of the beam in the hexagonal layout of TR 38.821 Table 6.1.1.1-4:
+    the hexagon about the boresight whose edges are the perpendicular bisectors between this beam
+    and its six neighbours, so that every point of it is nearer to this beam's centre than to any
+    other's. The beams stand at the adjacent beam spacing of Table 6.1.1.1-6,
+    ``sqrt(3)·sin(HPBW/2)``, so the corners of the cell stand at ``sin(HPBW/2)`` from the
+    boresight, on the half-power contour of the beam by the pattern of TR 38.811 clause 6.4.1.
+    Table 6.1.1.1-5 places the terminals of the calibration uniformly over it.
+    """
+    offset_u, offset_v = _uniform_in_hexagon(
+        rng, math.sin(math.radians(half_power_beamwidth_deg / 2.0))
+    )
+    return u_beam + offset_u, v_beam + offset_v
 
 
 def coupling_loss_samples(
@@ -1505,11 +1539,12 @@ def coupling_loss_samples(
     at the slant range and the attenuation of the gases at the elevation. Rain and scintillation
     are not part of the calibration (Table 6.1.1.1-5: clear sky, line of sight).
 
-    By default each terminal draws its shadowing with the deviation of its own elevation, which is
-    the table read literally: at a low orbit the terminals of the eighteen outer beams stand
-    near 83°, where the rural Ka table prints 3.6 dB against 0.4 dB at 90°, and their loss spreads
-    far more than the percentiles of Tables 6.1.1.2-1 and 6.1.1.2-2 show. ``shadowing_std_db``
-    sets one deviation for every terminal instead; 0 dB draws none.
+    By default each terminal draws its shadowing with the deviation of its own elevation, as Table
+    6.6.2-3 of TR 38.811 gives it for a rural link in line of sight. The beams of Set 1 in Ka band
+    are the narrowest of the report, and every terminal of their cells stands above 85° of
+    elevation, between about 85.4° and 90°, nearest the row at 90°, whose deviation is 0.4 dB; the
+    wider beams of Set 2 reach lower. ``shadowing_std_db`` sets one deviation for every terminal
+    instead; 0 dB draws none.
 
     The same ``rng`` seed gives the same array twice; ``rng`` must be a fresh stream for each call
     whose result is to be independent.
@@ -1529,13 +1564,13 @@ def coupling_loss_samples(
         satellite_max_gain_db = payload.rx_max_gain_db
         terminal_gain_db = terminal.tx_gain_db(frequency_hz)
     boresights = beam_boresights(case.altitude_km, parameter_set=case.parameter_set, band=case.band)
-    cell_radius = adjacent_beam_spacing(payload.hpbw_deg) / math.sqrt(3.0)
     samples: list[float] = []
     for u_beam, v_beam in boresights:
         boresight = _direction(float(u_beam), float(v_beam))
         for _ in range(ues_per_beam):
-            offset_u, offset_v = _uniform_in_hexagon(rng, cell_radius)
-            u, v = float(u_beam) + offset_u, float(v_beam) + offset_v
+            u, v = draw_terminal_in_cell(
+                rng, float(u_beam), float(v_beam), half_power_beamwidth_deg=payload.hpbw_deg
+            )
             slant_range, elevation_deg = ray_from_satellite(u, v, case.altitude_km * 1000.0)
             off_axis_deg = math.degrees(
                 math.acos(max(-1.0, min(1.0, float(_direction(u, v) @ boresight))))

@@ -57,6 +57,7 @@ from wsim.engine_ref.ntn_channel import (
     circular_aperture_pattern_db,
     coupling_loss_samples,
     coupling_loss_statistics,
+    draw_terminal_in_cell,
     g_over_t_db_per_k,
     half_power_beamwidth_deg,
     ionospheric_scintillation_db,
@@ -64,10 +65,13 @@ from wsim.engine_ref.ntn_channel import (
     link_budget,
     payload_parameters,
     rain_specific_attenuation_db_per_km,
+    ray_from_satellite,
     terminal_parameters,
     tropospheric_scintillation_db,
     zenith_gas_attenuation_db,
 )
+from wsim.engine_ref.orbits import EARTH_RADIUS_M, slant_range_m_at_elevation
+from wsim.engine_ref.orbits import elevation_deg as elevation_seen_from
 from wsim.store.rng import SeededRng
 
 S_BAND_HZ = 2e9
@@ -658,6 +662,79 @@ def test_cnir_combines_the_noise_and_the_interference() -> None:
 
 
 # ---------------------------------------------------------------------------
+# The ray from the satellite to the ground: TR 38.821 Table 6.1.1.1-6
+# ---------------------------------------------------------------------------
+
+GEO_ALTITUDE_M = 35786e3
+
+
+def test_the_central_beam_of_the_geostationary_orbit_reaches_the_ground_at_45_degrees() -> None:
+    """TR 38.821 Table 6.1.1.1-6 gives the central beam of the geostationary orbit the target of 45°
+    of elevation and the boresight (0.107, 0) on the UV plane. The direction is printed to three
+    digits, and the Earth of the model is the sphere of 6,371 km: 44.9°, within 0.2° of the target.
+    The slant range is the one the place sees at that elevation."""
+    slant_range_m, elevation_deg = ray_from_satellite(0.107, 0.0, GEO_ALTITUDE_M)
+    assert elevation_deg == pytest.approx(45.0, abs=0.2)
+    assert slant_range_m == pytest.approx(
+        slant_range_m_at_elevation(GEO_ALTITUDE_M, elevation_deg), rel=1e-6
+    )
+
+
+@pytest.mark.parametrize("altitude_m", (600e3, 1200e3, GEO_ALTITUDE_M))
+def test_a_ray_sent_at_the_nadir_comes_down_at_90_degrees_and_one_at_the_horizon_at_0(
+    altitude_m: float,
+) -> None:
+    """The elevation at the ground runs from 90° under the satellite to 0° at the horizon of its
+    footprint, where the sine of the off-nadir angle is R/(R + h); a direction beyond it misses the
+    Earth and is refused."""
+    _, at_nadir = ray_from_satellite(0.0, 0.0, altitude_m)
+    assert at_nadir == pytest.approx(90.0, abs=1e-9)
+    sine_at_horizon = EARTH_RADIUS_M / (EARTH_RADIUS_M + altitude_m)
+    _, just_inside = ray_from_satellite(sine_at_horizon * (1.0 - 1e-9), 0.0, altitude_m)
+    assert 0.0 <= just_inside < 0.01
+    with pytest.raises(ValueError):
+        ray_from_satellite(sine_at_horizon * (1.0 + 1e-9), 0.0, altitude_m)
+
+
+@pytest.mark.parametrize(
+    ("u", "v", "altitude_km"),
+    (
+        pytest.param(0.107, 0.0, 35786.0, id="GEO, the central beam"),
+        pytest.param(0.0534, 0.0, 600.0, id="LEO-600, the far tier of Set 1 in Ka band"),
+        pytest.param(0.0231, 0.0134, 1200.0, id="LEO-1200, the first tier"),
+        pytest.param(0.1, -0.05, 35786.0, id="GEO, off both axes"),
+    ),
+)
+def test_the_elevation_of_a_ray_is_the_one_the_place_it_reaches_sees(
+    u: float, v: float, altitude_km: float
+) -> None:
+    """Two modules, one answer: the elevation ``ray_from_satellite`` returns is the elevation the
+    place where the ray meets the Earth sees the satellite at, as ``orbits.elevation_deg`` reads
+    it from the two positions. The ray meets the sphere of 6,371 km."""
+    altitude_m = altitude_km * 1000.0
+    satellite_m = np.asarray([0.0, 0.0, EARTH_RADIUS_M + altitude_m])
+    direction = np.asarray([u, v, -math.sqrt(1.0 - u * u - v * v)])
+    slant_range_m, elevation_deg = ray_from_satellite(u, v, altitude_m)
+    ground_m = satellite_m + slant_range_m * direction
+    assert np.linalg.norm(ground_m) == pytest.approx(EARTH_RADIUS_M, rel=1e-9)
+    latitude_deg = math.degrees(math.asin(ground_m[2] / EARTH_RADIUS_M))
+    longitude_deg = math.degrees(math.atan2(ground_m[1], ground_m[0]))
+    seen = elevation_seen_from(satellite_m, latitude_deg, longitude_deg)
+    assert elevation_deg == pytest.approx(seen, abs=1e-6)
+
+
+def test_the_elevation_falls_from_the_nadir_towards_the_edge_of_the_footprint() -> None:
+    """The further a beam points from the nadir, the lower the place it reaches sees the satellite;
+    the low orbit, which sees a small part of the Earth, stays high over its whole layout, and the
+    geostationary orbit, whose footprint reaches 8.7° of latitude, ends low."""
+    low = [ray_from_satellite(u, 0.0, 600e3)[1] for u in (0.0, 0.0267, 0.0534, 0.0672)]
+    assert low[0] == 90.0
+    assert low[0] > low[1] > low[2] > low[3] > 85.0
+    high = [ray_from_satellite(u, 0.0, GEO_ALTITUDE_M)[1] for u in (0.0, 0.107, 0.14, 0.15)]
+    assert high[0] > high[1] > high[2] > high[3] > 3.0
+
+
+# ---------------------------------------------------------------------------
 # TR 38.821 clause 6.1.1: the coupling loss of the calibration cases
 # ---------------------------------------------------------------------------
 
@@ -782,17 +859,88 @@ def test_the_geometric_spread_of_the_coupling_loss_at_leo_600_is_set_beside_the_
     assert statistics.percentile_95_db == pytest.approx(98.4, abs=0.2)
 
 
-def test_the_shadowing_at_each_terminal_s_own_elevation_spreads_the_low_orbits() -> None:
-    """TR 38.811 Table 6.6.2-3, Ka band, rural, in line of sight: 3.6 dB at 80° and 0.4 dB at 90°.
-    Read at each terminal's own elevation — the default — the terminals of the eighteen outer
-    beams of a low orbit, which stand near 83°, draw the larger deviation, and the loss spreads
-    over more than the report's percentiles show. The median does not move."""
-    case = calibration_cases()[5]
-    per_terminal = coupling_loss_statistics(
-        case, rng=a_seed("SC6-own", "downlink"), ues_per_beam=200
-    )
-    assert per_terminal.percentile_95_db - per_terminal.percentile_5_db > 8.0
-    assert abs(per_terminal.percentile_50_db - 97.5) <= 2.0
+#: The cases of Set 1 in the low orbits with a VSAT in Ka band. Their beams are the narrowest of
+#: the report, so their terminals all stand near the zenith.
+SET_1_LOW_ORBIT_VSAT_CASES = ("SC6", "SC7", "SC8", "SC11", "SC12", "SC13")
+
+
+@pytest.mark.parametrize("case_id", SET_1_LOW_ORBIT_VSAT_CASES)
+def test_the_set_1_low_orbit_vsat_cases_hold_the_spread_the_report_prints(case_id: str) -> None:
+    """TR 38.811 Table 6.6.2-3, Ka band, rural, in line of sight: the deviation of the shadowing is
+    0.4 dB at 90° and 3.6 dB at 80°. The beams of Set 1 in Ka band are narrow, and every terminal
+    of their 19 cells stands between about 85.4° and 90° of elevation, nearest the row at 90°. So
+    the loss spreads as the report prints it — about 1.4 dB either side of the median — in both
+    directions, not several times that."""
+    case = calibration_cases()[int(case_id[2:]) - 1]
+    for direction, printed in (
+        ("downlink", DL_COUPLING_LOSS[case_id]),
+        ("uplink", UL_COUPLING_LOSS[case_id]),
+    ):
+        statistics = coupling_loss_statistics(
+            case, rng=a_seed(case_id, direction), direction=direction, ues_per_beam=200
+        )
+        model = (
+            statistics.percentile_5_db,
+            statistics.percentile_50_db,
+            statistics.percentile_95_db,
+        )
+        for value, figure in zip(model, printed, strict=True):
+            assert abs(value - figure) <= 0.4, (
+                f"{case_id} {direction}: the model gives {model[0]:.1f}, {model[1]:.1f},"
+                f" {model[2]:.1f} dB where the report prints {printed}"
+            )
+
+
+def test_every_terminal_of_the_set_1_low_orbit_cells_stands_high() -> None:
+    """Where the terminals of the narrowest beams stand: for both low orbits every terminal drawn
+    into the 19 cells of Set 1 in Ka band sees the satellite above 85°, where the rows at 80° and
+    90° of TR 38.811 Table 6.6.2-3 meet; the corner of the farthest cell, the lowest point of all,
+    is at about 85.8° from 600 km and 85.4° from 1,200 km."""
+    for altitude_km in (600.0, 1200.0):
+        boresights = beam_boresights(
+            altitude_km, parameter_set=SatelliteParameterSet.SET_1, band="Ka"
+        )
+        hpbw_deg = payload_parameters(SatelliteParameterSet.SET_1, "LEO-600", "Ka").hpbw_deg
+        rng = SeededRng(2024, f"cells/{altitude_km:g}")
+        elevations = []
+        for u_beam, v_beam in boresights:
+            for _ in range(50):
+                u, v = draw_terminal_in_cell(
+                    rng, float(u_beam), float(v_beam), half_power_beamwidth_deg=hpbw_deg
+                )
+                elevations.append(ray_from_satellite(u, v, altitude_km * 1000.0)[1])
+        assert min(elevations) > 85.0
+        assert max(elevations) <= 90.0
+        spacing = adjacent_beam_spacing(hpbw_deg)
+        corner_radius = math.sin(math.radians(hpbw_deg / 2.0))
+        far_corner = ray_from_satellite(
+            2.0 * spacing + corner_radius * math.cos(math.radians(30.0)),
+            corner_radius * math.sin(math.radians(30.0)),
+            altitude_km * 1000.0,
+        )[1]
+        assert far_corner == pytest.approx(85.8 if altitude_km == 600.0 else 85.4, abs=0.05)
+        assert far_corner < min(elevations)
+
+
+def test_no_terminal_of_a_beam_s_cell_is_nearer_to_another_beam() -> None:
+    """TR 38.821 Table 6.1.1.1-5 places the terminals uniformly over the Voronoi cell of each beam,
+    the cell being defined by the beam centres (Table 6.1.1.1-4). So every terminal drawn into a
+    beam's cell is nearer to that beam's centre than to any other beam's, and stands within the
+    corner radius of the cell — the half-power contour of the beam."""
+    boresights = beam_boresights(600.0, parameter_set=SatelliteParameterSet.SET_1, band="Ka")
+    hpbw_deg = payload_parameters(SatelliteParameterSet.SET_1, "LEO-600", "Ka").hpbw_deg
+    rng = SeededRng(11, "cells")
+    for u_beam, v_beam in boresights:
+        own = np.asarray([u_beam, v_beam])
+        others = np.asarray([row for row in boresights if tuple(row) != tuple(own)])
+        for _ in range(400):
+            u, v = draw_terminal_in_cell(
+                rng, float(u_beam), float(v_beam), half_power_beamwidth_deg=hpbw_deg
+            )
+            point = np.asarray([u, v])
+            to_own = np.linalg.norm(point - own)
+            assert to_own <= math.sin(math.radians(hpbw_deg / 2.0)) * (1.0 + 1e-9)
+            assert np.min(np.linalg.norm(others - point, axis=1)) > to_own
 
 
 def test_the_same_seed_gives_the_same_distribution_twice() -> None:
