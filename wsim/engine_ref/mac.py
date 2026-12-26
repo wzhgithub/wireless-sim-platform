@@ -208,6 +208,11 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
     if reception.mac_failure is not None:
         traffic.record(world, packet, source, target, reception.mac_failure, None)
         traffic.requeue_for_retry(world, interface, packet)
+        if destination.prb is not None:
+            # The receiver may be a station that left service while an uplink grant it gave was on
+            # the air. The grant is over all the same, and the station's slot must go on from
+            # here: kept waiting for it, the station would plan no slot for the rest of the run.
+            prb.uplink_ended(world, destination, interface)
         return
     assert destination.chain is not None
     wanted = world.channel.wanted_channel(interface, destination, tx.start_s)

@@ -22,7 +22,13 @@ from test_engine_and_golden_phy.support import (
 )
 
 from wsim.compiler import compile_scenario
-from wsim.contracts import NodeRole, SchemaValidationError, SemanticValidationError
+from wsim.contracts import (
+    ControlScope,
+    FailureReasonCode,
+    NodeRole,
+    SchemaValidationError,
+    SemanticValidationError,
+)
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 
 from .support import SHORT_PACKET_BYTES, access_profile, drive, events_of, prepared
@@ -49,10 +55,12 @@ def granted_cell(
     poisson: bool = False,
     packet_bytes: int = SHORT_PACKET_BYTES,
     mcs: int = PACKET_MCS,
+    outage: tuple[float, float] | None = None,
     **mac: Any,
 ) -> Any:
     """A base station that grants its uplink with ``mac.ul_grant.v1`` over two terminals, each
-    sending to the station at the rate its name maps to in ``rates`` (none without an entry)."""
+    sending to the station at the rate its name maps to in ``rates`` (none without an entry). With
+    ``outage``, the station is out of service between those two instants."""
     builder = ScenarioBuilder("granted-cell", duration_s=duration_s)
     params = {"scheduler": scheduler, "total_prbs": TOTAL_PRBS, "slot_duration_s": SLOT_S, **mac}
     builder.with_profiles(
@@ -75,6 +83,14 @@ def granted_cell(
                 mcs=mcs,
                 traffic="traffic.poisson.v1" if poisson else "traffic.cbr.v1",
             )
+    if outage is not None:
+        builder.with_fault(
+            "bs-outage",
+            ControlScope(node_ids=("bs",)),
+            "fault.node_outage.v1",
+            start_s=outage[0],
+            end_s=outage[1],
+        )
     return builder.build()
 
 
@@ -315,6 +331,34 @@ def test_a_run_resumed_from_a_checkpoint_grants_what_the_uninterrupted_run_grant
                 assert other == pytest.approx(value, rel=1e-12, abs=1e-12), name
             else:
                 assert other == value, name
+
+
+# -- a station that leaves service while a grant is on the air -------------------------------
+
+
+def test_a_station_that_leaves_service_during_a_grant_grants_again_once_it_is_back() -> None:
+    """The station is out of service from 0.0105 s to 0.0115 s, while the grant of slot 10 is on the
+    air, from 0.010 s to 0.010704 s. The terminal's packet runs its whole airtime and is judged at
+    its end: lost with the station. Its retry, and the packet the terminal generates at 0.011 s,
+    are refused at once, as any packet bound for a node out of service is, so no slot is asked for
+    while the station is away. From slot 12 the station is back: it goes on granting one packet in
+    each of the 88 slots that are left, and the terminal's packets are delivered."""
+    adapter = run_cell(rates={"ue-a": ONE_PER_SLOT_PPS}, duration_s=0.1, outage=(0.0105, 0.0115))
+
+    assert [event["slot_index"] for event in allocations(adapter)] == [*range(11), *range(12, 100)]
+    records = adapter.collect_results().packet_records
+    lost = [record for record in records if not record.delivered_hop]
+    assert [round(record.sim_time_s, 6) for record in lost] == [0.010704, 0.010704, 0.011]
+    assert {record.failure_reason for record in lost} == {FailureReasonCode.NODE_FAILED}
+    delivered_after = [
+        record for record in records if record.delivered_hop and record.sim_time_s > 0.0115
+    ]
+    # Ten packets were delivered before the outage, three attempts were lost in it, and the 88 of
+    # the slots after it were delivered: 101 attempts in all.
+    assert len(delivered_after) == 88 and len(records) == 101
+    # Every packet the terminal generated since the station came back was granted and delivered:
+    # nothing of it waits for a slot at the end of the run.
+    assert adapter.snapshot_views([node_target("ue-a")])["node:ue-a"].queue_depth == 0
 
 
 # -- where a station's slots fall -----------------------------------------------------------
