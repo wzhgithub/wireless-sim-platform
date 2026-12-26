@@ -134,6 +134,54 @@ def straight_line(velocity_mps: Position) -> ModelSpecRef:
     return model("mob.linear.v1", velocity_mps=list(velocity_mps))
 
 
+def loop_from(
+    waypoints: Sequence[Position], distance_m: float
+) -> tuple[Position, tuple[Position, ...]]:
+    """A closed route begun ``distance_m`` metres along it: ``(where it begins, its corners from
+    there)``.
+
+    The corners are offsets in metres from the point the route begins at. The first of them is
+    zero, the rest follow in the order they are reached, and the last stands one leg before the
+    beginning again, so a closed route through them travels the whole loop and ends where it
+    began. A point that begins exactly at a corner of the route sets out from that corner.
+    """
+    total = path_length(waypoints, closed=True)
+    if total <= 0:
+        raise ValueError("a route needs at least one leg of positive length")
+    remaining = distance_m % total
+    corners = [*waypoints, waypoints[0]]
+    legs = [(start, end) for start, end in zip(corners, corners[1:], strict=False)]
+    index = 0
+    for number, (start, end) in enumerate(legs):
+        length = math.dist(start, end)
+        if length <= 0:
+            continue
+        index = number
+        if remaining < length - 1e-9:
+            break
+        remaining -= length
+        index = number + 1
+    origin = along(waypoints, distance_m, closed=True)
+    reached = [*corners[index + 1 :], *corners[1 : index + 1]]
+    while reached and math.dist(reached[-1], origin) <= 1e-6:
+        reached.pop()  # the corner the route begins at is not reached again: it is where it ends
+    return origin, tuple(
+        (snap(item[0] - origin[0], 6), snap(item[1] - origin[1], 6), snap(item[2] - origin[2], 6))
+        for item in reached
+    )
+
+
+def waypoint_loop(corners: Sequence[Position], *, speed_mps: float) -> ModelSpecRef:
+    """``mob.waypoints.v1`` over a closed loop: the ``corners`` are offsets in metres from the
+    node's position, which is where the loop begins, and it is travelled at ``speed_mps``."""
+    return model(
+        "mob.waypoints.v1",
+        waypoints_m=[list(corner) for corner in ((0.0, 0.0, 0.0), *corners)],
+        speed_mps=float(speed_mps),
+        closed_loop=True,
+    )
+
+
 def node(
     node_id: str,
     profile_id: str,

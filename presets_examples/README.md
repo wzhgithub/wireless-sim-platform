@@ -119,7 +119,8 @@ beside the park's (`campus_small.py`, `lab_studio.py`, `factory_demo.py`), each 
 - **five rooftop base stations** on the page's five sites, each on a mast 4 m above the roof of the
   core building its site names;
 - **200 terminals** where the page starts them — 144 pedestrians, 32 vehicles and 24 fixed cameras —
-  each sending its uplink to the base station nearest to it;
+  walking the page's loops, driving its rings or standing at their posts, each sending its uplink to
+  one of the five stations;
 - the page's **32 routes**: 24 loops a walker goes around a block on, and 8 loops a car drives.
 
 The venue's frame is the page's: the district's centre is the origin, x runs east and y runs north
@@ -140,11 +141,21 @@ What the venue contract has no kind for is left out of the park: the sidewalks, 
 lawns inside the blocks, the paths, the pond, the pitch and the plaza of the parks, the riverside
 promenade, and the five facade styles of the buildings.
 
-The vehicles do not follow their routes yet: until the engine's waypoint mobility is bound, a
-vehicle whose loop runs east or west where the page starts it drives that way along its street in a
-straight line, and one whose loop runs north or south there stands where the page starts it, as the
-pedestrians do. Each keeps its route, its phase on it and its speed in its `metadata`, and the way
-its loop runs under `direction`.
+The pedestrians and the vehicles follow the page's routes. A pedestrian walks the loop the page
+starts it on and a vehicle drives its ring, from its own place on its route at the page's speed for
+it, by the engine's waypoint mobility (`mob.waypoints.v1`): each mover's `Node Profile` holds the
+corners of its loop as offsets from where the page starts it, so it goes round the loop and comes
+back to where it began. Its route, its phase on it and its speed stay in its `metadata`.
+
+Which station serves a terminal is still fixed when the scene is built, and no handover happens in
+the park yet. A camera sends to the base station nearest to it; a pedestrian or a vehicle, which
+keeps one station for the whole run, to the one that stays nearest to it over its route during the
+run. A handover decided from a terminal's measurements by the engine's A3 policy
+(`plugins_examples/handover_a3.py`) is held back by the engine: a packet whose flow ends at one
+gateway and reaches another, as a terminal's packets do after a handover, is recorded `NO_ROUTE`
+there, because the engine forwards it towards the gateway the flow names and no path leads from
+one of the park's stations to another. The park's scene binds no handover policy until the engine
+delivers such a packet at the station that serves its sender.
 
 The park is version `2.0.0` and its scene is `campus-binjiang-riverfront`. The store keeps a version
 of a venue, and the name of a scene, for the content it was first stored with, so the park rebuilt

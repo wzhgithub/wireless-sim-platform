@@ -29,18 +29,26 @@ the railings and the street lamps, and the five facade styles of the buildings.
 The network
 -----------
 The network is the park's as it was before the place was rebuilt. Of the 200 terminals, 144 are
-pedestrians, 32 are vehicles and 24 are fixed cameras; each sends its traffic to the base station
-nearest to it. The stations stand on the five sites of the page, on a mast 4 m above the roof each
-site names.
+pedestrians, 32 are vehicles and 24 are fixed cameras. The stations stand on the five sites of the
+page, on a mast 4 m above the roof each site names.
 
-The terminals do not follow the routes yet: the engine's waypoint mobility is not bound here. The
-32 routes are kept in the venue, and each pedestrian and vehicle keeps its route, its phase on it
-and its own speed in its ``metadata``, for the day it does. Until then a pedestrian stands where
-the page starts it. A vehicle whose loop runs east or west where the page starts it drives that
-way along its street, in a straight line for the whole run at the park's speed limit. One whose
-loop runs north or south there stands where the page starts it: a straight line that way runs on
-past the corner where its loop turns, off its street and across the next block. Each vehicle keeps
-the way its loop runs in its ``metadata``, under ``direction``.
+A pedestrian walks the loop the page starts it on and a vehicle drives its ring, each from its own
+place on its route, at the page's own speed for it, by the engine's waypoint mobility
+(``mob.waypoints.v1``): the terminal's position is where the page starts it, and the corners of
+its loop are kept as offsets from there, so the terminal goes round its loop and comes back to
+where it began. Each pedestrian and vehicle therefore has a ``Node Profile`` of its own, named for
+it, which also lets the twin change the speed of one terminal without touching another. A camera
+stands where the page places it, 4.4 m up its pole.
+
+Which station serves a terminal is still fixed when the scenario is built: a camera sends to the
+base station nearest to it, and a pedestrian or a vehicle to the one that stays nearest to it over
+the whole of its route during the run, and each keeps its station for the whole run. A handover
+decided from the terminal's measurements by the engine's
+A3 policy (``plugins_examples.handover_a3``) needs the engine to deliver a packet at whichever
+gateway serves its sender: today a packet whose flow ends at one gateway and reaches another, as
+one does after a handover, is forwarded towards its destination and recorded ``NO_ROUTE`` when no
+path leads there, as none does between the park's stations. Until the engine settles that, the
+park's scene binds no handover policy.
 """
 
 from __future__ import annotations
@@ -48,7 +56,7 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +68,7 @@ from presets_examples.venues._common import (
     building,
     flow,
     link,
-    nearest,
+    loop_from,
     node,
     path_length,
     profile,
@@ -69,12 +77,13 @@ from presets_examples.venues._common import (
     scenario,
     scenery,
     snap,
-    straight_line,
+    waypoint_loop,
 )
 from wsim.contracts import (
     BindingMap,
     HeterogeneousNodeSpec,
     LogicalLinkSpec,
+    ModelSpecRef,
     NodeProfile,
     NodeRole,
     ScenarioSpec,
@@ -181,9 +190,6 @@ ACCESS_TDMA: Mapping[str, float] = {"frame_duration_s": 0.2, "slots_per_frame": 
 #: the modulation's rate, and a slot of the access frame is 0.78 ms.
 UPLINK_MCS = 0
 UPLINK_PACKET_BYTES = 64
-
-#: 30 km/h, the park's speed limit: how fast a vehicle drives until it follows its route.
-DRIVE_SPEED_MPS = snap(30.0 / 3.6, 3)
 
 #: Where the page measures a terminal's antenna: 1.5 m up for a walker or a car, and 4.4 m for
 #: a camera on its pole.
@@ -292,33 +298,6 @@ def venue_routes() -> tuple[VenueRoute, ...]:
             )
         )
     return tuple(routes)
-
-
-def route_heading(waypoints: Sequence[Position], phase: float) -> str:
-    """Which way a closed route runs at the point ``phase`` of the way round it: ``east``,
-    ``west``, ``north`` or ``south``.
-
-    The way is that of the step of the route the point lies on, by its longer side. The page
-    rounds the corner of every loop with six short steps that run neither along a street nor
-    straight across it, so a phase can fall on one of them; such a step counts as running along
-    the side of it that is the longer.
-    """
-    remaining = phase * path_length(waypoints, closed=True)
-    corners = [*waypoints, waypoints[0]]
-    heading = "east"
-    for start, end in zip(corners, corners[1:], strict=False):
-        length = math.dist(start, end)
-        if length <= 0:
-            continue
-        step_x, step_y = end[0] - start[0], end[1] - start[1]
-        if abs(step_y) > abs(step_x):
-            heading = "north" if step_y > 0 else "south"
-        else:
-            heading = "east" if step_x > 0 else "west"
-        if remaining <= length:
-            break
-        remaining -= length
-    return heading
 
 
 def _street(
@@ -494,102 +473,122 @@ def build_campus_binjiang_venue() -> TwinVenue:
 # -- the network ----------------------------------------------------------------
 
 
+def _numbered(document: dict[str, Any], kind: str) -> list[tuple[str, dict[str, Any]]]:
+    """The page's terminals of one ``kind``, each with the id the park gives it, in the page's
+    order: walkers are ``ped-000`` onward, cars ``veh-00`` onward and cameras ``cam-00`` onward."""
+    prefix, width = {"walk": ("ped", 3), "car": ("veh", 2), "cam": ("cam", 2)}[kind]
+    return [
+        (f"{prefix}-{number:0{width}d}", user)
+        for number, user in enumerate(user for user in document["users"] if user["kind"] == kind)
+    ]
+
+
+def _movers() -> tuple[tuple[NodeProfile, HeterogeneousNodeSpec], ...]:
+    """The park's pedestrians and vehicles with the ``Node Profile`` each moves by, in the page's
+    order: the walkers first, then the cars.
+
+    A terminal stands where the page starts it, at its phase of the way round its route, and goes
+    round the route from there at the speed the page gives it. Its profile holds the corners of
+    the route as offsets from that place, so one route serves every terminal on it, wherever each
+    of them starts.
+    """
+    document = reference_document()
+    routes = {item.route_id: item.waypoints_m for item in venue_routes()}
+    movers: list[tuple[NodeProfile, HeterogeneousNodeSpec]] = []
+    for kind, terminal_type in (("walk", "pedestrian"), ("car", "vehicle")):
+        for terminal_id, user in _numbered(document, kind):
+            route_id = document["routes"][user["route"]]["id"]
+            waypoints = routes[route_id]
+            speed = float(user["speed"])
+            start, corners = loop_from(
+                waypoints, float(user["phase"]) * path_length(waypoints, closed=True)
+            )
+            profile_id = f"bj-{terminal_type}-{terminal_id.split('-', 1)[1]}"
+            movers.append(
+                (
+                    profile(
+                        profile_id,
+                        NodeRole.TERMINAL,
+                        radio("rf0", ACCESS_BAND, tx_power_dbm=23.0, mac_params=ACCESS_TDMA),
+                        mobility=waypoint_loop(corners, speed_mps=speed),
+                    ),
+                    node(
+                        terminal_id,
+                        profile_id,
+                        (start[0], start[1], MOVER_HEIGHT_M),
+                        _SUBNET,
+                        metadata={
+                            "terminal_type": terminal_type,
+                            "route_id": route_id,
+                            "route_phase": str(user["phase"]),
+                            "speed_mps": str(user["speed"]),
+                        },
+                    ),
+                )
+            )
+    return tuple(movers)
+
+
 def binjiang_profiles() -> dict[str, NodeProfile]:
-    """The park's ``Node Profile``s: a base station, a pedestrian, a camera, a vehicle that drives
-    east, one that drives west, and one that stands still."""
-    terminal = radio("rf0", ACCESS_BAND, tx_power_dbm=23.0, mac_params=ACCESS_TDMA)
-    driven = radio("rf0", ACCESS_BAND, tx_power_dbm=23.0, mac_params=ACCESS_TDMA)
+    """The park's ``Node Profile``s: a base station, a camera, and one for each pedestrian and each
+    vehicle, named for it, that walks or drives its own route at its own speed."""
     return {
         "bj-base-station": profile(
             "bj-base-station",
             NodeRole.GATEWAY,
             base_station_radio("rf0", ACCESS_BAND, tx_power_dbm=30.0, **ACCESS_TDMA),
         ),
-        "bj-pedestrian": profile("bj-pedestrian", NodeRole.TERMINAL, terminal),
-        "bj-camera": profile("bj-camera", NodeRole.TERMINAL, terminal),
-        "bj-vehicle-east": profile(
-            "bj-vehicle-east",
+        "bj-camera": profile(
+            "bj-camera",
             NodeRole.TERMINAL,
-            driven,
-            mobility=straight_line((DRIVE_SPEED_MPS, 0.0, 0.0)),
+            radio("rf0", ACCESS_BAND, tx_power_dbm=23.0, mac_params=ACCESS_TDMA),
         ),
-        "bj-vehicle-west": profile(
-            "bj-vehicle-west",
-            NodeRole.TERMINAL,
-            driven,
-            mobility=straight_line((-DRIVE_SPEED_MPS, 0.0, 0.0)),
-        ),
-        "bj-vehicle-standing": profile("bj-vehicle-standing", NodeRole.TERMINAL, driven),
+        **{own.profile_id: own for own, _ in _movers()},
     }
 
 
 def park_terminals() -> tuple[HeterogeneousNodeSpec, ...]:
     """The park's 200 terminals, where the reference page starts each of them.
 
-    A pedestrian or a vehicle stands at its phase of the way round its route, and a camera at its
-    fixed point, 4.4 m up its pole. Each pedestrian and vehicle keeps the route it will follow, its
-    phase on it and its own speed in its ``metadata``.
-
-    A vehicle does not follow its route yet. Until the engine does, one whose loop runs east or
-    west where the page starts it drives that way along its street, and one whose loop runs north
-    or south there stands still; each keeps the way its loop runs under ``direction``.
+    A pedestrian or a vehicle stands at its phase of the way round its route and moves on from
+    there on a ``Node Profile`` of its own; a camera stands at its fixed point, 4.4 m up its pole.
+    Each pedestrian and vehicle keeps its route, its phase on it and its own speed in its
+    ``metadata``.
     """
     document = reference_document()
-    route_ids = [record["id"] for record in document["routes"]]
-    loops = {venue_route.route_id: venue_route.waypoints_m for venue_route in venue_routes()}
-    numbered: Counter[str] = Counter()
-    terminals: list[HeterogeneousNodeSpec] = []
-
-    for user in document["users"]:
-        kind = user["kind"]
-        number = numbered[kind]
-        numbered[kind] += 1
-        if kind == "cam":
-            x, y = to_venue(user["xy"][0], user["xy"][1])
-            terminals.append(
-                node(
-                    f"cam-{number:02d}",
-                    "bj-camera",
-                    (x, y, CAMERA_HEIGHT_M),
-                    _SUBNET,
-                    metadata={"terminal_type": "fixed_camera"},
-                )
-            )
-            continue
-
-        route_id = route_ids[user["route"]]
-        waypoints = loops[route_id]
-        x, y, _ = along(waypoints, user["phase"] * path_length(waypoints, closed=True), closed=True)
-        placed = {
-            "route_id": route_id,
-            "route_phase": str(user["phase"]),
-            "speed_mps": str(user["speed"]),
-        }
-        if kind == "walk":
-            terminals.append(
-                node(
-                    f"ped-{number:03d}",
-                    "bj-pedestrian",
-                    (x, y, MOVER_HEIGHT_M),
-                    _SUBNET,
-                    metadata={"terminal_type": "pedestrian", **placed},
-                )
-            )
-            continue
-        heading = route_heading(waypoints, user["phase"])
-        profile_id = (
-            f"bj-vehicle-{heading}" if heading in ("east", "west") else "bj-vehicle-standing"
+    cameras = [
+        node(
+            terminal_id,
+            "bj-camera",
+            (*to_venue(user["xy"][0], user["xy"][1]), CAMERA_HEIGHT_M),
+            _SUBNET,
+            metadata={"terminal_type": "fixed_camera"},
         )
-        terminals.append(
-            node(
-                f"veh-{number:02d}",
-                profile_id,
-                (x, y, MOVER_HEIGHT_M),
-                _SUBNET,
-                metadata={"terminal_type": "vehicle", "direction": heading, **placed},
-            )
+        for terminal_id, user in _numbered(document, "cam")
+    ]
+    return (*(terminal for _, terminal in _movers()), *cameras)
+
+
+#: Instants of the run at which a mover's place is read to choose the station that serves it.
+_SERVING_SAMPLES = 16
+
+
+def _run_positions(terminal: HeterogeneousNodeSpec, mobility: ModelSpecRef) -> tuple[Position, ...]:
+    """Where a terminal stands at instants spread evenly over the run, its first and last
+    included: where it was placed when it does not move, and otherwise along its loop, read off
+    the corners and the speed its profile's mobility holds."""
+    x, y, z = terminal.position_m
+    if mobility.type != "mob.waypoints.v1":
+        return ((x, y, z),)
+    corners = [(0.0, 0.0, 0.0), *(tuple(point) for point in mobility.params["waypoints_m"])]
+    speed = float(mobility.params["speed_mps"])
+    placed: list[Position] = []
+    for sample in range(_SERVING_SAMPLES + 1):
+        along_x, along_y, _ = along(
+            corners, speed * DURATION_S * sample / _SERVING_SAMPLES, closed=True
         )
-    return tuple(terminals)
+        placed.append((x + along_x, y + along_y, z))
+    return tuple(placed)
 
 
 def _serving_station(
@@ -597,15 +596,21 @@ def _serving_station(
     spec_profiles: Mapping[str, NodeProfile],
     stations: Mapping[str, Position],
 ) -> str:
-    """The base station nearest to a terminal: to where it stands, or, for one that drives, to
-    the middle of the stretch it covers during the run."""
-    x, y, z = terminal.position_m
-    mobility = spec_profiles[terminal.profile_id].mobility
-    if mobility.type == "mob.linear.v1":
-        half_run = DURATION_S / 2.0
-        vx, vy, _ = mobility.params["velocity_mps"]
-        x, y = x + vx * half_run, y + vy * half_run
-    return nearest((x, y, z), stations)
+    """The base station that serves a terminal for the whole run.
+
+    A camera is served by the station nearest to where it stands. A pedestrian or a vehicle keeps
+    one station while it goes round its route, so it is served by the station that stays nearest
+    at its farthest: of the five, the one whose greatest distance from the terminal over the run
+    is the least.
+    """
+    places = _run_positions(terminal, spec_profiles[terminal.profile_id].mobility)
+    return min(
+        stations,
+        key=lambda station: (
+            max(math.dist(place[:2], stations[station][:2]) for place in places),
+            station,
+        ),
+    )
 
 
 def _traffic_of(terminal: HeterogeneousNodeSpec, station_id: str) -> TrafficFlowSpec:
