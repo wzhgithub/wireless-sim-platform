@@ -218,9 +218,20 @@ class SqliteArtifactStore(ArtifactStore):
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             conn.executescript(DB_SCHEMA_PATH.read_text(encoding="utf-8"))
-            identity.upgrade_schema(conn)
-            upgrade_twin_job_columns(conn)
-            upgrade_data_origin_run_columns(conn)
+            # The three steps that follow read the columns a table has and add the missing ones.
+            # They run under the write lock: two processes opening one new store together
+            # would otherwise both find a column missing, and the second would fail on adding
+            # it again. Under the lock the second waits for the first, and then finds it there.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                identity.upgrade_schema(conn)
+                upgrade_twin_job_columns(conn)
+                upgrade_data_origin_run_columns(conn)
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.rollback()
+                raise
+            conn.execute("COMMIT")
             if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
                 raise WsimError("SQLite refused to enable foreign key enforcement")
         except BaseException:
@@ -1718,7 +1729,9 @@ def upgrade_data_origin_run_columns(conn: sqlite3.Connection) -> None:
     """Give the ``runs`` table the columns Data Origin (ADR-0016) added to a run's record.
 
     As for the ``jobs`` table above: the schema file only creates missing tables, so a column
-    added to an existing table is added here, on every store open, once.
+    added to an existing table is added here, on every store open, once. Like the two steps
+    before it, it is run by :meth:`SqliteArtifactStore._open` under the write lock, so that two
+    processes opening one store together do not both add the same column.
     """
     columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
     for name, definition in _DATA_ORIGIN_RUN_COLUMNS:

@@ -7,9 +7,11 @@ import hashlib
 import sqlite3
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -659,6 +661,55 @@ def test_concurrent_processes_share_one_authoritative_store(store_root: Path) ->
     with SqliteArtifactStore(store_root) as store:
         winner = store.get_job_by_idempotency_key("shared-key")
         assert winner is not None and winner.job_id.startswith("proc-job-")
+
+
+def test_openers_that_find_a_run_column_missing_do_not_both_add_it(
+    store_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On every open, steps read the columns a table has and add the ones a later release gave
+    it, among them the two Data Origin (ADR-0016) gave a run. Two openers of one store that both
+    find the same column missing would both add it, and the second would fail on a duplicate
+    column name. The steps run under the write lock: the second opener waits for the first, and
+    then finds the column there, so exactly one of the two adds it.
+
+    The schedule is forced. An opener about to add the first of the run's new columns waits,
+    for a moment, for the other opener to come to the same statement. Only an opener that read
+    the columns while another was adding them can be met there; under the lock the wait always
+    ends by itself, and one opener alone adds the column."""
+    both_about_to_add = threading.Barrier(2)
+    added_by: list[int] = []
+    connect = sqlite3.connect
+
+    def connect_and_wait_before_adding(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn: sqlite3.Connection = connect(*args, **kwargs)
+
+        def wait_for_the_other_opener(statement: str) -> None:
+            if statement.startswith("ALTER TABLE runs ADD COLUMN tracers"):
+                added_by.append(threading.get_ident())
+                # The other opener cannot arrive while this one holds the write lock, so the
+                # wait always ends by itself: it is what leaves exactly one opener adding.
+                with suppress(threading.BrokenBarrierError):
+                    both_about_to_add.wait(timeout=1.0)
+
+        conn.set_trace_callback(wait_for_the_other_opener)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", connect_and_wait_before_adding)
+
+    def open_and_close(_: int) -> None:
+        with SqliteArtifactStore(store_root):
+            pass
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        openings = [pool.submit(open_and_close, index) for index in range(2)]
+        for opening in openings:
+            opening.result()
+
+    assert len(added_by) == 1
+    with SqliteArtifactStore(store_root) as store, closing(sqlite3.connect(store.db_path)) as raw:
+        columns = [row[1] for row in raw.execute("PRAGMA table_info(runs)")]
+    assert columns.count("tracers") == 1
+    assert columns.count("tracer_fallback_reasons") == 1
 
 
 def test_closed_store_reports_a_clear_error(store_root: Path) -> None:
