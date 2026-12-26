@@ -205,27 +205,53 @@ def test_binjiang_holds_the_63_core_buildings_and_the_249_backdrop_buildings_of_
         assert not inside_core, record["id"]
 
 
+#: The east-west street the page paints through its north backdrop, between the rows of backdrop
+#: buildings it places at z = -480 and z = -384. It is not in the page's document: measured in the
+#: page's ground texture, which draws four pixels to the metre, its two carriageways run from
+#: z = -439.5 to -424, so its centre is 431.75 m north of the origin.
+NORTH_BACKDROP_STREET_Y_M = 431.75
+
+
 def test_binjiang_draws_the_streets_parks_river_and_trees_of_the_reference(
     binjiang: TwinVenue,
 ) -> None:
-    """The page draws its streets as a grid of six lines across and five down, its river along
-    the south with two bridges over it, three parks and 1,474 trees. The streets are the 19 m
-    carriageways of its ground; the sidewalks beside them have no kind a venue holds."""
+    """The page draws its streets as a grid of five lines across and six down, one more across its
+    north backdrop, its river along the south with two bridges over it, three parks and 1,474 trees.
+    The streets are the 19 m carriageways of its ground; the sidewalks beside them have no kind a
+    venue holds."""
     document = reference_document()
     drawn = Counter(item.kind for item in binjiang.scenery)
-    assert drawn == Counter({"tree": 1474, "road": 15, "green": 4, "river": 1})
+    assert drawn == Counter({"tree": 1474, "road": 16, "green": 4, "river": 1})
 
     roads = [item for item in binjiang.scenery if item.kind == "road"]
     east_west = [item for item in roads if item.size_m[0] > item.size_m[1]]
     north_south = [item for item in roads if item.size_m[1] > item.size_m[0]]
     assert sorted(item.position_m[1] for item in east_west) == sorted(
-        -float(z) for z in document["streetsZ"]
+        [-float(z) for z in document["streetsZ"]] + [NORTH_BACKDROP_STREET_Y_M]
     )
     assert all(item.size_m == (1792.0, 19.0, 0.0) for item in east_west)
     assert sorted({item.position_m[0] for item in north_south}) == [
         float(x) for x in document["streetsX"]
     ]
     assert all(item.size_m[0] in (19.0, 24.0) for item in north_south)
+
+    # The street of the north backdrop by the page's own measure, across the whole width of the
+    # venue like the avenues of the core. No building stands on it, as on no other street: it runs
+    # between the two rows of the backdrop.
+    [backdrop_street] = [
+        item for item in east_west if item.position_m[1] == NORTH_BACKDROP_STREET_Y_M
+    ]
+    assert backdrop_street.scenery_id == "road-north-backdrop"
+    assert backdrop_street.position_m == (0.0, 431.75, 0.0)
+    for item in roads:
+        for obstacle in binjiang.obstacles:
+            across = (item.size_m[0] + obstacle.size_m[0]) / 2
+            along = (item.size_m[1] + obstacle.size_m[1]) / 2
+            over_building = (
+                abs(item.position_m[0] - obstacle.position_m[0]) < across
+                and abs(item.position_m[1] - obstacle.position_m[1]) < along
+            )
+            assert not over_building, (item.scenery_id, obstacle.obstacle_id)
 
     # The river: 177 m of water from y = -496.5 to -319.5, across the whole venue; and the two
     # bridges that carry the streets at x = -240 and x = 240 over it.

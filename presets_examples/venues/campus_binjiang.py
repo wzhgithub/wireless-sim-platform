@@ -15,11 +15,12 @@ metres. The page writes Z south, so a thing's y here is the negative of its z th
 
 What the document holds, and what the page only draws
 -----------------------------------------------------
-The document gives the streets as lines (six across and five down), three parks by their centres,
-every building's place, footprint and height, 1,474 trees, the five sites with the roof each
-stands on, 32 routes and 200 terminals placed on them by a phase. The page draws the rest into a
-ground texture and its three-dimensional scene; those measures are written below as the constants
-the page draws them with: a street's 19 m carriageway, the river and its two bridges.
+The document gives the streets of the core as lines (five across and six down), three parks by
+their centres, every building's place, footprint and height, 1,474 trees, the five sites with the
+roof each stands on, 32 routes and 200 terminals placed on them by a phase. The page draws the
+rest into a ground texture and its three-dimensional scene; those measures are written below as
+the constants the page draws them with: a street's 19 m carriageway, the street it paints through
+its north backdrop, the river and its two bridges.
 
 What the venue contract has no kind for is left out: the sidewalks, the paved lots and lawns inside
 the blocks, the paths, the pond, the pitch and the plaza of the parks, the riverside promenade,
@@ -35,15 +36,19 @@ site names.
 The terminals do not follow the routes yet: the engine's waypoint mobility is not bound here. The
 32 routes are kept in the venue, and each pedestrian and vehicle keeps its route, its phase on it
 and its own speed in its ``metadata``, for the day it does. Until then a pedestrian stands where
-the page starts it, and a vehicle drives in a straight line for the whole run at the park's speed
-limit, towards the centre of the park so that it stays inside it.
+the page starts it. A vehicle whose loop runs east or west where the page starts it drives that
+way along its street, in a straight line for the whole run at the park's speed limit. One whose
+loop runs north or south there stands where the page starts it: a straight line that way runs on
+past the corner where its loop turns, off its street and across the next block. Each vehicle keeps
+the way its loop runs in its ``metadata``, under ``direction``.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +143,13 @@ BLOCK_EDGE_M = 16.0
 #: The river the page lays along the south of the core, from y = -496.5 to -319.5: 177 m of water,
 #: written as its southern and its northern bank.
 RIVER_Y_M = (-496.5, -319.5)
+
+#: The street the page paints through its north backdrop, between the rows of backdrop buildings
+#: the document places at z = -480 and z = -384. The document does not list it. Measured in the
+#: page's ground texture, which draws four pixels to the metre, its two carriageways run from
+#: z = -439.5 to -424, so its centre is 431.75 m north of the origin. It is drawn like the streets
+#: of the core.
+NORTH_BACKDROP_STREET_Y_M = 431.75
 
 #: The two streets that cross the river, at x = -240 and x = 240, on bridges of this width.
 BRIDGE_X_M = (-240.0, 240.0)
@@ -282,6 +294,33 @@ def venue_routes() -> tuple[VenueRoute, ...]:
     return tuple(routes)
 
 
+def route_heading(waypoints: Sequence[Position], phase: float) -> str:
+    """Which way a closed route runs at the point ``phase`` of the way round it: ``east``,
+    ``west``, ``north`` or ``south``.
+
+    The way is that of the step of the route the point lies on, by its longer side. The page
+    rounds the corner of every loop with six short steps that run neither along a street nor
+    straight across it, so a phase can fall on one of them; such a step counts as running along
+    the side of it that is the longer.
+    """
+    remaining = phase * path_length(waypoints, closed=True)
+    corners = [*waypoints, waypoints[0]]
+    heading = "east"
+    for start, end in zip(corners, corners[1:], strict=False):
+        length = math.dist(start, end)
+        if length <= 0:
+            continue
+        step_x, step_y = end[0] - start[0], end[1] - start[1]
+        if abs(step_y) > abs(step_x):
+            heading = "north" if step_y > 0 else "south"
+        else:
+            heading = "east" if step_x > 0 else "west"
+        if remaining <= length:
+            break
+        remaining -= length
+    return heading
+
+
 def _street(
     scenery_id: str, x: float, y: float, across_m: float, along_m: float, **attributes: str
 ) -> VenueSceneryItem:
@@ -297,8 +336,9 @@ def _street(
 
 
 def _streets(document: dict[str, Any]) -> tuple[VenueSceneryItem, ...]:
-    """The page's grid of streets: five carriageways across the venue on the lines of ``streetsZ``
-    and six down on the lines of ``streetsX``, each centred on the line the page gives it.
+    """The page's streets: five carriageways across the venue on the lines of ``streetsZ``, six
+    down on the lines of ``streetsX``, and the one the page paints through its north backdrop,
+    each centred on the line it is drawn on.
 
     The outermost of the six, and the two at x = -240 and 240, run down to the river's bank; those
     two cross the river on bridges and run on to the south edge of the venue. The other two end at
@@ -312,6 +352,14 @@ def _streets(document: dict[str, Any]) -> tuple[VenueSceneryItem, ...]:
         _street(f"road-east-west-{index}", 0.0, -float(z), width, STREET_WIDTH_M, lanes="4")
         for index, z in enumerate(document["streetsZ"])
     ]
+    backdrop = _street(
+        "road-north-backdrop",
+        0.0,
+        NORTH_BACKDROP_STREET_Y_M,
+        width,
+        STREET_WIDTH_M,
+        lanes="4",
+    )
     lines = [float(x) for x in document["streetsX"]]
     reaches_the_bank = (lines[0], lines[-1], *BRIDGE_X_M)
     kerb_y = -float(document["streetsZ"][-1]) - STREET_WIDTH_M / 2.0
@@ -350,7 +398,7 @@ def _streets(document: dict[str, Any]) -> tuple[VenueSceneryItem, ...]:
                 lanes="4",
             )
         )
-    return (*across, *down)
+    return (*across, backdrop, *down)
 
 
 def _greens(document: dict[str, Any]) -> tuple[VenueSceneryItem, ...]:
@@ -447,8 +495,8 @@ def build_campus_binjiang_venue() -> TwinVenue:
 
 
 def binjiang_profiles() -> dict[str, NodeProfile]:
-    """The park's ``Node Profile``s: a base station, a pedestrian, a camera, and a vehicle for
-    each direction of the avenues."""
+    """The park's ``Node Profile``s: a base station, a pedestrian, a camera, a vehicle that drives
+    east, one that drives west, and one that stands still."""
     terminal = radio("rf0", ACCESS_BAND, tx_power_dbm=23.0, mac_params=ACCESS_TDMA)
     driven = radio("rf0", ACCESS_BAND, tx_power_dbm=23.0, mac_params=ACCESS_TDMA)
     return {
@@ -471,6 +519,7 @@ def binjiang_profiles() -> dict[str, NodeProfile]:
             driven,
             mobility=straight_line((-DRIVE_SPEED_MPS, 0.0, 0.0)),
         ),
+        "bj-vehicle-standing": profile("bj-vehicle-standing", NodeRole.TERMINAL, driven),
     }
 
 
@@ -481,8 +530,9 @@ def park_terminals() -> tuple[HeterogeneousNodeSpec, ...]:
     fixed point, 4.4 m up its pole. Each pedestrian and vehicle keeps the route it will follow, its
     phase on it and its own speed in its ``metadata``.
 
-    A vehicle does not follow its route yet. Until the engine does, it drives in a straight line
-    for the whole run, towards the centre of the park so that it stays inside it.
+    A vehicle does not follow its route yet. Until the engine does, one whose loop runs east or
+    west where the page starts it drives that way along its street, and one whose loop runs north
+    or south there stands still; each keeps the way its loop runs under ``direction``.
     """
     document = reference_document()
     route_ids = [record["id"] for record in document["routes"]]
@@ -526,14 +576,17 @@ def park_terminals() -> tuple[HeterogeneousNodeSpec, ...]:
                 )
             )
             continue
-        direction = "east" if x < 0.0 else "west"
+        heading = route_heading(waypoints, user["phase"])
+        profile_id = (
+            f"bj-vehicle-{heading}" if heading in ("east", "west") else "bj-vehicle-standing"
+        )
         terminals.append(
             node(
                 f"veh-{number:02d}",
-                f"bj-vehicle-{direction}",
+                profile_id,
                 (x, y, MOVER_HEIGHT_M),
                 _SUBNET,
-                metadata={"terminal_type": "vehicle", "direction": direction, **placed},
+                metadata={"terminal_type": "vehicle", "direction": heading, **placed},
             )
         )
     return tuple(terminals)
@@ -545,7 +598,7 @@ def _serving_station(
     stations: Mapping[str, Position],
 ) -> str:
     """The base station nearest to a terminal: to where it stands, or, for one that drives, to
-    the middle of the road it covers during the run."""
+    the middle of the stretch it covers during the run."""
     x, y, z = terminal.position_m
     mobility = spec_profiles[terminal.profile_id].mobility
     if mobility.type == "mob.linear.v1":
