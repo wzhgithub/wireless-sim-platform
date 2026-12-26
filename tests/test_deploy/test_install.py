@@ -762,6 +762,9 @@ def test_a_server_without_kubernetes_is_installed_with_docker_compose(tmp_path: 
     assert devices[0]["driver"] == "nvidia" and devices[0]["count"] == 1
     assert "build" not in gateway
     assert gateway["ports"] == ["8443:8443"]
+    # The volumes have names of their own, apart from the project's: the copy of the store
+    # mounts the store by its name, and a deployment made by hand before keeps its data.
+    assert compose["volumes"]["wsim-store"]["name"] == "wsim-store"
     started = [call for call in calls_matching(rig.calls(), "docker", "compose") if "up" in call]
     assert [call[4:] for call in started] == [["up", "-d", "--wait"]], started
     assert record(rig.output / "install.record")["TARGET"] == "compose"

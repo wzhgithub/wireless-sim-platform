@@ -652,7 +652,11 @@ verify() {
                 "用 Kubernetes 时，请确认 kubeconfig 文件（~/.kube/config）指向集群、这台机器能访问集群的接口地址、当前用户有权在命名空间里创建对象；用 Docker Compose 时，请安装 Docker Engine 和 docker-compose-plugin，并确认 Docker 守护进程在运行。然后重新运行"
             ;;
         kubernetes)
-            problem_if_no_cluster
+            # The target is the cluster because the settings name it, or because it answered.
+            if [ "$CLUSTER_ANSWERS" -eq 0 ]; then
+                problem "没有可以访问的 Kubernetes 集群（设置文件里写的是 TARGET=kubernetes）" \
+                    "请确认这台机器上的 kubeconfig 文件（~/.kube/config）指向集群，这台机器能访问集群的接口地址，当前用户有权列出节点和 Pod；没有 Kubernetes 的服务器，请在设置文件里写 TARGET=compose"
+            fi
             if [ "$STORAGE_CLASSES" -eq 0 ]; then
                 problem "集群没有存储类别，数据目录无法申请存储卷" \
                     "请集群管理员提供动态卷供应（存储类别）；或者这台服务器改用 Docker Compose 安装（设置文件里写 TARGET=compose）"
@@ -717,17 +721,6 @@ verify() {
     if [ "$DRIVER_STATE" = compatibility ]; then
         say ""
         say "注意：NVIDIA 驱动 $DRIVER_VERSION 低于 $DRIVER_NEEDED，GPU 依赖只能以兼容模式运行。"
-    fi
-}
-
-problem_if_no_cluster() {
-    [ "$CLUSTER_ANSWERS" -eq 1 ] && return 0
-    if [ "$S_TARGET" = kubernetes ]; then
-        problem "没有可以访问的 Kubernetes 集群（设置文件里写的是 TARGET=kubernetes）" \
-            "请确认这台机器上的 kubeconfig 文件（~/.kube/config）指向集群，这台机器能访问集群的接口地址，当前用户有权列出节点和 Pod；没有 Kubernetes 的服务器，请在设置文件里写 TARGET=compose"
-    else
-        problem "没有可以访问的 Kubernetes 集群，也没有改用 Docker Compose 的条件" \
-            "用 Kubernetes 时，请确认 kubeconfig 文件指向集群、这台机器能访问集群的接口地址；用 Docker Compose 时，请安装 Docker Engine 和 docker-compose-plugin。然后重新运行"
     fi
 }
 
@@ -1382,7 +1375,8 @@ render_compose() {
       - no-new-privileges:true
 "
         engine_volume="
-  wsim-engine-work: {}"
+  wsim-engine-work:
+    name: wsim-engine-work"
     fi
     if [ "$VARIANT" = gpu ]; then
         gpu="
@@ -1426,8 +1420,11 @@ EOF
       - no-new-privileges:true
 $gpu$engine_service
 volumes:
-  # Every run, every user and the certificate: losing it loses the platform's records.
-  wsim-store: {}$engine_volume
+  # Every run, every user and the certificate: losing it loses the platform's records. The
+  # volumes are named apart from the project, so that the copy of the store finds the store by
+  # its name, and a deployment made by hand before keeps its data.
+  wsim-store:
+    name: wsim-store$engine_volume
 EOF
 }
 
@@ -1529,7 +1526,6 @@ render_everything() {
 choose_password() {
     # The password of the first administrator: the one the cluster already keeps, else the one
     # the owner gave in the environment, else one made here and shown once, when it is used.
-    local stripped
     PASSWORD=${WSIM_ADMIN_PASSWORD-}
     PASSWORD_SOURCE=environment
     if [ "$TARGET" = kubernetes ]; then
