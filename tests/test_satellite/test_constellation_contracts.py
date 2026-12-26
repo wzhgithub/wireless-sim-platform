@@ -34,10 +34,10 @@ from wsim.contracts import (
     sha256_canonical,
 )
 from wsim.contracts.constellation import (
+    PARK_FEEDER_STATION,
     PARK_LATITUDE_DEG,
     PARK_LONGITUDE_DEG,
     Constellation,
-    FeederStation,
     OrbitalShell,
 )
 
@@ -394,11 +394,23 @@ def test_two_feeder_stations_are_refused_under_one_id() -> None:
     assert refusals(Constellation, constellation(feeder_stations=stations)) == [()]
 
 
-def test_the_parks_feeder_station_is_named_once_for_every_constellation() -> None:
-    """The station the default names is the same document wherever a constellation is built, so
-    two constellations that say nothing about stations agree on where theirs stands."""
-    first = Constellation.model_validate(constellation()).feeder_stations
-    second = Constellation.model_validate(constellation(feeder_band="S")).feeder_stations
+def test_a_constellation_that_names_its_own_stations_no_longer_names_the_parks() -> None:
+    """The station in the city of the park is a default and not a fixture. A constellation that
+    says where its ``Feeder Station`` s stand is written with those alone, in the order it named
+    them, and the park's is not added to them — neither in the document nor in what it writes."""
+    qingdao = {"station_id": "feeder-qingdao", "latitude_deg": 36.07, "longitude_deg": 120.38}
+    xi_an = {"station_id": "feeder-xian", "latitude_deg": 34.34, "longitude_deg": 108.94}
 
-    assert first == second
-    assert isinstance(first[0], FeederStation)
+    built = Constellation.model_validate(constellation(feeder_stations=[qingdao, xi_an]))
+    written = json.loads(built.model_dump_json())
+
+    assert [station.station_id for station in built.feeder_stations] == [
+        "feeder-qingdao",
+        "feeder-xian",
+    ]
+    assert PARK_FEEDER_STATION not in built.feeder_stations
+    assert [station["station_id"] for station in written["feeder_stations"]] == [
+        "feeder-qingdao",
+        "feeder-xian",
+    ]
+    assert Constellation.model_validate_json(built.model_dump_json()) == built

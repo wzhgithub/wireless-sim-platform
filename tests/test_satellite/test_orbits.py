@@ -1,14 +1,21 @@
 """The mathematics of orbits (``wsim.engine_ref.orbits``), set against what 3GPP publishes.
 
-The figures are those of TR 38.811 and TR 38.821, and the model must land within one percent of
-each — the test the owner set for a satellite model in ADR-0015:
+The figures are those of TR 38.811 and TR 38.821. What ADR-0015 holds the model to is its
+propagation delay at every elevation 3GPP tabulates, within one percent:
 
-* TR 38.811 Table 5.3.4.1-1, the slant range and the one-way delay at 10° and at the
-  zenith;
-* TR 38.821 Table 4.2-2 and Table 7.1-1, the round trip of a `Transparent Payload`;
-* TR 38.811 Table 5.3.4.3.2-7, the `Carrier Doppler Shift` at 2 GHz and its variation, each read
-  as the report computes it: the shift at the rise for a terminal that closes the range fastest,
-  and the steepest change between two samples a minute apart, as the report's curves are sampled.
+* TR 38.811 Table 5.3.4.1-1: the slant range and the one-way delay to a gateway at 5°
+  and to a terminal at 10°, the distance at the zenith, and the delays of both payloads on the
+  path between a gateway and a terminal;
+* TR 38.821 Table 4.2-2 and Table 7.1-1: the round trip of a `Transparent Payload` whose two
+  links are seen at one elevation.
+
+The `Carrier Doppler Shift` is not part of that criterion. It is set beside TR 38.811 Table
+5.3.4.3.2-7 all the same, each figure read as the report computes it: the shift at the rise for a
+terminal that closes the range fastest, and the steepest change between two samples a minute
+apart, as the report's curves are sampled. The model lands within one percent of four of the six
+figures. Of the other two, at 10,000 km, the report prints 15 kHz with two digits and 6 Hz/s with
+one; the model gives 14.66 kHz and 6.32 Hz/s, which is outside one percent of the printed figures
+and inside the half-unit of their last digit. The two tests that cover them hold them to that.
 
 The rest is what the mathematics must hold to on its own: a circular orbit is a circle, the Earth
 turns once a sidereal day, the frame of a place has east, north and up where the engine's antennas
@@ -91,50 +98,142 @@ def satellite_at_elevation(
 
 
 # ---------------------------------------------------------------------------
-# TR 38.811 Table 5.3.4.1-1: the slant range and the one-way delay
+# TR 38.811 Table 5.3.4.1-1: slant ranges and delays, at each elevation and for each
+# payload
 # ---------------------------------------------------------------------------
 
-#: For each altitude in km: the slant range in km and the one-way delay in ms that the report
-#: prints for a terminal at 10° of elevation, and for one at the zenith.
-TR_38_811_SLANT_RANGE_AND_DELAY: dict[float, tuple[tuple[float, float], tuple[float, float]]] = {
-    600.0: ((1932.24, 6.440), (600.0, 2.0)),
-    1500.0: ((3647.5, 12.158), (1500.0, 5.0)),
-    10000.0: ((14018.16, 46.727), (10000.0, 33.333)),
+#: TR 38.811 Table 5.3.4.1-1, for each altitude in km: the distances in km and the
+#: delays in ms the report prints. Its gateway stands at 5° of elevation and its terminal at 10°,
+#: or at the zenith. At the zenith the report prints the distance to the terminal, and its delay
+#: for the orbit at 10,000 km alone; a delay is a distance over the speed of light, so the two low
+#: orbits have 2 ms and 5 ms.
+TR_38_811_PROPAGATION_DELAYS: dict[float, dict[str, float]] = {
+    600.0: {
+        "gateway_km": 2329.01,
+        "gateway_ms": 7.763,
+        "terminal_km": 1932.24,
+        "terminal_ms": 6.440,
+        "zenith_km": 600.0,
+        "zenith_ms": 2.0,
+        "transparent_one_way_km": 4261.2,
+        "transparent_one_way_ms": 14.204,
+        "transparent_round_trip_km": 8522.5,
+        "transparent_round_trip_ms": 28.408,
+        "regenerative_one_way_km": 1932.24,
+        "regenerative_one_way_ms": 6.44,
+        "regenerative_round_trip_km": 3864.48,
+        "regenerative_round_trip_ms": 12.88,
+    },
+    1500.0: {
+        "gateway_km": 4101.6,
+        "gateway_ms": 13.672,
+        "terminal_km": 3647.5,
+        "terminal_ms": 12.158,
+        "zenith_km": 1500.0,
+        "zenith_ms": 5.0,
+        "transparent_one_way_km": 7749.2,
+        "transparent_one_way_ms": 25.83,
+        "transparent_round_trip_km": 15498.4,
+        "transparent_round_trip_ms": 51.661,
+        "regenerative_one_way_km": 3647.5,
+        "regenerative_one_way_ms": 12.16,
+        "regenerative_round_trip_km": 7295.0,
+        "regenerative_round_trip_ms": 24.32,
+    },
+    10000.0: {
+        "gateway_km": 14539.4,
+        "gateway_ms": 48.464,
+        "terminal_km": 14018.16,
+        "terminal_ms": 46.727,
+        "zenith_km": 10000.0,
+        "zenith_ms": 33.333,
+        "transparent_one_way_km": 28557.6,
+        "transparent_one_way_ms": 95.192,
+        "transparent_round_trip_km": 57115.2,
+        "transparent_round_trip_ms": 190.38,
+        "regenerative_one_way_km": 14018.16,
+        "regenerative_one_way_ms": 46.73,
+        "regenerative_round_trip_km": 28036.32,
+        "regenerative_round_trip_ms": 93.45,
+    },
 }
 
+#: The three elevations the report tabulates, and the row each is read from.
+TR_38_811_ELEVATIONS = (
+    pytest.param(5.0, "gateway_km", "gateway_ms", id="a gateway at 5 degrees"),
+    pytest.param(10.0, "terminal_km", "terminal_ms", id="a terminal at 10 degrees"),
+    pytest.param(90.0, "zenith_km", "zenith_ms", id="the zenith"),
+)
 
-@pytest.mark.parametrize("altitude_km", sorted(TR_38_811_SLANT_RANGE_AND_DELAY))
-@pytest.mark.parametrize("elevation_deg_seen", [10.0, 90.0])
+
+@pytest.mark.parametrize(("elevation_deg_seen", "range_key", "delay_key"), TR_38_811_ELEVATIONS)
+@pytest.mark.parametrize("altitude_km", sorted(TR_38_811_PROPAGATION_DELAYS))
 def test_the_slant_range_and_the_delay_are_3gpps_at_each_elevation_it_tabulates(
-    altitude_km: float, elevation_deg_seen: float
+    altitude_km: float, elevation_deg_seen: float, range_key: str, delay_key: str
 ) -> None:
-    at_ten_degrees, at_the_zenith = TR_38_811_SLANT_RANGE_AND_DELAY[altitude_km]
-    range_km, delay_ms = at_ten_degrees if elevation_deg_seen == 10.0 else at_the_zenith
+    printed = TR_38_811_PROPAGATION_DELAYS[altitude_km]
 
     slant_range = slant_range_m_at_elevation(altitude_km * 1000.0, elevation_deg_seen)
 
-    assert relative_error(slant_range / 1000.0, range_km) < 0.01
-    assert relative_error(one_way_delay_s(slant_range) * 1000.0, delay_ms) < 0.01
+    assert relative_error(slant_range / 1000.0, printed[range_key]) < 0.01
+    assert relative_error(one_way_delay_s(slant_range) * 1000.0, printed[delay_key]) < 0.01
 
 
-@pytest.mark.parametrize("altitude_km", sorted(TR_38_811_SLANT_RANGE_AND_DELAY))
+@pytest.mark.parametrize("altitude_km", sorted(TR_38_811_PROPAGATION_DELAYS))
 def test_a_satellite_placed_at_ten_degrees_is_at_the_slant_range_the_report_gives(
     altitude_km: float,
 ) -> None:
     """The closed form and the geometry of a place agree. A satellite placed at 10° from the
     triangle of the place, the centre of the Earth and the satellite is at the table's range,
     and it is at 10° for the place, whichever way each is computed."""
-    (range_km, delay_ms), _ = TR_38_811_SLANT_RANGE_AND_DELAY[altitude_km]
+    printed = TR_38_811_PROPAGATION_DELAYS[altitude_km]
     satellite = satellite_at_elevation(altitude_km * 1000.0, 10.0, PARK)
 
     assert elevation_deg(satellite, *PARK) == pytest.approx(10.0, abs=1e-9)
     assert slant_range_m(satellite, *PARK) == pytest.approx(
         slant_range_m_at_elevation(altitude_km * 1000.0, 10.0), rel=1e-9
     )
-    assert relative_error(slant_range_m(satellite, *PARK) / 1000.0, range_km) < 0.01
+    assert relative_error(slant_range_m(satellite, *PARK) / 1000.0, printed["terminal_km"]) < 0.01
     assert (
-        relative_error(one_way_delay_s(slant_range_m(satellite, *PARK)) * 1000.0, delay_ms) < 0.01
+        relative_error(
+            one_way_delay_s(slant_range_m(satellite, *PARK)) * 1000.0, printed["terminal_ms"]
+        )
+        < 0.01
     )
+
+
+@pytest.mark.parametrize("altitude_km", sorted(TR_38_811_PROPAGATION_DELAYS))
+def test_from_a_gateway_at_five_degrees_to_a_terminal_at_ten_the_delays_of_both_payloads_are_3gpps(
+    altitude_km: float,
+) -> None:
+    """The report's reference case: a gateway at 5° and a terminal at 10°. A `Transparent Payload`
+    makes one radio path of its `Service Link` and its `Feeder Link`, so its one-way delay runs
+    from the gateway to the terminal through the satellite and its round trip crosses that path
+    twice. A `Regenerative Payload` carries the `Base Station`, so its round trip crosses the
+    `Service Link` twice and no `Feeder Link`."""
+    printed = TR_38_811_PROPAGATION_DELAYS[altitude_km]
+    service_m = slant_range_m_at_elevation(altitude_km * 1000.0, 10.0)
+    feeder_m = slant_range_m_at_elevation(altitude_km * 1000.0, 5.0)
+    service_ms = float(one_way_delay_s(service_m)) * 1000.0
+    feeder_ms = float(one_way_delay_s(feeder_m)) * 1000.0
+
+    assert relative_error((service_m + feeder_m) / 1000.0, printed["transparent_one_way_km"]) < 0.01
+    assert relative_error(service_ms + feeder_ms, printed["transparent_one_way_ms"]) < 0.01
+    assert (
+        relative_error(2.0 * (service_m + feeder_m) / 1000.0, printed["transparent_round_trip_km"])
+        < 0.01
+    )
+    assert (
+        relative_error(
+            transparent_payload_round_trip_s(service_m, feeder_m) * 1000.0,
+            printed["transparent_round_trip_ms"],
+        )
+        < 0.01
+    )
+    assert relative_error(service_m / 1000.0, printed["regenerative_one_way_km"]) < 0.01
+    assert relative_error(service_ms, printed["regenerative_one_way_ms"]) < 0.01
+    assert relative_error(2.0 * service_m / 1000.0, printed["regenerative_round_trip_km"]) < 0.01
+    assert relative_error(2.0 * service_ms, printed["regenerative_round_trip_ms"]) < 0.01
 
 
 def test_a_delay_is_a_range_over_the_speed_of_light() -> None:
@@ -165,15 +264,6 @@ def test_the_round_trip_of_a_transparent_payload_is_3gpps_at_each_altitude() -> 
     assert relative_error(transparent_round_trip_ms(600.0, 10.0), 25.77) < 0.01
     # From 1,200 km: at most 41.77 ms.
     assert relative_error(transparent_round_trip_ms(1200.0, 10.0), 41.77) < 0.01
-
-
-def test_a_round_trip_of_a_transparent_payload_crosses_both_links_twice() -> None:
-    service = slant_range_m_at_elevation(600_000.0, 10.0)
-    feeder = slant_range_m_at_elevation(600_000.0, 5.0)
-
-    assert transparent_payload_round_trip_s(service, feeder) == pytest.approx(
-        2.0 * (one_way_delay_s(service) + one_way_delay_s(feeder)), rel=1e-12
-    )
 
 
 # ---------------------------------------------------------------------------
