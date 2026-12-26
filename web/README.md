@@ -22,7 +22,10 @@ npm run check      # type-check only (tsc --noEmit)
 `static/` holds the build products and **is committed**, while `node_modules/` is not: the gateway
 serves `static/` at the root of the application, so a deployment needs no Node.js — only the files
 the repository already carries. After changing anything under `src/`, run `npm run build` so
-`static/` matches the sources; never edit anything in `static/` by hand.
+`static/` matches the sources; never edit anything in `static/` by hand. The stylesheet tool scans
+the project for class names, so `src/index.css` leaves two files out of its sources: `static/`
+itself (a build that read the build before it would keep alive every utility that build named) and
+this README (which names utilities only to speak of them).
 
 ## The rules a page keeps
 
@@ -74,9 +77,10 @@ the repository already carries. After changing anything under `src/`, run `npm r
     own, through the `@fontsource-variable/inter` package; its licence, the SIL Open Font License
     1.1, ships beside it (`public/licenses/inter-OFL-1.1.txt`). No Chinese font file is added. The
     body is 14px on a line of 1.45 with figures that keep their width; a control and a table's cell
-    are 13px (`text-control`); a heading is 21, 17 or 15px (`text-h1`, `text-h2`, `text-h3`); a
-    number a page leads with is 28px, or 35px where the window has room (`text-figure`,
-    `text-figure-lg`).
+    are 13px (`text-field` — not `text-control`: `control` is the name of a colour, and the
+    stylesheet tool would draw a size of that name as the colour); a heading is 21, 17 or 15px
+    (`text-h1`, `text-h2`, `text-h3`); a number a page leads with is 28px, or 35px where the window
+    has room (`text-figure`, `text-figure-lg`).
   - **Corners and elevation.** Corners are 7px for a tag, 9px for a control, 11px for a small tile,
     13px for the brand mark and the small view, 17px for a panel and 18px for a dialog
     (`rounded-tag`, `rounded-control`, `rounded-tile`, `rounded-mark`, `rounded-panel`,

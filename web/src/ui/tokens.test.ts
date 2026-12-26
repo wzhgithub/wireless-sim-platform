@@ -29,10 +29,15 @@ function contrast(first: string, second: string): number {
 
 const SCHEMES: readonly Scheme[] = ["light", "dark"]
 
+/** The tints: a ground for a number or a state of one meaning, on which a word of that meaning is
+ * written — and, on the sign-in page, the ink and the quiet ink too. Every pair is held to the
+ * rule, whichever page draws it: a tint may not be lightened or darkened under a text it carries. */
+const SOFT_TINTS: readonly string[] = ["--blue-soft", "--teal-soft", "--purple-soft", "--orange-soft", "--red-soft"]
+
 /** What is written in each colour of the ink, and the grounds it is written on. */
 const TEXT_ON_GROUNDS: Readonly<Record<string, readonly string[]>> = {
-  "--foreground": ["--background", "--card", "--muted", "--accent", "--secondary", "--sidebar"],
-  "--muted-foreground": ["--background", "--card", "--muted", "--accent", "--secondary", "--sidebar"],
+  "--foreground": ["--background", "--card", "--muted", "--accent", "--secondary", "--sidebar", ...SOFT_TINTS],
+  "--muted-foreground": ["--background", "--card", "--muted", "--accent", "--secondary", "--sidebar", ...SOFT_TINTS],
   "--secondary-foreground": ["--secondary", "--card"],
   "--accent-foreground": ["--accent", "--card"],
   "--primary-foreground": ["--primary", "--primary-hover"],

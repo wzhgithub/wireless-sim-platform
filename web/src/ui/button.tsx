@@ -29,9 +29,9 @@ export const buttonVariants = cva(
         link: "text-link underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-[38px] px-3.5 text-control",
+        default: "h-[38px] px-3.5 text-field",
         sm: "h-8 gap-1.5 px-3 text-xs [&_svg:not([class*='size-'])]:size-3.5",
-        lg: "h-10 px-6 text-control",
+        lg: "h-10 px-6 text-field",
         icon: "size-[38px]",
         "icon-sm": "size-8",
       },

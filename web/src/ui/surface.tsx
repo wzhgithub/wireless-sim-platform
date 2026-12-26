@@ -211,7 +211,7 @@ export function StatCard({
     >
       <p
         className={cn(
-          "flex min-w-0 items-center gap-1.5 truncate text-control font-medium",
+          "flex min-w-0 items-center gap-1.5 truncate text-field font-medium",
           plain ? "text-muted-foreground" : word,
         )}
       >

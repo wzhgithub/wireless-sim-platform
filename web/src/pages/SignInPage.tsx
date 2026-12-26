@@ -115,7 +115,7 @@ export function SignInPage(): ReactElement {
                   </span>
                   <span className="flex min-w-0 flex-col gap-0.5">
                     <span className="text-sm leading-5 font-semibold text-foreground">{offer.title}</span>
-                    <span className="text-control leading-5 text-muted-foreground">{offer.text}</span>
+                    <span className="text-field leading-5 text-muted-foreground">{offer.text}</span>
                   </span>
                 </li>
               )

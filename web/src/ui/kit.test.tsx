@@ -58,7 +58,7 @@ describe("the console's parts", () => {
     // survive being joined with the button's size — taken for a colour, that size would drop it,
     // and the label would be drawn in the button's own ground.
     const classes = screen.getByRole("button", { name: "登录" }).className.split(" ")
-    expect(classes).toEqual(expect.arrayContaining(["text-primary-foreground", "text-control"]))
+    expect(classes).toEqual(expect.arrayContaining(["text-primary-foreground", "text-field"]))
   })
 
   it.each([

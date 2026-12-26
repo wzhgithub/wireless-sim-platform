@@ -25,7 +25,7 @@ export interface InputProps extends Omit<ComponentProps<"input">, "ref" | "prefi
 }
 
 const fieldClasses = [
-  "h-9 w-full min-w-0 rounded-control border border-input bg-card px-3 py-1 text-control text-foreground shadow-xs transition-colors",
+  "h-9 w-full min-w-0 rounded-control border border-input bg-card px-3 py-1 text-field text-foreground shadow-xs transition-colors",
   "placeholder:text-muted-foreground",
   "disabled:cursor-not-allowed disabled:opacity-50",
   "aria-invalid:border-destructive aria-invalid:ring-destructive/20",
@@ -130,7 +130,7 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function 
     <textarea
       ref={ref}
       className={cn(
-        "flex w-full min-w-0 rounded-control border border-input bg-card px-3 py-2 text-control leading-5 text-foreground shadow-xs transition-colors placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20",
+        "flex w-full min-w-0 rounded-control border border-input bg-card px-3 py-2 text-field leading-5 text-foreground shadow-xs transition-colors placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20",
         className,
       )}
       rows={lines}

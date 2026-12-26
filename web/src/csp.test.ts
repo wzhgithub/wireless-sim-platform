@@ -3,19 +3,42 @@ import builtIndexHtml from "../static/index.html?raw"
 import { builtScripts } from "./builtScripts"
 
 /**
- * The stylesheets the committed build produced, as text. The test runner hands a stylesheet to
- * a test as an empty module, so they are read from the build's folder, where the test command runs.
+ * The file system of the folder the test command runs in — the console's folder, which holds the
+ * sources (`src/`) and the committed build (`static/`).
  */
-async function builtStylesheets(): Promise<string[]> {
+async function fileSystem(): Promise<{
+  readdirSync(path: string): string[]
+  readFileSync(path: string, encoding: string): string
+}> {
   const specifier = ["node", "fs"].join(":")
-  const fs = (await import(specifier)) as {
+  return (await import(specifier)) as {
     readdirSync(path: string): string[]
     readFileSync(path: string, encoding: string): string
   }
+}
+
+/**
+ * The stylesheets the committed build produced, as text. The test runner hands a stylesheet to a
+ * test as an empty module, so they are read from the build's folder, where the test command runs.
+ */
+async function builtStylesheets(): Promise<string[]> {
+  const fs = await fileSystem()
   return fs
     .readdirSync("static/assets")
     .filter((name) => name.endsWith(".css"))
     .map((name) => fs.readFileSync(`static/assets/${name}`, "utf8"))
+}
+
+/** The declarations of the rule the build gives one class on its own, or nothing if it gives none. */
+function ruleOf(stylesheets: readonly string[], className: string): string | undefined {
+  const escaped = className.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  for (const stylesheet of stylesheets) {
+    const match = stylesheet.match(new RegExp(`(?:^|[},])\\.${escaped}\\{([^}]*)\\}`))
+    if (match !== null) {
+      return match[1]
+    }
+  }
+  return undefined
 }
 
 /**
@@ -108,5 +131,42 @@ describe("the console's build keeps the gateway's security policy", () => {
       expect(script).not.toMatch(/\.open\(\s*["'`]https?:/i)
       expect(script).not.toMatch(/\b(?:new\s+)?WebSocket\(\s*["'`](?:wss?:|\/\/)/i)
     }
+  })
+})
+
+/**
+ * The committed build (`static/`) is the stylesheet the browser is given, so it is the build that
+ * says what a utility of the design system does. The stylesheet tool turns a token into a utility by
+ * the token's namespace, and takes the first namespace a name fits: a step of the type scale whose
+ * name a colour also has is drawn as that colour, and sets no size at all.
+ */
+describe("the console's build draws the design system as its tokens name it", () => {
+  it.each(["field", "h1", "h2", "h3", "figure", "figure-lg"])(
+    "draws the type scale's %s step as a size, and as no colour",
+    async (step) => {
+      const rule = ruleOf(await builtStylesheets(), `text-${step}`)
+      expect(rule).toBeDefined()
+      expect(rule).toMatch(/(?:^|;)font-size:/)
+      expect(rule).not.toMatch(/(?:^|;)[a-z-]*color:/)
+    },
+  )
+
+  it("draws a panel's shadow as a shadow: its step shares its name with a colour (`card`), and is not that colour", async () => {
+    const rule = ruleOf(await builtStylesheets(), "shadow-card")
+    expect(rule).toBeDefined()
+    expect(rule).toMatch(/(?:^|;)box-shadow:/)
+    expect(rule).not.toContain("--tw-shadow-color")
+  })
+
+  it("does not read its own build, or its README, as a source of class names", async () => {
+    // The stylesheet tool scans the project for the class names its sources write. Two files in
+    // the project are no source of the page's classes. The build (`static/`, the folder the tests
+    // above read) would hand the tool the previous build's script, and a build would keep alive
+    // every utility the build before it named — never quite the build of the sources, and still
+    // drawing a utility no source writes any more. The README names utilities only to speak of
+    // them, and would have each one it names drawn.
+    const stylesheet = (await fileSystem()).readFileSync("src/index.css", "utf8")
+    expect(stylesheet).toContain('@source not "../static"')
+    expect(stylesheet).toContain('@source not "../README.md"')
   })
 })

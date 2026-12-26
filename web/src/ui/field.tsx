@@ -22,7 +22,7 @@ export function SelectBox({ className, children, ...props }: SelectBoxProps): Re
   return (
     <span className={cn("relative inline-flex w-full", className)}>
       <select
-        className="h-9 w-full min-w-0 cursor-pointer appearance-none rounded-control border border-input bg-card py-1 pr-9 pl-3 text-control text-foreground shadow-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+        className="h-9 w-full min-w-0 cursor-pointer appearance-none rounded-control border border-input bg-card py-1 pr-9 pl-3 text-field text-foreground shadow-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
         {...props}
       >
         {children}
@@ -50,7 +50,7 @@ export function LabeledField({ label, hint, className, children }: LabeledFieldP
   const hintId = useId()
   return (
     <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
-      <label className="text-control font-medium text-foreground" htmlFor={id}>
+      <label className="text-field font-medium text-foreground" htmlFor={id}>
         {label}
       </label>
       {cloneElement(children, hint !== undefined ? { id, "aria-describedby": hintId } : { id })}
@@ -183,7 +183,7 @@ export function FileField({ label, accept, className, onFile, fileName }: FileFi
   const shownName = fileName !== undefined ? fileName : chosenName
   return (
     <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
-      <label className="text-control font-medium text-foreground" htmlFor={id}>
+      <label className="text-field font-medium text-foreground" htmlFor={id}>
         {label}
       </label>
       <input

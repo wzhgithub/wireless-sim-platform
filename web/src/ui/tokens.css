@@ -65,7 +65,7 @@
   --orange-soft: #fdf3e8;
   --red: #c0392b;
   --red-text: #b02a1d;
-  --red-soft: #fdeeed;
+  --red-soft: #fef0f0;
 
   /* What leads, what takes something away, where a link leads, and the browser's own controls. */
   --primary: var(--blue);

@@ -54,7 +54,7 @@ export function SegmentedControl<Value extends string>({
           <label
             key={option.value}
             className={cn(
-              "flex min-h-[30px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-chip px-3 text-control font-medium transition-colors select-none",
+              "flex min-h-[30px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-chip px-3 text-field font-medium transition-colors select-none",
               // The radio itself is out of sight, so its label wears the ring of the keyboard's way.
               "has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring",
               chosen ? "bg-card text-blue-text shadow-xs" : "text-muted-foreground hover:bg-card/60 hover:text-blue-text",

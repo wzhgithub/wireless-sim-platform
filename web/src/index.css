@@ -20,6 +20,14 @@
 @import "@fontsource-variable/inter";
 @import "./ui/tokens.css";
 
+/* The stylesheet tool scans the project for the class names its sources write, and two files in it
+ * are no source of the page's classes: the build (`web/static`), which would otherwise hand the
+ * previous build's script to the tool — and so keep alive every utility the build before it named —
+ * and this folder's README, which names utilities only to speak of them. Both are left out: the
+ * build is a build of the sources alone. */
+@source not "../static";
+@source not "../README.md";
+
 /* The dark scheme is the class the console sets on the page's root, so that the person reading
  * can choose a scheme other than the system's. A rule written for it (`dark:text-amber-400`)
  * holds on a screen only: on paper the light scheme's rule holds alone. */
@@ -100,9 +108,12 @@
   --color-sidebar-border: var(--sidebar-border);
 
   /* Type: the scale of the tokens beside the tool's own steps, which stay as they are — `text-xs`
-   * is 12px and `text-sm` 14px, the body's size. */
-  --text-control: var(--size-control);
-  --text-control--line-height: var(--leading-body);
+   * is 12px and `text-sm` 14px, the body's size. The 13px step is `text-field`, not
+   * `text-control`: the tool turns a token into a utility by the first namespace its name fits, and
+   * `control` is a colour's name (`--color-control`, the blue of a control), so a size of that name
+   * would be drawn as the colour and set no size. */
+  --text-field: var(--size-control);
+  --text-field--line-height: var(--leading-body);
   --text-h3: var(--size-h3);
   --text-h3--line-height: var(--leading-heading);
   --text-h2: var(--size-h2);
@@ -206,7 +217,7 @@
   }
 
   .console-table td {
-    @apply px-3.5 py-2 align-top text-control text-foreground transition-colors;
+    @apply px-3.5 py-2 align-top text-field text-foreground transition-colors;
   }
 
   .console-table tbody tr:hover td {
