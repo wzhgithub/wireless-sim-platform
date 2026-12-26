@@ -398,10 +398,12 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
             </Button>
           </div>
         </header>
-        {/* An ordinary page keeps to a column a person can read across; a page that draws a scene —
-            the scenario editor, a twin page with its view of the place, a twin subpage — is as wide
-            as the window, which it tells by the class its own root carries. */}
-        <main className="console-main mx-auto flex w-full max-w-[1280px] flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 has-[.scenario-editor]:max-w-none has-[.twin-page]:max-w-none has-[.subpage]:max-w-none">
+        {/* A management page keeps to a measure a table and two short blocks beside each other read
+            well across — as wide as the window up to that measure, and no further; a page that draws
+            a scene — the scenario editor with its canvas, a twin page with its view of the place, a
+            twin subpage — is as wide as the window, which it tells by the class its own root
+            carries. */}
+        <main className="console-main mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 has-[.scenario-editor]:max-w-none has-[.twin-page]:max-w-none has-[.subpage]:max-w-none">
           <Outlet />
         </main>
       </div>

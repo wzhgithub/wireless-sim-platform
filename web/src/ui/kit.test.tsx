@@ -16,6 +16,7 @@ import {
   DescriptionList,
   Dialog,
   FileField,
+  FormActions,
   LabeledField,
   PageHeader,
   Panel,
@@ -105,6 +106,31 @@ describe("the console's parts", () => {
     expect(term.nextElementSibling?.textContent).toBe("已完成")
     expect(screen.getByText("送达率")).toBeDefined()
     expect(screen.getByText("60%")).toBeDefined()
+  })
+
+  it("a number a listing counts stands at the end of its name's line, so the list is not pushed down", () => {
+    render(<StatCard label="运行中" value="0" inline />)
+    const card = screen.getByText("运行中").parentElement
+    // One line: the name, then the number at the far end — on the tint the number's meaning has.
+    expect(card?.className.split(" ")).toEqual(expect.arrayContaining(["items-center", "justify-between"]))
+    expect(card?.textContent).toBe("运行中0")
+  })
+
+  it("a record's fields read as a strip set each value under its name, not in a two-column list", () => {
+    render(<DescriptionList stacked items={[{ label: "状态", content: "已完成" }]} />)
+    const list = screen.getByText("状态").closest("dl")
+    expect(list?.className.split(" ")).toContain("is-stacked")
+    // Still a term and its description, one after the other, whatever way it is drawn.
+    const term = screen.getByText("状态")
+    expect(term.tagName).toBe("DT")
+    expect(term.nextElementSibling?.tagName).toBe("DD")
+    expect(term.nextElementSibling?.textContent).toBe("已完成")
+  })
+
+  it("a form's actions stand at its foot, on the right", () => {
+    render(<FormActions><Button>提交试验</Button></FormActions>)
+    const actions = screen.getByRole("button", { name: "提交试验" }).parentElement
+    expect(actions?.className.split(" ")).toEqual(expect.arrayContaining(["justify-end"]))
   })
 
   it("a link to another page is a link of its name", () => {

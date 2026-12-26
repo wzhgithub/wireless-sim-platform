@@ -279,14 +279,16 @@ describe("the Digital Twin in the console's layout", () => {
     expect(Array.from(way.children).map((step) => step.lastElementChild?.textContent)).toEqual(names)
   })
 
-  it("gives a twin page the whole width of the window", async () => {
+  it("gives a twin page the whole width of the window, and a management page a readable measure", async () => {
     renderLayout(new FakeGateway(fakeUser()), "/jobs")
     await screen.findByRole("navigation", { name: "控制台页面" })
     const area = screen.getByRole("main").className
 
-    // An ordinary page keeps the width it always had; a twin page inside the same area is as wide as the window.
-    expect(area).toContain("max-w-[1280px]")
-    for (const root of [".twin-page", ".subpage"]) {
+    // A management page is as wide as a table and two short blocks beside each other read well — a
+    // measure wider than a column of text, and no wider; a twin page inside the same area, and the
+    // scenario editor with its canvas, are as wide as the window.
+    expect(area).toContain("max-w-[1600px]")
+    for (const root of [".twin-page", ".subpage", ".scenario-editor"]) {
       expect(area).toContain(`has-[${root}]:max-w-none`)
     }
   })

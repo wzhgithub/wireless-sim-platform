@@ -344,3 +344,22 @@ describe("the page of one run", () => {
     expect(screen.queryByRole("status")).toBeNull()
   })
 })
+
+describe("the page of one run's layout", () => {
+  it("leads with its results: the numbers stand on the page under the heading, the run's identity is one strip under them, and the charts come next", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveRun(gateway)
+    renderPageAt(gateway, `/runs/${RUN_ID}`)
+
+    const summary = await screen.findByRole("region", { name: "运行概要" })
+    const header = screen.getByRole("heading", { level: 1 }).closest("header")!
+    expect(header.nextElementSibling).toBe(summary)
+    // The summary is not a titled panel of its own: its numbers are the first thing in it, and the
+    // page's heading stands directly above them.
+    expect(within(summary).queryByRole("heading")).toBeNull()
+    expect(summary.firstElementChild?.textContent).toContain("发送的数据包")
+    // The run's identity is a strip — each value under its name — not a two-column list.
+    expect(within(summary).getByText("置信级别").closest("dl")?.className.split(" ")).toContain("is-stacked")
+    expect(summary.nextElementSibling).toBe(screen.getByRole("region", { name: "结果图表" }))
+  })
+})

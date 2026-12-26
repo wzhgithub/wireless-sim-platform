@@ -48,7 +48,8 @@ const JOB_COLUMNS: readonly DataTableColumnLike[] = [
   { label: "操作", className: "w-20" },
 ]
 
-/** The numbers the page leads with, counted from the loaded listing. */
+/** The numbers the page counts, in one compact row between its heading and the list: the list is
+ * what a person comes for, and stays the first block under the heading. */
 function JobStats({ jobs }: { jobs: JobResource[] }): ReactElement {
   const counts = useMemo(() => {
     const tally = { running: 0, pending: 0, succeeded: 0, failed: 0 }
@@ -61,10 +62,10 @@ function JobStats({ jobs }: { jobs: JobResource[] }): ReactElement {
   }, [jobs])
   return (
     <StatGrid note="统计范围为已加载的作业；已取消的作业不计入。">
-      <StatCard label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
-      <StatCard label="排队中" value={formatCount(counts.pending)} icon={<Hourglass />} tone="warning" />
-      <StatCard label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
-      <StatCard label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
+      <StatCard inline label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
+      <StatCard inline label="排队中" value={formatCount(counts.pending)} icon={<Hourglass />} tone="warning" />
+      <StatCard inline label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
+      <StatCard inline label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
     </StatGrid>
   )
 }
@@ -151,12 +152,16 @@ export function JobsPage(): ReactElement {
       )}
       {jobs !== null && jobs.length > 0 && (
         <>
-          <JobStats jobs={jobs} />
-          <DataTable caption="作业" columns={JOB_COLUMNS} tableClassName="jobs-table">
-            {jobs.map((job) => (
-              <JobRow key={job.job_id} job={job} />
-            ))}
-          </DataTable>
+          {/* The counts and the list are one block: a tally of what the list holds, and the list
+              itself a step under it. */}
+          <div className="flex min-w-0 flex-col gap-4">
+            <JobStats jobs={jobs} />
+            <DataTable caption="作业" columns={JOB_COLUMNS} tableClassName="jobs-table">
+              {jobs.map((job) => (
+                <JobRow key={job.job_id} job={job} />
+              ))}
+            </DataTable>
+          </div>
         </>
       )}
       {hasMore && (

@@ -65,17 +65,19 @@ export function Panel({
         className,
       )}
     >
+      {/* The band of the panel's name: one line of the title, a hairline under it, and no more room
+          than a title takes — a panel's room is for what it holds. */}
       <div
         className={cn(
-          "flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2",
-          quiet ? "pr-1" : "border-b border-border px-5 py-3.5",
+          "flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2",
+          quiet ? "pr-1" : "border-b border-border px-5 py-2.5",
         )}
       >
         <div className="flex min-w-0 items-center gap-3">
           {icon !== undefined && (
             <span
               aria-hidden="true"
-              className="flex size-9 shrink-0 items-center justify-center rounded-tile bg-blue-soft text-blue-text [&_svg]:size-[18px]"
+              className="flex size-8 shrink-0 items-center justify-center rounded-tile bg-blue-soft text-blue-text [&_svg]:size-4"
             >
               {icon}
             </span>
@@ -91,7 +93,7 @@ export function Panel({
         </div>
         {extra !== undefined && <div className="flex flex-wrap items-center gap-2">{extra}</div>}
       </div>
-      <div className={cn("flex min-w-0 flex-1 flex-col gap-4", !flush && !quiet && "p-5")}>{children}</div>
+      <div className={cn("flex min-w-0 flex-1 flex-col gap-4", !flush && !quiet && "px-5 py-4")}>{children}</div>
     </section>
   )
 }
@@ -172,6 +174,13 @@ export interface StatCardProps {
    * surface, and a card inside a card doubles the edge and the shadow.
    */
   readonly bare?: boolean
+  /**
+   * A number a listing counts, as the reference page's status bar counts: its name and then the
+   * number at the far end of one line, on a tile a little taller than a control. A listing page
+   * puts a row of these between its heading and its list, so the list stays what the page leads
+   * with.
+   */
+  readonly inline?: boolean
 }
 
 /** A number's tint: a state's, or the downlink's, or none. */
@@ -190,7 +199,8 @@ const tintOf: Record<StatTone, readonly [ground: string, word: string]> = {
 /**
  * One number a page leads with, as the reference pages draw one: its name in a small line, and
  * beneath it the number itself, large, both on the tint of what the number says — or, when it says
- * nothing in particular, on white with the ink.
+ * nothing in particular, on white with the ink. Inline, the number stands at the end of its name's
+ * line instead, on the same tint.
  */
 export function StatCard({
   label,
@@ -198,20 +208,24 @@ export function StatCard({
   icon,
   tone = "neutral",
   bare = false,
+  inline = false,
 }: StatCardProps): ReactElement {
   const [ground, word] = tintOf[tone]
   const plain = tone === "neutral"
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-col gap-1 rounded-panel p-4",
+        inline ? "flex min-w-0 items-center justify-between gap-3 rounded-tile px-3.5 py-2" : "flex min-w-0 flex-col gap-1 rounded-panel p-4",
         !plain && ground,
-        plain && (bare ? "bg-muted/60" : "border border-border bg-card text-card-foreground shadow-card"),
+        plain &&
+          (bare
+            ? "bg-muted/60"
+            : "border border-border bg-card text-card-foreground shadow-card"),
       )}
     >
       <p
         className={cn(
-          "flex min-w-0 items-center gap-1.5 truncate text-field font-medium",
+          "flex min-w-0 shrink-0 items-center gap-1.5 truncate text-field font-medium",
           plain ? "text-muted-foreground" : word,
         )}
       >
@@ -300,27 +314,57 @@ export interface DescriptionItem {
   readonly key?: string
 }
 
-/** A record's fields, each with its name: a term and its value, set in two columns. */
-export function DescriptionList({
-  items,
-  className,
-}: {
+export interface DescriptionListProps {
   readonly items: readonly DescriptionItem[]
   readonly className?: string
-}): ReactElement {
+  /**
+   * The fields read as a strip, as the reference page's status bar reads its measures: each value
+   * under its name, as many to a line as the window has room for — a record's identity in the
+   * height of a line or two, where a two-column list would take a row per field.
+   */
+  readonly stacked?: boolean
+}
+
+/** A record's fields, each with its name: a term and its value, set in two columns. */
+export function DescriptionList({ items, className, stacked = false }: DescriptionListProps): ReactElement {
   return (
     <dl
       className={cn(
         "description-list grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2.5 text-sm",
+        stacked &&
+          "is-stacked grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-x-8 gap-y-3 text-field",
         className,
       )}
     >
-      {items.map((item) => (
-        <Fragment key={item.key ?? item.label}>
-          <dt>{item.label}</dt>
-          <dd className="text-foreground">{item.content}</dd>
-        </Fragment>
-      ))}
+      {items.map((item) => {
+        const pair = (
+          <>
+            <dt>{item.label}</dt>
+            <dd className="text-foreground">{item.content}</dd>
+          </>
+        )
+        // In a strip each pair is one cell of the grid, so the pairs flow into columns.
+        return stacked ? (
+          <div key={item.key ?? item.label} className="flex min-w-0 flex-col gap-0.5">
+            {pair}
+          </div>
+        ) : (
+          <Fragment key={item.key ?? item.label}>{pair}</Fragment>
+        )
+      })}
     </dl>
   )
+}
+
+export interface FormActionsProps extends Omit<HTMLAttributes<HTMLDivElement>, "className"> {
+  readonly className?: string
+}
+
+/**
+ * What a form offers to do, at its foot on the right: its main action last, where a person who has
+ * filled the form in looks for it. The main action is the page's to name — this part only places
+ * it.
+ */
+export function FormActions({ className, ...props }: FormActionsProps): ReactElement {
+  return <div className={cn("flex w-full min-w-0 flex-wrap items-center justify-end gap-2", className)} {...props} />
 }

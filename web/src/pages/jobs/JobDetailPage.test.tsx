@@ -264,3 +264,32 @@ describe("the page of one job", () => {
     expect(screen.queryByRole("region", { name: "作业信息" })).toBeNull()
   })
 })
+
+describe("the page of one job's layout", () => {
+  it("sets the job's facts in one strip, makes the way to the results the page's main action, and sets it beside the way to reproduce the run", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveJob(
+      gateway,
+      jobFixture({
+        job_kind: "single_run",
+        status: "succeeded",
+        result: runResultFixture({ run_id: "run-9", scenario_id: "scenario-p2p" }),
+      }),
+    )
+    renderPageAt(gateway, "/jobs/job-1")
+
+    const summary = await screen.findByRole("region", { name: "作业信息" })
+    // Each fact is a value under its name, in one strip.
+    expect(within(summary).getByText("类型").closest("dl")?.className.split(" ")).toContain("is-stacked")
+
+    const product = screen.getByRole("region", { name: "运行产物" })
+    const link = within(product).getByRole("link", { name: "查看运行结果" })
+    // Still a link, drawn as the action the page mainly offers.
+    expect(link.className.split(" ")).toEqual(expect.arrayContaining(["bg-primary", "text-primary-foreground"]))
+
+    // What the job produced and the way to reproduce it are two short blocks, side by side.
+    const reproduce = screen.getByRole("region", { name: "复现此运行" })
+    expect(product.parentElement).toBe(reproduce.parentElement)
+    expect(product.parentElement!.className).toContain("xl:grid-cols-2")
+  })
+})

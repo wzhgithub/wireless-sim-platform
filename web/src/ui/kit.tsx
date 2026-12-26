@@ -10,7 +10,8 @@
  * - `field.tsx`: a drop-down list, a control with its label, a yes-or-no, a choice among a few,
  *   and the file a person uploads;
  * - `surface.tsx`: a card, a named panel, a page's heading, the numbers a page leads with, a table
- *   of records, the fields of one record and a line between two things;
+ *   of records, the fields of one record, what a form offers at its foot and a line between two
+ *   things;
  * - `status.tsx`: the state of a thing in a word, and a word that sorts a thing;
  * - `notice.tsx`: a request that was refused, and a page that has nothing to list;
  * - `segmented.tsx` and `dialog.tsx`: a choice among a few set side by side, and a dialog over the
@@ -53,6 +54,7 @@ import {
   Card,
   DataTable,
   DescriptionList,
+  FormActions,
   PageHeader,
   Panel,
   Separator,
@@ -64,6 +66,8 @@ export type {
   DataTableColumnLike,
   DataTableProps,
   DescriptionItem,
+  DescriptionListProps,
+  FormActionsProps,
   PageHeaderProps,
   PanelProps,
   StatCardProps,
@@ -71,7 +75,7 @@ export type {
 } from "./surface"
 
 export { SuccessNotice }
-export { Button, Card, CheckField, DataTable, DescriptionList, Dialog, EmptyState, FileField, Input, LabeledField, PageHeader, Panel, PasswordInput, RadioChoice, SegmentedControl, SelectBox, Separator, StatCard, StatGrid, StatusTag, TextArea, AlertNotice, NoticeFrame, Badge, buttonVariants }
+export { Button, Card, CheckField, DataTable, DescriptionList, Dialog, EmptyState, FileField, FormActions, Input, LabeledField, PageHeader, Panel, PasswordInput, RadioChoice, SegmentedControl, SelectBox, Separator, StatCard, StatGrid, StatusTag, TextArea, AlertNotice, NoticeFrame, Badge, buttonVariants }
 
 type TextLinkProps = Omit<ComponentProps<typeof Link>, "className"> & { readonly className?: string }
 

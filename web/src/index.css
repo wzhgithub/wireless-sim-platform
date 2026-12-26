@@ -242,6 +242,19 @@
     overflow-wrap: anywhere;
   }
 
+  /* A record's fields read as a strip: its names in the small quiet type a measure is named in, and
+   * each value on the line under its name. */
+  .description-list.is-stacked dt {
+    font-size: 12px;
+    line-height: 18px;
+  }
+
+  .description-list.is-stacked dd {
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+  }
+
   /* A way to a further action (a page of a listing that is still to come) sits at its line's end. */
   .page-actions {
     @apply flex flex-wrap items-center justify-end gap-2;

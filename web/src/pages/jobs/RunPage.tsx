@@ -1,9 +1,12 @@
 /**
- * The page of one run: it leads with the four numbers the run measured (the
- * packets sent, the packets delivered, the end-to-end delivery ratio and the
- * mean SINR) as statistic cards, then the run's identity in the same card; the
- * two charts the host computed from its packet trace stand side by side on a
- * wide window, each with the table of its numbers under it; then the control
+ * The page of one run: it leads with what a person came for — the results. The
+ * four numbers the run measured (the packets sent, the packets delivered, the
+ * end-to-end delivery ratio and the mean SINR) stand on the page directly
+ * under the heading, as the reference pages set their numbers on a tint, with
+ * the run's identity as one strip of labelled values under them — no panel of
+ * their own between the heading and the numbers. Then the two charts the host
+ * computed from its packet trace stand side by side on a wide window, each
+ * with the table of its numbers under it; then the control
  * policies' decisions as a paged list whose heading stays in view while it
  * scrolls, and the run's raw files offered for download — each with its
  * checksum — as same-origin links the browser follows with the session cookie.
@@ -37,7 +40,6 @@ import {
   DescriptionList,
   PageHeader,
   Panel,
-  Separator,
   StatCard,
   StatGrid,
   StatusTag,
@@ -201,7 +203,8 @@ export function RunPage(): ReactElement {
   )
 }
 
-/** The run's numbers and identity, as the summary and the metrics route carry them. */
+/** The run's numbers and identity, as the summary and the metrics route carry them: one region
+ * under the heading, drawn on the page — the numbers first, the identity in a strip under them. */
 function SummarySection({
   manifest,
   metrics,
@@ -232,40 +235,35 @@ function SummarySection({
     })
   }
   return (
-    <Panel label="运行概要">
-      <StatGrid className="md:grid-cols-2 xl:grid-cols-4">
+    <section aria-label="运行概要" className="flex min-w-0 flex-col gap-4">
+      <StatGrid>
         <StatCard
-          bare
           label="发送的数据包"
           value={summary === null ? "—" : formatCount(summary.total_e2e_packets_sent)}
           icon={<Send />}
           tone="neutral"
         />
         <StatCard
-          bare
           label="送达的数据包"
           value={summary === null ? "—" : formatCount(summary.total_e2e_packets_delivered)}
           icon={<CircleCheck />}
           tone="success"
         />
         <StatCard
-          bare
           label="端到端送达率"
           value={summary === null ? "—" : formatRatio(summary.e2e_delivery_ratio)}
           icon={<TrendingUp />}
           tone="success"
         />
         <StatCard
-          bare
           label="平均 SINR"
           value={formatDb(summary?.mean_sinr_db ?? null)}
           icon={<Activity />}
           tone="processing"
         />
       </StatGrid>
-      <Separator />
-      <DescriptionList items={identity} />
-    </Panel>
+      <DescriptionList stacked items={identity} />
+    </section>
   )
 }
 

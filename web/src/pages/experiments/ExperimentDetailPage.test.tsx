@@ -251,3 +251,22 @@ describe("the page of one experiment", () => {
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull()
   })
 })
+
+describe("the page of one experiment's layout", () => {
+  it("leads with its results: the numbers stand on the page under the heading, the experiment's identity is one strip under them, and the comparison comes next", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveExperiment(gateway)
+    renderPageAt(gateway, `/experiments/${EXPERIMENT_ID}`)
+
+    const summary = await screen.findByRole("region", { name: "试验概要" })
+    const header = screen.getByRole("heading", { level: 1 }).closest("header")!
+    expect(header.nextElementSibling).toBe(summary)
+    // The summary is not a titled panel of its own: its numbers are the first thing in it, and the
+    // page's heading stands directly above them.
+    expect(within(summary).queryByRole("heading")).toBeNull()
+    expect(summary.firstElementChild?.textContent).toContain("运行数")
+    // The experiment's identity is a strip — each value under its name — not a two-column list.
+    expect(within(summary).getByText("状态").closest("dl")?.className.split(" ")).toContain("is-stacked")
+    expect(summary.nextElementSibling).toBe(screen.getByRole("region", { name: "运行对比" }))
+  })
+})

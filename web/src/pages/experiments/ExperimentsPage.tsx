@@ -78,7 +78,9 @@ const EXPERIMENT_COLUMNS: readonly DataTableColumnLike[] = [
   { label: "操作", className: "w-20" },
 ]
 
-/** The numbers the page leads with: the states the loaded listing's experiments are in. The
+/** The numbers the page counts, in one compact row between its heading and the list: the states
+ * the loaded listing's experiments are in. The list is what a person comes for, and stays the first
+ * block under the heading. The
  * listing comes back a page at a time, so the page leads with the states alone — a total of the
  * user's experiments is a number the gateway does not hand over, and a count of the loaded pages
  * would read as one and grow as older pages load. */
@@ -94,9 +96,9 @@ function ExperimentStats({ experiments }: { experiments: ExperimentSummaryJson[]
   }, [experiments])
   return (
     <StatGrid className="grid-cols-1 sm:grid-cols-3 md:grid-cols-3" note="统计范围为已加载的试验。">
-      <StatCard label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
-      <StatCard label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
-      <StatCard label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
+      <StatCard inline label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
+      <StatCard inline label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
+      <StatCard inline label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
     </StatGrid>
   )
 }
@@ -177,12 +179,16 @@ export function ExperimentsPage(): ReactElement {
       )}
       {experiments !== null && experiments.length > 0 && (
         <>
-          <ExperimentStats experiments={experiments} />
-          <DataTable caption="试验" columns={EXPERIMENT_COLUMNS} className="experiments-table">
-            {experiments.map((experiment) => (
-              <ExperimentRow key={experiment.experiment_id} experiment={experiment} />
-            ))}
-          </DataTable>
+          {/* The counts and the list are one block: a tally of what the list holds, and the list
+              itself a step under it. */}
+          <div className="flex min-w-0 flex-col gap-4">
+            <ExperimentStats experiments={experiments} />
+            <DataTable caption="试验" columns={EXPERIMENT_COLUMNS} className="experiments-table">
+              {experiments.map((experiment) => (
+                <ExperimentRow key={experiment.experiment_id} experiment={experiment} />
+              ))}
+            </DataTable>
+          </div>
         </>
       )}
       {hasMore && (

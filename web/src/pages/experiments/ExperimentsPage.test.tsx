@@ -174,3 +174,24 @@ describe("the 试验 page's pagination", () => {
     expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull()
   })
 })
+
+describe("the 试验 page's layout", () => {
+  it("leads with the list: its numbers are one compact row under the heading, and the list follows them", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveExperiments(gateway).answerWith([experimentSummaryFixture({ experiment_id: "exp-a", status: "succeeded" })])
+    renderPageAt(gateway, "/experiments")
+
+    const table = await screen.findByRole("table", { name: "试验" })
+    // The row of numbers is found by the one name nothing else on the page has; its cards are its
+    // own children, each with the number's name first.
+    const row = screen.getByText("运行中").parentElement!.parentElement!
+    const cards = Array.from(row.children) as HTMLElement[]
+    expect(cards.map((card) => card.firstElementChild?.textContent)).toEqual(["运行中", "已完成", "失败"])
+    // Each number stands at the end of its name's line: a tally, not a tall card.
+    for (const card of cards) {
+      expect(card.className.split(" ")).toEqual(expect.arrayContaining(["items-center", "justify-between"]))
+    }
+    expect(row.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(row.parentElement!.nextElementSibling?.contains(table) ?? false).toBe(true)
+  })
+})
