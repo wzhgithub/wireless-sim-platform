@@ -523,3 +523,66 @@ def test_the_record_reaches_the_manifest_through_the_executor_even_under_another
         )
     }
     assert run.manifest.metrics_summary.control_fallback_count == 0
+
+
+def test_the_record_survives_the_gateways_own_pool_which_wraps_the_pool_it_serves(
+    store: Any, torch_calls: list[tuple[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gateway hands each job a pool of its own that wraps a ``SharedGpuInferencePool`` and
+    forwards only the serving calls. The record must still be made, from the host's device."""
+    from wsim.gateway.compute import HostGpuSlots
+    from wsim.gpu_pool import detect_compute_device
+
+    monkeypatch.setitem(sys.modules, "torch", standin_torch(cuda=True, calls=torch_calls))
+    plan, manifests = model_plan(store)
+    slots = HostGpuSlots(
+        total_slots=2, policies={KEY: DevicePolicy}, device=detect_compute_device()
+    )
+    with slots.job_pool(1) as pool:
+        # Built as the executor builds it: the policy's class for the fallbacks, the pool
+        # for the batches.
+        bridge = TickBatchedControlBridge(
+            plan, manifests, plugins={KEY: DevicePolicy}, gpu_pool=pool
+        )
+        from wsim.engine_ref import ReferenceDiscreteEventAdapter
+
+        manifest = run_simulation(plan, ReferenceDiscreteEventAdapter(), store, control_hook=bridge)
+
+    assert not hasattr(pool, "model_policies")  # the wrapper does not forward what the pool knows
+    assert manifest.model_policies == {
+        f"{PLUGIN}@1.0.0": PolicyModelRecord(
+            device="cuda:0", backend="torch-cuda", model_sha256=DIGEST
+        )
+    }
+    # The batches were computed on the device the inner pool handed, as the stand-in saw them.
+    assert set(devices_of(torch_calls, "as_tensor")) == {"torch.device('cuda:0')"}
+
+
+def test_an_isolated_worker_hands_the_model_policy_the_device_of_the_host(store: Any) -> None:
+    """In ``subprocess_ipc`` isolation the policy is built in a process of its own: that process
+    hands it the device, and the bridge records it from the policy it builds for the fallbacks."""
+    from wsim.engine_ref import ReferenceDiscreteEventAdapter
+
+    from .support import PLUGINS, read_control_log
+    from .worker_plugins import WorkerModelPolicy
+
+    manifest = pooled_manifest().model_copy(
+        update={
+            "isolation": ExecutionIsolation.SUBPROCESS_IPC,
+            "entrypoint": f"{PLUGINS}:WorkerModelPolicy",
+        }
+    )
+    builder = plain_link(duration_s=0.2, rate_pps=20.0).with_control(
+        "model", manifest, scope=ControlScope(all_nodes=True), trigger=periodic(100.0)
+    )
+    plan = store_plan(compile_plan(builder.build(), registry(manifest)), store)
+    bridge = TickBatchedControlBridge(plan, registry(manifest), plugins={KEY: WorkerModelPolicy})
+    manifest_run = run_simulation(plan, ReferenceDiscreteEventAdapter(), store, control_hook=bridge)
+
+    handed = model_compute_device()
+    reasons = {
+        action.reason for entry in read_control_log(manifest_run, store) for action in entry.actions
+    }
+    assert reasons == {f"{handed.backend}:{handed.device}:{handed.torch_device()}"}
+    assert manifest_run.model_policies[f"{PLUGIN}@1.0.0"].model_sha256 == "c" * 64
+    assert manifest_run.metrics_summary.control_fallback_count == 0

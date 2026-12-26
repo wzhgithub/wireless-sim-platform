@@ -32,6 +32,11 @@ wsim = "wsim.cli.main:app"
 # materializer that uses it falls back to the built-in 3D ray caster wherever it is absent.
 [project.optional-dependencies]
 sionna = ["sionna>=2.0.0"]
+# The PyTorch a Control Policy Plugin that computes with a model evaluates its batch with
+# (ADR-0016): on CUDA where the host has one, on the CPU elsewhere. Optional like `sionna` and
+# likewise never a dependency of the core — nothing in the platform imports it when it is not
+# installed, and such a policy then computes on the CPU with NumPy. `uv sync --extra torch`.
+torch = ["torch>=2.5.0"]
 
 [dependency-groups]
 dev = [

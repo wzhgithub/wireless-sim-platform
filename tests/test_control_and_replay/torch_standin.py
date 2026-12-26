@@ -95,6 +95,7 @@ def standin_torch(*, cuda: bool, calls: list[tuple[str, Any]]) -> Any:
     module.as_tensor = as_tensor
     module.from_numpy = from_numpy
     module.Tensor = StandinTensor
+    module.float64 = "float64"
     module.no_grad = contextlib.nullcontext
     module.inference_mode = contextlib.nullcontext
     module.tanh = lambda tensor: StandinTensor(np.tanh(tensor.values), tensor.device)

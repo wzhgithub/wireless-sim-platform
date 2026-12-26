@@ -17,6 +17,7 @@ in `wsim.contracts.protocols`, the canonical `Materialized IR` codecs and the
 | `ControlPolicyPlugin` | `TxPowerControlPolicy` | `spectrum.power_control` | `spectrum_control` stage, writes `radio.tx_power_dbm` on terminals |
 | `ControlPolicyPlugin` | `ReactiveJammingPolicy` | `jam.reactive` | `spectrum_control` stage, writes `radio.tx_power_dbm` on jammers |
 | `ControlPolicyPlugin` | `PerTargetMarlPowerPolicy` | `plugins_examples.per_target_marl_power` | `per_target` power / MCS control on a `shared_gpu_pool` |
+| `ControlPolicyPlugin` | `TrainedMcsPolicy` | `plugins_examples.trained_mcs` | MCS chosen by a network trained beforehand, computed in batch on the device the host has |
 | `AnalyzerPlugin` | `ComparisonAnalyzerPlugin` | `plugins_examples.comparison_analyzer` | `analyze(manifest, parquet_dir) -> dict` |
 | `AnalyzerPlugin` | `DeliveryStatsAnalyzer` | `analyzer.delivery_stats` | `analyze(manifest, parquet_dir) -> dict` |
 
@@ -235,6 +236,44 @@ bridge = TickBatchedControlBridge(plan, manifests, gpu_pool=pool)
 `PerTargetMarlPowerPolicy` evaluates a fixed-weight network for the whole batch in one vectorised
 pass. Each agent keeps its own state and draws from its own sub-RNG; its actions are quantised (an
 integer MCS, power on a dB grid), so they are identical on a CPU and on an accelerator.
+
+**A policy trained beforehand (`plugins_examples.trained_mcs`).** `TrainedMcsPolicy` is the example
+of the second step of ADR-0016: a network whose weights were trained offline, run in batch on the
+device the host has. It makes one decision the platform already makes by policy — which MCS each
+Radio Interface transmits with — from the four observables above and whether the SINR was reported
+at all.
+
+- *The interface.* A policy says it computes with a model by offering `bind_device(device)`. The
+  platform then hands it the device the host has before its first batch, on every slot the
+  `SharedGpuInferencePool` builds it on and wherever else the platform builds it: `cuda:0` where
+  PyTorch reports CUDA, `cpu` elsewhere. `device.torch_device()` is the `torch.device` to move the
+  weights and the batches to, or `None` where PyTorch is not installed — the policy then computes
+  with NumPy. `wsim.gpu_pool.ModelPolicy` is the protocol; `docs/guide/接入自己的模型.md` is the
+  guide, in Chinese, to plugging in a model of your own.
+- *The weights.* `policy_weights/<sha256>.json`: a canonical JSON document whose SHA-256 is its
+  name. `SHIPPED_WEIGHTS_SHA256` in the policy's module names the weights this version runs;
+  `load_weights` refuses a file that does not hash to its digest, and a file that changes is
+  another digest. Train them again with `python -m plugins_examples.train_trained_mcs` (a seeded
+  generator, a few seconds on the CPU); the same seed on the same host with the same PyTorch gives
+  the same weights.
+- *What it learned.* The MCS of the highest expected payload rate under the engine's own error
+  model (`PhyConfig`), for a channel observed with 1.5 dB of noise. On states it never saw it
+  picks that MCS in 91% of cases and keeps 99% of the throughput an oracle knowing the channel
+  would have had — which is as much as the noise allows.
+- *The record.* The `RunManifest` of a run says, in `model_policies`, which device each such policy
+  was handed and the digest of the weights it ran.
+
+PyTorch is an optional extra, never installed with the core: `uv sync --extra torch`. Without it
+the platform imports none, and the policy computes on the CPU with NumPy.
+
+```python
+from plugins_examples.trained_mcs_policy import TrainedMcsPolicy
+from wsim.gpu_pool import SharedGpuInferencePool, model_compute_device
+
+policy = TrainedMcsPolicy()
+policy.bind_device(model_compute_device())  # what the pool does on every slot it builds it on
+assert policy.computes_with in {"torch", "numpy"}
+```
 
 ## Analyzers
 

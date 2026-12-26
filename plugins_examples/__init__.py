@@ -49,6 +49,10 @@ from plugins_examples.patch_antenna import PATCH_ANTENNA, patch_antenna_manifest
 from plugins_examples.scenario_generator import MESH_GENERATOR, mesh_generator_manifest
 from plugins_examples.sionna_rt_adapter import PLUGIN_ID as SIONNA_RT_CHANNEL
 from plugins_examples.sionna_rt_adapter import sionna_rt_manifest
+from plugins_examples.trained_mcs_policy import (
+    TRAINED_MCS,
+    trained_mcs_manifest,
+)
 from plugins_examples.twin_algorithms import (
     MC_FM,
     RA_CTC,
@@ -99,6 +103,9 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
         sionna_rt_manifest,
         # ... and the analyzer that folds a run into statistics windows for its playback.
         twin_window_analyzer_manifest,
+        # Batched AI inference (ADR-0016): the policy trained beforehand, whose batch is run on
+        # the device the host has.
+        trained_mcs_manifest,
     ):
         # among these: no scenario binds an algorithm, so its manifest is not stored with a
         # scenario's plugins. They are official plugins — ``wsim.scheduler.official_plugins`` holds
@@ -128,6 +135,7 @@ __all__ = [
     "SPECTRUM_POWER_CONTROL",
     "SPECTRUM_SENSING",
     "SPECTRUM_SENSING_PRESET",
+    "TRAINED_MCS",
     "TWIN_WINDOW_ANALYZER",
     "VI_RT",
     "VENDOR_TELEMETRY",
@@ -149,6 +157,7 @@ __all__ = [
     "sionna_rt_manifest",
     "spectrum_sensing_manifest",
     "spectrum_sensing_preset_manifest",
+    "trained_mcs_manifest",
     "twin_window_analyzer_manifest",
     "vendor_telemetry_manifest",
     "virt_rt_manifest",
