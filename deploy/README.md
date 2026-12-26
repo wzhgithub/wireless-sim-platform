@@ -292,21 +292,23 @@ docker compose -f deploy/compose.yaml cp gateway:/var/lib/wsim/tls/cert.pem ./ws
 
 ## 数据来源：每个数由谁计算
 
-同一份场景在两台机器上会得出不同的数字：带 GPU 依赖的变体用 Sionna RT 追踪射线，不带 GPU 依赖的变体用平台内置的射线投射器。为了让结果可以判断，平台把每个数的来源记录下来（见 ADR-0016）。
+追踪射线的方法有两种：Sionna RT 和平台内置的射线投射器。同一份场景由哪一种计算，可能得出不同的数字。为了让结果可以判断，平台记录每个数的来源（见 ADR-0016）。
 
-**覆盖场。** 请求里不写计算方法时，由所在主机决定：带 GPU 依赖的变体上由 Sionna RT 计算，其余主机上由内置的射线投射器计算。请求里明确写了方法时，按请求的来，这样可以把 Sionna RT 的结果和内置射线投射器的结果放在一起比较。主机缺少 Sionna RT 而请求要求用它时，内置的射线投射器代为计算，返回的覆盖场在 `source` 里如实写明是内置射线投射器算的，不会冒充 Sionna RT 的结果。
+**覆盖场。** 请求里不写计算方法时，由所在主机决定：装有 Sionna RT 的主机（带 GPU 依赖的变体）上由 Sionna RT 计算，其余主机上由内置的射线投射器计算。请求里明确写了方法时，按请求的来，这样可以把 Sionna RT 的结果和内置射线投射器的结果放在一起比较。主机缺少 Sionna RT 而请求要求用它时，内置的射线投射器代为计算，返回的覆盖场在 `source` 里如实写明是内置射线投射器算的，不会冒充 Sionna RT 的结果。
 
-**每一次运行。** 运行清单（`RunManifest`）新增两项记录，都带默认值，旧记录照常可读：
+**信道追踪。** 仿真运行里的信道追踪由场景自己决定：场景绑定哪一个追踪插件，就由那一个计算。绑定 Sionna RT 适配器（`plugins_examples.sionna_rt_channel`）的场景，在装有 Sionna RT 的主机上由 Sionna RT 计算；在没有的主机上，由内置的射线投射器代算，原因写进运行清单的 `tracer_fallback_reasons`。绑定内置射线投射器（`plugins_examples.geometry_propagation`）的场景，在任何主机上都由内置的射线投射器计算，主机不会替场景改选。场景声明“必须使用 Sionna RT”、缺少时拒绝运行的做法还没有实现；目前缺少 Sionna RT 时，一律按上面的方式代算。
+
+**每一次运行。** 运行清单（`RunManifest`）记录下面几项，都带默认值，旧记录照常可读。其中 `tracers` 和 `tracer_fallback_reasons` 是新增的字段；`gpu_model` 和 `cuda_version` 原来就有，现在由运行填入：
 
 | 字段 | 内容 |
 | --- | --- |
 | `gpu_model`、`cuda_version` | 运行这次仿真时主机上的 GPU 型号和 CUDA 版本，由 PyTorch 报告；主机没有 GPU 时为空，运行照常进行 |
 | `tracers` | 这次运行用到的信道追踪由谁计算：`sionna_rt`（Sionna RT）、`builtin_ray_caster`（内置射线投射器）、`measured`（实测数据）、`estimate`（没有信道追踪时由传播模型估算）。用到几种就列出几种 |
-| `tracer_fallback_reasons` | 场景要求用 Sionna RT、而实际由内置射线投射器代算时的原因，例如 `sionna_rt_not_installed` 表示主机上没有安装 Sionna RT |
+| `tracer_fallback_reasons` | 场景要求用 Sionna RT、而实际由内置射线投射器代算时的原因，例如 `sionna_rt_not_installed` 表示主机上没有安装 Sionna RT。场景自己把 Sionna RT 关掉（`use_sionna_rt` 为 `false`）不算代算，这里不会写 |
 
 这些内容保存在数据目录的 `authority.sqlite3` 中，每次运行的 `runs` 表里既有完整的运行清单，也有 `gpu_model`、`cuda_version`、`tracers` 几列。升级平台后第一次打开数据目录时，会自动补上新增的列。
 
-**查看方法。** 网关的 `GET /api/v1/runs/{run_id}` 返回完整的运行清单。`GET /api/v1/twin/tracers` 返回当前主机有哪些计算者、覆盖场默认由谁计算，以及 GPU 型号和 CUDA 版本。网页控制台据此在每个数旁边标注来源。
+**查看方法。** 网关提供下面两个接口：`GET /api/v1/runs/{run_id}` 返回完整的运行清单；`GET /api/v1/twin/tracers` 返回当前主机有哪些计算者、覆盖场默认由谁计算，以及 GPU 型号和 CUDA 版本。网页控制台据此在每个数旁边标注来源，这部分由外观线完成，目前还没有接上。在接上之前，网页控制台发出的覆盖场请求都明确写明用内置射线投射器，所以即使在装有 Sionna RT 的主机上，控制台画出的覆盖场仍由内置射线投射器计算。
 
 ## 数据保存在哪里
 
@@ -326,9 +328,13 @@ docker compose -f deploy/compose.yaml cp gateway:/var/lib/wsim/tls/cert.pem ./ws
 
 网关没有连上第二个引擎的服务。用 Docker Compose 时，确认启动时选择了 `engine` 这个 profile（见[第二个引擎作为服务运行](#第二个引擎作为服务运行)），并用 `docker compose -f deploy/compose.yaml ps` 确认 `engine` 容器的状态为 `healthy`。不需要第二个引擎时，这个拒绝是正常的：作业不会被改放到 Python 引擎上运行。
 
-**覆盖场的来源显示为内置射线投射器，但服务器装有 Sionna RT**
+**来源显示为内置射线投射器，但服务器装有 Sionna RT**
 
-有三种可能：请求里明确写了用内置射线投射器；Sionna RT 虽然装了，但在这台机器上无法启动（显卡驱动或 CUDA 的版本不满足要求）；或者 Sionna RT 对场景里的某条链路找不到路径。无论哪一种，返回的覆盖场都会在 `source` 里写明实际的计算者，不会把内置射线投射器的结果标成 Sionna RT 的。想确认主机上是否有 Sionna RT，可以查看 `GET /api/v1/twin/tracers` 的返回。
+如果是覆盖场，有三种可能：请求里明确写了用内置射线投射器（网页控制台发出的请求目前都是这样）；Sionna RT 虽然装了，但在这台机器上无法启动（显卡驱动或 CUDA 的版本不满足要求）；或者 Sionna RT 对场景里的某条链路找不到路径。无论哪一种，返回的覆盖场都会在 `source` 里写明实际的计算者，不会把内置射线投射器的结果标成 Sionna RT 的。
+
+如果是某次运行的信道追踪，说明场景绑定的是内置射线投射器的插件，或者绑定的是 Sionna RT 适配器而它代算了，具体原因见这次运行的运行清单里的 `tracer_fallback_reasons`。
+
+想确认主机上是否有 Sionna RT，可以查看 `GET /api/v1/twin/tracers` 的返回。
 
 **浏览器提示连接不安全**
 

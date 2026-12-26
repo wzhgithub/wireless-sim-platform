@@ -50,6 +50,7 @@ Routes
     GET    /api/v1/twin/terminology  ·  POST the same
     GET    /api/v1/twin/terminology/{profile_id}?version=…
     GET    /api/v1/twin/engines
+    GET    /api/v1/twin/tracers                       this host's tracers and coverage default
     GET    /api/v1/twin/pipeline/events?job_id=…&run_id=…&trace_id=…
     GET    /api/v1/twin/pipeline/events/export?format=csv|json[&job_id=…&run_id=…&trace_id=…]
 """
