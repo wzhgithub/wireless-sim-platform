@@ -10,6 +10,7 @@ import {
   LOW_SHELL_ID,
   OVERHEAD_S,
   OVERHEAD_SATELLITE_ID,
+  crowdedViewFixture,
   lowSatelliteId,
   viewFixture,
 } from "./fixtures"
@@ -347,6 +348,30 @@ describe("the Constellation View's scene", () => {
     rig.setTime(0)
     expect(rig.satellitesWithBeams()).toContain(OVERHEAD_SATELLITE_ID)
     expect(rig.beamReachVertexCount()).toBe(satellites * 19 * BEAM_CIRCLE_POINTS * 2)
+  })
+
+  it("draws the reach of every beam of every satellite the park sees, however many there are", () => {
+    // Seventy satellites seen at once, thirty-seven beams to a satellite: more of both than the
+    // scene once had room for, when it drew what its buffer held and no more, and cut the last
+    // ring without a word.
+    const satellites = 70
+    const beams = 37
+    const rig = new ConstellationScene(crowdedViewFixture(satellites, beams), colours)
+    const earthRadius = data.earth_radius_m / 1000
+
+    rig.setTime(0)
+    expect(rig.satellitesWithBeams()).toHaveLength(satellites)
+
+    rig.setBeamDetail("beams")
+    const vertices = satellites * beams * BEAM_CIRCLE_POINTS * 2
+    expect(rig.beamReachVertexCount()).toBe(vertices)
+    for (let vertex = 0; vertex < vertices; vertex += 211) {
+      expect(rig.beamReachPoint(vertex).length()).toBeCloseTo(earthRadius, 0)
+    }
+
+    // Far from the park, each of the seventy has its one outline.
+    rig.setBeamDetail("footprint")
+    expect(rig.beamReachVertexCount()).toBe(satellites * BEAM_CIRCLE_POINTS * 2)
   })
 
   it("draws the beams of a satellite as reaching as far on the ground as the outline of its reach", () => {

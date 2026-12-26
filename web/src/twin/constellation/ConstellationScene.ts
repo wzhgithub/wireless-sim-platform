@@ -139,7 +139,8 @@ interface ShellDrawing {
   readonly pattern: BeamPatternJson | undefined
   /** The reach of the beams of the shell's satellites, as it is drawn now. */
   readonly beams: LineSegments
-  readonly beamBuffer: Float32Array
+  /** Its vertices, with room for what is drawn now; grown by `ensureBeamRoom` as more is seen. */
+  beamBuffer: Float32Array
 }
 
 /** A mark on the ground with a label: a Feeder Station, or the park. */
@@ -154,6 +155,13 @@ interface GroundMark {
 interface Sample {
   readonly position: Vector3
   readonly velocity: Vector3
+}
+
+/** A satellite the park sees at or above the least elevation of its shell's pattern, and where it
+ * is now. */
+interface SeenSatellite {
+  readonly track: SatelliteTrackJson
+  readonly sample: Sample
 }
 
 const AXIS_Y = new Vector3(0, 1, 0)
@@ -256,20 +264,7 @@ export class ConstellationScene {
    * the least elevation of their shell's pattern. */
   satellitesWithBeams(): readonly string[] {
     const { index, fraction } = this.sampleAt(this.now)
-    const seen: string[] = []
-    for (const shell of this.shells) {
-      if (shell.pattern === undefined) {
-        continue
-      }
-      const least = Math.sin((shell.pattern.min_elevation_deg * Math.PI) / 180)
-      for (const track of shell.tracks) {
-        const sample = this.sampleOf(track, index, fraction)
-        if (this.elevationSine(sample.position) >= least) {
-          seen.push(track.satellite_id)
-        }
-      }
-    }
-    return seen
+    return this.shells.flatMap((shell) => this.seenOf(shell, index, fraction).map((seen) => seen.track.satellite_id))
   }
 
   /** How many vertices the reach of the beams is drawn with now, over every shell. */
@@ -654,8 +649,10 @@ export class ConstellationScene {
     points.userData["shellId"] = shellId
     const group = new Group()
     group.add(lines, points)
-    // The reach of the beams of the shell's satellites: one drawing, in the shell's colour.
-    const beamBuffer = new Float32Array(64 * 19 * BEAM_CIRCLE_POINTS * 2 * 3)
+    // The reach of the beams of the shell's satellites: one drawing, in the shell's colour, with
+    // no room of its own until something is drawn in it (`ensureBeamRoom` gives it room for what
+    // is drawn, whatever the pattern and the constellation call for).
+    const beamBuffer = new Float32Array(0)
     const beamGeometry = new BufferGeometry()
     beamGeometry.setAttribute("position", new BufferAttribute(beamBuffer, 3))
     beamGeometry.setDrawRange(0, 0)
@@ -712,6 +709,44 @@ export class ConstellationScene {
     return { place, kind, points, position }
   }
 
+  /** The satellites of ``shell`` that the park sees at or above the least elevation of the
+   * shell's pattern at the instant ``index`` and ``fraction`` name, and where each is. */
+  private seenOf(shell: ShellDrawing, index: number, fraction: number): readonly SeenSatellite[] {
+    const pattern = shell.pattern
+    if (pattern === undefined) {
+      return []
+    }
+    const least = Math.sin((pattern.min_elevation_deg * Math.PI) / 180)
+    const seen: SeenSatellite[] = []
+    for (const track of shell.tracks) {
+      const sample = this.sampleOf(track, index, fraction)
+      if (this.elevationSine(sample.position) >= least) {
+        seen.push({ track, sample })
+      }
+    }
+    return seen
+  }
+
+  /** Gives ``shell`` room for the reach of ``satellites`` satellites, each drawn with ``rings``
+   * rings on the ground. The room follows what is drawn, so that it holds whatever beams the
+   * pattern has and whatever satellites the park sees; once it has to grow it grows to twice its
+   * size, so that satellites coming into view one after another do not have it made anew for each.
+   * The drawing takes a new geometry and lets the old one go, and with it its buffer on the card. */
+  private ensureBeamRoom(shell: ShellDrawing, satellites: number, rings: number): void {
+    const vertices = satellites * rings * BEAM_CIRCLE_POINTS * 2
+    if (vertices * 3 <= shell.beamBuffer.length) {
+      return
+    }
+    const room = Math.max(vertices, (shell.beamBuffer.length * 2) / 3)
+    const buffer = new Float32Array(room * 3)
+    const geometry = new BufferGeometry()
+    geometry.setAttribute("position", new BufferAttribute(buffer, 3))
+    geometry.setDrawRange(0, 0)
+    shell.beams.geometry.dispose()
+    shell.beams.geometry = geometry
+    shell.beamBuffer = buffer
+  }
+
   /** Draws the reach of the beams of every satellite the park sees, on the ground, in the
    * colour of each satellite's shell. */
   private refreshBeams(): void {
@@ -722,28 +757,22 @@ export class ConstellationScene {
     const { index, fraction } = this.sampleAt(this.now)
     for (const shell of this.shells) {
       const pattern = shell.pattern
+      const seen = this.seenOf(shell, index, fraction)
+      this.ensureBeamRoom(shell, seen.length, pattern !== undefined && this.beamDetailNow === "beams" ? pattern.axes.length : 1)
       const buffer = shell.beamBuffer
       let vertex = 0
       if (pattern !== undefined) {
-        const least = Math.sin((pattern.min_elevation_deg * Math.PI) / 180)
         const halfAngle = (pattern.half_angle_deg * Math.PI) / 180
         const cosHalf = Math.cos(halfAngle)
         const sinHalf = Math.sin(halfAngle)
-        for (const track of shell.tracks) {
-          const sample = this.sampleOf(track, index, fraction)
-          if (this.elevationSine(sample.position) < least) {
-            continue
-          }
+        for (const { sample } of seen) {
           // The satellite's frame: towards the ground, along its motion, and across.
           const down = sample.position.clone().negate().normalize()
           if (this.beamDetailNow === "footprint") {
             // The reach of the whole pattern: a cone three spacings wide about the nadir, which
             // is where the outermost beams end.
             const ring = this.reachCircle(sample.position, down, Math.cos(3 * halfAngle), Math.sin(3 * halfAngle))
-            for (let point = 0; point < ring.length && vertex + 2 <= buffer.length / 3; point += 1) {
-              vertex = writeVertex(ring[point]!, buffer, vertex)
-              vertex = writeVertex(ring[(point + 1) % ring.length]!, buffer, vertex)
-            }
+            vertex = writeRing(ring, buffer, vertex)
             continue
           }
           const along = sample.velocity.clone().sub(down.clone().multiplyScalar(sample.velocity.dot(down)))
@@ -759,12 +788,7 @@ export class ConstellationScene {
               .add(along.clone().multiplyScalar(axis[1]))
               .add(across.clone().multiplyScalar(axis[2]))
               .normalize()
-            const ring = this.reachCircle(sample.position, boresight, cosHalf, sinHalf)
-            for (let point = 0; point < ring.length && vertex + 2 <= buffer.length / 3; point += 1) {
-              // The ring is closed: its last point is joined to its first.
-              vertex = writeVertex(ring[point]!, buffer, vertex)
-              vertex = writeVertex(ring[(point + 1) % ring.length]!, buffer, vertex)
-            }
+            vertex = writeRing(this.reachCircle(sample.position, boresight, cosHalf, sinHalf), buffer, vertex)
           }
         }
       }
@@ -819,6 +843,17 @@ function shellSummaries(data: ConstellationViewJson): readonly { shellId: string
     }
   }
   return order.map((shellId) => ({ shellId, count: counts.get(shellId) ?? 0 }))
+}
+
+/** Writes ``ring`` into ``buffer`` from ``vertex`` as the lines between its points, closed from
+ * its last point to its first, and answers the vertex after it. The buffer holds room for the
+ * ring (`ensureBeamRoom`). */
+function writeRing(ring: readonly Vector3[], buffer: Float32Array, vertex: number): number {
+  for (let point = 0; point < ring.length; point += 1) {
+    vertex = writeVertex(ring[point]!, buffer, vertex)
+    vertex = writeVertex(ring[(point + 1) % ring.length]!, buffer, vertex)
+  }
+  return vertex
 }
 
 /** Writes ``point`` into ``buffer`` at ``vertex`` and answers the vertex after it. */

@@ -138,23 +138,7 @@ function halfAngleDegOf(altitudeM: number): number {
  * ring of six one beam's width from the nadir and a ring of twelve two widths from it, each ring
  * at its angular distance from the nadir, so that the outermost beams end where the reach does. */
 function beamAxes(halfAngleDeg: number): readonly (readonly [number, number, number])[] {
-  const points: { readonly ring: number; readonly bearing: number; readonly axis: readonly [number, number, number] }[] = []
-  for (let row = -2; row <= 2; row += 1) {
-    for (let column = -2; column <= 2; column += 1) {
-      const ring = Math.floor((Math.abs(row) + Math.abs(column) + Math.abs(row + column)) / 2)
-      if (ring > 2) {
-        continue
-      }
-      const bearing = Math.atan2((Math.sqrt(3) / 2) * row, column + row / 2)
-      const turn = ring * halfAngleDeg * DEG
-      points.push({
-        ring,
-        bearing,
-        axis: [Math.cos(turn), Math.sin(turn) * Math.cos(bearing), Math.sin(turn) * Math.sin(bearing)],
-      })
-    }
-  }
-  return points.sort((first, second) => first.ring - second.ring || first.bearing - second.bearing).map((point) => point.axis)
+  return latticeAxes(halfAngleDeg, 2)
 }
 
 const beamPatternOf = (shellId: string, halfAngleDeg: number): BeamPatternJson => ({
@@ -264,3 +248,58 @@ export function listFixture(): ConstellationListJson {
 
 /** A ground place of the fixture, for a test that asks where one is drawn. */
 export const PARK_PLACE: GroundPlaceJson = viewFixture().park
+
+/** The axes of a hexagonal pattern about the nadir with rings up to ``ring``, as
+ * {@link beamAxes} places them: 19 for two rings, 37 for three. */
+function latticeAxes(halfAngleDeg: number, ring: number): readonly (readonly [number, number, number])[] {
+  const points: { readonly ring: number; readonly bearing: number; readonly axis: readonly [number, number, number] }[] = []
+  for (let row = -ring; row <= ring; row += 1) {
+    for (let column = -ring; column <= ring; column += 1) {
+      const rings = Math.floor((Math.abs(row) + Math.abs(column) + Math.abs(row + column)) / 2)
+      if (rings > ring) {
+        continue
+      }
+      const bearing = Math.atan2((Math.sqrt(3) / 2) * row, column + row / 2)
+      const turn = rings * halfAngleDeg * DEG
+      points.push({
+        ring: rings,
+        bearing,
+        axis: [Math.cos(turn), Math.sin(turn) * Math.cos(bearing), Math.sin(turn) * Math.sin(bearing)],
+      })
+    }
+  }
+  return points.sort((first, second) => first.ring - second.ring || first.bearing - second.bearing).map((point) => point.axis)
+}
+
+/**
+ * A view like {@link viewFixture} whose higher shell carries ``satellites`` satellites, a degree
+ * apart on their orbit around the one above the park, and ``beams`` to a satellite: more of both
+ * than the park sees in the other view, for a test that the reach of every beam of every
+ * satellite is drawn. With three rings the beams are a quarter as wide as the reach is deep, so
+ * that the outermost still end at the reach.
+ */
+export function crowdedViewFixture(satellites: number, beams: 19 | 37): ConstellationViewJson {
+  const view = viewFixture()
+  const halfAngle = (halfAngleDegOf(HIGH_ALTITUDE_M) * 3) / (beams === 19 ? 3 : 4)
+  return {
+    ...view,
+    satellites: [
+      ...view.satellites.filter((track) => track.shell_id === LOW_SHELL_ID),
+      ...Array.from({ length: satellites }, (_, index) =>
+        trackOf(HIGH_SHELL_ID, index, (time) =>
+          circular(
+            HIGH_ALTITUDE_M,
+            30,
+            HIGH_RAAN_DEG,
+            HIGH_PHASES_DEG[0]! + index - (satellites - 1) / 2,
+            time,
+          ),
+        ),
+      ),
+    ],
+    beams: [
+      view.beams[0]!,
+      { ...view.beams[1]!, beam_count: beams, half_angle_deg: halfAngle, axes: latticeAxes(halfAngle, beams === 19 ? 2 : 3) },
+    ],
+  }
+}
