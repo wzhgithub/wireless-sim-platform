@@ -73,6 +73,8 @@ STUB = r"""#!/bin/bash
 # in PRECHECK_STUB_ANSWERS: the file named after the command and the first words of its
 # arguments, the longest such name that exists. <name>.rc is the exit status it ends with,
 # <name>.err what it writes to its error output and <name>.hang the seconds it waits first.
+# When <name>.again exists, the first call is answered from <name> and every later one from
+# <name>.again, with its own .rc and .err: what a tool answers once it has changed its mind.
 name=${0##*/}
 answers=$PRECHECK_STUB_ANSWERS
 printf '%s' "$name" >> "$PRECHECK_STUB_LOG"
@@ -96,6 +98,12 @@ while [ -z "$answer" ] && [ "$count" -ge 0 ]; do
     count=$((count - 1))
 done
 [ -n "$answer" ] || exit 0
+if [ -f "$answers/$answer.again" ]; then
+    seen=0
+    [ ! -f "$answers/$answer.seen" ] || seen=$(<"$answers/$answer.seen")
+    printf '%s\n' "$((seen + 1))" >"$answers/$answer.seen"
+    [ "$seen" -eq 0 ] || answer=$answer.again
+fi
 [ ! -f "$answers/$answer.hang" ] || sleep "$(<"$answers/$answer.hang")"
 [ ! -f "$answers/$answer.err" ] || printf '%s\n' "$(<"$answers/$answer.err")" >&2
 [ ! -f "$answers/$answer.rc" ] || exit "$(<"$answers/$answer.rc")"
@@ -141,8 +149,13 @@ class Rig:
         status: int = 0,
         error: str = "",
         hang_s: float | None = None,
+        again: str | None = None,
     ) -> None:
-        """Make ``tool`` exist, answering the calls that begin with ``arguments`` this way."""
+        """Make ``tool`` exist, answering the calls that begin with ``arguments`` this way.
+
+        ``again`` is what every call after the first is answered, where a tool answers one way
+        once and another way afterwards.
+        """
         if not (self.bin / tool).exists():
             (self.bin / tool).symlink_to("stub")
         name = answer_name(tool, *arguments)
@@ -153,6 +166,8 @@ class Rig:
             (self.answers / f"{name}.err").write_text(error + "\n", encoding="utf-8")
         if hang_s is not None:
             (self.answers / f"{name}.hang").write_text(f"{hang_s}\n", encoding="utf-8")
+        if again is not None:
+            (self.answers / f"{name}.again").write_text(again + "\n", encoding="utf-8")
 
     def system_file(self, path: str, text: str) -> None:
         """Put a file where the precheck reads the system's."""

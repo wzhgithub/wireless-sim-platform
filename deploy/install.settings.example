@@ -1,0 +1,117 @@
+# 无线仿真平台的安装设置（deploy/install.sh 读取这一个文件）。
+#
+# 把这个文件复制为 install.settings，与 install.sh、precheck.sh 放在同一个目录，按这台服务器
+# 的情况修改。每一行的形式是“设置项=值”，# 开头的是说明。等号两边不要加空格。
+#
+#   bash install.sh check     先用这份设置运行预检，看安装需要的东西是否齐全
+#   bash install.sh install   安装
+#   bash install.sh upgrade   升级（先复制数据目录，保留数据）
+#   bash install.sh rollback  回退到升级前的镜像（先另存新版本写过的数据目录）
+#   bash install.sh backup    复制一份数据目录
+#   bash install.sh restore   把一份副本写回数据目录（后面写副本的路径）
+#   bash install.sh selfcheck 检查平台是否正常运行
+#
+# 说明详见 deploy/README.md。
+
+# 平台安装在哪个命名空间里。名字由小写字母、数字和“-”组成。
+NAMESPACE=wsim
+
+# 安装到哪种环境：
+#   auto        由预检决定：集群能访问就用 Kubernetes，否则用 Docker Compose（默认）
+#   kubernetes  只用 Kubernetes
+#   compose     只用 Docker Compose（没有 Kubernetes 的服务器）
+TARGET=auto
+
+# 镜像的变体：
+#   auto  由预检决定：找到 GPU 就用带 GPU 依赖的变体，否则用不带的（默认）
+#   gpu   用带 GPU 依赖的变体（Sionna RT、PyTorch）。预检找不到 GPU 时，安装程序会停止
+#   cpu   用不带 GPU 依赖的变体，即使这台服务器有 GPU
+VARIANT=auto
+
+# 两个变体的镜像名。镜像必须已经导入每个节点（名字要与此完全一致），或者放在下面 REGISTRY
+# 写的镜像仓库里，或者放在下面 IMAGE_ARCHIVES 写的目录里由安装程序导入各个节点。安装程序不
+# 构建镜像。
+# 不带 GPU 依赖的变体：
+IMAGE_CPU=wsim-gateway:local
+# 带 GPU 依赖的变体：
+IMAGE_GPU=wsim-gateway:gpu
+
+# 集群能访问的镜像仓库，写主机名和端口，不带 http:// 和路径，例如 registry.internal:5000。
+# 写了之后，镜像名的前面会加上它（例如 registry.internal:5000/wsim-gateway:gpu），第二个引擎的
+# 镜像（ENGINE_IMAGE）也是这样，由集群的节点自行获取。
+# 只写这一项时，镜像仓库里必须已经有这些镜像。与下面 IMAGE_ARCHIVES 同时写时，安装程序把
+# IMAGE_ARCHIVES 里的镜像推送到这个仓库：这需要离线包的镜像清单（images.txt）、这台机器上的
+# Docker，并且能从这台机器推送到仓库（仓库要求登录时，先运行 docker login）。
+# 离线服务器用这种方式时，写集群能访问的内部镜像仓库；否则留空。
+REGISTRY=
+
+# 存放镜像文件的目录在这台服务器上的绝对路径，例如 /home/owner/wsim-offline/images。写了之后，
+# 安装程序在应用配置之前，把目录里的每个镜像文件（.tar、.tar.gz 或 .tgz，用 docker save 或
+# ctr 导出的，可以是离线包里的）导入节点的容器运行时。目录里有离线包的镜像清单（images.txt，
+# 由 make-offline-package.sh 写成）时，安装程序先按清单核对每个镜像文件。
+# 导入到哪里：
+#   写了下面 NODE_SSH_USER   安装程序通过 ssh 把镜像导入集群的每一个节点。
+#   没写 NODE_SSH_USER       安装程序只导入它所在的这一台机器；用 Kubernetes 时，集群的其他每一个
+#                            节点要由你用同样的命令导入。
+# 留空（默认）表示不导入。
+IMAGE_ARCHIVES=
+
+# 安装程序通过 ssh 登录集群的各个节点时所用的用户名，例如 root。只在安装到 Kubernetes、并且写了
+# 上面 IMAGE_ARCHIVES 时起作用：写了它，安装程序把镜像文件导入集群每一个节点的容器运行时
+# （containerd 的节点用 ctr，Docker 的节点用 docker load）。要求从这台机器可以用 ssh 以这个用户
+# 登录每个节点，并且不用输入口令（用密钥登录；第一次请先手工登录一次，让节点的主机密钥被
+# 记录），节点上要有 ctr 或 docker。留空（默认）时，安装程序只导入这台机器。
+NODE_SSH_USER=
+
+# 数据目录所在的存储卷使用的存储类别。集群有默认的存储类别时可以留空；没有默认的时，
+# 预检报告会提醒你在这里写明名称。
+STORAGE_CLASS=
+# 数据目录的存储卷申请的容量。
+STORE_SIZE=20Gi
+
+# 从集群外访问网页控制台的方式（用 Docker Compose 时这一项不起作用）：
+#   NodePort       通过每个节点的端口访问（默认）
+#   LoadBalancer   通过负载均衡器访问
+#   Ingress        通过 Ingress 访问，需要在下面写主机名
+CONSOLE=NodePort
+# CONSOLE=NodePort 时，节点上的端口。集群允许的范围通常是 30000 到 32767。
+NODE_PORT=30443
+# CONSOLE=Ingress 时，访问控制台用的主机名，例如 wsim.example.org。
+INGRESS_HOST=
+# CONSOLE=Ingress 时使用的 Ingress 类别，例如 nginx；集群只有一个类别时可以留空。
+INGRESS_CLASS=
+
+# 网关监听的端口，也是浏览器访问的端口。用 Docker Compose 时就是服务器上的端口。
+PORT=8443
+# 网关同时执行的作业数。每个作业占用一个 CPU 核。
+MAX_JOB_WORKERS=4
+# 作业之间共享的 GPU 推理槽位数。这是网关保留的一个上限，不是对 GPU 的测量。
+GPU_WORKER_SLOTS=1
+# 网关日志的详细程度：critical、error、warning、info 或 debug。
+LOG_LEVEL=info
+
+# 第二个引擎（容器化的 ns-3 + 5G-LENA）的镜像。留空表示不安装它。
+# 写了镜像就安装它：引擎作为服务运行在网关旁边。它在 Kubernetes 里是一个独立的部署（不在网络上，
+# 不挂载服务账号的令牌），在 Docker Compose 里是一个不开放端口的服务；网关和它都把工作目录挂载为
+# /var/lib/wsim-engine，通过其中的套接字文件 engine.sock 通信。
+# 镜像名必须带有构建时的摘要，例如 wsim/ns3-lena:5.4@sha256:<64 位十六进制>。
+ENGINE_IMAGE=
+# 引擎工作目录所在的存储卷使用的存储类别。它必须是能提供 ReadWriteMany 卷的类别（两个 Pod
+# 同时挂载它）；留空时用集群默认的存储类别。
+ENGINE_WORK_STORAGE_CLASS=
+# 引擎工作目录的存储卷申请的容量。
+ENGINE_WORK_SIZE=5Gi
+
+# 你自己的证书和私钥（PEM 格式）在这台服务器上的绝对路径。留空时使用网关为自己生成的
+# 自签名证书（浏览器第一次访问时会提示连接不安全）。两个都写，或者都留空。
+# 证书可以由证书机构签发：安装程序注册预设包时，信任的就是这里写的证书文件本身。
+TLS_CERT=
+TLS_KEY=
+
+# 第一个管理员（Administrator）的用户名。由字母、数字、“.”“_”“-”组成。
+# 口令不写在这里：由环境变量 WSIM_ADMIN_PASSWORD 给出，或者由安装程序生成并只显示一次。
+ADMIN_USERNAME=admin
+
+# NVIDIA 设备插件的清单。集群里缺少设备插件时，安装程序会先征求你的同意，再应用它。
+# 默认是 NVIDIA 发布的清单的网址；不能访问外网的服务器，请写成清单文件在这台机器上的路径。
+DEVICE_PLUGIN_MANIFEST=https://raw.githubusercontent.com/NVIDIA/k8s-device-plugin/v0.17.3/nvidia-device-plugin.yml
