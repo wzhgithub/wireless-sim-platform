@@ -10,6 +10,7 @@ import { coverageColour } from "../shared/coverageColours"
 import { fitView } from "../viewport2d/projection"
 import { coverageOfField } from "./coverageOverlay"
 import type { CoverageOverlaySpec } from "./coverageOverlay"
+import type { RoomInsets } from "./TwinScene3D"
 import type { TwinScene } from "../shared/twinScene"
 import { TwinScene3D } from "./TwinScene3D"
 import { pixelRatioFor } from "./SceneCanvas"
@@ -33,7 +34,7 @@ const scene = buildTwinScene({
 let camera: CameraControls | null = null
 
 /** The viewport with the camera controls a page keeps, and what the page chose. */
-function Harness({ onSelect, coverage, onScene, scene: shown = scene, trafficFlowing }: { readonly onSelect?: (nodeId: string | null) => void; readonly coverage?: CoverageOverlaySpec | null; readonly onScene?: (made: TwinScene3D) => void; readonly scene?: TwinScene; readonly trafficFlowing?: boolean }): ReactElement {
+function Harness({ onSelect, coverage, onScene, scene: shown = scene, trafficFlowing, insets }: { readonly onSelect?: (nodeId: string | null) => void; readonly coverage?: CoverageOverlaySpec | null; readonly onScene?: (made: TwinScene3D) => void; readonly scene?: TwinScene; readonly trafficFlowing?: boolean; readonly insets?: RoomInsets }): ReactElement {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const controls = useCameraControls(selectedNodeId)
   camera = controls
@@ -50,6 +51,7 @@ function Harness({ onSelect, coverage, onScene, scene: shown = scene, trafficFlo
         coverage={coverage}
         trafficFlowing={trafficFlowing}
         onScene={onScene}
+        insets={insets}
       />
       <output aria-label="相机指令">{`${controls.order.preset}#${controls.order.serial}`}</output>
     </>
@@ -453,6 +455,17 @@ describe("a coverage field over the ground", () => {
     // In the words the plan and the dock name the same source by.
     expect(legend.textContent).toContain("来源：内置射线追踪")
     expect(screen.queryByRole("application", { name: "场所平面图" })).toBeNull()
+  })
+
+  it("keeps its legend and its notes above the room a page says its own controls take at the foot of the scene", async () => {
+    render(<Harness coverage={coverageOfField(fieldFixture())} insets={{ top: 0, right: 0, bottom: 280, left: 0 }} />)
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+
+    // A playback bar 280 pixels high floats over the foot of the scene: nothing the viewport lays
+    // at the foot stands under it, and the legend of the field is read whole.
+    const foot = (element: HTMLElement): number => Number.parseInt(element.style.bottom, 10)
+    expect(foot(screen.getByLabelText("覆盖场图例"))).toBeGreaterThanOrEqual(280)
+    expect(foot(screen.getByRole("status", { name: "视图状态" }))).toBeGreaterThanOrEqual(280)
   })
 
   it("is laid over the plan, where the plan stands in for the scene, in the colour the plan gives each point", async () => {

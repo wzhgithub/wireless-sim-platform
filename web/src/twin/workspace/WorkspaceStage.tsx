@@ -10,7 +10,7 @@
  * has something to edit, as the record's Round 4 keeps it.
  */
 
-import { useEffect } from "react"
+import { useContext, useEffect } from "react"
 import type { ReactElement, ReactNode } from "react"
 import { Button, CheckField } from "../../ui/kit"
 import type { GroundPointer } from "../viewport2d/Viewport2D"
@@ -19,6 +19,7 @@ import type { PlanView } from "../viewport2d/projection"
 import { Viewport3D } from "../viewport3d/Viewport3D"
 import type { CoverageOverlaySpec } from "../viewport3d/coverageOverlay"
 import type { CameraControls } from "../viewport3d/cameraControls"
+import { WorkspaceRoomContext } from "./TwinWorkspaceFrame"
 import { CAMERA_PRESETS } from "../shared/cameraPresets"
 import type { CameraPresetId } from "../shared/cameraPresets"
 import type { TwinScene } from "../shared/twinScene"
@@ -66,6 +67,8 @@ export function WorkspaceStage({
   coverageLegend = true,
   trafficFlowing = true,
 }: WorkspaceStageProps): ReactElement {
+  // The scene is drawn for the room the frame's floats leave it: the playback bar over its foot.
+  const room = useContext(WorkspaceRoomContext)
   // The viewport is on screen before the place is read: when the place arrives — or changes for
   // another — the view is taken to the whole of it again, as the viewport itself does for a view
   // asked of it.
@@ -86,6 +89,7 @@ export function WorkspaceStage({
           coverage={coverage}
           coverageLegend={coverageLegend}
           trafficFlowing={trafficFlowing}
+          insets={room}
           className="h-full w-full"
         />
       ) : (

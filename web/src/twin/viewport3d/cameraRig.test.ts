@@ -3,7 +3,7 @@ import { playbackMetaFixture, venueFixture } from "../api/twinFixtures"
 import { CAMERA_PRESET_OF_KEY, CAMERA_PRESETS } from "../shared/cameraPresets"
 import { buildTwinScene } from "../shared/twinScene"
 import type { SceneBounds, TwinScene } from "../shared/twinScene"
-import { azimuthOf, clampTarget, distanceRangeOf, focusPose, interpolatePose, landmarksOf, poseForPreset } from "./cameraRig"
+import { azimuthOf, clampTarget, distanceRangeOf, focusPose, interpolatePose, landmarksOf, lensForView, narrowRoomFactor, poseForPreset } from "./cameraRig"
 import type { CameraPose } from "./cameraRig"
 
 const bounds: SceneBounds = { minX: 0, maxX: 40, minY: 0, maxY: 24, minZ: 0, maxZ: 4 }
@@ -220,5 +220,31 @@ describe("the compass", () => {
     expect(azimuthOf({ position: [-10, 0, 5], target: over })).toBe(90)
     expect(azimuthOf({ position: [0, 10, 5], target: over })).toBe(180)
     expect(azimuthOf({ position: [10, 0, 5], target: over })).toBe(270)
+  })
+})
+
+describe("a room narrower than the one the views were posed for", () => {
+  it("draws a view of the whole place through a wider lens, so that the place spans the same share of the room's width", () => {
+    // The room the views were posed for: a window of 1440 by 900, at the lens the scene's camera keeps.
+    expect(narrowRoomFactor(16 / 10)).toBe(1)
+    expect(lensForView("overview", 16 / 10)).toBe(50)
+    // A wider room shows the place as it is.
+    expect(narrowRoomFactor(2)).toBe(1)
+    expect(lensForView("overview", 2)).toBe(50)
+    // The room the Twin Workspace leaves its scene in a window of 1440 by 900: about 824 by 636
+    // for the picture, once its own controls are left out. The place spans the same share of the
+    // width there as in the window: the lens is wider by the room's ratio of widths.
+    const aspect = 824 / 636
+    const expected = (2 * Math.atan(Math.tan((25 * Math.PI) / 180) * (1.6 / aspect)) * 180) / Math.PI
+    expect(narrowRoomFactor(aspect)).toBeCloseTo(1.6 / aspect, 9)
+    expect(lensForView("overview", aspect)).toBeCloseTo(expected, 9)
+    // A view of one street, of the water or of one node keeps the lens it was posed with.
+    expect(lensForView("street", aspect)).toBe(50)
+    expect(lensForView("riverside", aspect)).toBe(50)
+    expect(lensForView("follow", aspect)).toBe(50)
+    expect(lensForView("focus", aspect)).toBe(50)
+    expect(lensForView("top-down", aspect)).toBeCloseTo(expected, 9)
+    expect(lensForView("corner", aspect)).toBeCloseTo(expected, 9)
+    expect(lensForView("overview", 0)).toBe(50)
   })
 })

@@ -35,7 +35,8 @@ import type { TwinScene } from "../shared/twinScene"
 import { useElementSize } from "../viewport2d/useElementSize"
 import { azimuthOf } from "./cameraRig"
 import { TwinScene3D } from "./TwinScene3D"
-import type { TwinSceneColours } from "./TwinScene3D"
+import type { RoomInsets, TwinSceneColours } from "./TwinScene3D"
+import { WHOLE_ROOM } from "./TwinScene3D"
 
 /** What a page asks of the canvas directly. */
 export interface SceneCanvasHandle {
@@ -62,6 +63,8 @@ export interface SceneCanvasProps {
   readonly coverage?: CoverageOverlaySpec | null
   /** Told the scene each time one is made for the canvas, for a page that wants to ask it things while it is drawn. */
   readonly onScene?: (scene: TwinScene3D) => void
+  /** What the page's controls cover of the canvas's room; the scene keeps what it looks at inside what is left. */
+  readonly insets?: RoomInsets
 }
 
 /** How far the pointer must move before a press is a turn of the camera and not a click. */
@@ -87,7 +90,7 @@ const spentCanvases = new WeakSet<HTMLCanvasElement>()
  * Draws the scene on a canvas of its own with WebGL.
  */
 export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(function SceneCanvas(
-  { scene, selectedNodeId, order, followedNodeId, colours, onSelect, onHover, onUnavailable, onAzimuth, trafficFlowing = true, coverage = null, onScene },
+  { scene, selectedNodeId, order, followedNodeId, colours, onSelect, onHover, onUnavailable, onAzimuth, trafficFlowing = true, coverage = null, onScene, insets = WHOLE_ROOM },
   ref,
 ): ReactElement {
   const host = useRef<HTMLDivElement | null>(null)
@@ -374,9 +377,10 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
   const height = size.height
   useEffect(() => {
     renderer.current?.setSize(width, height, false)
-    rig?.resize(width, height)
+    rig?.resize(width, height, insets)
     frameRequest.current()
-  }, [rig, width, height])
+    // The room and what covers it are read as they change; a page that says the same again draws nothing new.
+  }, [rig, width, height, insets])
 
   return (
     <div ref={host} className="h-full w-full" data-frames="0">

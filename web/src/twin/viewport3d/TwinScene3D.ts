@@ -70,7 +70,7 @@ import type { BodyEntry, BodyKind } from "./bodies"
 import { bodyUnder, firstBoxHit } from "./buildingHit"
 import { buildBuildings, placementOf, polygonBody } from "./buildings"
 import type { BuiltBuildings } from "./buildings"
-import { clampTarget, FLIGHT_SECONDS, interpolatePose, landmarksOf, poseForView, reachOf } from "./cameraRig"
+import { clampTarget, easeOfFlight, FLIGHT_SECONDS, interpolatePose, landmarksOf, lensForView, poseForView, reachOf } from "./cameraRig"
 import type { CameraPose, CameraView, SceneLandmarks } from "./cameraRig"
 import { coverageColourOf, coverageLegendOf, sharesOf } from "./coverageOverlay"
 import type { CoverageOverlaySpec, LegendTick } from "./coverageOverlay"
@@ -400,7 +400,7 @@ export class TwinScene3D {
   readonly #scratch = new Matrix4()
 
   #target = new Vector3()
-  #flight: { readonly from: CameraPose; readonly to: CameraPose; elapsed: number; readonly seconds: number } | null = null
+  #flight: { readonly from: CameraPose; readonly to: CameraPose; elapsed: number; readonly seconds: number; readonly fromFov: number; readonly toFov: number } | null = null
   #followedId: string | null = null
   #followedAt: Vector3 | null = null
   #clock = 0
@@ -459,6 +459,8 @@ export class TwinScene3D {
   #coverage: CoverageOverlaySpec | null = null
   #coverageMesh: Mesh | null = null
   #coverageLegend: CoverageLegend | null = null
+  /** How many pixels of the page the field of view spans for each pixel of the canvas's height: fewer where controls cover part of the room. */
+  #pixelsPerUnit = 1
 
   constructor(twin: TwinScene, colours: TwinSceneColours = NEUTRAL_SCENE_COLOURS) {
     this.#colours = colours
@@ -491,7 +493,7 @@ export class TwinScene3D {
   /** Starts a flight from the view the camera is in to another; {@link advance} carries it there. */
   flyTo(pose: CameraPose, seconds: number = FLIGHT_SECONDS): void {
     this.#view = "free"
-    this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds }
+    this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds, fromFov: this.camera.fov, toFov: this.camera.fov }
   }
 
   /** Flies to one of the named views of the place; the follow view keeps a node where the camera looks. */
@@ -502,8 +504,21 @@ export class TwinScene3D {
     this.#landmarks = landmarksOf(twin)
     this.#followedPosition = followed?.position ?? null
     const pose = poseForView(preset, twin.bounds, followed?.position ?? null, this.#landmarks)
-    this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds: FLIGHT_SECONDS }
+    this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds: FLIGHT_SECONDS, fromFov: this.camera.fov, toFov: this.#lens(preset) }
     this.#view = preset
+  }
+
+  /** The lens of a view in the room the canvas has, in degrees: a view of the whole place is drawn wider in a room narrower than the one it was posed for. */
+  #lens(view: CameraView): number {
+    return lensForView(view, this.camera.aspect)
+  }
+
+  /** Gives the camera a lens; its picture follows at once, for the projection is the camera's own. */
+  #setLens(fov: number): void {
+    if (this.camera.fov !== fov) {
+      this.camera.fov = fov
+      this.camera.updateProjectionMatrix()
+    }
   }
 
   /** Flies to the close view of one node, to show a person where it is. */
@@ -511,7 +526,7 @@ export class TwinScene3D {
     this.#followedId = null
     this.#followedPosition = node
     const pose = poseForView("focus", twin.bounds, node, this.#landmarks)
-    this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds: FLIGHT_SECONDS }
+    this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds: FLIGHT_SECONDS, fromFov: this.camera.fov, toFov: this.#lens("focus") }
     this.#view = "focus"
   }
 
@@ -540,8 +555,11 @@ export class TwinScene3D {
     const flight = this.#flight
     if (flight !== null) {
       flight.elapsed += seconds
-      const pose = interpolatePose(flight.from, flight.to, flight.elapsed / flight.seconds)
+      const share = flight.elapsed / flight.seconds
+      const pose = interpolatePose(flight.from, flight.to, share)
       this.#look(worldOf(pose.position), worldOf(pose.target))
+      // The lens widens and narrows along with the flight, so that neither end of it jumps.
+      this.#setLens(flight.fromFov + (flight.toFov - flight.fromFov) * easeOfFlight(share))
       if (flight.elapsed >= flight.seconds) {
         this.#flight = null
       }
@@ -620,10 +638,39 @@ export class TwinScene3D {
     return hit === null ? null : venueOf(hit)
   }
 
-  /** Fits the camera to the room the viewport has: its field of view keeps its height and follows the room's width. */
-  resize(width: number, height: number): void {
-    this.camera.aspect = width > 0 && height > 0 ? width / height : 16 / 9
-    this.camera.updateProjectionMatrix()
+  /**
+   * Fits the camera to the room the viewport has, and to the part of it its page's controls leave
+   * (`room`): the field of view keeps its height and follows the room's width, and the point the
+   * camera looks at is kept at the centre of the room that is left, never at a corner a control
+   * covers. That room shows what a viewport of its own size would show, whole; what the controls
+   * cover shows the surroundings beyond it, and a view is drawn no smaller for them.
+   */
+  resize(width: number, height: number, room: RoomInsets = WHOLE_ROOM): void {
+    if (!(width > 0 && height > 0)) {
+      this.camera.aspect = 16 / 9
+      this.camera.clearViewOffset()
+      this.#pixelsPerUnit = 1
+      return
+    }
+    const freeWidth = Math.max(1, width - room.left - room.right)
+    const freeHeight = Math.max(1, height - room.top - room.bottom)
+    // The picture is one of the free room's own size; the canvas shows the part of it that lies
+    // beyond that room on every side a control stands, and nothing of it inside.
+    this.camera.setViewOffset(freeWidth, freeHeight, -room.left, -room.top, width, height)
+    // A tag is sized for the picture's own room, which is fewer pixels of the canvas than the canvas is high.
+    this.#pixelsPerUnit = freeHeight / height
+    // The lens of the view on screen follows the room's width: a room made narrower widens it at
+    // once, or changes the lens a flight ends with, and a wider one narrows it again.
+    const view = this.#view
+    if (view !== "free") {
+      const lens = this.#lens(view)
+      const flight = this.#flight
+      if (flight === null) {
+        this.#setLens(lens)
+      } else if (flight.toFov !== lens) {
+        this.#flight = { ...flight, toFov: lens }
+      }
+    }
   }
 
   #look(from: Vector3, target: Vector3): void {
@@ -909,7 +956,7 @@ export class TwinScene3D {
    * the renderer scales it by the screen's device pixels to a pixel itself.
    */
   syncOverlay(widthPx: number, heightPx: number): void {
-    this.#tags?.layout(this.camera, heightPx)
+    this.#tags?.layout(this.camera, heightPx * this.#pixelsPerUnit)
     // The camera may have come near nodes since the window was drawn: they get their bodies now.
     this.#bodies?.set(this.#bodyEntries, this.camera.position, BODY_RANGE_M)
     // The lines are so many pixels of the page wide, and need to know how many the view has.
@@ -1797,6 +1844,21 @@ export class TwinScene3D {
     this.#coverageLegend = { ...coverageLegendOf(coverage), source: coverage.source ?? "" }
   }
 }
+
+/**
+ * What a page's controls cover of the room a viewport has, in pixels from each of its edges. The
+ * scene keeps what it looks at inside what is left, so that nothing a person came to see stands
+ * under a control.
+ */
+export interface RoomInsets {
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly left: number
+}
+
+/** A room no control covers. */
+export const WHOLE_ROOM: RoomInsets = { top: 0, right: 0, bottom: 0, left: 0 }
 
 /** The keys of the tags that name a node, in the order they stand over it: its station's tag, its own, and the mark of a handover. */
 function tagKeysOf(nodeId: string): readonly string[] {
