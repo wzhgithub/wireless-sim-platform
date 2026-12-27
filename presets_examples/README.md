@@ -348,6 +348,70 @@ is the scene the platform ships for the venue, and `scenarios_examples/campus_wa
 the same scene under the other turn. Both run under the page's law of distance alone; what that
 leaves of the page's scene is written under *What the engine reaches of the page's conclusions*.
 
+### The park under a satellite
+
+The park's stations keep granting its uplink when a satellite is added to its scenario (ADR-0015).
+Nothing of the park is changed to make room for one: a scenario takes the park as it ships and adds
+beside it a terminal, a satellite and a `Feeder Station`. The scenario then names a `Constellation`,
+and every link carries its delay of propagation, the park's included, so that a grant a terminal
+sends is judged at its station when it arrives. At the scale of the park that delay is a few
+microseconds against a slot of 5 ms: over the same two seconds the park delivers the same packets to
+the core, flow for flow, and each station grants the same blocks as on the ground. What changes is
+the time on every record, which is the arrival of its signal. A run takes longer, since every
+transmission now has an arrival of its own: on the machine the two lines were joined on, two seconds
+of the park took 2.6 s of wall time on the ground and 13 s under a satellite, and six seconds 7.5 s
+and 34 s, the three `Cell Handover`s of the six falling where they fall on the ground. This is held
+by `tests/test_satellite/test_the_park_under_a_satellite.py`.
+
+### The laboratory's walks (Q36)
+
+The laboratory ships three walks, Test 1, Test 2 and Test 3, in the layout of measured walks. No
+measurement campaign has been connected yet, so they are **synthetic reference data**, made by
+`venues/lab_studio.py` from the venue's own geometry in the place of a campaign's export. Each says
+so three ways: in its `name` (合成参考数据), in its `method`, which names what made it where a
+recorded walk's is left empty, and in its `source_note`. A calibration reads the `method` and says
+that what it was fitted to is not a measurement. A venue that ships no walk at all has no
+calibration, and says so when asked for one.
+
+A field is calibrated against every walk its venue ships — all but the last fitted on, the last
+held out — by `POST /api/v1/twin/coverage/calibration`. Its answer gives the error before any
+calibration and the error after it, both on the readings held out, as the `Hold-out Error`, beside
+the error on the readings the line was fitted on. The same field is had with the calibration
+applied, or without it, from `POST /api/v1/twin/coverage?calibrated=true` or without the
+parameter; once the calibration has been made, switching it on and off fits nothing again. What
+is answered with the calibration on is the calibration against every walk, whatever fit of one
+named walk was made in between. The fit of one named walk,
+`POST /api/v1/twin/coverage/bias-regression`, holds out the last third of that walk by the order
+its readings were taken. In both requests the field must be the venue's own: the walks of one
+venue are not fitted to a field of another, and such a request is not found. A venue whose walks
+say nothing at a field's grid — none of their readings lies on it — is not calibrated for that
+field: a fit against it names no corrected field, and asking for the field calibrated is refused.
+The origin of every field of the answers of the twin's analyses — a coverage field, the difference
+of two, a fit, a station recommendation, runs side by side, what a run's stations were granted and
+why a metric moved — is in the field dictionary, `GET /api/v1/twin/data-dictionary`, in the words
+of the glossary's `Data Origin`; the answer of a calibration carries the origin of the field and
+of what it was fitted to in its own `field_origin` and `measurement_origin`.
+
+Because a venue is stored under a version for the content it was first stored with, the
+laboratory with its walks marked is version `1.1.0`. A store seeded before keeps `1.0.0`, whose
+walks are named as measured walks were and say nothing of what made them — their `method` is
+empty, as a recorded walk's is — and keeps the scene `lab-studio-patrol` as it was first stored,
+which names that version; the gateway starts on such a store and seeds `1.1.0` beside the earlier
+version.
+
+On such a store the laboratory a coverage field is computed for is still the earlier one, since a
+field is computed for the version of the venue that the scene it is asked of names, and the scene
+kept under `lab-studio-patrol` names `1.0.0`. A calibration of that field is then fitted to the
+earlier version's walks — by `POST /api/v1/twin/coverage?calibrated=true`, which takes the
+version from the field, or by `venue_version` in `POST /api/v1/twin/coverage/calibration` or
+`asset_version` in `POST /api/v1/twin/coverage/bias-regression` when either names `1.0.0`. Nothing
+marks those walks, so the calibration is answered as `recorded`, as if a campaign had measured
+them. That is not so: the readings are the same program-made ones as `1.1.0` ships, under another
+label. The marked walks are had by naming `1.1.0` in either request, or on a store seeded anew.
+That the kept scene gives way to the one this build ships is not a change to the marking of the
+walks: it needs the laboratory's scene to ship under a name of its own, as the park's rebuilt
+scenes do, or the seeding to replace a scene it shipped before.
+
 ## What the engine reaches of the page's conclusions, and what it does not
 
 The page's model is small and written down in full: a path loss of `43 + 30·log10(d)` dB with 16 dB
@@ -439,70 +503,6 @@ The engine's numbers at the three stations, in packets a second, each run of two
 The page has A behind the building from 15 s to 35 s of its 50 s walk, from x = −16 to x = 16: the ray
 from its antenna meets the building's near face at three eighths of A's x. The shipped scene's
 readings are taken at 27 s, in the middle of that stretch, and at 45 s.
-
-### The park under a satellite
-
-The park's stations keep granting its uplink when a satellite is added to its scenario (ADR-0015).
-Nothing of the park is changed to make room for one: a scenario takes the park as it ships and adds
-beside it a terminal, a satellite and a `Feeder Station`. The scenario then names a `Constellation`,
-and every link carries its delay of propagation, the park's included, so that a grant a terminal
-sends is judged at its station when it arrives. At the scale of the park that delay is a few
-microseconds against a slot of 5 ms: over the same two seconds the park delivers the same packets to
-the core, flow for flow, and each station grants the same blocks as on the ground. What changes is
-the time on every record, which is the arrival of its signal. A run takes longer, since every
-transmission now has an arrival of its own: on the machine the two lines were joined on, two seconds
-of the park took 2.6 s of wall time on the ground and 13 s under a satellite, and six seconds 7.5 s
-and 34 s, the three `Cell Handover`s of the six falling where they fall on the ground. This is held
-by `tests/test_satellite/test_the_park_under_a_satellite.py`.
-
-### The laboratory's walks (Q36)
-
-The laboratory ships three walks, Test 1, Test 2 and Test 3, in the layout of measured walks. No
-measurement campaign has been connected yet, so they are **synthetic reference data**, made by
-`venues/lab_studio.py` from the venue's own geometry in the place of a campaign's export. Each says
-so three ways: in its `name` (合成参考数据), in its `method`, which names what made it where a
-recorded walk's is left empty, and in its `source_note`. A calibration reads the `method` and says
-that what it was fitted to is not a measurement. A venue that ships no walk at all has no
-calibration, and says so when asked for one.
-
-A field is calibrated against every walk its venue ships — all but the last fitted on, the last
-held out — by `POST /api/v1/twin/coverage/calibration`. Its answer gives the error before any
-calibration and the error after it, both on the readings held out, as the `Hold-out Error`, beside
-the error on the readings the line was fitted on. The same field is had with the calibration
-applied, or without it, from `POST /api/v1/twin/coverage?calibrated=true` or without the
-parameter; once the calibration has been made, switching it on and off fits nothing again. What
-is answered with the calibration on is the calibration against every walk, whatever fit of one
-named walk was made in between. The fit of one named walk,
-`POST /api/v1/twin/coverage/bias-regression`, holds out the last third of that walk by the order
-its readings were taken. In both requests the field must be the venue's own: the walks of one
-venue are not fitted to a field of another, and such a request is not found. A venue whose walks
-say nothing at a field's grid — none of their readings lies on it — is not calibrated for that
-field: a fit against it names no corrected field, and asking for the field calibrated is refused.
-The origin of every field of the answers of the twin's analyses — a coverage field, the difference
-of two, a fit, a station recommendation, runs side by side, what a run's stations were granted and
-why a metric moved — is in the field dictionary, `GET /api/v1/twin/data-dictionary`, in the words
-of the glossary's `Data Origin`; the answer of a calibration carries the origin of the field and
-of what it was fitted to in its own `field_origin` and `measurement_origin`.
-
-Because a venue is stored under a version for the content it was first stored with, the
-laboratory with its walks marked is version `1.1.0`. A store seeded before keeps `1.0.0`, whose
-walks are named as measured walks were and say nothing of what made them — their `method` is
-empty, as a recorded walk's is — and keeps the scene `lab-studio-patrol` as it was first stored,
-which names that version; the gateway starts on such a store and seeds `1.1.0` beside the earlier
-version.
-
-On such a store the laboratory a coverage field is computed for is still the earlier one, since a
-field is computed for the version of the venue that the scene it is asked of names, and the scene
-kept under `lab-studio-patrol` names `1.0.0`. A calibration of that field is then fitted to the
-earlier version's walks — by `POST /api/v1/twin/coverage?calibrated=true`, which takes the
-version from the field, or by `venue_version` in `POST /api/v1/twin/coverage/calibration` or
-`asset_version` in `POST /api/v1/twin/coverage/bias-regression` when either names `1.0.0`. Nothing
-marks those walks, so the calibration is answered as `recorded`, as if a campaign had measured
-them. That is not so: the readings are the same program-made ones as `1.1.0` ships, under another
-label. The marked walks are had by naming `1.1.0` in either request, or on a store seeded anew.
-That the kept scene gives way to the one this build ships is not a change to the marking of the
-walks: it needs the laboratory's scene to ship under a name of its own, as the park's rebuilt
-scenes do, or the seeding to replace a scene it shipped before.
 
 ## The link parameters of the presets
 
