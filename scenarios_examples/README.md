@@ -14,6 +14,8 @@ silently stop working.
 | `measured_link_replay.yaml` | `ScenarioSpec` | A point-to-point link replayed from an ingested measured loss trace (`MEASURED_LOSS_TRACE`): the trace, not a propagation model, is the only loss authority |
 | `campus_walk.yaml` | `ScenarioSpec` | The `wsim.campus-walk` preset bundle under the turn that treats the terminals alike: the scene of the reference page 课题四 in the venue 步行园区 — one base station, Pedestrian A walking 80 m and Terminal B standing still, each sending uplink — under the page's law of distance alone, for 60 s: the page's 50 s walk and ten seconds standing still |
 | `campus_walk_pedestrian_first.yaml` | `ScenarioSpec` | The same scene on the same bundle under the turn that favours the pedestrian: three uplink slots of every five go to A and two to B |
+| `leo_single_pass.yaml` | `ScenarioSpec` | The first validation experiment of the satellite line (ADR-0015): one terminal at the park and one pass of a satellite of the Starlink shell at 550 km, under the `starlink-gen1` constellation; no traffic, and the curves of the pass in the run's event trace |
+| `leo_bent_pipe.yaml` | `ScenarioSpec` | A packet judged over a `Transparent Payload`: a terminal and a gateway at the park joined through one satellite of Starlink by its `Service Link` and its `Feeder Link`, under the channel of TR 38.811 (`prop.ntn_38_811.v1`), with the delay of both legs in every record |
 
 Raw exports and Binding Maps that an example needs are kept under `data/`: the loss trace of
 `measured_link_replay.yaml` and its Binding Map are `data/measured_loss_trace.csv` and
@@ -43,6 +45,7 @@ uv run wsim run scenarios_examples/campus_walk.yaml \
     --preset presets_examples/campus_walk.yaml            # the reference page's scene, for 60 s
 uv run wsim run scenarios_examples/campus_walk_pedestrian_first.yaml \
     --preset presets_examples/campus_walk.yaml            # the same, pedestrian first
+uv run wsim run scenarios_examples/leo_single_pass.yaml     # a satellite's pass over the park
 ```
 
 `plain_link.yaml` delivers 5 of its 5 packets, with a mean SINR of 22.6 dB. `tdma_backbone.yaml`
@@ -99,6 +102,93 @@ The run delivers 5 of its 5 packets. Every packet arrives with the measured loss
 received power is the transmit power (20 dBm) minus the traced 90 dB, so −70 dBm — and its
 `Confidence Level` is `hybrid_calibrated`: the trace is measured, but it reaches the engine through
 a plugin. The asset is registered once per store; `wsim ingest` of the same file is idempotent.
+
+## Satellites: one pass over the park
+
+`leo_single_pass.yaml` is the first validation experiment of the satellite line (ADR-0015). It names
+the first generation of Starlink (`starlink-gen1@1.0.0`, one of the four `Constellation` presets in
+`presets_examples/constellations.py`) and declares one of its satellites as a `Satellite Node`: plane
+66, satellite 5 of the first orbital shell (`shell-550-53`, 550 km, 53°). One terminal stands at the
+assumed place of the park, 30° north and 120° east, said in `ground_origin`; the two are joined by a
+`Service Link` in Ku band. Nothing is transmitted: the experiment is the geometry alone, and the
+run's `Confidence Level` is `model_assumption`. How a packet is judged over a satellite link is
+the next example, `leo_bent_pipe.yaml`.
+
+With the phases the preset gives its shell at the start of the simulation, that satellite rises over
+the park at about 562 s, passes closest at about 943 s at 88° of elevation, and sets at about 1324 s;
+the scenario runs for 1,400 s to hold the whole pass. The engine traces what the terminal sees of the
+satellite — its elevation, slant range, one-way delay and `Carrier Doppler Shift`, and whether it is
+visible — at every refresh of its coupling, every 0.1 s, as `satellite_geometry` events in the run's
+event trace. The same document and the same seed always write the same curves; the tests hold them
+where 3GPP and the geometry fix them (`tests/test_satellite/test_leo_single_pass.py`).
+
+A gateway serves the curves of a run as one series per terminal and satellite, in time order:
+
+```
+GET /api/v1/runs/{run_id}/satellite-curves
+```
+
+From Python, the curves are read out of the store through the canonical reader of the event trace:
+
+```python
+from wsim.runtime import read_event_trace_parquet, trace_uri
+from wsim.store import SqliteArtifactStore
+
+with SqliteArtifactStore(store_root) as store:
+    manifest = store.get_run_manifest(run_id)
+    digest = manifest.artifact_checksums["event_trace"]
+    path = store.verify_file_sha256(trace_uri("event_trace", digest), digest)
+    samples = [
+        {"sim_time_s": event.sim_time_s, **event.payload}
+        for event in read_event_trace_parquet(path)
+        if event.event_kind == "satellite_geometry"
+    ]
+```
+
+**Budget and what was measured.** Every satellite experiment is given a budget of running time and
+memory before it is built (Round 5). This one was given 60 s of wall time and 1 GB of memory for
+`uv run wsim run scenarios_examples/leo_single_pass.yaml` on the machine it was written on (an
+Apple M4 Max with 128 GB). Measured there with `/usr/bin/time -l`, three times: 2.4 to 2.5 s of
+wall time and a peak resident set of 238 to 242 MB. The run holds 14,001 samples of the geometry and as many refreshes of the coupling; nothing
+else is computed, as no satellite other than the one the terminal is linked to is simulated.
+
+## Satellites: a packet over a Transparent Payload
+
+`leo_bent_pipe.yaml` is the second scenario of the satellite line (ADR-0015, "Delay and Doppler"
+and "Two payloads, the transparent one first"). A terminal and a gateway stand at the park and are
+joined through one satellite of `starlink-gen1@1.0.0` — plane 11, satellite 0 of the shell at
+570 km — by four `Logical Link` s: the terminal's `Service Link` up and down, and the satellite's
+`Feeder Link` up and down. The constellation's payload is transparent, so each pair of links is one
+radio path: a packet the terminal sends is judged once, at the gateway, from the two links, and
+its delay is that of the two legs summed — about 3.8 ms for a satellite at 570 km overhead. A
+`signal_arrived` event is traced at the arrival of every packet, with its delay, and each packet
+record is dated by its arrival.
+
+The environment names `prop.ntn_38_811.v1`, the channel of TR 38.811. A link between a satellite and
+the ground takes the loss of the report — the free space loss at the slant range, the shadow fading
+and the clutter of a state of line of sight drawn for the link from the run's seed, the gases of the
+atmosphere, and here the scintillations, which the scenario switches on — and the satellite's
+antenna gives the gain of the beam that serves the node on the ground, for the band the preset names
+(Ku on the service link, Ka on the feeder link) and the antenna the preset takes from TR 38.821.
+The satellite serves a node on the ground while the node stands inside the pattern of its nineteen
+beams, which lie about the nadir and move with the satellite; outside it, a packet sent through the
+satellite is refused with `LINK_OUTAGE` before it goes on the air. In Ku band the pattern is a few
+tens of kilometres across, so the park is served for a few seconds around the closest approach of
+the pass, at about 513 s: the two flows run from 505 s to 522 s, and 1,027 of their 3,400 packets
+are delivered while the rest are refused. How a satellite steers its beams over a terminal
+is left to the work on beams (`docs/design/ntn-link-tier.md`, "What is assumed, and what is
+left").
+
+The gateway hears the feeder link on a dish of 45 dBi pointed at the zenith, and the terminal is a
+VSAT of TR 38.821 — a 60 cm antenna of about 35 dBi pointed at the zenith, transmitting at 33 dBm
+over 250 MHz — so that the uplink closes at the satellite and the downlink at the gateway. The
+ground antennas do not track the satellite in this scenario: their pointing is fixed, and the
+budget is at its best at the closest approach.
+
+**Budget and what was measured.** This scenario was given 60 s of wall time and 1 GB of memory for
+`uv run wsim run scenarios_examples/leo_bent_pipe.yaml`. Measured with `/usr/bin/time -l` on the
+same machine as above, three times: 4.35 to 4.50 s of wall time and a peak resident set of 267
+to 268 MB; the run holds 5,300 refreshes of the coupling and 10,523 packet records.
 
 ## Reading the result of a run
 

@@ -175,15 +175,21 @@ def _adapter(name: str) -> DataAdapterPlugin:
         return adapter_for(name)
     registered = official_plugins().data_adapters.get(name)
     if registered is None:
+        # An adapter can stand in two of the registries, as the ephemeris adapter does: it is
+        # named once, where the first registry that holds it comes.
         raise ResourceNotFoundError(
             f"unknown data adapter {name!r}",
             details={
                 "adapter": name,
-                "known": [
-                    *BUILTIN_ADAPTERS,
-                    *sorted(kind.value for kind in ADAPTERS_BY_KIND),
-                    *sorted(official_plugins().data_adapters),
-                ],
+                "known": list(
+                    dict.fromkeys(
+                        (
+                            *BUILTIN_ADAPTERS,
+                            *sorted(kind.value for kind in ADAPTERS_BY_KIND),
+                            *sorted(official_plugins().data_adapters),
+                        )
+                    )
+                ),
             },
         )
     return registered

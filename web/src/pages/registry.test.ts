@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { TwinWorkspace } from "../twin/workspace/TwinWorkspace"
 import { TWIN_DEMOS_PATH, WORKSPACE_PART_PATH } from "../twin/workspace/workspaceRoutes"
 import type { WorkspacePart } from "../twin/workspace/workspaceRoutes"
+import { CONSTELLATION_VIEW_PATH } from "../twin/constellation/ConstellationPage"
 import { CONSOLE_HOME_PATH, CONSOLE_PAGES } from "./registry"
 
 const ORDINARY_PAGES = [
@@ -44,6 +45,7 @@ describe("the console's page registry", () => {
       "/users",
       ...ORDINARY_PAGES.slice(8),
       ...GATHERED_TWIN_PATHS,
+      CONSTELLATION_VIEW_PATH,
     ])
     expect(CONSOLE_PAGES.map((page) => page.title)).toEqual([
       "数字孪生工作区",
@@ -66,6 +68,7 @@ describe("the console's page registry", () => {
       "运行数据中心",
       "实时数据接入",
       "演示实验库",
+      "星座视图",
     ])
   })
 
@@ -73,7 +76,7 @@ describe("the console's page registry", () => {
     const adminOnly = CONSOLE_PAGES.filter((page) => page.adminOnly).map((page) => page.title)
     expect(adminOnly).toEqual(["审计记录", "用户"])
     const open = CONSOLE_PAGES.filter((page) => !page.adminOnly).map((page) => page.path)
-    expect(open).toEqual([WORKSPACE_PART_PATH.overview, ...ORDINARY_PAGES, ...GATHERED_TWIN_PATHS])
+    expect(open).toEqual([WORKSPACE_PART_PATH.overview, ...ORDINARY_PAGES, ...GATHERED_TWIN_PATHS, CONSTELLATION_VIEW_PATH])
   })
 
   it("shows in the navigation the pages a user goes to, and not the page of one record", () => {
@@ -83,7 +86,7 @@ describe("the console's page registry", () => {
     expect(inNavigation).toEqual(["数字孪生工作区", "场景", "试验", "作业", "实测数据", "计算主机", "审计记录", "用户", "访问令牌"])
     // The twin's gathered addresses are reached the same way: by the links that were written to them.
     const reachedByLink = CONSOLE_PAGES.filter((page) => !page.inNavigation).map((page) => page.path)
-    expect(reachedByLink).toEqual(["/experiments/:experimentId", "/jobs/:jobId", "/runs/:runId", ...GATHERED_TWIN_PATHS])
+    expect(reachedByLink).toEqual(["/experiments/:experimentId", "/jobs/:jobId", "/runs/:runId", ...GATHERED_TWIN_PATHS, CONSTELLATION_VIEW_PATH])
     // Every detail page is marked by its address: a route with a parameter in it.
     for (const page of CONSOLE_PAGES) {
       if (page.path.includes(":")) {

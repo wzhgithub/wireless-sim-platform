@@ -2,11 +2,12 @@
 
 Five ``Twin Venue`` documents belong to the Digital Twin — 滨江科创园, 小园区, 步行园区, 实验室
 and 厂房 — and a sixth, the corridor of the High-Speed Heterogeneous Network simulation, is built
-beside them by :mod:`presets_examples.high_speed_heterogeneous`. With them come ten scenes (one
-for each of the first three venues, one for the laboratory, five for the factory's demonstrations
-and one for the corridor) and five vocabularies. 步行园区 is the campus of the reference page
-课题四, laid out as the page's own code lays it out; its scene is the page's network, and the
-``Scenario Preset`` ``presets_examples/campus_walk.yaml`` is made to be run in it.
+beside them by :mod:`presets_examples.high_speed_heterogeneous`. With them come twelve scenes
+(three ``Load Level`` s of the park, one each for the small campus, the walking campus and the
+laboratory, five for the factory's demonstrations and one for the corridor) and five vocabularies.
+步行园区 is the campus of the reference page 课题四, laid out as the page's own code lays it out;
+its scene is the page's network, and the ``Scenario Preset`` ``presets_examples/campus_walk.yaml``
+is made to be run in it.
 
 Every builder here is plain deterministic code: it reads no clock and no unseeded random generator,
 and no file but the one the park's geometry is shipped in, so the platform ships the same documents
@@ -25,6 +26,7 @@ from collections.abc import Callable, Mapping
 
 from presets_examples.venues.campus_binjiang import (
     build_campus_binjiang_bundle,
+    build_campus_binjiang_bundles,
     build_campus_binjiang_scenario,
     build_campus_binjiang_venue,
 )
@@ -116,7 +118,7 @@ def build_builtin_catalog_fresh() -> BuiltinCatalog:
     return BuiltinCatalog(
         venues=(binjiang, small, walk, lab, factory, corridor),
         bundles=(
-            build_campus_binjiang_bundle(binjiang),
+            *build_campus_binjiang_bundles(binjiang),
             build_campus_small_bundle(small),
             build_campus_walk_bundle(walk),
             build_lab_bundle(lab),
@@ -133,7 +135,8 @@ def build_all_builtin_venues() -> tuple[TwinVenue, ...]:
 
 
 def build_all_builtin_bundles() -> tuple[TwinSceneBundle, ...]:
-    """The ten scenes the platform ships, in the order of their venues."""
+    """The twelve scenes the platform ships, in the order of their venues: the park's three
+    ``Load Level`` s first, within capacity, at the edge and over it."""
     return build_builtin_catalog().bundles
 
 
@@ -167,6 +170,7 @@ __all__ = [
     "build_builtin_catalog_fresh",
     "build_builtin_terminology_profiles",
     "build_campus_binjiang_bundle",
+    "build_campus_binjiang_bundles",
     "build_campus_binjiang_scenario",
     "build_campus_binjiang_venue",
     "build_campus_small_bundle",

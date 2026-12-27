@@ -6,7 +6,8 @@
         "link_loss_or_snr",
         "interference_psd",
         "per_bler_table",
-        "archive_curve"
+        "archive_curve",
+        "ephemeris"
       ],
       "title": "DataAssetKind",
       "type": "string"

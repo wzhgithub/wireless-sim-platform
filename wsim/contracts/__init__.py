@@ -2,6 +2,13 @@
 
 from pathlib import Path
 
+from wsim.contracts.constellation import (
+    PARK_FEEDER_STATION,
+    Constellation,
+    ConstellationFrozenModel,
+    FeederStation,
+    OrbitalShell,
+)
 from wsim.contracts.enums import (
     ApplyBoundary,
     ChannelAuthorityMode,
@@ -277,6 +284,8 @@ __all__ = [
     "ChannelAuthorityConflictError",
     "ChannelAuthorityMode",
     "CollectedDataAsset",
+    "Constellation",
+    "ConstellationFrozenModel",
     "ConfidenceLevel",
     "ControlAction",
     "ControlExecutionMode",
@@ -307,6 +316,7 @@ __all__ = [
     "ExperimentSpec",
     "FailureReasonCode",
     "FaultSpec",
+    "FeederStation",
     "ForbiddenError",
     "FrozenModel",
     "GapPolicy",
@@ -342,7 +352,9 @@ __all__ = [
     "NodeRole",
     "OutOfRangeError",
     "OutOfRangePolicy",
+    "OrbitalShell",
     "OutputLevel",
+    "PARK_FEEDER_STATION",
     "PacketEventRecord",
     "PacketLineage",
     "PlaybackDetailResponse",

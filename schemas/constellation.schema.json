@@ -1,0 +1,190 @@
+{
+  "$defs": {
+    "FeederStation": {
+      "additionalProperties": false,
+      "description": "A ``Feeder Station``: the station on the ground whose antenna a satellite reaches over a\n``Feeder Link``. It stands at ``latitude_deg`` north and ``longitude_deg`` east, on the\nsurface of the Earth.",
+      "properties": {
+        "latitude_deg": {
+          "maximum": 90.0,
+          "minimum": -90.0,
+          "title": "Latitude Deg",
+          "type": "number"
+        },
+        "longitude_deg": {
+          "maximum": 180.0,
+          "minimum": -180.0,
+          "title": "Longitude Deg",
+          "type": "number"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "station_id": {
+          "minLength": 1,
+          "title": "Station Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "station_id",
+        "latitude_deg",
+        "longitude_deg"
+      ],
+      "title": "FeederStation",
+      "type": "object"
+    },
+    "OrbitalShell": {
+      "additionalProperties": false,
+      "description": "One ring of a ``Constellation``: the ``Orbit`` s of one altitude and one inclination.\n\n``altitude_km`` is the height above the Earth, which is a sphere of 6,371 km, and\n``inclination_deg`` the angle between the orbital plane and the equator, from 0 (an equatorial\norbit) to 180 (a retrograde one). The shell has ``plane_count`` orbital planes, spaced evenly\nin right ascension from ``raan_offset_deg``, and each carries ``satellites_per_plane``\nsatellites, spaced evenly along the plane.\n\nWhere each satellite is at the start of the simulation follows from these fields alone. The\nfirst satellite of the first plane starts at ``phase_offset_deg`` along its orbit; the\nsatellites of one plane are a full turn apart in ``satellites_per_plane`` equal steps; and the\npattern turns by ``phasing_factor_f`` steps of that size from each plane to the next — the\nphasing factor of a Walker delta pattern, from zero to one less than the number of planes. A\nphasing factor of zero starts every plane at the same place along the orbit.",
+      "properties": {
+        "altitude_km": {
+          "exclusiveMinimum": 0,
+          "title": "Altitude Km",
+          "type": "number"
+        },
+        "inclination_deg": {
+          "maximum": 180.0,
+          "minimum": 0.0,
+          "title": "Inclination Deg",
+          "type": "number"
+        },
+        "phase_offset_deg": {
+          "default": 0.0,
+          "title": "Phase Offset Deg",
+          "type": "number"
+        },
+        "phasing_factor_f": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Phasing Factor F",
+          "type": "integer"
+        },
+        "plane_count": {
+          "exclusiveMinimum": 0,
+          "title": "Plane Count",
+          "type": "integer"
+        },
+        "raan_offset_deg": {
+          "default": 0.0,
+          "title": "Raan Offset Deg",
+          "type": "number"
+        },
+        "satellites_per_plane": {
+          "exclusiveMinimum": 0,
+          "title": "Satellites Per Plane",
+          "type": "integer"
+        },
+        "shell_id": {
+          "minLength": 1,
+          "title": "Shell Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "shell_id",
+        "altitude_km",
+        "inclination_deg",
+        "plane_count",
+        "satellites_per_plane"
+      ],
+      "title": "OrbitalShell",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A named set of ``Satellite Node`` s in one or more ``Orbital Shell`` s, defined apart from\nthe ``ScenarioSpec`` that says what communicates through it.\n\nEvery satellite of the constellation carries the same ``payload``. Its `Service Link` s to the\nterminals use ``service_band`` and its `Feeder Link` s to the ground use ``feeder_band``. The\nstations those links reach are ``feeder_stations``; a constellation that names none has one,\nin the city of the park — the default the owner chose, which a preset may replace by any\nnumber of stations anywhere.\n\nA station on the ground sees a satellite of the constellation while it stands at least\n``min_elevation_deg`` above the station's horizon: 10°, the lowest elevation TR 38.811\nevaluates a terminal at.",
+  "properties": {
+    "constellation_id": {
+      "minLength": 1,
+      "title": "Constellation Id",
+      "type": "string"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "feeder_band": {
+      "enum": [
+        "L",
+        "S",
+        "Ku",
+        "Ka"
+      ],
+      "title": "Feeder Band",
+      "type": "string"
+    },
+    "feeder_stations": {
+      "default": [
+        {
+          "latitude_deg": 30.0,
+          "longitude_deg": 120.0,
+          "name": "园区城市信关站",
+          "station_id": "feeder-park"
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/FeederStation"
+      },
+      "title": "Feeder Stations",
+      "type": "array"
+    },
+    "min_elevation_deg": {
+      "default": 10.0,
+      "exclusiveMaximum": 90.0,
+      "minimum": 0.0,
+      "title": "Min Elevation Deg",
+      "type": "number"
+    },
+    "name": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Name",
+      "type": "string"
+    },
+    "payload": {
+      "default": "transparent",
+      "enum": [
+        "transparent",
+        "regenerative"
+      ],
+      "title": "Payload",
+      "type": "string"
+    },
+    "service_band": {
+      "enum": [
+        "L",
+        "S",
+        "Ku",
+        "Ka"
+      ],
+      "title": "Service Band",
+      "type": "string"
+    },
+    "shells": {
+      "items": {
+        "$ref": "#/$defs/OrbitalShell"
+      },
+      "minItems": 1,
+      "title": "Shells",
+      "type": "array"
+    },
+    "version": {
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "constellation_id",
+    "version",
+    "name",
+    "service_band",
+    "feeder_band",
+    "shells"
+  ],
+  "title": "Constellation",
+  "type": "object"
+}

@@ -2,10 +2,11 @@
 
 Where the buildings of a venue are to block radio waves, a trace is computed by tracing rays
 through the venue's geometry. ``Sionna RT`` does this with a real ray tracer, on a host that has a
-GPU; it is an optional dependency (``uv sync --extra sionna``) and never one of the core
-(ADR-0013). :class:`SionnaRtMaterializer` is the one binding to name for a trace: it delegates the
-tracing to Sionna RT when that is installed and switched on, and otherwise falls back on the
-built-in 3D geometric ray caster (:mod:`plugins_examples.geometry_propagation`).
+GPU or, through Dr.Jit's LLVM back end, a processor; it is an optional dependency
+(``uv sync --extra sionna``) and never one of the core (ADR-0013). :class:`SionnaRtMaterializer`
+is the one binding to name for a trace: it delegates the tracing to Sionna RT when that is
+installed and switched on, and otherwise falls back on the built-in 3D geometric ray caster
+(:mod:`plugins_examples.geometry_propagation`).
 
 The fallback is exact, and it says so. It writes, byte for byte, what the built-in caster writes
 for the same parameters. The trace's file metadata names the built-in caster as the method and
@@ -13,17 +14,38 @@ gives the reason for the fallback under ``wsim.sionna_rt_fallback_reason``::
 
     sionna_rt_not_installed   Sionna RT is not installed on this host.
     sionna_rt_disabled        The invocation switched it off (``use_sionna_rt`` false).
-    sionna_rt_error: ...      Sionna RT is installed but could not trace — there is no GPU, or
-                              its API is one this binding does not speak. Nothing it worked out
-                              is kept.
+    sionna_rt_error: ...      Sionna RT is installed but could not trace: its back end cannot
+                              start on this host, a body is made of a material it does not know,
+                              or it raised something else. Nothing it worked out is kept.
     sionna_rt_no_path: ...    Sionna RT found no path for a link of the scene. A trace holds
                               finite losses only, and none is invented for a link without one.
 
 Both write a ``CHANNEL_TRACE_TENSOR`` of one form, so one scenario compiles and runs the same way
 on a laptop and on a GPU server, and a field or a coverage grid says which of the two produced it.
 
-Determinism: the built-in caster is a pure function of the geometry. Sionna RT is deterministic
-for a fixed scene and release. Which of the two runs is decided by the host and the parameters
+The Sionna RT path speaks the interface of sionna-rt 2.2.1. The scene is an empty
+``sionna.rt.Scene`` at the trace's frequency. Every distinct position a link starts from is a
+transmitter and every one a link ends at a receiver, each with one isotropic antenna. Every body of
+the venue is a closed mesh over the geometry of :func:`mesh_geometry` — a Mitsuba mesh, which is
+what Sionna RT builds its scene objects from — carrying the ITU-R P.2040 radio material the body
+names in ``VenueObstacle.material``; a body named twice is one body, as it is for the built-in
+caster. A body whose material Sionna RT does not know stops the path, and nothing is put in its
+place: the trace falls back and names the body.
+
+The paths are found by ``sionna.rt.PathSolver``, in its deterministic mode and with one seed, so a
+scene gives the same trace on every run. What a path may do is named by the parameters:
+``sionna_max_depth`` is the most interactions with the scene a path may have,
+``sionna_reflection`` lets it mirror off surfaces and ``sionna_diffraction`` lets it bend around
+their edges. A path also starts from the line of sight and may pass through a surface, as Sionna
+RT's own defaults have it: that is what crossing a body costs there, by the material it is made of.
+No path is scattered. A closed body has two surfaces on the way through, so under the default
+depth of one no path passes through a body; and a wave bends around only one edge of a body at a
+time, which clears the body only when one of the two ends stands high enough. A link for which no
+path is left has no loss, and the trace falls back.
+
+Determinism: the built-in caster is a pure function of the geometry. Sionna RT repeats a trace for
+a fixed scene and release when its solver is deterministic, which is asked of it here; the solver's
+default mode does not promise that. Which of the two runs is decided by the host and the parameters
 alone, and the content-addressed cache keeps their traces apart by the hardware profile tag.
 """
 
@@ -75,6 +97,10 @@ NOT_INSTALLED = "sionna_rt_not_installed"
 DISABLED = "sionna_rt_disabled"
 ERROR = "sionna_rt_error"
 NO_PATH = "sionna_rt_no_path"
+
+#: The seed Sionna RT draws its candidate paths from. One scene is one trace only because the
+#: solver is asked for its deterministic mode; the seed alone does not make it so.
+SIONNA_SEED = 42
 
 
 class SionnaNoPath(Exception):
@@ -185,9 +211,14 @@ class SionnaRtMaterializer:
 
 
 def _trace_with_sionna(rt: Any, params: dict[str, Any]) -> list[float]:
-    """The path loss in dB of every link, as Sionna RT finds it for the scene of the parameters."""
+    """The path loss in dB of every link, as Sionna RT finds it for the scene of the parameters.
+
+    ``rt`` is the ``sionna.rt`` package, which has chosen the back end it runs on when it was
+    imported: a GPU where there is one, Dr.Jit's LLVM back end otherwise. Nothing here sets it.
+    """
     options = {**DEFAULTS, **params}
-    scene = rt.scene.empty_scene()
+    depth = int(options["sionna_max_depth"])
+    scene = rt.Scene()
     scene.frequency = float(params["frequency_hz"])
     array = rt.PlanarArray(
         num_rows=1,
@@ -203,23 +234,111 @@ def _trace_with_sionna(rt: Any, params: dict[str, Any]) -> list[float]:
     links = params["links"]
     sources = _distinct(link["src_position_m"] for link in links)
     receivers = _distinct(link["dst_position_m"] for link in links)
-    for index, position in enumerate(sources):
-        scene.add(rt.Transmitter(name=f"tx-{index}", position=list(position)))
-    for index, position in enumerate(receivers):
-        scene.add(rt.Receiver(name=f"rx-{index}", position=list(position)))
-    for obstacle in options["obstacles"]:
-        scene.add(_mesh(rt, obstacle))
-    scene.synthetic_array = True
-    paths = rt.PathSolver()(
+    scene.add(
+        [
+            rt.Transmitter(name=f"tx-{index}", position=_place(position))
+            for index, position in enumerate(sources)
+        ]
+    )
+    scene.add(
+        [
+            rt.Receiver(name=f"rx-{index}", position=_place(position))
+            for index, position in enumerate(receivers)
+        ]
+    )
+    scene.add(_scene_objects(rt, importlib.import_module("mitsuba"), options["obstacles"]))
+    paths = rt.PathSolver(deterministic=True)(
         scene,
-        max_depth=int(options["sionna_max_depth"]),
+        max_depth=depth,
         los=True,
-        reflection=bool(options["sionna_reflection"]),
+        specular_reflection=bool(options["sionna_reflection"]),
+        diffuse_reflection=False,
+        refraction=True,
         diffraction=bool(options["sionna_diffraction"]),
-        scattering=False,
+        seed=SIONNA_SEED,
     )
     coefficients, _ = paths.cir(normalize_delays=True, out_type="numpy")
-    return _path_losses_db(np.asarray(coefficients), sources, receivers, links)
+    # Sionna RT works in single precision; the powers of a link are summed in double.
+    return _path_losses_db(
+        np.asarray(coefficients, dtype=np.complex128), sources, receivers, links, depth
+    )
+
+
+def _place(position: Any) -> list[float]:
+    """A position of the venue as the three numbers a radio device of Sionna RT takes."""
+    return [float(value) for value in position]
+
+
+def _scene_objects(rt: Any, mitsuba: Any, obstacles: Sequence[Any]) -> list[Any]:
+    """The venue's bodies as scene objects of Sionna RT: closed meshes, each of its material.
+
+    A mesh is built the way Mitsuba builds one, from its vertex positions and its faces, and
+    carries a radio material of ITU-R P.2040. The bodies of one material share that material, as
+    the scenes of Sionna RT share theirs.
+    """
+    materials: dict[str, Any] = {}
+    objects: list[Any] = []
+    for index, body in enumerate(_bodies(obstacles)):
+        vertices, faces = mesh_geometry(body)
+        mesh = mitsuba.Mesh(
+            name=f"obstacle-{index}",
+            vertex_count=len(vertices),
+            face_count=len(faces),
+            has_vertex_normals=False,
+            has_vertex_texcoords=False,
+        )
+        parameters = mitsuba.traverse(mesh)
+        parameters["vertex_positions"] = np.asarray(vertices, dtype=np.float32).reshape(-1)
+        parameters["faces"] = np.asarray(faces, dtype=np.uint32).reshape(-1)
+        parameters.update()
+        if body.material not in materials:
+            materials[body.material] = _radio_material(rt, body)
+        objects.append(
+            rt.SceneObject(
+                mi_mesh=mesh, name=f"obstacle-{index}", radio_material=materials[body.material]
+            )
+        )
+    return objects
+
+
+def _bodies(obstacles: Sequence[Any]) -> list[VenueObstacle]:
+    """The venue's bodies, each once: a body named twice is one body, as for the built-in caster.
+
+    Two meshes in one place would be traced as two walls.
+    """
+    validated = [_body(obstacle) for obstacle in obstacles]
+    return list({body.obstacle_id: body for body in validated}.values())
+
+
+def _body(obstacle: Any) -> VenueObstacle:
+    """The obstacle as the contract holds it; a body that is no ``VenueObstacle`` is refused."""
+    try:
+        model = (
+            obstacle
+            if isinstance(obstacle, VenueObstacle)
+            else VenueObstacle.model_validate(obstacle)
+        )
+    except ValueError as error:
+        raise SchemaValidationError(
+            f"an obstacle of the venue is not a VenueObstacle: {error}",
+            details={"reason": "invalid_obstacle"},
+        ) from error
+    return model
+
+
+def _radio_material(rt: Any, body: VenueObstacle) -> Any:
+    """The ITU-R P.2040 material a body is made of, as Sionna RT's radio material.
+
+    Sionna RT knows a fixed set of materials by name. One it does not know is not replaced by
+    another: the error names the body, and the caller falls back on the built-in caster.
+    """
+    try:
+        return rt.ITURadioMaterial(name=f"mat-{body.material}", itu_type=body.material)
+    except ValueError as error:
+        raise ValueError(
+            f"the body '{body.obstacle_id}' is made of '{body.material}', which is not a material"
+            f" of ITU-R P.2040 that Sionna RT knows ({error})"
+        ) from error
 
 
 def _path_losses_db(
@@ -227,6 +346,7 @@ def _path_losses_db(
     sources: list[npt.NDArray[np.float64]],
     receivers: list[npt.NDArray[np.float64]],
     links: Sequence[Mapping[str, Any]],
+    depth: int,
 ) -> list[float]:
     """The path loss in dB of every link from the channel coefficients Sionna RT returned.
 
@@ -260,6 +380,7 @@ def _path_losses_db(
             # for such a link: the caller traces the whole scene with the built-in caster instead.
             raise SionnaNoPath(
                 f"Sionna RT found no path from {link['src_node_id']} to {link['dst_node_id']}"
+                f" with sionna_max_depth {depth}"
             )
         losses.append(-10.0 * math.log10(received))
     return losses
@@ -286,22 +407,6 @@ def _distinct(positions: Any) -> list[npt.NDArray[np.float64]]:
 def _position_index(position: Any, among: Sequence[npt.NDArray[np.float64]]) -> int:
     point = np.asarray(position, dtype=np.float64)
     return next(index for index, other in enumerate(among) if np.array_equal(point, other))
-
-
-def _mesh(rt: Any, obstacle: Mapping[str, Any]) -> Any:
-    """The obstacle as a mesh Sionna RT can put in its scene."""
-    try:
-        model = VenueObstacle.model_validate(obstacle)
-    except ValueError as error:
-        raise SchemaValidationError(
-            f"an obstacle of the venue is not a VenueObstacle: {error}",
-            details={"reason": "invalid_obstacle"},
-        ) from error
-    vertices, faces = mesh_geometry(model)
-    try:
-        return rt.Mesh(vertices=vertices, faces=faces)
-    except TypeError:
-        return rt.Mesh(vertices, faces)
 
 
 def mesh_geometry(obstacle: VenueObstacle) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
@@ -518,6 +623,7 @@ __all__ = [
     "PLUGIN_ID",
     "PLUGIN_VERSION",
     "SIONNA_METHOD",
+    "SIONNA_SEED",
     "SionnaRtMaterializer",
     "is_sionna_rt_available",
     "mesh_geometry",

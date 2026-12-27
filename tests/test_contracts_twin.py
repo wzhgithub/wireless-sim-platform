@@ -318,17 +318,23 @@ JOB_SUBMIT_BEFORE_THE_TWIN: dict[str, Any] = {
 
 def test_a_run_manifest_from_before_the_twin_reads_as_it_did() -> None:
     """A run recorded without an engine backend, a venue or a statistics window was run by the
-    Python engine on a scenario alone, in windows of 100 ms — which is what it reads as now."""
+    Python engine on a scenario alone, in windows of 100 ms — which is what it reads as now. It
+    was recorded before any policy computed with a model as well, so it scheduled none."""
     restored = RunManifest.model_validate(RUN_MANIFEST_BEFORE_THE_TWIN)
 
     assert restored.engine_backend == EngineBackendKind.PYTHON_REF.value == "python_ref"
     assert restored.venue_ref is None
     assert restored.window_ms == 100
+    assert restored.model_policies == {}
     assert restored.model_dump(mode="json") == {
         **RUN_MANIFEST_AS_WRITTEN_BEFORE_THE_TWIN,
         "engine_backend": "python_ref",
         "venue_ref": None,
         "window_ms": 100,
+        # Data Origin (ADR-0016) came later still: a run from before it says nothing of tracers.
+        "tracers": [],
+        "tracer_fallback_reasons": [],
+        "model_policies": {},
     }
 
 
@@ -371,6 +377,9 @@ def test_a_job_submitted_as_the_console_submitted_it_reads_as_it_did() -> None:
     assert restored.scenario == ScenarioSpec.model_validate(JOB_SUBMIT_BEFORE_THE_TWIN["scenario"])
     assert restored.model_dump(mode="json") == {
         **JOB_SUBMIT_BEFORE_THE_TWIN,
+        # A scenario from before does not require Sionna RT (ADR-0016), and says nothing of it:
+        # the field is left out at its default, so the job reads as it was written.
+        "scenario": SCENARIO_BEFORE_THE_TWIN,
         "submitted_host": "dgx-spark",
         "experiment": None,
         "parent_run_id": None,
@@ -409,10 +418,20 @@ def test_an_engine_backend_is_one_of_the_two_the_platform_runs(
 
 
 def test_a_scenario_spec_is_what_it_was() -> None:
-    """A venue is described by a document of its own: nothing of it was added to a scenario."""
+    """A venue is described by a document of its own: nothing of it was added to a scenario.
+
+    Five fields were added since, each by addition and each left out of what a scenario writes
+    while it is unset — which the first assertion holds — so that a scenario written before reads
+    as it did: Data Origin's (ADR-0016) ``requires_sionna_rt``, the satellite line's three
+    (ADR-0015): the constellation a scenario names, where its frame stands on Earth, and what
+    remains of the Carrier Doppler Shift after the terminal's compensation; and the appearance
+    line's ``load_level`` (Q37), the ``Load Level`` a preset built the scenario's traffic for.
+    """
     restored = ScenarioSpec.model_validate(SCENARIO_BEFORE_THE_TWIN)
 
     assert restored.model_dump(mode="json") == SCENARIO_BEFORE_THE_TWIN
+    assert restored.requires_sionna_rt is False
+    assert restored.load_level is None
     assert list(ScenarioSpec.model_fields) == [
         "scenario_id",
         "version",
@@ -431,7 +450,36 @@ def test_a_scenario_spec_is_what_it_was() -> None:
         "remove_ids",
         "output_level",
         "base_seed",
+        "requires_sionna_rt",
+        # Non-Terrestrial Networks (ADR-0015), by addition.
+        "constellation_ref",
+        "ground_origin",
+        "doppler_residual_hz",
+        # The Load Level (Q37), by addition.
+        "load_level",
     ]
+
+
+def test_a_scenario_requires_sionna_rt_only_when_it_says_so() -> None:
+    """``requires_sionna_rt`` is false unless set, so a scenario written before the field existed
+    reads as it did. Set, it says that the scenario requires Sionna RT. The schema the console and
+    an external tool read shows the field with its default and asks for none of it."""
+    assert ScenarioSpec.model_validate(SCENARIO_BEFORE_THE_TWIN).requires_sionna_rt is False
+
+    requiring = ScenarioSpec.model_validate(
+        {**SCENARIO_BEFORE_THE_TWIN, "requires_sionna_rt": True}
+    )
+
+    assert requiring.requires_sionna_rt is True
+    # Set, the field is written; at its default it is left out, as the test above holds.
+    assert requiring.model_dump(mode="json")["requires_sionna_rt"] is True
+    schema = schema_of("scenario_spec.schema.json")
+    assert schema["properties"]["requires_sionna_rt"] == {
+        "default": False,
+        "title": "Requires Sionna Rt",
+        "type": "boolean",
+    }
+    assert "requires_sionna_rt" not in schema["required"]
 
 
 def test_a_run_may_now_say_which_engine_ran_it_where_and_in_what_windows() -> None:
@@ -2947,17 +2995,19 @@ def test_an_algorithm_plugin_is_asked_for_one_thing() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_every_model_the_twin_contracts_define_is_exported_by_the_package_under_its_own_name() -> (
+def test_every_model_the_twin_the_realtime_and_the_constellation_contracts_define_is_exported() -> (
     None
 ):
-    """A worker reaches a contract as ``wsim.contracts.TwinVenue``. A model defined but left out
-    of the package's exports is one that import fails on, or that ``from wsim.contracts import *``
+    """A worker reaches a contract as ``wsim.contracts.TwinVenue``, and a constellation as
+    ``wsim.contracts.Constellation``. A model defined in a module of the contracts but left out of
+    the package's exports is one that import fails on, or that ``from wsim.contracts import *``
     does not bring."""
     import wsim.contracts as contracts
+    import wsim.contracts.constellation as constellation
     import wsim.contracts.realtime as realtime
     import wsim.contracts.twin as twin
 
-    for module in (twin, realtime):
+    for module in (twin, realtime, constellation):
         for name, cls in vars(module).items():
             if (
                 isinstance(cls, type)
@@ -2977,8 +3027,11 @@ def test_every_model_the_twin_contracts_define_is_exported_by_the_package_under_
         "EngineUnavailableError",
         "AlgorithmBenchmarkPlugin",
         "CheckpointableEngineAdapter",
+        # The Feeder Station a constellation has when it names none: a document, not a model.
+        "PARK_FEEDER_STATION",
     ):
         assert name in contracts.__all__, name
+    assert contracts.PARK_FEEDER_STATION is constellation.PARK_FEEDER_STATION
 
 
 def test_a_session_opens_on_the_python_engine_in_windows_of_100_ms_unless_asked_otherwise() -> None:

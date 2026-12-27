@@ -388,12 +388,14 @@ def _terminal(
 
 
 def _prb_totals(scenario: ScenarioSpec) -> dict[str, int]:
-    """The ``Physical Resource Block`` s of a slot, by the node whose interface schedules them."""
+    """The ``Physical Resource Block`` s of a slot, by the node whose interface schedules them:
+    its own queue by ``mac.prb_ofdma.v1``, or the uplinks of its terminals by ``mac.ul_grant.v1``.
+    """
     totals: dict[str, int] = {}
     for node_id, node in scenario.nodes.items():
         profile = scenario.node_profiles.get(node.profile_id)
         for interface in profile.interfaces if profile is not None else ():
-            if interface.protocol_stack.type == "mac.prb_ofdma.v1":
+            if interface.protocol_stack.type in {"mac.prb_ofdma.v1", "mac.ul_grant.v1"}:
                 totals[node_id] = int(interface.protocol_stack.params.get("total_prbs", 0))
     return totals
 

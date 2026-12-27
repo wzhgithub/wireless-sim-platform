@@ -10,13 +10,25 @@ propagation model and the venue's geometry:
 * through ``plugins_examples.sionna_rt_adapter``, which delegates to Sionna RT where it is
   installed and otherwise traces with the built-in caster itself. Whichever produced a field, the
   field says so in ``source``: one asked of Sionna RT on a host without it is answered by the
-  built-in caster and labelled that way.
+  built-in caster and labelled that way — and :func:`wsim.twin.origin.origin_of_field` says the
+  same in the words of the glossary's ``Data Origin``.
 
 Two fields are compared by :meth:`CoverageService.delta`: at every point, the field minus the
-baseline it was set from. One field is brought closer to a measured walk by
-:meth:`CoverageService.fit_measured_bias`: a straight line is fitted from what the model says to
-what was measured, and a field with that line applied is ``measured_calibrated`` and carries the
-``HYBRID_CALIBRATED`` confidence level, as a model corrected by measurement should.
+baseline it was set from. One field is brought closer to what was measured by a ``Calibration``
+(:meth:`CoverageService.fit_measured_bias`): a straight line — a slope and an intercept — is
+fitted from what the model says to what was measured, on part of the measured readings, and the
+rest are held out of the fit. The answer reports the line's error on the readings it was fitted
+on, its ``Hold-out Error`` on the readings held out, and the field's error on those before any
+calibration. A field with that line applied is ``measured_calibrated`` and carries the
+``HYBRID_CALIBRATED`` confidence level, as a model corrected by measurement should; it keeps
+saying which tracer made the model under the line.
+
+The readings are split by walk where more than one walk is given — all but the last are fitted
+on and the last is held out — and, for one walk, by group: the last third of its readings, in the
+order they were taken, is held out. A walk a venue ships says whether a campaign recorded it or a
+program made it as synthetic reference data (:func:`measurement_kind_of`), and a fit says which it
+was given. A venue that has not been measured has no ``Calibration``: asked for one,
+:meth:`CoverageService.calibrate` answers that the venue is not calibrated.
 
 A field is an estimate in the same sense the live estimate is (``wsim.twin.estimator``): it is a
 link budget, not a run of the ``Simulation Engine``.
@@ -27,14 +39,15 @@ from __future__ import annotations
 import logging
 import math
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NamedTuple, Self
 
 import numpy as np
 import numpy.typing as npt
 import pyarrow.parquet as pq
+from pydantic import Field, NonNegativeInt, model_validator
 
 from plugins_examples.geometry_propagation import DEFAULTS as _GEOMETRY_DEFAULTS
 from plugins_examples.sionna_rt_adapter import (
@@ -43,6 +56,7 @@ from plugins_examples.sionna_rt_adapter import (
 )
 from plugins_examples.sionna_rt_adapter import NOT_INSTALLED as _SIONNA_NOT_INSTALLED
 from wsim.contracts import (
+    PrecomputedFieldRef,
     RealtimeEventBatch,
     ScenarioSpec,
     TwinVenue,
@@ -55,15 +69,29 @@ from wsim.contracts.twin import (
     CoverageDeltaResponse,
     CoverageFieldResponse,
     CoverageGridSpec,
+    TwinFrozenModel,
 )
 from wsim.store.rng import SeededRng
 from wsim.twin._radio import OcclusionCache, link_budget, transmitters_of
+from wsim.twin.origin import (
+    BUILT_IN_RAY_CASTER,
+    MEASUREMENT,
+    SIONNA_RT,
+    SYNTHETIC_REFERENCE,
+    DataOrigin,
+    origin_of_field,
+)
 
 __all__ = [
     "MAX_GRID_POINTS",
+    "CoverageCalibration",
     "CoverageService",
     "MeasuredPoint",
+    "MeasuredWalk",
+    "MeasurementKind",
     "grid_points",
+    "measurement_kind_of",
+    "measured_points_of",
 ]
 
 _logger = logging.getLogger(__name__)
@@ -88,6 +116,85 @@ class MeasuredPoint:
 
     position_m: tuple[float, float, float]
     rsrp_dbm: float
+
+
+#: Whether the readings of a walk are a measurement, or stand in for one.
+MeasurementKind = Literal["recorded", "synthetic_reference"]
+
+
+@dataclass(frozen=True)
+class MeasuredWalk:
+    """One walk a venue ships: its readings in the order they were taken, and what they are.
+
+    ``measurement_kind`` says whether a measurement campaign ``recorded`` the readings or a
+    program made them as ``synthetic_reference`` data — from the venue's own geometry, in the
+    layout of a measured walk — to stand in for a campaign's export until one is imported.
+    """
+
+    walk_id: str
+    points: tuple[MeasuredPoint, ...]
+    measurement_kind: MeasurementKind
+
+
+def measurement_kind_of(reference: PrecomputedFieldRef) -> MeasurementKind:
+    """Whether the walk a venue names is a measurement or synthetic reference data.
+
+    A ``PrecomputedFieldRef`` says in ``method`` who computed a field, and for a walk nobody did
+    when a campaign recorded it: its readings are then a ``Collected Data Asset``. A walk whose
+    ``method`` names who made it was not measured: it is synthetic reference data.
+    """
+    return "recorded" if not reference.method else "synthetic_reference"
+
+
+#: What a fit is given: the readings of one walk, one walk as a venue ships it, or several.
+Measured = Sequence[MeasuredPoint] | MeasuredWalk | Sequence[MeasuredWalk]
+
+
+#: Why a venue has no ``Calibration``.
+CalibrationAbsentReason = Literal["no_measurement", "no_measured_point_on_the_field"]
+
+
+class CoverageCalibration(TwinFrozenModel):
+    """The ``Calibration`` of a ``Coverage Field`` against the measurement of its ``Twin Venue``.
+
+    The answer says whether there is one. A venue that has not been measured has none, and says so
+    in ``reason``; so has one whose measurement says nothing at the field's grid, none of its
+    readings lying on it. Where there is one, the answer carries the fit with its errors, what
+    stands behind the field and what stands behind the readings, and whether the readings are a
+    measurement.
+    """
+
+    venue_id: str = Field(min_length=1)
+    venue_version: str = Field(min_length=1)
+    field_id: str = Field(min_length=1)
+    calibrated: bool
+    """Whether the field was calibrated against what the venue ships."""
+    reason: CalibrationAbsentReason | None = None
+    """Why there is none, when there is none."""
+    walk_count: NonNegativeInt = 0
+    """How many walks the venue ships."""
+    measurement_kind: MeasurementKind | None = None
+    """``recorded`` only when every walk the venue ships was; otherwise
+    ``synthetic_reference``. ``None`` when the venue ships no walk."""
+    field_origin: DataOrigin
+    """What stands behind the field that was calibrated: which tracer made it, and whether it was
+    asked of another."""
+    measurement_origin: DataOrigin | None = None
+    """What stands behind the readings: a ``Collected Data Asset``, or the venue's geometry when a
+    program made them."""
+    fit: BiasRegressionResponse | None = None
+    """The answer of the fit, with the error before it, its error on the readings it was fitted
+    on and its ``Hold-out Error``."""
+
+    @model_validator(mode="after")
+    def _a_calibration_either_gives_its_fit_or_says_why_it_has_none(self) -> Self:
+        has_one = self.fit is not None
+        if has_one != self.calibrated or has_one == (self.reason is not None):
+            raise ValueError(
+                "a calibration that gives a fit is calibrated and gives no reason; one that gives"
+                " none says why it has none"
+            )
+        return self
 
 
 def grid_points(grid: CoverageGridSpec) -> tuple[npt.NDArray[np.float64], list[float], list[float]]:
@@ -140,6 +247,11 @@ class CoverageService:
         """
         self._cache = cache if cache is not None else OcclusionCache()
         self._fields: dict[str, CoverageFieldResponse] = {}
+        #: The field each ``Calibration`` made, by the id of the field it calibrates, with the
+        #: version of the venue whose walks it was calibrated against. It is what
+        #: :meth:`calibrated_field` answers again; a corrected field kept by the fit of one named
+        #: walk, under the same name, is not a ``Calibration`` and is not answered in its place.
+        self._calibrated: dict[str, tuple[str, CoverageFieldResponse]] = {}
 
     def keep(self, field: CoverageFieldResponse) -> CoverageFieldResponse:
         """Keep a computed field under its id, forgetting the oldest beyond the bound."""
@@ -169,7 +281,8 @@ class CoverageService:
 
         ``grid.method`` names who is asked to trace the paths. ``sionna_rt`` is served by Sionna RT
         where it is installed; where it is not, the built-in ray caster traces them, and the field
-        says in its ``source`` which of the two made it.
+        says in its ``source`` which of the two made it. The gateway fills ``method`` in with the
+        host's default where a request names none (ADR-0016): Sionna RT where the host has it.
         """
         if scenario is None:
             raise SchemaValidationError(
@@ -309,32 +422,46 @@ class CoverageService:
     def fit_measured_bias(
         self,
         field: CoverageFieldResponse,
-        measured: Sequence[MeasuredPoint],
+        measured: Measured,
         *,
         make_corrected: bool = True,
     ) -> BiasRegressionResponse:
-        """Fit how far ``field`` is from what a measured walk found, and correct it.
+        """Fit how far ``field`` is from what was measured, and correct it by the fit.
 
-        The fit is a straight line from the field to the measurement — the measurement as a
-        multiple of the model plus an offset — by ordinary least squares over every measured point
-        whose position lies on the field's grid. What the line leaves unexplained is reported as
-        the mean absolute and the root mean square error, and as the share of the variance it does
-        explain.
+        The fit is a ``Calibration``: a straight line from the field to the measurement — the
+        measurement as a multiple of the model plus an offset — by ordinary least squares. Every
+        reading whose position lies on the field's grid takes part, and the readings are divided
+        before anything is fitted. Given several walks, all but the last are fitted on and the
+        last is held out; given one walk, the last third of its readings, in the order they were
+        taken, is held out. A walk too short to hold anything out is fitted on whole.
+
+        The answer reports the line's error on the readings it was fitted on (``mae_db``,
+        ``rmse_db``, and the share of the variance it explains), its ``Hold-out Error`` on the
+        readings held out, and the field's error on those before any calibration. It also says
+        whether the readings were recorded or made as synthetic reference data, when what gave
+        them said.
 
         With ``make_corrected`` a second field is made, with the fitted line applied to every
         point, kept under a new id and marked ``measured_calibrated``: its confidence level is
-        ``HYBRID_CALIBRATED``, as that of a model corrected by measurement is.
+        ``HYBRID_CALIBRATED``, as that of a model corrected by measurement is. Its grid names the
+        tracer that made the model under the line, so that a field calibrated on one asked of
+        Sionna RT and answered by the built-in caster is not passed off as Sionna RT's.
+
+        A reading on none of the field's points fits nothing. The answer then counts no sample,
+        names no corrected field — no field is kept as calibrated, since nothing corrected it —
+        and carries the confidence of the field as it stands.
         """
-        model_values, measured_values = self._paired(field, measured)
-        sample_count = len(measured_values)
-        if sample_count < 2 or len(set(model_values)) < 2:
+        fitted, held_out, held_out_by, measurement_kind = self._divided(field, measured)
+        model_values, measured_values = fitted.model, fitted.measured
+        sample_count = len(fitted) + len(held_out)
+        if len(model_values) < 2 or len(set(model_values)) < 2:
             slope, intercept = 1.0, 0.0
-            if sample_count:
+            if model_values:
                 intercept = float(np.mean(np.asarray(measured_values) - np.asarray(model_values)))
             r_squared = None
             residuals = (
                 np.asarray(measured_values) - (slope * np.asarray(model_values) + intercept)
-                if sample_count
+                if model_values
                 else np.zeros(0)
             )
         else:
@@ -345,25 +472,8 @@ class CoverageService:
             total = float(((observed - observed.mean()) ** 2).sum())
             r_squared = float(1.0 - (residuals**2).sum() / total) if total > 0.0 else None
         corrected_id: str | None = None
-        if make_corrected:
-            corrected = self.keep(
-                CoverageFieldResponse(
-                    field_id=f"{field.field_id}-calibrated",
-                    venue_id=field.venue_id,
-                    venue_version=field.venue_version,
-                    grid=field.grid,
-                    source="measured_calibrated",
-                    metric=field.metric,
-                    unit=field.unit,
-                    values=tuple(
-                        tuple(slope * float(value) + intercept for value in row)
-                        for row in field.values
-                    ),
-                    confidence_level=ConfidenceLevel.HYBRID_CALIBRATED,
-                    artifact_sha256=None,
-                )
-            )
-            corrected_id = corrected.field_id
+        if make_corrected and sample_count:
+            corrected_id = self._corrected(field, slope, intercept).field_id
         return BiasRegressionResponse(
             field_id=field.field_id,
             sample_count=sample_count,
@@ -373,7 +483,200 @@ class CoverageService:
             mae_db=float(np.abs(residuals).mean()) if len(residuals) else 0.0,
             rmse_db=float(np.sqrt((residuals**2).mean())) if len(residuals) else 0.0,
             corrected_field_id=corrected_id,
-            confidence_level=ConfidenceLevel.HYBRID_CALIBRATED,
+            confidence_level=(
+                ConfidenceLevel.HYBRID_CALIBRATED
+                if sample_count
+                else ConfidenceLevel.MODEL_ASSUMPTION
+            ),
+            held_out_count=len(held_out),
+            held_out_by=held_out_by,
+            **_hold_out_errors(held_out, slope, intercept),
+            measurement_kind=measurement_kind,
+        )
+
+    def _corrected(
+        self, field: CoverageFieldResponse, slope: float, intercept: float
+    ) -> CoverageFieldResponse:
+        """``field`` with the line applied at every point, kept as a calibrated field.
+
+        The calibrated field's grid names who traced the model under the line — the field's own
+        ``source``, where that is a tracer — in place of who was asked of the field it corrects.
+        """
+        tracer = field.source if field.source in (BUILT_IN_RAY_CASTER, SIONNA_RT) else None
+        return self.keep(
+            CoverageFieldResponse(
+                field_id=f"{field.field_id}-calibrated",
+                venue_id=field.venue_id,
+                venue_version=field.venue_version,
+                grid=field.grid
+                if tracer is None
+                else field.grid.model_copy(update={"method": tracer}),
+                source="measured_calibrated",
+                metric=field.metric,
+                unit=field.unit,
+                values=tuple(
+                    tuple(slope * float(value) + intercept for value in row) for row in field.values
+                ),
+                confidence_level=ConfidenceLevel.HYBRID_CALIBRATED,
+                artifact_sha256=None,
+            )
+        )
+
+    def _divided(
+        self, field: CoverageFieldResponse, measured: Measured
+    ) -> tuple[_Readings, _Readings, Literal["walk", "group"] | None, MeasurementKind | None]:
+        """The readings ``measured`` holds, paired with the field, in the part the line is fitted
+        on and the part held out; how the held-out part was chosen; and what the readings are.
+
+        Walks none of whose readings lies on the field's grid are left out altogether, since they
+        can neither be fitted on nor held out. What is left is divided by walk where there are two
+        or more, and by group where there is one.
+        """
+        if isinstance(measured, MeasuredWalk):
+            walks = [measured]
+        elif measured and isinstance(measured[0], MeasuredWalk):
+            walks = [walk for walk in measured if isinstance(walk, MeasuredWalk)]
+        else:
+            readings = [point for point in measured if isinstance(point, MeasuredPoint)]
+            return (*_by_group(_Readings(*self._paired(field, readings))), None)
+        paired = [(walk, _Readings(*self._paired(field, walk.points))) for walk in walks]
+        paired = [(walk, readings) for walk, readings in paired if readings[0]]
+        if not paired:
+            return (_Readings([], []), _Readings([], []), None, None)
+        kind = _measurement_kind_of(walk for walk, _ in paired)
+        if len(paired) == 1:
+            return (*_by_group(paired[0][1]), kind)
+        fitted = _joined(readings for _, readings in paired[:-1])
+        return (fitted, paired[-1][1], "walk", kind)
+
+    def calibrate(
+        self,
+        field: CoverageFieldResponse,
+        venue: TwinVenue,
+        read: Callable[[str, str], bytes],
+    ) -> CoverageCalibration:
+        """Calibrate ``field`` against every walk ``venue`` ships, and say what the calibration is.
+
+        The walks are fitted on, all but the last, which is held out (:meth:`fit_measured_bias`),
+        and the calibrated field is kept under its id. The answer says whether the venue is
+        calibrated at all: a venue that ships no measured walk is not, and neither is one whose
+        walks say nothing at the field's grid.
+
+        ``read`` returns the bytes of a stored document at an address, once they have been found
+        to hash to the digest the venue records for it.
+        """
+        walks = self.walks_of(venue, read)
+        of_the_field: dict[str, Any] = {
+            "venue_id": venue.venue_id,
+            "venue_version": venue.version,
+            "field_id": field.field_id,
+            "walk_count": len(walks),
+            "field_origin": origin_of_field(field),
+        }
+        if not walks:
+            return CoverageCalibration(**of_the_field, calibrated=False, reason="no_measurement")
+        fit = self.fit_measured_bias(field, walks)
+        if fit.sample_count == 0:
+            # Nothing was fitted, so nothing corrected the field: no calibration of it is held,
+            # and the venue is said not to be calibrated. What the venue's walks are is said all
+            # the same.
+            self._calibrated.pop(field.field_id, None)
+            kind = _measurement_kind_of(walks)
+            return CoverageCalibration(
+                **of_the_field,
+                calibrated=False,
+                reason="no_measured_point_on_the_field",
+                measurement_kind=kind,
+                measurement_origin=_measurement_origin(kind),
+            )
+        self._remember_calibrated(
+            field.field_id, venue.version, self._fields[f"{field.field_id}-calibrated"]
+        )
+        return CoverageCalibration(
+            **of_the_field,
+            calibrated=True,
+            measurement_kind=fit.measurement_kind,
+            measurement_origin=_measurement_origin(fit.measurement_kind),
+            fit=fit,
+        )
+
+    def _remember_calibrated(
+        self, field_id: str, venue_version: str, calibrated: CoverageFieldResponse
+    ) -> None:
+        """Keep the ``Calibration`` made of the field ``field_id`` against the walks of the venue
+        version ``venue_version``, forgetting the oldest beyond the bound of kept fields."""
+        self._calibrated[field_id] = (venue_version, calibrated)
+        while len(self._calibrated) > MAX_KEPT_FIELDS:
+            del self._calibrated[next(iter(self._calibrated))]
+
+    def calibrated_field(
+        self,
+        field: CoverageFieldResponse,
+        venue: TwinVenue,
+        read: Callable[[str, str], bytes],
+    ) -> CoverageFieldResponse:
+        """``field`` with its ``Calibration`` against the walks of ``venue`` applied, calibrating
+        it now if none is held yet.
+
+        The calibration answered again is the one :meth:`calibrate` made of this field against
+        this version of the venue, and nothing else kept under the calibrated name stands in its
+        place: not the fit of one named walk, not a calibration made against another version of
+        the venue's walks. Asking again fits nothing a second time. A venue that has no calibration
+        — it ships no measured walk, or none of its readings lies on the field's grid — is
+        refused: the venue is not calibrated, and the refusal says so.
+        """
+        made = self._calibrated.get(field.field_id)
+        if (
+            made is not None
+            and made[0] == venue.version
+            and self._fields.get(made[1].field_id) is made[1]
+        ):
+            return made[1]
+        calibration = self.calibrate(field, venue, read)
+        if not calibration.calibrated:
+            why = {
+                "no_measurement": "it ships no measured walk",
+                "no_measured_point_on_the_field": "none of its measured readings lies on the"
+                " field's grid",
+            }[calibration.reason if calibration.reason is not None else "no_measurement"]
+            raise SchemaValidationError(
+                f"the venue {venue.venue_id!r} is not calibrated: {why}, so the field"
+                f" {field.field_id!r} cannot be calibrated against it",
+                details={
+                    "venue_id": venue.venue_id,
+                    "field_id": field.field_id,
+                    "reason": "venue_not_calibrated",
+                    "cause": calibration.reason,
+                },
+            )
+        return self._fields[f"{field.field_id}-calibrated"]
+
+    def shipped_field_of(
+        self, venue: TwinVenue, field_id: str, read: Callable[[str, str], bytes]
+    ) -> CoverageFieldResponse | None:
+        """A ray field ``venue`` ships under ``field_id``, read from the document it names, or
+        ``None`` when the venue ships no ray field of that id.
+
+        ``read`` returns the bytes of a stored document at an address, once they have been found
+        to hash to the digest the venue records for it.
+        """
+        for reference in venue.precomputed_fields:
+            if reference.field_id == field_id and reference.kind == "ray_field":
+                return CoverageFieldResponse.model_validate_json(
+                    read(reference.uri, reference.artifact_sha256)
+                )
+        return None
+
+    def walks_of(
+        self, venue: TwinVenue, read: Callable[[str, str], bytes]
+    ) -> tuple[MeasuredWalk, ...]:
+        """Every measured walk ``venue`` ships, in the order its document lists them."""
+        return tuple(
+            walk
+            for reference in venue.precomputed_fields
+            if reference.kind == "measured_walk"
+            for walk in (self.measured_walk_of(venue, reference.field_id, read),)
+            if walk is not None
         )
 
     def _paired(
@@ -406,9 +709,11 @@ class CoverageService:
         venue: TwinVenue,
         field_id: str,
         read: Callable[[str, str], bytes],
-    ) -> list[MeasuredPoint] | None:
-        """The readings of a measured walk the venue ships, or ``None`` when it ships none of
-        that id.
+    ) -> MeasuredWalk | None:
+        """A measured walk the venue ships, or ``None`` when it ships none of that id.
+
+        The walk says whether a campaign recorded its readings or a program made them as
+        synthetic reference data (:func:`measurement_kind_of`).
 
         ``read`` returns the bytes of a stored document at an address, once they have been found
         to hash to the digest the venue records for it.
@@ -419,7 +724,11 @@ class CoverageService:
             document = RealtimeEventBatch.model_validate_json(
                 read(reference.uri, reference.artifact_sha256)
             )
-            return measured_points_of(document)
+            return MeasuredWalk(
+                walk_id=reference.field_id,
+                points=tuple(measured_points_of(document)),
+                measurement_kind=measurement_kind_of(reference),
+            )
         return None
 
 
@@ -465,6 +774,87 @@ def _least_squares(
     middle = model - model.mean()
     slope = float((middle * (observed - observed.mean())).sum() / (middle**2).sum())
     return slope, float(observed.mean() - slope * model.mean())
+
+
+class _Readings(NamedTuple):
+    """Readings paired with a field: what the field says at them and what was measured there,
+    reading by reading, in the order they were paired."""
+
+    model: list[float]
+    measured: list[float]
+
+    def __len__(self) -> int:
+        return len(self.model)
+
+
+def _by_group(paired: _Readings) -> tuple[_Readings, _Readings, Literal["group"] | None]:
+    """One walk's paired readings, divided by group: the last third held out, the rest fitted on.
+
+    The readings are in the order the walk took them, so the held-out groups are the last part of
+    the walk. A walk of fewer than three readings holds nothing out.
+    """
+    held_out = len(paired) // 3
+    cut = len(paired) - held_out
+    return (
+        _Readings(paired.model[:cut], paired.measured[:cut]),
+        _Readings(paired.model[cut:], paired.measured[cut:]),
+        "group" if held_out else None,
+    )
+
+
+def _joined(parts: Iterable[_Readings]) -> _Readings:
+    """Several walks' paired readings as one, in the order of the walks."""
+    walks = list(parts)
+    return _Readings(
+        [value for part in walks for value in part.model],
+        [value for part in walks for value in part.measured],
+    )
+
+
+def _hold_out_errors(
+    held_out: _Readings, slope: float, intercept: float
+) -> dict[str, float | None]:
+    """The errors on the readings held out, as the fields of the fit's answer that carry them:
+    the field's before any calibration, and the fitted line's."""
+    model, observed = held_out.model, held_out.measured
+    if not model:
+        return {
+            "uncalibrated_mae_db": None,
+            "uncalibrated_rmse_db": None,
+            "held_out_mae_db": None,
+            "held_out_rmse_db": None,
+        }
+    before = np.asarray(observed) - np.asarray(model)
+    after = np.asarray(observed) - (slope * np.asarray(model) + intercept)
+    return {
+        "uncalibrated_mae_db": float(np.abs(before).mean()),
+        "uncalibrated_rmse_db": float(np.sqrt((before**2).mean())),
+        "held_out_mae_db": float(np.abs(after).mean()),
+        "held_out_rmse_db": float(np.sqrt((after**2).mean())),
+    }
+
+
+def _measurement_kind_of(walks: Iterable[MeasuredWalk]) -> MeasurementKind:
+    """What readings made of these walks are: ``recorded`` only when every walk was, otherwise
+    synthetic reference data."""
+    return (
+        "recorded"
+        if all(walk.measurement_kind == "recorded" for walk in walks)
+        else "synthetic_reference"
+    )
+
+
+def _measurement_origin(kind: MeasurementKind | None) -> DataOrigin | None:
+    """What stands behind readings of ``kind``, in the terms of the glossary's ``Data Origin``."""
+    if kind is None:
+        return None
+    if kind == "recorded":
+        return DataOrigin(kind="collected_data", computed_by=MEASUREMENT)
+    return DataOrigin(
+        kind="geometry",
+        computed_by=SYNTHETIC_REFERENCE,
+        note="made by a program from the venue's own geometry: not a measurement",
+    )
 
 
 def _less_trusted(*levels: ConfidenceLevel) -> ConfidenceLevel:

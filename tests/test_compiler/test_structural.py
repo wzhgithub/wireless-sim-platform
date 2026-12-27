@@ -77,6 +77,10 @@ EXTRA_MACS = (
     _primitive("mac.no_rx.v1", PrimitiveCategory.MAC),  # states it has no receiver
 )
 ENGINE_PRIMITIVES = (PHY_STACK, *EXTRA_MACS)
+#: The MAC by which a station grants the blocks of its uplink, and by which the terminals it
+#: serves wait for its grants.
+UL_GRANT = "mac.ul_grant.v1"
+GRANTING_PRIMITIVES = (*ENGINE_PRIMITIVES, _primitive(UL_GRANT, PrimitiveCategory.MAC))
 
 
 def single_interface_profile(
@@ -188,6 +192,62 @@ def test_duplicate_radio_interface_id_inside_a_profile_is_rejected() -> None:
     error = compile_expect_violation(pair_scenario(node_profiles={"terminal": profile}))
 
     assert "rf0" in error.message
+
+
+def granted_uplink_scenario(
+    *,
+    station_stack: str = UL_GRANT,
+    terminal_stack: str = UL_GRANT,
+    station_role: NodeRole = NodeRole.GATEWAY,
+) -> ScenarioSpec:
+    """A station linked from one terminal by an access link, each mounting the MAC named."""
+    return pair_scenario(
+        node_profiles={
+            "station": single_interface_profile("station", station_role, stack=station_stack),
+            "terminal": single_interface_profile(
+                "terminal", NodeRole.TERMINAL, stack=terminal_stack
+            ),
+        },
+        nodes={
+            "station": HeterogeneousNodeSpec(node_id="station", profile_id="station"),
+            "terminal": HeterogeneousNodeSpec(node_id="terminal", profile_id="terminal"),
+        },
+        logical_links={"up": link("up", "terminal", "rf0", "station", "rf0", LinkRole.ACCESS)},
+    )
+
+
+def test_a_station_that_grants_the_uplink_and_its_terminals_mount_the_same_mac() -> None:
+    """``mac.ul_grant.v1`` is mounted at both ends of a link or at neither. A terminal that
+    mounts it transmits only with a grant, so it must send to a station that grants them; and a
+    station that grants them must not be sent to by a terminal that transmits by its own
+    schedule, which would speak over the grants."""
+    compile_scenario(
+        granted_uplink_scenario(), engine_manifest(extra_primitives=GRANTING_PRIMITIVES)
+    )
+
+    for station_stack, terminal_stack in (("mac.tdma.v1", UL_GRANT), (UL_GRANT, "mac.tdma.v1")):
+        with pytest.raises(SemanticValidationError) as exc_info:
+            compile_scenario(
+                granted_uplink_scenario(station_stack=station_stack, terminal_stack=terminal_stack),
+                engine_manifest(extra_primitives=GRANTING_PRIMITIVES),
+            )
+        error = assert_error(exc_info, "SEMANTIC_VALIDATION_ERROR", 422)
+
+        assert UL_GRANT in error.message
+        assert "'station/rf0'" in error.message and "'terminal/rf0'" in error.message
+
+
+def test_a_terminal_that_waits_for_grants_cannot_send_to_another_terminal() -> None:
+    """Both ends mount ``mac.ul_grant.v1``, but the one that waits for a grant would wait for
+    ever: the other is a terminal too, and grants nothing."""
+    with pytest.raises(SemanticValidationError) as exc_info:
+        compile_scenario(
+            granted_uplink_scenario(station_role=NodeRole.TERMINAL),
+            engine_manifest(extra_primitives=GRANTING_PRIMITIVES),
+        )
+    error = assert_error(exc_info, "SEMANTIC_VALIDATION_ERROR", 422)
+
+    assert "'terminal/rf0'" in error.message and "'station/rf0'" in error.message
 
 
 # --------------------------------------------------------------------------

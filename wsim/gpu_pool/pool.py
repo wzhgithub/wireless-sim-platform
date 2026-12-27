@@ -13,6 +13,16 @@ counting semaphore bounded by ``max_slots`` — waiting at most the request's ``
 (built by the policy's factory the first time that slot serves it), so two batches in flight never
 touch the same policy object, and no state is shared between slots.
 
+A policy that computes with a model
+-----------------------------------
+A policy says so by offering ``bind_device`` (:mod:`wsim.gpu_pool.model_policy`). The pool hands
+it, on every slot it is built on, the device the host has — ``model_device``, CUDA where PyTorch
+reports it and the CPU elsewhere (:func:`~wsim.gpu_pool.model_compute_device`) — before its first
+batch, and the batch is computed there, inside the slot's permit like any other. On a host without
+the device the same policy computes on the CPU; a policy whose actions are quantised therefore
+computes the same actions on both. What was handed to each policy is kept in ``model_policies()``,
+which a run's manifest records (``RunManifest.model_policies``).
+
 Determinism
 -----------
 The pool holds nothing of a run. A request carries its own views, state, blackboard snapshot and
@@ -35,7 +45,8 @@ from wsim.contracts import (
 from wsim.contracts.errors import ControlTimeoutError
 from wsim.contracts.ipc import GpuPoolStats, TickBatchRequest, TickBatchResponse, WorkerHealth
 from wsim.contracts.protocols import GpuInferencePool
-from wsim.gpu_pool.device import ComputeDevice, detect_compute_device
+from wsim.gpu_pool.device import ComputeDevice, detect_compute_device, model_compute_device
+from wsim.gpu_pool.model_policy import ModelPolicyBinding, hand_device
 from wsim.runtime.control_bridge import invoke_tick_batch
 
 PolicyFactory = Callable[[], ControlPolicyPlugin]
@@ -74,8 +85,12 @@ class SharedGpuInferencePool(GpuInferencePool):
             raise ValueError("max_slots must be a positive integer")
         self.max_slots = max_slots
         self.pool_id = pool_id
+        #: What this host offers, for provenance: the accelerator PyTorch reports, MPS included.
         self.device = device if device is not None else detect_compute_device()
+        #: The device a policy that computes with a model is handed here: CUDA, else the CPU.
+        self.model_device = model_compute_device(self.device)
         self._factories: dict[tuple[str, str], PolicyFactory] = dict(policies)
+        self._model_policies: dict[tuple[str, str], ModelPolicyBinding] = {}
         self._slots = [_Slot(index) for index in range(max_slots)]
         self._free: list[_Slot] = list(reversed(self._slots))
         self._permits = threading.BoundedSemaphore(max_slots)
@@ -107,6 +122,7 @@ class SharedGpuInferencePool(GpuInferencePool):
                     details={"reason": "pool_closed", "pool_id": self.pool_id},
                 )
             self._factories[(plugin_id, plugin_version)] = factory
+            self._model_policies.pop((plugin_id, plugin_version), None)
             for slot in self._slots:  # already-built instances belong to the previous registration
                 slot.policies.pop((plugin_id, plugin_version), None)
 
@@ -159,6 +175,15 @@ class SharedGpuInferencePool(GpuInferencePool):
             self._batches_served += 1
             self._targets_served += targets
         return response.model_copy(update={"worker_slot_id": f"slot-{slot.index}"})
+
+    def model_policies(self) -> dict[tuple[str, str], ModelPolicyBinding]:
+        """Every policy of the pool that computes with a model, by ``(plugin_id, plugin_version)``,
+        with the device it was handed and the digest of the weights it declared.
+
+        A policy appears once a slot has built it, which is the first batch served for it.
+        """
+        with self._lock:
+            return dict(self._model_policies)
 
     def stats(self) -> GpuPoolStats:
         """A consistent snapshot of the pool's counters."""
@@ -248,5 +273,10 @@ class SharedGpuInferencePool(GpuInferencePool):
                     " ControlPolicyPlugin",
                     details={"reason": "not_a_control_policy_plugin", "plugin_id": key[0]},
                 )
+            # A model policy takes the device before its first batch, here as on every slot.
+            handed = hand_device(policy, self.model_device)
+            if handed is not None:
+                with self._lock:
+                    self._model_policies[key] = handed
             slot.policies[key] = policy
         return policy

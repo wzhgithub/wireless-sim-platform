@@ -7,11 +7,13 @@ path, loses again behind a body, and is harder to hear next to another transmitt
 from __future__ import annotations
 
 import math
+import sys
 from time import perf_counter
 from typing import Any
 
 import numpy as np
 import pytest
+from test_engine_ref_twin.test_geometry_propagation import FakeSionnaRt, install
 from test_gateway_and_cli.support import model
 
 from presets_examples.venues import build_builtin_catalog
@@ -208,7 +210,7 @@ def test_an_estimate_answers_well_inside_fifty_milliseconds(bundle_id: str) -> N
 def test_an_edit_on_the_largest_venue_is_estimated_at_once_once_its_paths_are_traced() -> None:
     """The first estimate of the 312-building campus traces a path for every terminal and station;
     an edit that follows retraces none, and answers inside fifty milliseconds."""
-    scene = SCENES["campus-binjiang-riverfront"]
+    scene = SCENES["campus-binjiang-uplink-grant"]
     obstacles = VENUES["campus-binjiang"].obstacles
     estimator = LiveEstimator()
     estimator.estimate(scene, obstacles)
@@ -411,17 +413,29 @@ def test_a_wall_leaves_a_shadow_in_the_field() -> None:
     assert shadow[10][7] == pytest.approx(open_field.values[10][7])
 
 
-def test_a_field_asked_of_sionna_rt_is_labelled_by_who_really_traced_it() -> None:
+def test_a_field_asked_of_sionna_rt_is_labelled_by_who_really_traced_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The label follows what traced the field, whatever this host has installed."""
     scene = scene_of(nodes=ONE_STATION, links=(("ue", "bs"),))
     service = CoverageService()
+    asked_of_sionna = GRID.model_copy(update={"method": "sionna_rt"})
 
-    field = service.field(
-        empty_venue(), GRID.model_copy(update={"method": "sionna_rt"}), scene.scenario
-    )
-
-    assert field.source == "builtin_ray_caster"  # Sionna RT is not installed on this host
+    # Where Sionna RT is not installed, the built-in ray caster answers and the field says so.
+    monkeypatch.setitem(sys.modules, "sionna", None)
+    monkeypatch.setitem(sys.modules, "sionna.rt", None)
+    field = service.field(empty_venue(), asked_of_sionna, scene.scenario)
     built_in = service.field(empty_venue(), GRID, scene.scenario)
+
+    assert field.source == "builtin_ray_caster"
     assert np.asarray(field.values) == pytest.approx(np.asarray(built_in.values), abs=0.5)
+
+    # Where it is, it answers, and the field says that too.
+    install(monkeypatch, FakeSionnaRt())
+    field = service.field(empty_venue(), asked_of_sionna, scene.scenario)
+
+    assert field.source == "sionna_rt"
+    assert not np.allclose(np.asarray(field.values), np.asarray(built_in.values), atol=0.5)
 
 
 def test_a_grid_too_fine_to_compute_is_refused() -> None:
@@ -491,8 +505,9 @@ def test_a_walk_is_fitted_by_a_line_that_the_field_IS_CORRECTED_BY() -> None:
 def test_a_walk_measured_in_the_laboratory_bring_its_field_closer_to_what_was_measured(
     store: SqliteArtifactStore,
 ) -> None:
-    """The laboratory ships three measured walks. Fitting a field of the venue to one of them
-    leaves less error between the field and the walk than the field had uncorrected."""
+    """The laboratory ships three walks of synthetic reference data. Fitting a field of the venue
+    to one of them leaves less error between the field and the walk than the field had
+    uncorrected."""
     with TwinStore(store) as twin_store:
         seed_builtin_twin_catalog(twin_store)
     lab = VENUES["lab-studio"]
@@ -501,12 +516,14 @@ def test_a_walk_measured_in_the_laboratory_bring_its_field_closer_to_what_was_me
     grid = CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0)
     field = service.field(lab, grid, SCENES["lab-studio-patrol"].scenario)
     walk = service.measured_walk_of(lab, "walk-test-1", read)
-    assert walk and len(walk) > 20
+    assert walk and len(walk.points) > 20
 
     fit = service.fit_measured_bias(field, walk)
 
     assert fit.confidence_level is ConfidenceLevel.HYBRID_CALIBRATED
     assert fit.sample_count >= 20
-    model, observed = service._paired(field, walk)
-    uncorrected = float(np.mean(np.abs(np.asarray(observed) - np.asarray(model))))
-    assert fit.mae_db < uncorrected
+    # On the readings held out of the fit, the calibrated field is closer to the walk than the
+    # field was before any calibration; the walk says it is not a measurement.
+    assert fit.measurement_kind == "synthetic_reference"
+    assert fit.held_out_mae_db is not None and fit.uncalibrated_mae_db is not None
+    assert fit.held_out_mae_db < fit.uncalibrated_mae_db

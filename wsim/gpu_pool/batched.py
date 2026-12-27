@@ -16,6 +16,10 @@ Cross-host note: floating-point results of a matmul or ``tanh`` may differ in th
 CPUs and accelerators. A policy whose *actions* must be identical everywhere therefore quantises
 its output (an integer index, a value on a fixed grid) instead of publishing raw floats, and a
 GPU-backed policy reaches Level 1 reproduction through ``ACTION_LOG_REPLAY`` (ADR-0009).
+
+These primitives compute with NumPy or CuPy and ask for no device. A policy that computes with a
+model on the device the host has says so through :mod:`wsim.gpu_pool.model_policy` and is handed
+that device by the pool (ADR-0016); ``plugins_examples.trained_mcs_policy`` is the example.
 """
 
 from __future__ import annotations

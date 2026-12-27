@@ -13,14 +13,11 @@
  * stand above the tabs, in reach whatever page is open.
  */
 
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
-import type { RefObject } from "react"
+import { useContext, useEffect, useId, useLayoutEffect, useState } from "react"
 import { createPortal } from "react-dom"
 import type { ReactElement, ReactNode } from "react"
 import { cn } from "../../lib/utils"
 import { ConsoleBarContext } from "../../layout/consoleBar"
-import { WHOLE_ROOM } from "../viewport3d/TwinScene3D"
-import type { RoomInsets } from "../viewport3d/TwinScene3D"
 import { TerminologySwitcher } from "../terminology/TerminologySwitcher"
 import type { TwinStatusProps } from "./TwinStatusBar"
 import { TwinSimplification, TwinStatusBar, TwinStatusLine } from "./TwinStatusBar"
@@ -66,43 +63,6 @@ export interface TwinTimelineProps {
   /** What it offers beside its name. */
   readonly extra?: ReactNode
   readonly children: ReactNode
-}
-
-/**
- * The room the frame's floats leave the scene, in pixels from each of its edges: what the playback
- * bar takes at the foot. The scene keeps the point it looks at inside what is left, so that
- * nothing a person came to see stands under the bar; the controls themselves stay where the
- * reference pages put them.
- */
-export const WorkspaceRoomContext = createContext<RoomInsets>(WHOLE_ROOM)
-
-/** What the playback bar floating over the foot of the scene takes of the stage's room, read as either changes. */
-function usePlaybackInset(stage: RefObject<HTMLElement | null>, bar: RefObject<HTMLDivElement | null>, shown: boolean): number {
-  const [inset, setInset] = useState(0)
-  const read = (): void => {
-    const room = stage.current
-    const float = bar.current
-    const next = room !== null && float !== null && room.clientHeight > 0 ? Math.max(0, room.clientHeight - float.offsetTop + 8) : 0
-    setInset((current) => (current === next ? current : next))
-  }
-  useLayoutEffect(() => {
-    if (!shown) {
-      setInset(0)
-      return
-    }
-    read()
-    const room = stage.current
-    const float = bar.current
-    if (typeof ResizeObserver !== "function" || room === null || float === null) {
-      return
-    }
-    const observer = new ResizeObserver(read)
-    observer.observe(room)
-    observer.observe(float)
-    return () => observer.disconnect()
-    // The bar is read as it is shown or hidden; its own size and the room's are read by the observer.
-  }, [shown])
-  return inset
 }
 
 /** The tabs' own keyboard: the arrow keys move from one page to the next, as a tab list does. */
@@ -159,11 +119,6 @@ export function TwinWorkspaceFrame({
     }
   })
   const slot = slotElement ?? bar.slot.current
-  // The scene is drawn for the room the playback bar leaves it, as the bar's own size says.
-  const stageRef = useRef<HTMLElement | null>(null)
-  const playbackRef = useRef<HTMLDivElement | null>(null)
-  const taken = usePlaybackInset(stageRef, playbackRef, playback !== undefined)
-  const room = useMemo<RoomInsets>(() => ({ ...WHOLE_ROOM, bottom: taken }), [taken])
   return (
     <div className="twin-workspace" aria-label={WORKSPACE_TITLE}>
       {!bar.present && <TwinStatusBar {...status} words={<TerminologySwitcher className="w-44" />} />}
@@ -175,18 +130,14 @@ export function TwinWorkspaceFrame({
         slot,
       )}
       <div className="twin-workspace-body">
-        <section ref={stageRef} aria-label="场景" className="twin-workspace-stage">
-          <WorkspaceRoomContext.Provider value={room}>{stage}</WorkspaceRoomContext.Provider>
+        <section aria-label="场景" className="twin-workspace-stage">
+          {stage}
           {viewControls !== undefined && (
             <div role="toolbar" aria-label="场景上的控件" className="twin-float twin-float-view">
               {viewControls}
             </div>
           )}
-          {playback !== undefined && (
-            <div ref={playbackRef} className="twin-float twin-float-playback">
-              {playback}
-            </div>
-          )}
+          {playback !== undefined && <div className="twin-float twin-float-playback">{playback}</div>}
           {drawer}
         </section>
 

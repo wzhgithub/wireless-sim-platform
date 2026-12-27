@@ -115,6 +115,102 @@
       "title": "ConfidenceLevel",
       "type": "string"
     },
+    "Constellation": {
+      "additionalProperties": false,
+      "description": "A named set of ``Satellite Node`` s in one or more ``Orbital Shell`` s, defined apart from\nthe ``ScenarioSpec`` that says what communicates through it.\n\nEvery satellite of the constellation carries the same ``payload``. Its `Service Link` s to the\nterminals use ``service_band`` and its `Feeder Link` s to the ground use ``feeder_band``. The\nstations those links reach are ``feeder_stations``; a constellation that names none has one,\nin the city of the park — the default the owner chose, which a preset may replace by any\nnumber of stations anywhere.\n\nA station on the ground sees a satellite of the constellation while it stands at least\n``min_elevation_deg`` above the station's horizon: 10°, the lowest elevation TR 38.811\nevaluates a terminal at.",
+      "properties": {
+        "constellation_id": {
+          "minLength": 1,
+          "title": "Constellation Id",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "feeder_band": {
+          "enum": [
+            "L",
+            "S",
+            "Ku",
+            "Ka"
+          ],
+          "title": "Feeder Band",
+          "type": "string"
+        },
+        "feeder_stations": {
+          "default": [
+            {
+              "latitude_deg": 30.0,
+              "longitude_deg": 120.0,
+              "name": "园区城市信关站",
+              "station_id": "feeder-park"
+            }
+          ],
+          "items": {
+            "$ref": "#/$defs/FeederStation"
+          },
+          "title": "Feeder Stations",
+          "type": "array"
+        },
+        "min_elevation_deg": {
+          "default": 10.0,
+          "exclusiveMaximum": 90.0,
+          "minimum": 0.0,
+          "title": "Min Elevation Deg",
+          "type": "number"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Name",
+          "type": "string"
+        },
+        "payload": {
+          "default": "transparent",
+          "enum": [
+            "transparent",
+            "regenerative"
+          ],
+          "title": "Payload",
+          "type": "string"
+        },
+        "service_band": {
+          "enum": [
+            "L",
+            "S",
+            "Ku",
+            "Ka"
+          ],
+          "title": "Service Band",
+          "type": "string"
+        },
+        "shells": {
+          "items": {
+            "$ref": "#/$defs/OrbitalShell"
+          },
+          "minItems": 1,
+          "title": "Shells",
+          "type": "array"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "constellation_id",
+        "version",
+        "name",
+        "service_band",
+        "feeder_band",
+        "shells"
+      ],
+      "title": "Constellation",
+      "type": "object"
+    },
     "ControlScope": {
       "additionalProperties": false,
       "description": "Explicit target scope expanded statically during BuildPlan compilation.",
@@ -213,7 +309,8 @@
         "link_loss_or_snr",
         "interference_psd",
         "per_bler_table",
-        "archive_curve"
+        "archive_curve",
+        "ephemeris"
       ],
       "title": "DataAssetKind",
       "type": "string"
@@ -291,6 +388,41 @@
       "title": "FaultSpec",
       "type": "object"
     },
+    "FeederStation": {
+      "additionalProperties": false,
+      "description": "A ``Feeder Station``: the station on the ground whose antenna a satellite reaches over a\n``Feeder Link``. It stands at ``latitude_deg`` north and ``longitude_deg`` east, on the\nsurface of the Earth.",
+      "properties": {
+        "latitude_deg": {
+          "maximum": 90.0,
+          "minimum": -90.0,
+          "title": "Latitude Deg",
+          "type": "number"
+        },
+        "longitude_deg": {
+          "maximum": 180.0,
+          "minimum": -180.0,
+          "title": "Longitude Deg",
+          "type": "number"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "station_id": {
+          "minLength": 1,
+          "title": "Station Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "station_id",
+        "latitude_deg",
+        "longitude_deg"
+      ],
+      "title": "FeederStation",
+      "type": "object"
+    },
     "GapPolicy": {
       "enum": [
         "fail_fast",
@@ -300,6 +432,30 @@
       ],
       "title": "GapPolicy",
       "type": "string"
+    },
+    "GroundOrigin": {
+      "additionalProperties": false,
+      "description": "Where the origin of a scenario's positions stands on Earth.\n\nThe engine reads a node's ``position_m`` in the frame of a place — metres from the origin,\n``x`` to the east, ``y`` to the north and ``z`` up — and this says which place. The Earth is a\nsphere of 6,371 km, as in TR 38.811.",
+      "properties": {
+        "latitude_deg": {
+          "maximum": 90.0,
+          "minimum": -90.0,
+          "title": "Latitude Deg",
+          "type": "number"
+        },
+        "longitude_deg": {
+          "maximum": 180.0,
+          "minimum": -180.0,
+          "title": "Longitude Deg",
+          "type": "number"
+        }
+      },
+      "required": [
+        "latitude_deg",
+        "longitude_deg"
+      ],
+      "title": "GroundOrigin",
+      "type": "object"
     },
     "HeterogeneousNodeSpec": {
       "additionalProperties": false,
@@ -315,6 +471,17 @@
           "minLength": 1,
           "title": "Node Id",
           "type": "string"
+        },
+        "orbit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrbitSlot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "position_m": {
           "default": [
@@ -476,9 +643,22 @@
         "access",
         "relay",
         "backup",
-        "backbone"
+        "backbone",
+        "service",
+        "feeder",
+        "inter_satellite"
       ],
       "title": "LinkRole",
+      "type": "string"
+    },
+    "LoadLevel": {
+      "description": "How a scenario's traffic stands against the capacity of its network (Q37).\n\nA ``Scenario Preset`` that is built in several levels states the one each of its scenarios\nwas built for; the engine does not measure it, so a scenario that states none is unstated.",
+      "enum": [
+        "within_capacity",
+        "at_the_edge",
+        "over_capacity"
+      ],
+      "title": "LoadLevel",
       "type": "string"
     },
     "LockedPlugin": {
@@ -686,10 +866,96 @@
         "relay",
         "gateway",
         "passive_monitor",
-        "jammer"
+        "jammer",
+        "satellite"
       ],
       "title": "NodeRole",
       "type": "string"
+    },
+    "OrbitSlot": {
+      "additionalProperties": false,
+      "description": "Which ``Satellite Node`` of a ``Constellation`` a node is: its place in an ``Orbital Shell``.\n\nThe shell is named by ``shell_id``, and the satellite by its plane and its place in that plane,\nboth counted from zero. Where that satellite is at each simulation time follows from the\nshell's own numbers and nothing else (ADR-0015, \"Ephemerides\").",
+      "properties": {
+        "plane_index": {
+          "minimum": 0,
+          "title": "Plane Index",
+          "type": "integer"
+        },
+        "satellite_index": {
+          "minimum": 0,
+          "title": "Satellite Index",
+          "type": "integer"
+        },
+        "shell_id": {
+          "minLength": 1,
+          "title": "Shell Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "shell_id",
+        "plane_index",
+        "satellite_index"
+      ],
+      "title": "OrbitSlot",
+      "type": "object"
+    },
+    "OrbitalShell": {
+      "additionalProperties": false,
+      "description": "One ring of a ``Constellation``: the ``Orbit`` s of one altitude and one inclination.\n\n``altitude_km`` is the height above the Earth, which is a sphere of 6,371 km, and\n``inclination_deg`` the angle between the orbital plane and the equator, from 0 (an equatorial\norbit) to 180 (a retrograde one). The shell has ``plane_count`` orbital planes, spaced evenly\nin right ascension from ``raan_offset_deg``, and each carries ``satellites_per_plane``\nsatellites, spaced evenly along the plane.\n\nWhere each satellite is at the start of the simulation follows from these fields alone. The\nfirst satellite of the first plane starts at ``phase_offset_deg`` along its orbit; the\nsatellites of one plane are a full turn apart in ``satellites_per_plane`` equal steps; and the\npattern turns by ``phasing_factor_f`` steps of that size from each plane to the next — the\nphasing factor of a Walker delta pattern, from zero to one less than the number of planes. A\nphasing factor of zero starts every plane at the same place along the orbit.",
+      "properties": {
+        "altitude_km": {
+          "exclusiveMinimum": 0,
+          "title": "Altitude Km",
+          "type": "number"
+        },
+        "inclination_deg": {
+          "maximum": 180.0,
+          "minimum": 0.0,
+          "title": "Inclination Deg",
+          "type": "number"
+        },
+        "phase_offset_deg": {
+          "default": 0.0,
+          "title": "Phase Offset Deg",
+          "type": "number"
+        },
+        "phasing_factor_f": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Phasing Factor F",
+          "type": "integer"
+        },
+        "plane_count": {
+          "exclusiveMinimum": 0,
+          "title": "Plane Count",
+          "type": "integer"
+        },
+        "raan_offset_deg": {
+          "default": 0.0,
+          "title": "Raan Offset Deg",
+          "type": "number"
+        },
+        "satellites_per_plane": {
+          "exclusiveMinimum": 0,
+          "title": "Satellites Per Plane",
+          "type": "integer"
+        },
+        "shell_id": {
+          "minLength": 1,
+          "title": "Shell Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "shell_id",
+        "altitude_km",
+        "inclination_deg",
+        "plane_count",
+        "satellites_per_plane"
+      ],
+      "title": "OrbitalShell",
+      "type": "object"
     },
     "OutOfRangePolicy": {
       "enum": [
@@ -868,6 +1134,19 @@
           "title": "Base Seed",
           "type": "integer"
         },
+        "constellation_ref": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Constellation Ref"
+        },
         "data_bindings": {
           "default": [],
           "items": {
@@ -875,6 +1154,18 @@
           },
           "title": "Data Bindings",
           "type": "array"
+        },
+        "doppler_residual_hz": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doppler Residual Hz"
         },
         "duration_s": {
           "exclusiveMinimum": 0.0,
@@ -891,6 +1182,17 @@
           "title": "Faults",
           "type": "object"
         },
+        "ground_origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroundOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "interference_pruning": {
           "$ref": "#/$defs/InterferencePruningPolicy"
         },
@@ -900,6 +1202,17 @@
           },
           "title": "Jammers",
           "type": "object"
+        },
+        "load_level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoadLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "logical_links": {
           "additionalProperties": {
@@ -950,6 +1263,11 @@
           },
           "title": "Remove Ids",
           "type": "object"
+        },
+        "requires_sionna_rt": {
+          "default": false,
+          "title": "Requires Sionna Rt",
+          "type": "boolean"
         },
         "scenario_id": {
           "minLength": 1,
@@ -1105,6 +1423,17 @@
     "confidence_level": {
       "$ref": "#/$defs/ConfidenceLevel",
       "default": "model_assumption"
+    },
+    "constellation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Constellation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "control_dag": {
       "default": [],

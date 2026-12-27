@@ -1,9 +1,11 @@
 """Identifier conventions the compiler needs because the frozen contracts carry no explicit flags.
 
-Three compile-time invariants depend on facts the frozen models do not record explicitly:
+Four compile-time invariants depend on facts the frozen models do not record explicitly:
 
 * whether a propagation model applies no synthetic path loss / fading (``passthrough``);
 * whether a MAC primitive runs a receiver (forbidden on a ``JAMMER`` node);
+* whether a MAC primitive is the one a station grants its uplink by (mounted at both ends of a
+  link, or at neither);
 * whether a ``windowed_event`` names a raw per-packet callback.
 
 Each is derived from the identifier by a documented token rule, so engine builds, plugin authors,
@@ -60,6 +62,17 @@ _NO_RX_BIGRAMS = frozenset(
     }
 )
 _NO_RX_TOKENS = frozenset({"norecv", "noreceiver", "norx", "rxdisabled", "rxnone", "rxoff"})
+
+
+#: The MAC by which a ``Base Station`` grants the blocks of its uplink to the terminals attached
+#: to it, and by which those terminals wait for its grants. The reference engine declares it under
+#: the same identifier (``wsim.engine_ref.capability.UL_GRANT_MAC``).
+STATION_GRANTED_UPLINK_MAC = "mac.ul_grant.v1"
+
+
+def is_station_granted_uplink_mac(primitive_id: str) -> bool:
+    """True of the MAC a station grants its uplink by, which its terminals wait on."""
+    return primitive_id == STATION_GRANTED_UPLINK_MAC
 
 
 def is_rx_capable_mac(primitive_id: str) -> bool:
@@ -121,3 +134,16 @@ def is_raw_per_packet_trigger(event_kind: str) -> bool:
         return True
     compact = "".join(tokens)
     return any(form in compact for form in _CALLBACK_COMPACT_FORMS)
+
+
+# --- the mobility of a satellite ------------------------------------------------
+
+#: The one mobility primitive that is a ``Satellite Node``'s. A satellite's place follows from the
+#: ``Constellation`` it claims a satellite of and from the simulation time, never from its
+#: ``position_m``: the primitive takes no parameters, and the engine builds it per node (ADR-0015).
+ORBIT_MOBILITY = "mob.orbit.v1"
+
+
+def is_orbit_mobility(model_type: str) -> bool:
+    """True when a mobility model is the mobility of an orbit (``mob.orbit.v1``)."""
+    return model_type.lower() == ORBIT_MOBILITY

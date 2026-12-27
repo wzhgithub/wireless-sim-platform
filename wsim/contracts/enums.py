@@ -45,6 +45,10 @@ class NodeRole(StrEnum):
     GATEWAY = "gateway"
     PASSIVE_MONITOR = "passive_monitor"
     JAMMER = "jammer"
+    #: A `Satellite Node` (ADR-0015): it moves along an `Orbit` and carries traffic between the
+    #: ground and a `Constellation`. It is neither a relay nor a gateway: those the engine measures
+    #: as base stations on the ground.
+    SATELLITE = "satellite"
 
 
 class LinkRole(StrEnum):
@@ -52,6 +56,13 @@ class LinkRole(StrEnum):
     RELAY = "relay"
     BACKUP = "backup"
     BACKBONE = "backbone"
+    #: A `Service Link`: the radio path between a `Satellite Node` and a `Terminal Node` (ADR-0015).
+    SERVICE = "service"
+    #: A `Feeder Link`: the radio path between a `Satellite Node` and a `Feeder Station`.
+    FEEDER = "feeder"
+    #: An `Inter-Satellite Link`: the path between two `Satellite Node`s that never reaches the
+    #: ground.
+    INTER_SATELLITE = "inter_satellite"
 
 
 class DataAssetKind(StrEnum):
@@ -61,6 +72,9 @@ class DataAssetKind(StrEnum):
     PER_BLER_TABLE = "per_bler_table"
     #: A curve archived from an earlier simulation or field trial, kept to compare a run against.
     ARCHIVE_CURVE = "archive_curve"
+    #: An `Ephemeris` — the place of each satellite at each simulation time — imported from a
+    #: snapshot of two-line elements (ADR-0015).
+    EPHEMERIS = "ephemeris"
 
 
 class MaterializedIrKind(StrEnum):
@@ -206,6 +220,18 @@ class VenueKind(StrEnum):
     INDOOR_LAB = "indoor_lab"
     FACTORY = "factory"
     HIGH_SPEED_CORRIDOR = "high_speed_corridor"
+
+
+class LoadLevel(StrEnum):
+    """How a scenario's traffic stands against the capacity of its network (Q37).
+
+    A ``Scenario Preset`` that is built in several levels states the one each of its scenarios
+    was built for; the engine does not measure it, so a scenario that states none is unstated.
+    """
+
+    WITHIN_CAPACITY = "within_capacity"
+    AT_THE_EDGE = "at_the_edge"
+    OVER_CAPACITY = "over_capacity"
 
 
 class RealtimeEventType(StrEnum):

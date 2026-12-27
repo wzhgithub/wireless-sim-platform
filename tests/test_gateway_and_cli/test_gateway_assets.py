@@ -322,7 +322,12 @@ def test_an_unknown_adapter_is_refused(uploader: httpx.Client, store: SqliteArti
     assert response.status_code == 404
     envelope = response.json()
     assert envelope["error_code"] == "RESOURCE_NOT_FOUND"
-    assert "link_loss_or_snr" in envelope["details"]["known"]
+    known = envelope["details"]["known"]
+    assert "link_loss_or_snr" in known
+    # The ephemeris adapter is the platform's own and is of a kind the Digital Twin added, so it
+    # stands in both registries the list is read from; it is named once, as every adapter is.
+    assert known.count("ephemeris") == 1
+    assert len(known) == len(set(known))
     assert store.list_assets() == []
 
 

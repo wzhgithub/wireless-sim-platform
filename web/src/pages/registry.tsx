@@ -29,6 +29,10 @@ import { TwinWorkspace } from "../twin/workspace/TwinWorkspace"
 import { WORKSPACE_PART_PATH } from "../twin/workspace/workspaceRoutes"
 import { WORKSPACE_PART_TITLE } from "../twin/workspace/workspaceRoutes"
 import type { WorkspacePart } from "../twin/workspace/workspaceRoutes"
+import {
+  CONSTELLATION_VIEW_PATH,
+  ConstellationPage,
+} from "../twin/constellation/ConstellationPage"
 
 export interface ConsolePage {
   /** The route path under the console; also the address the navigation links to. */
@@ -122,6 +126,15 @@ export const CONSOLE_PAGES: readonly ConsolePage[] = [
   // The addresses of the nine pages the workspace gathered: each opens the workspace on the part
   // that page held, and none is listed in the navigation.
   ...WORKSPACE_PARTS.filter((part) => part !== "overview").map(workspacePage),
+  // The Constellation View stands at an address of its own and is in no navigation: it is reached
+  // by that address, and the Twin Workspace takes it in at the merge of the satellite line.
+  {
+    path: CONSTELLATION_VIEW_PATH,
+    title: "星座视图",
+    adminOnly: false,
+    inNavigation: false,
+    element: <ConstellationPage />,
+  },
 ]
 
 /** Where the console opens: its first page. */

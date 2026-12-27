@@ -187,6 +187,30 @@
       "title": "GapPolicy",
       "type": "string"
     },
+    "GroundOrigin": {
+      "additionalProperties": false,
+      "description": "Where the origin of a scenario's positions stands on Earth.\n\nThe engine reads a node's ``position_m`` in the frame of a place — metres from the origin,\n``x`` to the east, ``y`` to the north and ``z`` up — and this says which place. The Earth is a\nsphere of 6,371 km, as in TR 38.811.",
+      "properties": {
+        "latitude_deg": {
+          "maximum": 90.0,
+          "minimum": -90.0,
+          "title": "Latitude Deg",
+          "type": "number"
+        },
+        "longitude_deg": {
+          "maximum": 180.0,
+          "minimum": -180.0,
+          "title": "Longitude Deg",
+          "type": "number"
+        }
+      },
+      "required": [
+        "latitude_deg",
+        "longitude_deg"
+      ],
+      "title": "GroundOrigin",
+      "type": "object"
+    },
     "HeterogeneousNodeSpec": {
       "additionalProperties": false,
       "properties": {
@@ -201,6 +225,17 @@
           "minLength": 1,
           "title": "Node Id",
           "type": "string"
+        },
+        "orbit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrbitSlot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "position_m": {
           "default": [
@@ -362,9 +397,22 @@
         "access",
         "relay",
         "backup",
-        "backbone"
+        "backbone",
+        "service",
+        "feeder",
+        "inter_satellite"
       ],
       "title": "LinkRole",
+      "type": "string"
+    },
+    "LoadLevel": {
+      "description": "How a scenario's traffic stands against the capacity of its network (Q37).\n\nA ``Scenario Preset`` that is built in several levels states the one each of its scenarios\nwas built for; the engine does not measure it, so a scenario that states none is unstated.",
+      "enum": [
+        "within_capacity",
+        "at_the_edge",
+        "over_capacity"
+      ],
+      "title": "LoadLevel",
       "type": "string"
     },
     "LogicalLinkSpec": {
@@ -475,10 +523,39 @@
         "relay",
         "gateway",
         "passive_monitor",
-        "jammer"
+        "jammer",
+        "satellite"
       ],
       "title": "NodeRole",
       "type": "string"
+    },
+    "OrbitSlot": {
+      "additionalProperties": false,
+      "description": "Which ``Satellite Node`` of a ``Constellation`` a node is: its place in an ``Orbital Shell``.\n\nThe shell is named by ``shell_id``, and the satellite by its plane and its place in that plane,\nboth counted from zero. Where that satellite is at each simulation time follows from the\nshell's own numbers and nothing else (ADR-0015, \"Ephemerides\").",
+      "properties": {
+        "plane_index": {
+          "minimum": 0,
+          "title": "Plane Index",
+          "type": "integer"
+        },
+        "satellite_index": {
+          "minimum": 0,
+          "title": "Satellite Index",
+          "type": "integer"
+        },
+        "shell_id": {
+          "minLength": 1,
+          "title": "Shell Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "shell_id",
+        "plane_index",
+        "satellite_index"
+      ],
+      "title": "OrbitSlot",
+      "type": "object"
     },
     "OutOfRangePolicy": {
       "enum": [
@@ -760,6 +837,19 @@
       "title": "Base Seed",
       "type": "integer"
     },
+    "constellation_ref": {
+      "anyOf": [
+        {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Constellation Ref"
+    },
     "data_bindings": {
       "default": [],
       "items": {
@@ -767,6 +857,18 @@
       },
       "title": "Data Bindings",
       "type": "array"
+    },
+    "doppler_residual_hz": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Doppler Residual Hz"
     },
     "duration_s": {
       "exclusiveMinimum": 0.0,
@@ -783,6 +885,17 @@
       "title": "Faults",
       "type": "object"
     },
+    "ground_origin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GroundOrigin"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "interference_pruning": {
       "$ref": "#/$defs/InterferencePruningPolicy"
     },
@@ -792,6 +905,17 @@
       },
       "title": "Jammers",
       "type": "object"
+    },
+    "load_level": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LoadLevel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "logical_links": {
       "additionalProperties": {
@@ -842,6 +966,11 @@
       },
       "title": "Remove Ids",
       "type": "object"
+    },
+    "requires_sionna_rt": {
+      "default": false,
+      "title": "Requires Sionna Rt",
+      "type": "boolean"
     },
     "scenario_id": {
       "minLength": 1,

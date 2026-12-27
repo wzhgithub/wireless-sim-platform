@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from wsim.contracts.constellation import Constellation
 from wsim.contracts.ipc import TickBatchRequest, TickBatchResponse
 from wsim.contracts.models import (
     BuildPlan,
@@ -52,6 +53,9 @@ EXPORT_TARGETS: dict[str, type[BaseModel]] = {
     "playback_frame.schema.json": PlaybackFrame,
     "algorithm_benchmark_result.schema.json": AlgorithmBenchmarkResult,
     "terminology_profile.schema.json": TerminologyProfile,
+    # The satellites: a Constellation is a document apart from the ScenarioSpec, as a Twin Venue is
+    # (ADR-0015)
+    "constellation.schema.json": Constellation,
 }
 
 

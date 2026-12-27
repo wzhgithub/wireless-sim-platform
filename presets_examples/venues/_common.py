@@ -33,6 +33,7 @@ from wsim.contracts import (
     ModelSpecRef,
     NodeProfile,
     NodeRole,
+    PluginBinding,
     RadioInterfaceSpec,
     ScenarioSpec,
     TrafficFlowSpec,
@@ -40,6 +41,8 @@ from wsim.contracts import (
     VenueRoute,
     VenueSceneryItem,
 )
+from wsim.contracts.enums import LoadLevel
+from wsim.contracts.twin import SceneryKind
 
 #: The only primitive version the Python engine implements.
 PRIMITIVE_VERSION = "1.0.0"
@@ -110,6 +113,13 @@ def base_station_radio(
     )
 
 
+BASE_STATION_ACCESS_ANTENNA: tuple[str, Mapping[str, Any]] = (
+    "ant.directional.v1",
+    BASE_STATION_ANTENNA,
+)
+"""The antenna of a base station's access Radio Interface, as :func:`radio` takes it."""
+
+
 def profile(
     profile_id: str,
     role: NodeRole,
@@ -132,6 +142,54 @@ def standing_still() -> ModelSpecRef:
 def straight_line(velocity_mps: Position) -> ModelSpecRef:
     """``mob.linear.v1``: motion at one velocity, from wherever the node is placed."""
     return model("mob.linear.v1", velocity_mps=list(velocity_mps))
+
+
+def loop_from(
+    waypoints: Sequence[Position], distance_m: float
+) -> tuple[Position, tuple[Position, ...]]:
+    """A closed route begun ``distance_m`` metres along it: ``(where it begins, its corners from
+    there)``.
+
+    The corners are offsets in metres from the point the route begins at. The first of them is
+    zero, the rest follow in the order they are reached, and the last stands one leg before the
+    beginning again, so a closed route through them travels the whole loop and ends where it
+    began. A point that begins exactly at a corner of the route sets out from that corner.
+    """
+    total = path_length(waypoints, closed=True)
+    if total <= 0:
+        raise ValueError("a route needs at least one leg of positive length")
+    remaining = distance_m % total
+    corners = [*waypoints, waypoints[0]]
+    legs = [(start, end) for start, end in zip(corners, corners[1:], strict=False)]
+    index = 0
+    for number, (start, end) in enumerate(legs):
+        length = math.dist(start, end)
+        if length <= 0:
+            continue
+        index = number
+        if remaining < length - 1e-9:
+            break
+        remaining -= length
+        index = number + 1
+    origin = along(waypoints, distance_m, closed=True)
+    reached = [*corners[index + 1 :], *corners[1 : index + 1]]
+    while reached and math.dist(reached[-1], origin) <= 1e-6:
+        reached.pop()  # the corner the route begins at is not reached again: it is where it ends
+    return origin, tuple(
+        (snap(item[0] - origin[0], 6), snap(item[1] - origin[1], 6), snap(item[2] - origin[2], 6))
+        for item in reached
+    )
+
+
+def waypoint_loop(corners: Sequence[Position], *, speed_mps: float) -> ModelSpecRef:
+    """``mob.waypoints.v1`` over a closed loop: the ``corners`` are offsets in metres from the
+    node's position, which is where the loop begins, and it is travelled at ``speed_mps``."""
+    return model(
+        "mob.waypoints.v1",
+        waypoints_m=[list(corner) for corner in ((0.0, 0.0, 0.0), *corners)],
+        speed_mps=float(speed_mps),
+        closed_loop=True,
+    )
 
 
 def node(
@@ -220,8 +278,15 @@ def scenario(
     jammers: Mapping[str, JammerSpec] | None = None,
     faults: Mapping[str, FaultSpec] | None = None,
     max_interference_distance_m: float | None = None,
+    plugin_bindings: Mapping[str, PluginBinding] | None = None,
+    load_level: LoadLevel | None = None,
 ) -> ScenarioSpec:
-    """A ``ScenarioSpec`` over log-distance propagation, keyed by the id of everything it holds."""
+    """A ``ScenarioSpec`` over log-distance propagation, keyed by the id of everything it holds.
+
+    ``plugin_bindings`` are the ``Control Policy Plugin`` bindings the scene runs with, by instance
+    id; a scene without any decides nothing while it runs. ``load_level`` states the ``Load Level``
+    the traffic was built for, where the place offers more than one.
+    """
     pruning = (
         InterferencePruningPolicy(max_distance_m=max_interference_distance_m)
         if max_interference_distance_m is not None
@@ -241,6 +306,8 @@ def scenario(
         faults=dict(faults or {}),
         interference_pruning=pruning,
         base_seed=base_seed,
+        plugin_bindings=dict(plugin_bindings or {}),
+        load_level=load_level,
     )
 
 
@@ -320,7 +387,7 @@ def column(
 
 def scenery(
     scenery_id: str,
-    kind: str,
+    kind: SceneryKind,
     name: str = "",
     *,
     position: Position = (0.0, 0.0, 0.0),
