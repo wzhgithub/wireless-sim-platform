@@ -49,6 +49,10 @@ from plugins_examples.patch_antenna import PATCH_ANTENNA, patch_antenna_manifest
 from plugins_examples.scenario_generator import MESH_GENERATOR, mesh_generator_manifest
 from plugins_examples.sionna_rt_adapter import PLUGIN_ID as SIONNA_RT_CHANNEL
 from plugins_examples.sionna_rt_adapter import sionna_rt_manifest
+from plugins_examples.trained_mcs_policy import (
+    TRAINED_MCS,
+    trained_mcs_manifest,
+)
 from plugins_examples.twin_algorithms import (
     MC_FM,
     RA_CTC,
@@ -75,6 +79,12 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
     # scenario's plugins. They are official plugins — ``wsim.scheduler.official_plugins`` holds
     # them under ``algorithm_plugins`` — and their manifests are built by ``virt_rt_manifest``,
     # ``mc_fm_manifest`` and ``ra_ctc_manifest``.
+    #
+    # A control policy's manifest is offered here together with its implementation there, and
+    # never without it: a manifest offered alone would let a scenario bind the policy, compile,
+    # and then finish with every decision answered by a fallback action. The policy trained
+    # beforehand (``plugins_examples.trained_mcs``, ADR-0016) is offered on that term — its class
+    # is registered in ``official_plugins`` — as every other control policy is.
     for builder in (
         vendor_telemetry_manifest,
         # A replayed asset is written as the Materialized IR kind its binding names — a loss trace
@@ -89,6 +99,8 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
         power_control_manifest,
         reactive_jamming_manifest,
         per_target_marl_power_manifest,
+        # The policy trained beforehand (ADR-0016): its weights are shipped under their digest.
+        trained_mcs_manifest,
         comparison_analyzer_manifest,
         delivery_stats_manifest,
         # The Digital Twin (ADR-0013): the 3GPP Event A3 handover policy, and the two
@@ -100,10 +112,6 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
         # ... and the analyzer that folds a run into statistics windows for its playback.
         twin_window_analyzer_manifest,
     ):
-        # among these: no scenario binds an algorithm, so its manifest is not stored with a
-        # scenario's plugins. They are official plugins — ``wsim.scheduler.official_plugins`` holds
-        # them under ``algorithm_plugins`` — and their manifests are built by ``virt_rt_manifest``,
-        # ``mc_fm_manifest`` and ``ra_ctc_manifest``.
         manifest = builder()
         manifests[(manifest.plugin_id, manifest.version)] = manifest
     return manifests
@@ -128,6 +136,7 @@ __all__ = [
     "SPECTRUM_POWER_CONTROL",
     "SPECTRUM_SENSING",
     "SPECTRUM_SENSING_PRESET",
+    "TRAINED_MCS",
     "TWIN_WINDOW_ANALYZER",
     "VI_RT",
     "VENDOR_TELEMETRY",
@@ -149,6 +158,7 @@ __all__ = [
     "sionna_rt_manifest",
     "spectrum_sensing_manifest",
     "spectrum_sensing_preset_manifest",
+    "trained_mcs_manifest",
     "twin_window_analyzer_manifest",
     "vendor_telemetry_manifest",
     "virt_rt_manifest",

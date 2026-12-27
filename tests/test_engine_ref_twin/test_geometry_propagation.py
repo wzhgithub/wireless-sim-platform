@@ -12,6 +12,7 @@ Seams: the plugin's manifest compiles through ``compile_scenario`` (S1) and its 
 from __future__ import annotations
 
 import hashlib
+import importlib.machinery
 import json
 import math
 import sys
@@ -37,6 +38,7 @@ from plugins_examples.sionna_rt_adapter import (
     FALLBACK_REASON_KEY,
     SionnaRtMaterializer,
     is_sionna_rt_available,
+    mesh_geometry,
     sionna_rt_manifest,
 )
 from wsim.compiler import compile_scenario
@@ -521,8 +523,87 @@ def _site_asset() -> CollectedDataAsset:
 # -- the Sionna RT adapter -------------------------------------------------------------------------
 
 
+class FakeMeshParameters:
+    """The mapping ``mitsuba.traverse`` returns for a mesh: written to, then committed."""
+
+    def __init__(self, mesh: FakeMesh) -> None:
+        self._mesh = mesh
+        self._values: dict[str, Any] = {}
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self._values[key] = value
+
+    def update(self) -> None:
+        mesh = self._mesh
+        positions = np.asarray(self._values["vertex_positions"], dtype=np.float32)
+        faces = np.asarray(self._values["faces"])
+        assert positions.size == 3 * mesh.vertex_count, "a position for each vertex, x, y and z"
+        assert faces.size == 3 * mesh.face_count, "three vertices for each face"
+        mesh.vertices = positions.reshape(-1, 3)
+        mesh.faces = faces.reshape(-1, 3)
+
+
+class FakeMesh:
+    """A stand-in for a Mitsuba mesh: filled through the mapping ``traverse`` returns and closed
+    by ``update``, with flat arrays, as Mitsuba's own meshes are built."""
+
+    def __init__(self, name: str, vertex_count: int, face_count: int) -> None:
+        self.name = name
+        self.vertex_count = vertex_count
+        self.face_count = face_count
+        self.parameters = FakeMeshParameters(self)
+        self.vertices = np.zeros((0, 3), dtype=np.float32)
+        self.faces = np.zeros((0, 3), dtype=np.int64)
+
+
+class FakeMitsuba(types.ModuleType):
+    """A stand-in for ``mitsuba`` with the surface the adapter uses: a mesh, filled by hand."""
+
+    def __init__(self) -> None:
+        super().__init__("mitsuba")
+        self.meshes: list[FakeMesh] = []
+
+    def Mesh(
+        self,
+        name: str,
+        vertex_count: int,
+        face_count: int,
+        *,
+        has_vertex_normals: bool,
+        has_vertex_texcoords: bool,
+    ) -> FakeMesh:
+        assert not has_vertex_normals, "a body's faces are flat: it has no vertex normals to give"
+        mesh = FakeMesh(name, vertex_count, face_count)
+        self.meshes.append(mesh)
+        return mesh
+
+    def traverse(self, mesh: FakeMesh) -> FakeMeshParameters:
+        return mesh.parameters
+
+
+#: The ITU-R P.2040 materials the stand-in knows, as the real Sionna RT knows them by name.
+ITU_MATERIALS = ("concrete", "brick", "glass", "metal", "wood")
+
+
+class FakeRadioMaterial:
+    def __init__(self, name: str, itu_type: str) -> None:
+        if itu_type not in ITU_MATERIALS:
+            raise ValueError(f'Invalid ITU material type "{itu_type}"')
+        self.name, self.itu_type = name, itu_type
+
+
+class FakeSceneObject:
+    def __init__(self, mi_mesh: FakeMesh, name: str, radio_material: FakeRadioMaterial) -> None:
+        self.mi_mesh, self.name, self.radio_material = mi_mesh, name, radio_material
+
+
 class FakeSionnaRt(types.ModuleType):
-    """A stand-in for ``sionna.rt`` with the surface the adapter uses.
+    """A stand-in for ``sionna.rt`` 2.2.1 with the surface the adapter uses.
+
+    An empty ``Scene()`` takes a frequency, two antenna arrays and what is added to it: radio
+    devices, or ``SceneObject``s over Mitsuba meshes. A name serves one thing in a scene. Every
+    object needs a radio material, and one material may be shared. ``PathSolver`` is constructed
+    with ``deterministic`` and called with exactly the keyword arguments the real solver takes.
 
     Its channel coefficients have the six axes Sionna RT gives them: receiver, receiver antenna,
     transmitter, transmitter antenna, path and time step. Each link gets paths of its own, of
@@ -541,32 +622,43 @@ class FakeSionnaRt(types.ModuleType):
         #: Linear power of each path of each ``(receiver, transmitter)`` pair.
         self.powers = powers
         self.scenes: list[dict[str, Any]] = []
+        self.solvers: list[dict[str, Any]] = []
         outer = self
 
         class Placed:
             def __init__(self, name: str, position: Any, **_ignored: Any) -> None:
                 self.name, self.position = name, list(position)
 
-        class Mesh:
-            def __init__(self, vertices: Any, faces: Any, **_ignored: Any) -> None:
-                self.vertices, self.faces = vertices, faces
-
         class Scene:
             def __init__(self) -> None:
-                self.added: list[Any] = []
                 self.frequency: Any = None
                 self.tx_array: Any = None
                 self.rx_array: Any = None
-                self.synthetic_array: Any = None
-                self.record: dict[str, Any] = {"transmitters": [], "receivers": [], "meshes": 0}
+                self.record: dict[str, Any] = {
+                    "transmitters": [],
+                    "receivers": [],
+                    "objects": [],
+                    "materials": [],
+                }
 
             def add(self, item: Any) -> None:
-                self.added.append(item)
-                if isinstance(item, Placed):
-                    kind = "transmitters" if item.name.startswith("tx-") else "receivers"
-                    self.record[kind].append((item.name, item.position))
-                elif isinstance(item, Mesh):
-                    self.record["meshes"] += 1
+                for thing in item if isinstance(item, (list, tuple)) else [item]:
+                    if isinstance(thing, Placed):
+                        kind = "transmitters" if thing.name.startswith("tx-") else "receivers"
+                        self.record[kind].append((thing.name, thing.position))
+                    else:
+                        assert isinstance(thing, FakeSceneObject), "only devices and objects"
+                        self.record["objects"].append(thing)
+                        if thing.radio_material not in self.record["materials"]:
+                            self.record["materials"].append(thing.radio_material)
+                named = [
+                    entry[0]
+                    for kind in ("transmitters", "receivers")
+                    for entry in self.record[kind]
+                ]
+                named += [obj.name for obj in self.record["objects"]]
+                named += [mat.name for mat in self.record["materials"]]
+                assert len(named) == len(set(named)), "a name serves one thing in a scene"
 
         class Paths:
             """What the path solver returns: the channel impulse response of the scene."""
@@ -579,10 +671,36 @@ class FakeSionnaRt(types.ModuleType):
             ) -> tuple[Any, Any]:
                 if out_type != "numpy":
                     raise TypeError(f"cir() cannot write {out_type!r}")
-                return self._gains, np.zeros_like(self._gains, dtype=np.float64)
+                return self._gains, np.zeros_like(self._gains, dtype=np.float32)
 
         class PathSolver:
-            def __call__(self, scene: Scene, **_options: Any) -> Any:
+            #: The keyword arguments the real solver of sionna-rt 2.2.1 takes, and no others.
+            OPTIONS = {
+                "max_depth",
+                "max_num_paths_per_src",
+                "samples_per_src",
+                "synthetic_array",
+                "los",
+                "specular_reflection",
+                "diffuse_reflection",
+                "refraction",
+                "diffraction",
+                "edge_diffraction",
+                "diffraction_lit_region",
+                "seed",
+            }
+
+            def __init__(self, deterministic: bool = False) -> None:
+                self.deterministic = deterministic
+
+            def __call__(self, scene: Scene, **options: Any) -> Any:
+                unknown = set(options) - self.OPTIONS
+                if unknown:
+                    raise TypeError(
+                        "PathSolver.__call__() got an unexpected keyword argument"
+                        f" {sorted(unknown)[0]!r}"
+                    )
+                outer.solvers.append({"deterministic": self.deterministic, **options})
                 outer.scenes.append({"frequency": scene.frequency, **scene.record})
                 if outer.error is not None:
                     raise outer.error
@@ -596,7 +714,8 @@ class FakeSionnaRt(types.ModuleType):
                         for transmitter in range(transmitters)
                     }
                 width = max((len(lines) for lines in powers.values()), default=1)
-                gains = np.zeros((receivers, 1, transmitters, 1, width, 1), dtype=np.complex128)
+                # Sionna RT works in single precision: its coefficients come back as complex64.
+                gains = np.zeros((receivers, 1, transmitters, 1, width, 1), dtype=np.complex64)
                 for (receiver, transmitter), lines in powers.items():
                     for path, power in enumerate(lines):
                         gains[receiver, 0, transmitter, 0, path, 0] = math.sqrt(power) * np.exp(
@@ -604,12 +723,13 @@ class FakeSionnaRt(types.ModuleType):
                         )
                 return Paths(gains)
 
+        self.Scene = Scene
         self.Transmitter = Placed
         self.Receiver = Placed
-        self.Mesh = Mesh
+        self.SceneObject = FakeSceneObject
+        self.ITURadioMaterial = FakeRadioMaterial
         self.PlanarArray = lambda **_ignored: "isotropic"
         self.PathSolver = PathSolver
-        self.scene = types.SimpleNamespace(empty_scene=Scene)
 
     @staticmethod
     def default_paths(receiver: int) -> list[float]:
@@ -622,11 +742,15 @@ class FakeSionnaRt(types.ModuleType):
         return [0.25 * whole, 0.75 * whole]
 
 
-def install(monkeypatch: pytest.MonkeyPatch, fake: FakeSionnaRt) -> None:
+def install(monkeypatch: pytest.MonkeyPatch, fake: FakeSionnaRt) -> FakeMitsuba:
+    """Put ``fake`` where the adapter imports ``sionna.rt`` from, with a Mitsuba beside it."""
     package = types.ModuleType("sionna")
     package.__path__ = []
+    mitsuba = FakeMitsuba()
     monkeypatch.setitem(sys.modules, "sionna", package)
     monkeypatch.setitem(sys.modules, "sionna.rt", fake)
+    monkeypatch.setitem(sys.modules, "mitsuba", mitsuba)
+    return mitsuba
 
 
 def test_sionna_rt_is_reported_available_exactly_when_it_is_importable(
@@ -690,14 +814,148 @@ def test_where_sionna_rt_is_to_be_had_the_adapter_delegates_the_tracing_to_it(
     assert metadata[METHOD_METADATA_KEY] == "sionna_rt"
     assert FALLBACK_REASON_KEY not in metadata
     # Each link carries its own loss, the sum of the powers of its paths: not a loss of another
-    # link, and not a power summed over antennas or over links.
-    assert losses_of(table, "b") == pytest.approx([free_space_loss_db(100.0) + 2.0] * 2, abs=1e-9)
-    assert losses_of(table, "c") == pytest.approx([free_space_loss_db(60.0) + 0.5] * 2, abs=1e-9)
+    # link, and not a power summed over antennas or over links. Sionna RT's single-precision
+    # coefficients lose nothing of that on the way.
+    assert losses_of(table, "b") == pytest.approx([free_space_loss_db(100.0) + 2.0] * 2, abs=1e-6)
+    assert losses_of(table, "c") == pytest.approx([free_space_loss_db(60.0) + 0.5] * 2, abs=1e-6)
+    assert {row["sample_source"] for row in table.to_pylist()} == {"model"}
     (scene,) = fake.scenes
     assert scene["frequency"] == FREQUENCY_HZ
     assert scene["transmitters"] == [("tx-0", list(AT_GROUND))]  # one position serves both links
     assert scene["receivers"] == [("rx-0", list(FAR_END)), ("rx-1", [0.0, 60.0, 1.5])]
-    assert scene["meshes"] == 2
+
+
+def test_the_venue_s_bodies_reach_sionna_rt_as_closed_objects_of_their_own_material(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The adapter speaks the interface of sionna-rt 2.2.1: there is no ``rt.Mesh`` and no
+    ``empty_scene``; a body is a Mitsuba mesh carrying a radio material, added to a ``Scene``."""
+    column = VenueObstacle(
+        obstacle_id="column",
+        shape="cylinder",
+        position_m=(50.0, 30.0, 6.0),
+        size_m=(2.0, 2.0, 12.0),
+        material="metal",
+    )
+    fake = FakeSionnaRt()
+    mitsuba = install(monkeypatch, fake)
+    materialize(SionnaRtMaterializer(), params(obstacles=(HALL, TOWER, column)), tmp_path / "a")
+
+    (scene,) = fake.scenes
+    objects = scene["objects"]
+    assert [obj.name for obj in objects] == ["obstacle-0", "obstacle-1", "obstacle-2"]
+    for obj, body in zip(objects, (HALL, TOWER, column), strict=True):
+        vertices, faces = mesh_geometry(body)
+        assert obj.mi_mesh.vertex_count == len(vertices)
+        assert obj.mi_mesh.face_count == len(faces)
+        # The geometry is the venue's own, in the single precision Sionna RT works in.
+        assert obj.mi_mesh.vertices.tolist() == np.asarray(vertices, dtype=np.float32).tolist()
+        assert obj.mi_mesh.faces.tolist() == faces.tolist()
+    assert mitsuba.meshes == [obj.mi_mesh for obj in objects]
+    # Every object is of the material it names, and the two bodies of one material share it.
+    assert [obj.radio_material.itu_type for obj in objects] == ["concrete", "concrete", "metal"]
+    assert objects[0].radio_material is objects[1].radio_material
+    assert [material.name for material in scene["materials"]] == ["mat-concrete", "mat-metal"]
+
+
+def test_a_body_named_twice_is_one_body_for_sionna_rt_as_it_is_for_the_built_in_caster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = FakeSionnaRt()
+    install(monkeypatch, fake)
+    materialize(SionnaRtMaterializer(), params(obstacles=(HALL, TOWER, HALL)), tmp_path / "a")
+
+    (scene,) = fake.scenes
+    # Two meshes in one place would trace as two walls; the built-in caster crosses the body once.
+    assert [obj.name for obj in scene["objects"]] == ["obstacle-0", "obstacle-1"]
+
+
+def test_sionna_rt_is_asked_for_a_deterministic_trace_of_the_interactions_the_parameters_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = FakeSionnaRt()
+    install(monkeypatch, fake)
+    materialize(
+        SionnaRtMaterializer(),
+        params(sionna_max_depth=3, sionna_reflection=True, sionna_diffraction=False),
+        tmp_path / "asked",
+    )
+    materialize(SionnaRtMaterializer(), params(), tmp_path / "default")
+
+    depth, reflection = fake.solvers
+    # The solver's default mode does not repeat a trace even with a fixed seed; this one must.
+    assert [solver["deterministic"] for solver in fake.solvers] == [True, True]
+    assert (depth["max_depth"], depth["specular_reflection"], depth["diffraction"]) == (
+        3,
+        True,
+        False,
+    )
+    assert (reflection["max_depth"], reflection["specular_reflection"]) == (1, False)
+    assert reflection["diffraction"] is True
+    for solver in fake.solvers:
+        assert solver["los"] is True  # a link is traced from its line of sight
+        assert solver["diffuse_reflection"] is False  # no scattered paths are invented
+        assert solver["seed"] == 42  # one seed, so one scene is one trace
+
+
+def test_a_body_whose_material_sionna_rt_does_not_know_sends_the_trace_to_the_built_in_caster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Nothing is substituted for a material: the trace says which body stopped Sionna RT."""
+    mast = TOWER.model_copy(update={"obstacle_id": "mast", "material": "steel"})
+    install(monkeypatch, FakeSionnaRt())
+    builtin, builtin_table, _ = materialize(
+        GeometryPropagationMaterializer(), params(obstacles=(HALL, mast)), tmp_path / "builtin"
+    )
+    adapted, adapted_table, metadata = materialize(
+        SionnaRtMaterializer(), params(obstacles=(HALL, mast)), tmp_path / "adapted"
+    )
+
+    assert metadata[METHOD_METADATA_KEY] == BUILTIN
+    assert metadata[FALLBACK_REASON_KEY].startswith("sionna_rt_error")
+    assert "mast" in metadata[FALLBACK_REASON_KEY]
+    assert "steel" in metadata[FALLBACK_REASON_KEY]
+    assert adapted_table.to_pylist() == builtin_table.to_pylist()
+    del builtin
+
+
+def test_a_host_where_sionna_rt_is_installed_but_cannot_start_falls_back_and_quotes_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Sionna RT is installed, and its back end cannot start on this host, as on a machine with
+    neither a GPU nor the LLVM library Dr.Jit needs: its import fails. The trace is then the
+    built-in caster's, and its reason quotes what the back end said."""
+    installed = tmp_path / "site-packages"
+    installed.mkdir()
+    (installed / "rt.py").write_text(
+        "raise ImportError('jit_init_thread_state(): the LLVM backend is inactive because the LLVM"
+        ' shared library ("libLLVM.so") could not be found!\')\n',
+        encoding="utf-8",
+    )
+    package = types.ModuleType("sionna")
+    # A package whose only content is sionna/rt.py, which refuses to be imported.
+    spec = importlib.machinery.ModuleSpec("sionna", loader=None, is_package=True)
+    spec.submodule_search_locations = [str(installed)]
+    package.__path__ = [str(installed)]
+    package.__spec__ = spec
+    monkeypatch.setitem(sys.modules, "sionna", package)
+    monkeypatch.delitem(sys.modules, "sionna.rt", raising=False)
+
+    assert is_sionna_rt_available()  # installed, as far as a probe that does not import it can say
+    builtin, builtin_table, _ = materialize(
+        GeometryPropagationMaterializer(), params(), tmp_path / "builtin"
+    )
+    adapted, adapted_table, metadata = materialize(
+        SionnaRtMaterializer(), params(), tmp_path / "adapted"
+    )
+
+    assert metadata[METHOD_METADATA_KEY] == BUILTIN
+    assert metadata[FALLBACK_REASON_KEY] == (
+        "sionna_rt_error: ImportError: jit_init_thread_state(): the LLVM backend is inactive"
+        ' because the LLVM shared library ("libLLVM.so") could not be found!'
+    )
+    assert adapted_table.to_pylist() == builtin_table.to_pylist()
+    del builtin
 
 
 def test_a_link_sionna_rt_finds_no_path_for_sends_the_whole_trace_to_the_built_in_caster(
@@ -713,6 +971,7 @@ def test_a_link_sionna_rt_finds_no_path_for_sends_the_whole_trace_to_the_built_i
 
     assert metadata[METHOD_METADATA_KEY] == BUILTIN
     assert metadata[FALLBACK_REASON_KEY].startswith("sionna_rt_no_path")
+    assert "a" in metadata[FALLBACK_REASON_KEY] and "b" in metadata[FALLBACK_REASON_KEY]
     assert adapted_table.to_pylist() == builtin_table.to_pylist()
     del builtin
 

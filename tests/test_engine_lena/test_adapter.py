@@ -520,6 +520,32 @@ def test_an_engine_that_is_not_installed_cannot_be_prepared_and_no_other_engine_
     assert stub.requests() == []
 
 
+def test_an_engine_whose_manifest_cannot_be_read_in_the_protocol_s_form_runs_nothing(
+    stub: StubRig, tmp_path: Path, work_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runner before its repair answered ``capability`` with the manifest's own members in
+    place of the answer (ADR-0016). A run is checked against the manifest, so an engine whose
+    manifest cannot be read assembles none: the refusal names what the engine sent."""
+    forbid_the_reference_engine(monkeypatch)
+    plan = single_link_plan()
+    stub.set_faults(
+        {"on": "capability", "after": True, "action": "unfold_member", "member": "manifest"}
+    )
+
+    with adapter(stub.config()) as engine:
+        with pytest.raises(EngineExecutionError) as bare:
+            engine.capability_manifest()
+
+        assert bare.value.http_status == 500
+        assert bare.value.details["violation"] == "manifest_not_nested"
+        with pytest.raises(EngineExecutionError) as not_prepared:
+            engine.prepare(plan, ir_paths(plan, work_dir), SEED)
+        assert not_prepared.value.details["violation"] == "manifest_not_nested"
+
+    assert "prepare" not in stub.commands()  # no run was assembled on an unchecked engine
+    assert wait_until_gone(stub.pids())
+
+
 def test_a_run_whose_engine_is_missing_fails_through_the_runner_without_falling_back(
     stub: StubRig,
     tmp_path: Path,

@@ -19,14 +19,37 @@ A request is ``{"req_id": N, "cmd": "...", ...}`` with nine commands::
     shutdown     (nothing)
 
 An answer is ``{"req_id": N, "ok": true, ...}``, or an error envelope
-``{"req_id": N, "ok": false, "error_code": "...", "message": "...", "details": {...}}``. While
-it works on a request the engine may write event frames, which have an ``event`` member and no
-``req_id``; ``step_until`` reports ``{"event": "progress", "sim_time_s": ..., "packets": ...}``
-that way. ``req_id`` numbers the requests of one engine process from 1 and never repeats, so an
-answer can always be told from an answer to another request.
+``{"req_id": N, "ok": false, "error_code": "...", "message": "...", "details": {...}}``. What an
+answer carries beside those two is the command's own: ``capability`` carries its ``Engine
+Capability Manifest`` under the member ``manifest``, never as the answer itself. While it works on
+a request the engine may write event frames, which have an ``event`` member and no ``req_id``;
+``step_until`` reports ``{"event": "progress", "sim_time_s": ..., "packets": ...}`` that way.
+``req_id`` numbers the requests of one engine process from 1 and never repeats, so an answer can
+always be told from an answer to another request.
+
+On the engine service
+---------------------
+Where the engine runs as a service of its own, beside the gateway (ADR-0016), the same frames
+travel on a connection to the service's socket instead of on the standard input and output of a
+process the gateway started. One connection is one run, and the run is addressed by the first
+line of its connection::
+
+    {"ping": 1}
+    {"open": 1, "work_dir": "runs/<name>", "seed": 42, "timeout_s": 300}
+
+``open`` starts the run. ``work_dir`` is the run's directory, relative to the work directory that
+the gateway and the service both mount at the same path; ``seed`` is the seed the engine process
+of this run alone is started with; ``timeout_s`` is how long one request may wait for its answer
+before the service ends the run. The service answers ``{"ok": true, "pid": N, "work_dir": ...}``,
+or an error envelope that says why it would not, and from there on the nine commands are the
+frames above, unchanged: ``req_id`` numbers the requests of the one run the connection serves,
+and the service keeps every run's lines, directory and seed apart from every other run's. A
+connection opened with ``ping`` asks the service what it is and starts nothing.
 
 This module is the protocol alone: it builds and reads frames and maps an error envelope to the
-platform's errors. It starts no process; :mod:`wsim.engine_lena.process` does.
+platform's errors. It starts no process and opens no connection; :mod:`wsim.engine_lena.process`
+does the first for a process the gateway started, and :mod:`wsim.engine_lena.service` the second
+for a run the engine service serves.
 """
 
 from __future__ import annotations
@@ -376,16 +399,33 @@ def checked_hello(frame: Mapping[str, Any], *, seed: int) -> Hello:
 def checked_manifest(frame: Mapping[str, Any]) -> EngineCapabilityManifest:
     """The capability manifest an answer to ``capability`` carries, checked against the contract.
 
+    The manifest is the answer's member ``manifest``: the answer is
+    ``{"req_id": N, "ok": true, "manifest": {...}}``. An engine that answers with the manifest's
+    own members in place of the answer, which is the form the runner had before it was repaired,
+    is refused with a reason that says so: that identifies the engine's build.
+
     @raises EngineExecutionError: when the answer carries none, or one that is not a manifest of
         the frozen form. A manifest the platform cannot read is a faulty engine, not a bad request.
     """
+    command = "capability"
     manifest = frame.get("manifest")
     if not isinstance(manifest, dict):
+        if "engine_capability_api" in frame:
+            raise engine_failure(
+                "the engine answered 'capability' with the Engine Capability Manifest's own members"
+                " in the answer itself: the protocol carries the manifest under the member"
+                " 'manifest'",
+                reason="protocol_violation",
+                violation="manifest_not_nested",
+                command=command,
+                engine_frame=dict(frame),
+            )
         raise engine_failure(
             "the engine answered 'capability' without a manifest",
             reason="protocol_violation",
             violation="missing_member",
             member="manifest",
+            command=command,
         )
     try:
         return EngineCapabilityManifest.model_validate(manifest)

@@ -18,6 +18,13 @@ Design
 ------
 * **One run per adapter.** The adapter owns one engine process and one run directory, and
   nothing it holds is shared with any other run (AGENTS.md rule 4). ``close`` ends both.
+* **Three ways of reaching the engine, one adapter.** The engine is a process the gateway
+  starts — a program on the host, or a container for the run — or a run that the engine service
+  serves (ADR-0016). :class:`~wsim.engine_lena.backend.LenaBackendConfig` says which; the
+  conversation is :class:`~wsim.engine_lena.process.LenaProcess` in the first two cases and
+  :class:`~wsim.engine_lena.service.LenaServiceSession` in the third, and nothing above it
+  changes. A run the service serves has a directory of its own under the work directory both
+  mount, and a process, a state and a seed of its own on the service.
 * **The engine is asked for its manifest before there is a run.** The runner needs the manifest
   to validate a plan, and a container can only be started once the run's inputs are staged. The
   manifest is therefore read in a short session of its own — ``hello``, ``capability``,
@@ -84,7 +91,7 @@ from wsim.engine_lena.backend import (
     require_available,
 )
 from wsim.engine_lena.backend import remove_container as force_remove_container
-from wsim.engine_lena.process import LenaProcess
+from wsim.engine_lena.process import EngineConversation, LenaProcess
 from wsim.engine_lena.protocol import checked_manifest, engine_failure, required_member
 from wsim.engine_lena.results import (
     CHECKPOINT_FILE,
@@ -92,6 +99,7 @@ from wsim.engine_lena.results import (
     load_run_results,
     read_checkpoint,
 )
+from wsim.engine_lena.service import LenaServiceSession
 from wsim.engine_lena.workspace import LenaRunWorkspace
 from wsim.runtime.trace import TraceEvent
 
@@ -160,7 +168,7 @@ class LenaContainerEngineAdapter:
         self._on_progress = on_progress
         self._manifest: EngineCapabilityManifest | None = None
         self._state = _NEW
-        self._process: LenaProcess | None = None
+        self._process: EngineConversation | None = None
         self._workspace: LenaRunWorkspace | None = None
         self._run_id: str | None = None
         self._build_plan: BuildPlan | None = None
@@ -562,7 +570,7 @@ class LenaContainerEngineAdapter:
                 state=self._state,
             )
 
-    def _require_prepared(self, method: str) -> LenaProcess:
+    def _require_prepared(self, method: str) -> EngineConversation:
         """The engine process of a live run, or an error saying why there is none."""
         if self._state == _NEW:
             raise engine_failure(f"{method}() was called before prepare()", reason="not_prepared")
@@ -602,7 +610,7 @@ class LenaContainerEngineAdapter:
             ) from error
 
     def _read_views(
-        self, process: LenaProcess, wanted: Sequence[str]
+        self, process: EngineConversation, wanted: Sequence[str]
     ) -> dict[str, SimViewSnapshot]:
         """Ask the engine for views of ``wanted`` and check each one it reports."""
         answer = process.request("snapshot", {"target_ids": list(wanted)})
@@ -663,7 +671,11 @@ class LenaContainerEngineAdapter:
 
 
 def _engine_work_dir(config: LenaBackendConfig) -> str | None:
-    """Where the engine sees the run directory: a mount point in Docker mode, the host otherwise."""
+    """Where the engine sees the run directory: a mount point in Docker mode, the host otherwise.
+
+    A run the engine service serves reads the host paths too: the gateway and the service mount
+    the work directory at the same path, and the session checks that they do.
+    """
     return CONTAINER_WORK_DIR if config.image_ref is not None else None
 
 
@@ -675,7 +687,7 @@ def _launch(
     on_progress: Callable[[Mapping[str, Any]], None] | None,
     *,
     expected: EngineCapabilityManifest | None = None,
-) -> tuple[LenaProcess, EngineCapabilityManifest]:
+) -> tuple[EngineConversation, EngineCapabilityManifest]:
     """Start an engine for ``workspace``, greet it and read its manifest from it.
 
     With ``expected``, the manifest the engine publishes must be the one given: the engine that
@@ -687,7 +699,16 @@ def _launch(
         "command_timeouts": config.command_timeouts,
         "on_progress": on_progress,
     }
-    if config.image_ref is not None:
+    if config.service_socket is not None:
+        work_dir = config.service_work_dir
+        assert work_dir is not None  # a validated service configuration names both
+        process: EngineConversation = LenaServiceSession(
+            config.service_socket,
+            run_dir=workspace.root,
+            service_work_dir=work_dir,
+            **options,
+        )
+    elif config.image_ref is not None:
         name = container_name(run_id)
         argv = build_docker_run_command(
             config,
@@ -703,6 +724,7 @@ def _launch(
             **options,
         )
     else:
+        assert config.binary_path is not None  # a validated configuration names one of the three
         process = LenaProcess(
             build_binary_command(config, work_dir=workspace.root, seed=seed), **options
         )

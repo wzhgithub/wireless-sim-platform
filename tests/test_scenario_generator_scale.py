@@ -27,8 +27,15 @@ from wsim.engine_ref import reference_capability_manifest
 from wsim.store import SeededRng
 
 #: The canonical digest of the two-cluster network of the first test, made from the seed 42
-#: without monitors, as the generator made it before the defects were fixed.
-SMALL_NETWORK_DIGEST = "396f92b81696969c082d96c03e035d46b5b5aa6bc899855bcdf59d4523d36573"
+#: without monitors.
+SMALL_NETWORK_DIGEST = "cfea40d4bc30f1610ec3a4d6a069e481ecf03a28e95b2ff95b49a7aefb23abc9"
+#: The digest of the same network as the generator made it before the defects were fixed, and
+#: makes it still: the ``ScenarioSpec`` since gained one field with a default,
+#: ``requires_sionna_rt`` (ADR-0016), and the digest of every scenario moved by that field alone.
+#: Without it the network digests to what it always did.
+SMALL_NETWORK_DIGEST_BEFORE_REQUIRES_SIONNA_RT = (
+    "396f92b81696969c082d96c03e035d46b5b5aa6bc899855bcdf59d4523d36573"
+)
 
 
 def generated(**settings: Any) -> ScenarioSpec:
@@ -63,6 +70,14 @@ def test_a_small_network_keeps_the_ids_the_places_and_the_links_it_always_had() 
     alpha = {node_id for node_id in spec.nodes if node_id.startswith("a")}
     assert alpha == {"a00", "a01", "a02", "a03", "a10", "a11", "a12", "a13"}
     assert sha256_canonical(spec) == SMALL_NETWORK_DIGEST
+    # The network itself is what the generator made before the fix: apart from the one field every
+    # scenario gained since, it digests to what it always did.
+    without_the_new_field = {
+        field: value
+        for field, value in spec.model_dump(mode="json").items()
+        if field != "requires_sionna_rt"
+    }
+    assert sha256_canonical(without_the_new_field) == SMALL_NETWORK_DIGEST_BEFORE_REQUIRES_SIONNA_RT
 
 
 @pytest.mark.parametrize(

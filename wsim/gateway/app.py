@@ -85,7 +85,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -136,6 +136,7 @@ from wsim.contracts.gateway_api import (
     RunChartsResponse,
     RunSummary,
 )
+from wsim.engine_lena import LenaBackendConfig
 from wsim.gateway import identity, listings, results
 from wsim.gateway.assets import DEFAULT_MAX_UPLOAD_BYTES, assets_router
 from wsim.gateway.console import add_console, add_security_headers, default_console_directory
@@ -256,6 +257,8 @@ def create_gateway_app(
     max_job_workers: int = 2,
     console_dir: Path | str | None = None,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+    lena_config: LenaBackendConfig | None = None,
+    lena_engine_factory: Callable[[], Any] | None = None,
 ) -> FastAPI:
     """Build the Remote Job Gateway application.
 
@@ -263,7 +266,10 @@ def create_gateway_app(
     ``None`` for the host's default (``$WSIM_STORE_ROOT``, else ``./wsim-store``). A complete
     ``service`` may be supplied instead; the application then serves it but does not close it.
     The remaining arguments describe the compute host to remote clients (see
-    :class:`~wsim.gateway.GatewayService`). ``console_dir`` is the directory the Web Console's
+    :class:`~wsim.gateway.GatewayService`). ``lena_config`` and ``lena_engine_factory`` say how
+    the containerized ``ns-3 + 5G-LENA`` engine is reached on this host, and reach the service
+    the application builds itself; neither applies to a ``service`` supplied. ``console_dir`` is
+    the directory the Web Console's
     build products live in (:data:`~wsim.gateway.console.CONSOLE_DIRECTORY_NAME`'s ``web/`` next
     to the ``wsim`` package when not given): when it exists the application serves it at the root
     (see :mod:`wsim.gateway.console`), and when it does not the application serves no front end.
@@ -279,6 +285,8 @@ def create_gateway_app(
             gpu_worker_slots=gpu_worker_slots,
             gpu_model=gpu_model,
             max_job_workers=max_job_workers,
+            lena_config=lena_config,
+            lena_engine_factory=lena_engine_factory,
         )
 
     @asynccontextmanager

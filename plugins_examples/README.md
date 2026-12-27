@@ -17,6 +17,7 @@ in `wsim.contracts.protocols`, the canonical `Materialized IR` codecs and the
 | `ControlPolicyPlugin` | `TxPowerControlPolicy` | `spectrum.power_control` | `spectrum_control` stage, writes `radio.tx_power_dbm` on terminals |
 | `ControlPolicyPlugin` | `ReactiveJammingPolicy` | `jam.reactive` | `spectrum_control` stage, writes `radio.tx_power_dbm` on jammers |
 | `ControlPolicyPlugin` | `PerTargetMarlPowerPolicy` | `plugins_examples.per_target_marl_power` | `per_target` power / MCS control on a `shared_gpu_pool` |
+| `ControlPolicyPlugin` | `TrainedMcsPolicy` | `plugins_examples.trained_mcs` | MCS chosen by a network trained beforehand, computed in batch on the device the host has |
 | `AnalyzerPlugin` | `ComparisonAnalyzerPlugin` | `plugins_examples.comparison_analyzer` | `analyze(manifest, parquet_dir) -> dict` |
 | `AnalyzerPlugin` | `DeliveryStatsAnalyzer` | `analyzer.delivery_stats` | `analyze(manifest, parquet_dir) -> dict` |
 
@@ -236,6 +237,65 @@ bridge = TickBatchedControlBridge(plan, manifests, gpu_pool=pool)
 pass. Each agent keeps its own state and draws from its own sub-RNG; its actions are quantised (an
 integer MCS, power on a dB grid), so they are identical on a CPU and on an accelerator.
 
+**A policy trained beforehand (`plugins_examples.trained_mcs`).** `TrainedMcsPolicy` is the example
+of the second step of ADR-0016: a network whose weights were trained offline, run in batch on the
+device the host has. It makes one decision the platform already makes by policy — which MCS each
+Radio Interface transmits with — from the four observables above and whether the SINR was reported
+at all.
+
+- *The interface.* A policy says it computes with a model by offering `bind_device(device)`. The
+  platform then hands it the device the host has before its first batch, on every slot the
+  `SharedGpuInferencePool` builds it on and wherever else the platform builds the policy that
+  decides: `cuda:0` where PyTorch reports CUDA, `cpu` elsewhere. A copy the control bridge keeps
+  only to answer a pooled or isolated policy's fallbacks never computes a batch, and is handed the
+  CPU of the host instead, so that none of its weights sits on the device outside the pool's slots.
+  `device.torch_device()` is the `torch.device` to move the weights and the batches to, or `None`
+  where PyTorch is not installed — the policy then computes with NumPy. `wsim.gpu_pool.ModelPolicy`
+  is the protocol; `docs/guide/接入自己的模型.md` is the guide, in Chinese, to plugging in a model
+  of your own.
+- *The weights.* `policy_weights/<sha256>.json`: a canonical JSON document whose SHA-256 is its
+  name. `SHIPPED_WEIGHTS_SHA256` in the policy's module names the weights this version runs;
+  `load_weights` refuses a file that does not hash to its digest, and a file that changes is
+  another digest. Train them again with `python -m plugins_examples.train_trained_mcs` (a seeded
+  generator, a few seconds on the CPU); the same seed on the same host with the same PyTorch gives
+  the same weights.
+- *What it learned.* The MCS of the highest expected payload rate under the engine's own error
+  model (`PhyConfig`), for a channel observed with 1.5 dB of noise. On states it never saw it
+  picks that MCS in 91% of cases and keeps 99% of the throughput an oracle knowing the channel
+  would have had — which is as much as the noise allows.
+- *The record.* The `RunManifest` of a run says, in `model_policies`, which device each such policy
+  was handed and the digest of the weights it ran. For a policy the inference pool serves, the
+  bridge reads it from the pool itself, so the record names the device the batches were computed
+  on — on a gateway, the pool of the job that ran it.
+- *What it steers.* An interface is told an MCS from the SINR of its own most recent reception. An
+  interface that only transmits has none to read and is left alone; steering it from what its
+  receiver measured would take the two ends sharing that measurement, which the example does not.
+- *Where it is registered.* In the platform's default registry, so a scenario binds it by
+  `plugins_examples.trained_mcs` at version `1.0.0` with nothing registered by the host:
+  `official_plugins()` in `wsim/scheduler/official.py` lists `TrainedMcsPolicy` under
+  `control_plugins` — the copy the control bridge keeps to answer its fallbacks — and under
+  `pool_policies` — the factory the `SharedGpuInferencePool` builds on every slot it serves the
+  policy on — and `official_manifests()` offers its manifest for that reason (a manifest offered
+  without its implementation would let a scenario compile and then run with every decision
+  answered by a fallback; a test holds the registry to that). It runs through the inference pool,
+  so wherever it runs there is one: the scheduler builds a pool per experiment from
+  `pool_policies` (`wsim experiment` runs it that way), and the gateway serves each job's batches
+  in a pool of its own on the host's slots. `wsim validate` and `wsim compile` accept a scenario
+  that binds it. `wsim run`, which makes one local run without a pool, refuses it as it refuses
+  every `shared_gpu_pool` policy, saying that a pool is needed.
+
+PyTorch is an optional extra, never installed with the core: `uv sync --extra torch`. Without it
+the platform imports none, and the policy computes on the CPU with NumPy.
+
+```python
+from plugins_examples.trained_mcs_policy import TrainedMcsPolicy
+from wsim.gpu_pool import SharedGpuInferencePool, model_compute_device
+
+policy = TrainedMcsPolicy()
+policy.bind_device(model_compute_device())  # what the pool does on every slot it builds it on
+assert policy.computes_with in {"torch", "numpy"}
+```
+
 ## Analyzers
 
 `ComparisonAnalyzerPlugin` reads the packet trace a run archived and returns delivery ratio, mean
@@ -281,9 +341,12 @@ assert report["totals"]["packets_delivered"] <= report["totals"]["packets_sent"]
 The boundary tests of these plugins live in `tests/test_control_and_replay/`
 (`test_reference_plugins.py` for GC-6, `test_gc4_control_loop.py` for GC-4,
 `test_official_preset_plugins.py` for the two preset controllers and the delivery report), those of
-the measured-replay plugin in `tests/test_store_and_materializer/test_measured_replay.py`, and the
-bundles they serve in `tests/test_compiler/test_official_presets.py` and
-`tests/test_gateway_and_cli/test_examples.py`:
+the measured-replay plugin in `tests/test_store_and_materializer/test_measured_replay.py`, those of
+the policy trained beforehand and of its registration in the default registry in
+`tests/test_control_and_replay/test_trained_mcs_policy.py`, and the bundles they serve in
+`tests/test_compiler/test_official_presets.py` and `tests/test_gateway_and_cli/test_examples.py`;
+`tests/test_gateway_and_cli/test_gateway_trained_policy.py` runs a scenario under that policy
+through the gateway:
 
 ```sh
 uv run pytest tests/test_control_and_replay/ tests/test_store_and_materializer/test_measured_replay.py
