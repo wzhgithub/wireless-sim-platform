@@ -52,6 +52,11 @@ Rules that fail closed
 * An injected lookup mapping is authoritative; the ``ArtifactStore`` is consulted only for
   mappings that were omitted. Assets fetched from the store have their content digest
   re-verified.
+* A plugin binding names its plugin by a version (``1.1.0``) or by a range (``^1.0.0``,
+  ``>=1.0.0,<2.0.0``). A range resolves to the newest version the ``plugins`` mapping offers inside
+  it, and the plan carries that version; a version the mapping does not offer is unresolved, even
+  where the store still holds it from an earlier build. ``RunExecutor.compile`` passes the host's
+  ``PluginCatalog`` as that mapping.
 * ``build_plan_digest`` (see :func:`build_plan_digest_payload`) covers every field of the plan
   except a Materialized IR's ``uri`` and ``cache_hit``, so cache hits never change it.
 """
