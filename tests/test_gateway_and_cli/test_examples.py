@@ -34,6 +34,13 @@ EXPECTED: dict[str, tuple[ConfidenceLevel, int, int]] = {
     "red_blue_jamming.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 5, 3),
     # A measured trace reaches the engine through a plugin, so the run is graded hybrid.
     "measured_link_replay.yaml": (ConfidenceLevel.HYBRID_CALIBRATED, 5, 5),
+    # The scene of the reference page 课题四 under each turn. Four flows send 700 packets a second
+    # for a minute. The turns carry 650 of them: Pedestrian A asks for a fifth more than the alike
+    # turn gives it, so 3,000 of its packets are still waiting when the minute is over — under the
+    # turn that favours it, Terminal B asks for more than its smaller turn carries instead, and one
+    # packet of its last is on the air as the run ends.
+    "campus_walk.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 42000, 39000),
+    "campus_walk_pedestrian_first.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 42000, 38999),
 }
 # The preset bundle files each example references, as ``--preset`` arguments. A scenario that
 # references a bundle is validated and run with that bundle registered; this table names, for each
@@ -42,7 +49,13 @@ EXPECTED: dict[str, tuple[ConfidenceLevel, int, int]] = {
 BUNDLE_PRESETS: dict[str, tuple[str, ...]] = {
     "tdma_backbone.yaml": ("tdma_backbone.yaml",),
     "red_blue_jamming.yaml": ("red_blue_jamming.json",),
+    "campus_walk.yaml": ("campus_walk.yaml",),
+    "campus_walk_pedestrian_first.yaml": ("campus_walk.yaml",),
 }
+# The examples built on a bundle that runs a control loop, which ``wsim run`` must carry through:
+# the run's control decision count is above zero. The campus walk bundles fix their turns in slot
+# tables and bind no policy.
+CONTROL_LOOP_EXAMPLES = ("tdma_backbone.yaml", "red_blue_jamming.yaml")
 # The examples submitted to a Remote Job Gateway with their bundles, besides being run locally:
 # `red_blue_jamming.yaml` exercises the `jamming_decision` windowed event there, and
 # `tdma_backbone.yaml` the power loop and the delivery report its bundle names as default analyzer.
@@ -192,7 +205,7 @@ def test_an_example_scenario_validates_runs_deterministically_and_reproduces(
     assert reproduced.artifact_checksums == first.artifact_checksums
 
 
-@pytest.mark.parametrize("name", sorted(set(BUNDLE_PRESETS) & set(EXPECTED)), ids=lambda name: name)
+@pytest.mark.parametrize("name", CONTROL_LOOP_EXAMPLES, ids=lambda name: name)
 def test_a_bundle_scenario_executes_its_control_loop(
     runner: CliRunner, store_root: Path, name: str
 ) -> None:

@@ -12,6 +12,8 @@ silently stop working.
 | `red_blue_jamming.yaml` | `ScenarioSpec` | The `wsim.red-blue-jamming` preset bundle: two blue terminals with a flow between them and a red pulsed jammer, whose `jam.reactive` controller stands by until a blue reception is adjudicated |
 | `plain_link_sweep.json` | `ExperimentSpec` | The same scenario swept over the path-loss exponent (2.5, 3.0, 3.5) |
 | `measured_link_replay.yaml` | `ScenarioSpec` | A point-to-point link replayed from an ingested measured loss trace (`MEASURED_LOSS_TRACE`): the trace, not a propagation model, is the only loss authority |
+| `campus_walk.yaml` | `ScenarioSpec` | The `wsim.campus-walk` preset bundle under the turn that treats the terminals alike: the scene of the reference page 课题四 in the venue 步行园区 — one base station, Pedestrian A walking 80 m and Terminal B standing still, each sending uplink — under the page's law of distance, for the page's minute |
+| `campus_walk_pedestrian_first.yaml` | `ScenarioSpec` | The same scene on the same bundle under the turn that favours the pedestrian: three uplink slots of every five go to A and two to B |
 
 Raw exports and Binding Maps that an example needs are kept under `data/`: the loss trace of
 `measured_link_replay.yaml` and its Binding Map are `data/measured_loss_trace.csv` and
@@ -24,7 +26,8 @@ name a store outside the repository: without `WSIM_STORE_ROOT` or `--store-root`
 a `wsim-store/` directory into the current one. A scenario that references a preset bundle —
 `tdma_backbone.yaml` and `red_blue_jamming.yaml` — is run with that bundle registered through
 `--preset`; the plugins the bundles name (`spectrum.sensing`, `spectrum.power_control`,
-`jam.reactive`, `analyzer.delivery_stats`) are served by the platform's default registry.
+`jam.reactive`, `analyzer.delivery_stats`) are served by the platform's default registry. The two
+campus walk examples take the same bundle, `presets_examples/campus_walk.yaml`.
 
 ```sh
 export WSIM_STORE_ROOT="$HOME/wsim-store"
@@ -36,6 +39,10 @@ uv run wsim run scenarios_examples/tdma_backbone.yaml \
 uv run wsim run scenarios_examples/red_blue_jamming.yaml \
     --preset presets_examples/red_blue_jamming.json
 uv run wsim experiment scenarios_examples/plain_link_sweep.json   # run the whole sweep
+uv run wsim run scenarios_examples/campus_walk.yaml \
+    --preset presets_examples/campus_walk.yaml            # the reference page's scene, minute
+uv run wsim run scenarios_examples/campus_walk_pedestrian_first.yaml \
+    --preset presets_examples/campus_walk.yaml            # the same, pedestrian first
 ```
 
 `plain_link.yaml` delivers 5 of its 5 packets, with a mean SINR of 22.6 dB. `tdma_backbone.yaml`
@@ -45,6 +52,24 @@ each decision instant where a change is still needed;
 jammer stands by, and once a blue reception has been adjudicated the jammer's pulses keep the rest
 from arriving. The same document and the same seed always give the same run id and the same
 results; `--seed <n>` runs another seed.
+
+## The scene of the reference page 课题四
+
+`campus_walk.yaml` is the scene the platform ships for the venue 步行园区, and
+`campus_walk_pedestrian_first.yaml` the same scene under the other turn of the uplink. Each sends
+42,000 packets in a minute and delivers 39,000 under the alike turn, 38,999 under the other: the turns
+carry 650 packets a second, and under the alike turn Pedestrian A asks for a fifth more than its turn
+carries, so 3,000 of its packets are still waiting when the minute is over (under the pedestrian-first
+turn it is Terminal B that asks for more than its smaller turn carries, and one of its last packets is
+on the air as the run ends). The bundle's default analyzer, `analyzer.delivery_stats`, reports each
+flow's own count with the run's results, which the console's page of the run shows.
+
+The loss of every link follows the page's law, `43 + 30·log10(d)` dB. The page charges 16 dB more
+behind the central building; that is not in this run, because the engine's own propagation has no
+blockage in it and a channel trace cannot yet follow a walking terminal. The engine's result with the
+blockage, at three stations of the walk, is in `tests/test_engine_ref_twin/test_campus_walk_stations.py`,
+and what the engine approaches of the page's numbers and what it cannot is written under
+`presets_examples/README.md`.
 
 ## Replaying measured data
 

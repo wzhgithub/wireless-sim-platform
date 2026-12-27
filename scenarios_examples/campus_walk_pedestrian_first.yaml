@@ -1,0 +1,115 @@
+# The scene of the reference page 课题四 under the turn that favours the pedestrian: the same
+# network, the same place and the same traffic as `campus_walk.yaml`, built on the same official
+# `wsim.campus-walk` preset bundle, with Pedestrian A and Terminal B taking the bundle's other
+# pair of profiles. Three of every five uplink slots go to A and two to B, where the alike turn
+# gives them five each in ten.
+#
+# The page offers the two turns side by side ("等权轮询" and "行人优先") and so does the platform:
+# run this document and `campus_walk.yaml` and compare the two reports, flow by flow. While A is
+# behind the central building its uplink rate is higher under this turn than under the other, and
+# B's is lower.
+#
+# Run it from the repository root (the store is where runs are archived):
+#   uv run wsim run scenarios_examples/campus_walk_pedestrian_first.yaml \
+#       --preset presets_examples/campus_walk.yaml --store-root <a directory outside the repo>
+#
+# Field reference: schemas/scenario_spec.schema.json
+scenario_id: campus-walk-pedestrian-first
+version: 1.0.0
+duration_s: 60.0
+preset_refs:
+  - preset_id: wsim.campus-walk
+    version: 1.0.0
+environment:
+  propagation:
+    type: prop.log_distance.v1
+    version: "1.0.0"
+    params:
+      exponent: 3.0
+      reference_distance_m: 1.0
+      reference_loss_db: 43.0
+nodes:
+  gnb-01:
+    node_id: gnb-01
+    profile_id: cw-base-station
+    subnet_ids: [cw-air]
+    position_m: [0.0, 0.0, 15.0]
+    metadata: {terminal_type: base_station}
+  pedestrian-a:
+    node_id: pedestrian-a
+    profile_id: cw-pedestrian-first
+    subnet_ids: [cw-air]
+    position_m: [-40.0, -80.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: pedestrian-a-walk, speed_mps: "1.6"}
+  terminal-b:
+    node_id: terminal-b
+    profile_id: cw-fixed-second
+    subnet_ids: [cw-air]
+    position_m: [-48.0, -45.0, 1.5]
+    metadata: {terminal_type: fixed}
+logical_links:
+  pedestrian-a-gnb-01-up:
+    link_id: pedestrian-a-gnb-01-up
+    src_node_id: pedestrian-a
+    src_interface_id: rf0
+    dst_node_id: gnb-01
+    dst_interface_id: rf0
+    link_role: access
+  gnb-01-pedestrian-a-down:
+    link_id: gnb-01-pedestrian-a-down
+    src_node_id: gnb-01
+    src_interface_id: rf0
+    dst_node_id: pedestrian-a
+    dst_interface_id: rf0
+    link_role: access
+  terminal-b-gnb-01-up:
+    link_id: terminal-b-gnb-01-up
+    src_node_id: terminal-b
+    src_interface_id: rf0
+    dst_node_id: gnb-01
+    dst_interface_id: rf0
+    link_role: access
+  gnb-01-terminal-b-down:
+    link_id: gnb-01-terminal-b-down
+    src_node_id: gnb-01
+    src_interface_id: rf0
+    dst_node_id: terminal-b
+    dst_interface_id: rf0
+    link_role: access
+traffic_flows:
+  a-up:
+    flow_id: a-up
+    src_node_id: pedestrian-a
+    dst_node_id: gnb-01
+    model: {type: traffic.cbr.v1, version: "1.0.0", params: {rate_pps: 300.0}}
+    start_s: 0.0
+    stop_s: 60.0
+    packet_size_bytes: 100
+    mcs: 2
+  b-up:
+    flow_id: b-up
+    src_node_id: terminal-b
+    dst_node_id: gnb-01
+    model: {type: traffic.cbr.v1, version: "1.0.0", params: {rate_pps: 250.0}}
+    start_s: 0.0
+    stop_s: 60.0
+    packet_size_bytes: 100
+    mcs: 2
+  a-down:
+    flow_id: a-down
+    src_node_id: gnb-01
+    dst_node_id: pedestrian-a
+    model: {type: traffic.cbr.v1, version: "1.0.0", params: {rate_pps: 50.0}}
+    start_s: 0.0
+    stop_s: 60.0
+    packet_size_bytes: 100
+    mcs: 2
+  b-down:
+    flow_id: b-down
+    src_node_id: gnb-01
+    dst_node_id: terminal-b
+    model: {type: traffic.cbr.v1, version: "1.0.0", params: {rate_pps: 100.0}}
+    start_s: 0.0
+    stop_s: 60.0
+    packet_size_bytes: 100
+    mcs: 2
