@@ -472,25 +472,29 @@ The run lasts as long as it does so that a terminal lives through both passages 
 satellite once. Each case keeps 22 of the park's 200 terminals, one in ten of each kind, to keep
 within a budget of 20 minutes and 8 GB a case, the budget the experiment was first given; with the
 25 it kept before, the main case would end at about 7.6 GB on the rebuilt park, within the budget
-by less than a twentieth. The main case took 462 s and 6.78 GB and the control 398 s and 4.57 GB,
-with seed 42, on the Apple M4 Max the first experiment was measured on.
+by less than a twentieth. On the engine of this branch the main case took 434 s and 7.11 GB and the
+control 365 s and 4.70 GB, with seed 42, on the Apple M4 Max the first experiment was measured on
+and with nothing else of the platform running; on the engine before the timing of the radio
+interface joined the satellite line the same two documents took 462 s and 6.78 GB and 398 s and
+4.57 GB.
 
 | Measure | By satellite alone | By the park's stations | Before the rebuild, by satellite | Before, by the stations |
 | --- | --- | --- | --- | --- |
-| Run | `run-90a31a646649773122d44adfa5f6f865` | `run-a59aaf14a310ce5e34f2d265d1f1243e` | `run-e59a4bfe03b10ac45b7a53200519c6d7` | `run-175b8f61fba24d6b6c3d369f98dff569` |
+| Run | `run-717b044ee0936af7421eb57645ec5023` | `run-2cbd8ca35f5c64cbbd5f389024d3983e` | `run-e59a4bfe03b10ac45b7a53200519c6d7` | `run-175b8f61fba24d6b6c3d369f98dff569` |
 | Terminals | 22 | 22 | 25 | 25 |
 | Mean share of time with service | 0.0029 | 1.0000 | 0.0029 | 1.0000 |
 | Mean seconds without service, a terminal | 2,253.5 s | 0.0 s | 2,253.6 s | 0.0 s |
 | Changes of satellite, a terminal | 1.00 | 0.00 | 1.00 | 0.00 |
 | Changes of beam, a terminal | 5.95 | 0.00 | 6.00 | 0.00 |
 | Changes of station, a terminal | 0.00 | 15.18 | 0.00 | 0.00 |
-| Throughput delivered, the park | 116 bit/s | 40,021 bit/s | 65 bit/s | 21,617 bit/s |
-| Delay of a delivered packet | 35.80 ms | 4.51 ms | 135.89 ms | 153.29 ms |
-| Share of packets lost | 0.9971 | 0.0002 | 0.9970 | 0.00003 |
-| Packets offered / delivered | 176,692 / 514 | 176,692 / 176,655 | 95,423 / 288 | 95,423 / 95,420 |
+| Throughput delivered, the park | 109 bit/s | 40,021 bit/s | 65 bit/s | 21,617 bit/s |
+| Delay of a delivered packet | 35.98 ms | 4.51 ms | 135.89 ms | 153.29 ms |
+| Share of packets lost | 0.9973 | 0.0002 | 0.9970 | 0.00003 |
+| Packets offered / delivered | 176,692 / 479 | 176,692 / 176,655 | 95,423 / 288 | 95,423 / 95,420 |
 
 The figures are computed from the runs' records and traces by `scenarios_examples/leo_park/
 measures.py`, and kept as a document in `scenarios_examples/results/leo_park_measures.csv`; the
+run ids are those the platform derives from each document alone with the engine of this branch. The
 two columns on the right are the same experiment on the park before it was rebuilt, whose
 terminals stood still and whose access was a frame of 0.2 s. What they say:
 
@@ -500,11 +504,15 @@ terminals stood still and whose access was a frame of 0.2 s. What they say:
   nineteen beams of Set 1 is 34 km across in Ku band and crosses the park at 7 km a second; a
   satellite serves the park only while its ground track passes within 17 km of it, which two
   satellites of the shell do in 2,260 s. Of the 176,692 packets offered — twice the number before,
-  for the park's traffic within capacity is twice what it was first given — the 514 delivered are
+  for the park's traffic within capacity is twice what it was first given — the 479 delivered are
   about all of those offered during the seconds of service; the others are refused before the air
   with `LINK_OUTAGE`. The channel and the policy were not changed to produce these figures: every
   packet that went on the air while a beam held its terminal was delivered. That the terminals now
-  walk and drive changes none of this by a tenth of a second.
+  walk and drive changes none of this by a tenth of a second. The record was first written from
+  runs of the engine before the timing of the radio interface joined the satellite line and counted
+  514 delivered. The 35 are the engine's: that engine read the beams that judge a packet in a
+  frame mirrored against the one the geometry reads them in ("One correction on the way"), and put
+  on the air packets offered at the edge of the pattern; this engine refuses them before the air.
 * **It costs the handovers, kept apart.** Every terminal changes satellite once, at 2,248.6 s to
   2,248.8 s, by the policy's rule for a satellite that no longer reaches a terminal, and beam four
   times under `sat-1` — for one terminal, from beam 16 to 4, 6, 5 and 17 — and once or twice under
@@ -523,7 +531,7 @@ terminals stood still and whose access was a frame of 0.2 s. What they say:
   terminal that took blocks from the beam holding it would keep everything offered while no beam
   did; so the VSAT sends in a transmit slot of its own, in a frame of 50 ms. By satellite a packet
   waits for that slot, is 0.7 ms on the air, travels the two legs — 3.7 ms together near the
-  zenith — and rides the same backhaul from the Feeder Station to the core: the mean is 35.80 ms,
+  zenith — and rides the same backhaul from the Feeder Station to the core: the mean is 35.98 ms,
   against 135.89 ms before, when the VSAT shared the park's frame. The main case's delay is now
   eight times the control's, and 3.7 ms of the difference is the satellite path; the rest is the
   VSAT's frame, an assumption of the experiment and not a finding about a satellite network.
@@ -645,9 +653,9 @@ on (an Apple M4 Max with 128 GB, macOS 26.7) and archived; their figures are rea
 leo_regen_measures.csv`. Each was given the second experiment's budget of 1,200 s and 8 GB, and
 each kept within it: the transparent direct case took 878 s and 7.00 GB, the regenerative direct
 1,193 s and 7.16 GB, the transparent relay 855 s and 4.79 GB, and the regenerative relay 1,186 s
-and 7.20 GB — the regenerative cases by a seventieth of the time, for their satellites carry three
-radios where a transparent satellite carries two, and the coupling is rebuilt over every pair of
-them ten times a second.
+and 7.20 GB — the regenerative ones by 0.6 and 1.2 percent of its time, for their satellites carry
+three radios where a transparent satellite carries two, and the coupling is rebuilt over every pair
+of them ten times a second.
 
 | Measure | Transparent, station over the park | Regenerative, station over the park | Transparent, station fed from afar | Regenerative, station fed from afar |
 | --- | --- | --- | --- | --- |
@@ -667,11 +675,14 @@ Beside them, the same four cases on the park before it was rebuilt — 25 termin
 of the radio interface joined the satellite line — delivered 288 packets with the station over the
 park over either payload, at 135.89 ms when transparent and 137.20 ms when regenerative; nothing
 over the `Transparent Payload` with the station fed from afar; and 186, the first passage alone, at
-157.10 ms over the `Regenerative Payload`. The transparent direct case delivers 479 packets where
-the second experiment's record, in the section above, has 514: run under this engine, the second
-experiment's own document delivers the same 479 at the same 35.98 ms, and its control what it
-recorded, so the difference is the engine's — this engine reads the beams that judge a packet in
-the frame the geometry reads them in, and refuses more packets at the edge of the pattern.
+157.10 ms over the `Regenerative Payload`. The transparent direct case is the second experiment's
+main case with six satellites more declared, which take no part, and delivers under this engine what
+that case delivers in its record, 479 packets at 35.98 ms; the control of the second experiment
+gives what it recorded, for no satellite takes part in it. Against the 288 delivered before the
+rebuild, one thing is the engine's: the engine that measured them read the beams that judge a packet
+in a frame mirrored against the one the geometry reads them in and put on the air the packets
+offered at the edge of the pattern, which this engine refuses before the air ("One correction on the
+way").
 
 The README sets the measures out in full, with what each figure rests on; what they say:
 

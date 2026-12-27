@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -56,6 +57,15 @@ EXAMPLES = Path(__file__).resolve().parents[2] / "scenarios_examples"
 RESULTS = EXAMPLES / "results" / "leo_regen_measures.csv"
 README = EXAMPLES / "leo_regen" / "README.md"
 DESIGN_NOTE = Path(__file__).resolve().parents[2] / "docs" / "design" / "ntn-link-tier.md"
+ADR = (
+    Path(__file__).resolve().parents[2]
+    / "docs"
+    / "adr"
+    / "0015-satellite-communication-is-simulated-in-the-python-engine.md"
+)
+#: The two cases that came nearest the budget of a run's time, in the order the README sets them
+#: out.
+DEAREST_CASES = ("regenerative_direct.yaml", "regenerative_relay.yaml")
 #: The instants by which a short cut has lived through the passage of the park's first satellite,
 #: and through that of its second.
 PASSAGE_S = 1412.0
@@ -644,3 +654,28 @@ def test_the_figures_recorded_are_those_of_the_runs_the_documents_make() -> None
     text = README.read_text(encoding="utf-8") + DESIGN_NOTE.read_text(encoding="utf-8")
     for run_id in run_ids.values():
         assert run_id in text
+
+
+def test_the_margin_of_the_budget_is_stated_alike_in_the_three_documents() -> None:
+    """The README records the wall time of each full run beside the budget. The margin by which the
+    two regenerative cases kept within it is read from those wall times, to a tenth of a percent of
+    the budget each, and the README, the design note and ADR-0015 all state it in that form. The
+    design note and the ADR said the cases passed "by a seventieth of the time", 1.4 percent, where
+    the runs recorded passed by 0.6 and 1.2 percent; this holds the three documents to the figures
+    the README records."""
+    text = README.read_text(encoding="utf-8")
+    budget = re.search(r"yes \(([\d,]+) s, [\d.]+ GB\)", text)
+    assert budget is not None
+    budget_s = float(budget.group(1).replace(",", ""))
+    margins = []
+    for name in DEAREST_CASES:
+        # The table of the full runs has the wall time first in a row; the table of the probes has
+        # the seconds of the run first, and matches no figure with a decimal point.
+        wall_time = re.search(r"\| `" + re.escape(name) + r"` \| ([\d,]+\.\d) s \|", text)
+        assert wall_time is not None, name
+        wall_time_s = float(wall_time.group(1).replace(",", ""))
+        assert wall_time_s < budget_s, name
+        margins.append(100.0 * (budget_s - wall_time_s) / budget_s)
+    stated = "by {:.1f} and {:.1f} percent of its time".format(*margins)
+    for document in (README, DESIGN_NOTE, ADR):
+        assert stated in document.read_text(encoding="utf-8"), document

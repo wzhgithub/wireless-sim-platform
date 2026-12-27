@@ -17,6 +17,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -574,3 +575,50 @@ def test_the_figures_recorded_are_those_of_the_runs_the_documents_make() -> None
     text = README.read_text(encoding="utf-8") + DESIGN_NOTE.read_text(encoding="utf-8")
     for run_id in run_ids.values():
         assert run_id in text
+
+
+#: The columns of the record whose figures the tables of the README and of the design note set out
+#: in the second experiment's own section, written as the command of the measures writes them.
+TABULAR_COLUMNS: tuple[str, ...] = ("throughput_bps", "mean_delay_ms", "loss_share")
+
+
+def _section(text: str, heading: str) -> str:
+    """The part of ``text`` from the line after ``heading`` to the next heading of its level or
+    above."""
+    start = text.index(heading + "\n") + len(heading) + 1
+    level = len(heading) - len(heading.lstrip("#"))
+    following = re.search(rf"^#{{1,{level}}} ", text[start:], flags=re.MULTILINE)
+    return text[start : start + following.start()] if following else text[start:]
+
+
+def test_the_figures_the_documents_set_out_are_those_of_the_record() -> None:
+    """The README and the design note set the two runs out in a table, in the second experiment's
+    own section, each figure written as the command of the measures writes it. Every figure there
+    is the record's. The record carries the figures of the runs the engine of this branch makes of
+    the two documents, and it was first written on the rebuilt park from runs of the engine before
+    the timing of the radio interface joined the satellite line, which put 514 packets on the air
+    where this engine puts 479: a table that kept the figures of those runs would describe runs
+    of another engine. This failed on both documents while they carried the other engine's figures,
+    and passes when they carry the record's."""
+    rows = list(csv.DictReader(RESULTS.read_text(encoding="utf-8").splitlines()))
+    assert {row["scenario_id"] for row in rows} == {
+        build.SATELLITE_ONLY_ID,
+        build.STATIONS_ON_ID,
+    }
+    sections = (
+        _section(
+            README.read_text(encoding="utf-8"),
+            "## Satellites: the park by satellite alone and by its stations",
+        ),
+        _section(
+            DESIGN_NOTE.read_text(encoding="utf-8"),
+            "### The second experiment, as run: the park by satellite alone and by its stations",
+        ),
+    )
+    formats = {name: format_ for name, _title, format_ in measures.MEASURES}
+    for row in rows:
+        figures = [formats[name].format(float(row[name])) for name in TABULAR_COLUMNS]
+        figures.append(f"{int(row['packets_sent']):,} / {int(row['packets_delivered']):,}")
+        for section in sections:
+            for figure in figures:
+                assert figure in section, (row["scenario_id"], figure)

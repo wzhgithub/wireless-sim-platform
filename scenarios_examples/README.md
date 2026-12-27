@@ -497,23 +497,31 @@ station the park's policy keeps as the best it hears; with fewer terminals the s
 of them in one band, and the loss of the whole park on the ground is not what the control measures.
 
 **What was measured.** With `/usr/bin/time -l` on the machine the other satellite experiments were
-measured on (an Apple M4 Max with 128 GB, macOS 26.7), one full run of each case:
+measured on (an Apple M4 Max with 128 GB, macOS 26.7), with nothing else of the platform running,
+one full run of each case, of the document as it ships and with seed 42, on the engine of this
+branch:
 
 | Case | Terminals | Wall time | Peak memory | Within the budget |
 | --- | --- | --- | --- | --- |
-| `leo_park_by_satellite.yaml` | 22 | 462 s | 6.78 GB | yes (1,200 s, 8 GB) |
-| `leo_park_by_stations.yaml` | 22 | 398 s | 4.57 GB | yes (1,200 s, 8 GB) |
+| `leo_park_by_satellite.yaml` | 22 | 434 s | 7.11 GB | yes (1,200 s, 8 GB) |
+| `leo_park_by_stations.yaml` | 22 | 365 s | 4.70 GB | yes (1,200 s, 8 GB) |
 
 Beside them, the same two cases on the park before it was rebuilt, with 25 terminals, took 306 s
-and 6.24 GB and 137 s and 1.51 GB. The main case holds 994,444 samples of the geometry (22
-terminals, 2 satellites, 22,601 refreshes), 176,692 packets and 705,734 packet records; the control
+and 6.24 GB and 137 s and 1.51 GB, and the same two documents on the engine before the timing of
+the radio interface joined the satellite line, whose runs the record first named, took 462 s and
+6.78 GB and 398 s and 4.57 GB. The main case holds 994,444 samples of the geometry (22
+terminals, 2 satellites, 22,601 refreshes), 176,692 packets and 705,801 packet records; the control
 176,692 packets, 356,767 records and 334 handovers between stations.
 
 **The figures.** The two runs, with seed 42, read by the command below; `results/
-leo_park_measures.csv` is the same figures as a document, one row a run. The figures measured on
-the park before it was rebuilt stand beside them.
+leo_park_measures.csv` is the same figures as a document, one row a run. The run ids are those the
+platform derives from each document alone with the engine of this branch, so the figures beside
+them are the figures of these documents; the record was first written on the rebuilt park from runs
+of the engine before the timing of the radio interface joined the satellite line, and the main
+case's figures below say what moved and why. The figures measured on the park before it was rebuilt
+stand beside them.
 
-| Measure | By satellite alone, rebuilt park (`run-90a31a646649773122d44adfa5f6f865`) | By the park's stations, rebuilt park (`run-a59aaf14a310ce5e34f2d265d1f1243e`) | By satellite alone, before (`run-e59a4bfe03b10ac45b7a53200519c6d7`) | By the park's stations, before (`run-175b8f61fba24d6b6c3d369f98dff569`) |
+| Measure | By satellite alone, rebuilt park (`run-717b044ee0936af7421eb57645ec5023`) | By the park's stations, rebuilt park (`run-2cbd8ca35f5c64cbbd5f389024d3983e`) | By satellite alone, before (`run-e59a4bfe03b10ac45b7a53200519c6d7`) | By the park's stations, before (`run-175b8f61fba24d6b6c3d369f98dff569`) |
 | --- | --- | --- | --- | --- |
 | Terminals | 22 | 22 | 25 | 25 |
 | Mean share of time with service | 0.0029 | 1.0000 | 0.0029 | 1.0000 |
@@ -522,24 +530,36 @@ the park before it was rebuilt stand beside them.
 | Changes of satellite, a terminal | 1.00 | 0.00 | 1.00 | 0.00 |
 | Changes of beam, a terminal | 5.95 | 0.00 | 6.00 | 0.00 |
 | Changes of station, a terminal | 0.00 | 15.18 | 0.00 | 0.00 |
-| Throughput delivered, the park | 116 bit/s | 40,021 bit/s | 65 bit/s | 21,617 bit/s |
+| Throughput delivered, the park | 109 bit/s | 40,021 bit/s | 65 bit/s | 21,617 bit/s |
 | Throughput delivered, a terminal | 5 bit/s | 1,819 bit/s | 3 bit/s | 865 bit/s |
-| Delay of a delivered packet | 35.80 ms | 4.51 ms | 135.89 ms | 153.29 ms |
-| Share of packets lost | 0.9971 | 0.0002 | 0.9970 | 0.00003 |
-| Packets offered / delivered | 176,692 / 514 | 176,692 / 176,655 | 95,423 / 288 | 95,423 / 95,420 |
+| Delay of a delivered packet | 35.98 ms | 4.51 ms | 135.89 ms | 153.29 ms |
+| Share of packets lost | 0.9973 | 0.0002 | 0.9970 | 0.00003 |
+| Packets offered / delivered | 176,692 / 479 | 176,692 / 176,655 | 95,423 / 288 | 95,423 / 95,420 |
 
 What serving by satellite alone costs, under the assumptions above:
 
 * **It costs nearly all the service.** A terminal has service for 6.3 to 6.7 s of the 2,260 s —
   6.5 s on average, in the two passages — and none for the 2,253.5 s between and around them; the
-  stations serve it throughout. Of the 176,692 packets offered, 514 are delivered, about all of
-  those offered in the seconds of service, and six of them at a second attempt. Every packet that
-  went on the air while a beam held its terminal was delivered; 176,175 others are refused before
+  stations serve it throughout. Of the 176,692 packets offered, 479 are delivered, about all of
+  those offered in the seconds of service, and three of them at a second attempt. Every packet that
+  went on the air while a beam held its terminal was delivered; 176,210 others are refused before
   the air with `LINK_OUTAGE`, four records to a packet, and three, generated in the last 50 ms of
   the run, never reach a slot. The control delivers all but 37 of the same 176,692. Twice as many
   packets are offered as before, for the park's traffic within capacity is twice what it was first
-  given, and the throughput delivered rises with them in both cases: 116 bit/s against 65, on 22
+  given, and the throughput delivered rises with them in both cases: 109 bit/s against 65, on 22
   terminals instead of 25.
+* **The 35 packets the record first counted are the engine's, and not the experiment's.** The
+  record was first written from two runs of the engine before the timing of the radio interface
+  joined the satellite line, and its main case delivered 514 at 35.80 ms and 116 bit/s. That engine
+  read the beams that judge a packet in a frame mirrored against the one the geometry reads them
+  in, and so put on the air, and delivered, a few packets offered where no beam holds their
+  terminal; this engine reads the beams in the geometry's frame when it judges each attempt, and
+  refuses before the air, with `LINK_OUTAGE`, the packets offered where no beam holds their
+  terminal at that instant. The correction is recorded in ADR-0015, "The timing of the radio
+  interface", and in `docs/design/ntn-link-tier.md`, "One correction on the way"; a scenario that
+  declares no timing, as these two do, shares it. Nothing else moved: the service is the same to
+  every digit, for it is the geometry's, and the control delivers the same 176,655 packets at the
+  same 4.51 ms, for no satellite takes part in it.
 * **It costs the handovers, kept apart.** Every terminal changes satellite once, at 2,248.6 s to
   2,248.8 s, when `sat-1` no longer reaches it and `sat-2`'s beams arrive: the policy's decision,
   taken at once by its rule for a satellite that no longer reaches a terminal, without waiting for
@@ -557,12 +577,12 @@ What serving by satellite alone costs, under the assumptions above:
   4.51 ms, against 153.29 ms before the rebuild, when a packet waited for its terminal's slot in
   an access frame of 0.2 s. By satellite a packet waits for its terminal's slot in the VSAT's frame
   of 50 ms, is 0.7 ms on the air, travels the two legs over the satellite — 3.7 ms together near
-  the zenith — and rides the same backhaul from the Feeder Station to the core. The mean is 35.80
+  the zenith — and rides the same backhaul from the Feeder Station to the core. The mean is 35.98
   ms, against 135.89 ms before, when the VSAT sent in the park's frame of 0.2 s. So the main case's
   delay is now eight times the control's, and the satellite path accounts for 3.7 ms of the
   difference: the rest is the VSAT's frame, an assumption of this experiment and not a finding
-  about a satellite network. The mean by kind is 20 to 40 ms for a camera's packets, 27 to 45 ms
-  for a pedestrian's and 31 to 55 ms for a vehicle's, whose packets wait behind one another,
+  about a satellite network. The mean by kind is 20 to 40 ms for a camera's packets, 25 to 45 ms
+  for a pedestrian's and 32 to 57 ms for a vehicle's, whose packets wait behind one another,
   against 2 to 6.5 ms for every kind on the ground.
 * **What moving costs on the ground.** The control's 37 lost packets all went on the air and
   failed there — `CRC_FAILED` at each of their four attempts, at 5.6 to 10 dB of SINR, received at
@@ -592,7 +612,7 @@ runs it is given side by side:
 
 ```sh
 uv run python scenarios_examples/leo_park/measures.py --store-root <the store> \
-    run-90a31a646649773122d44adfa5f6f865 run-a59aaf14a310ce5e34f2d265d1f1243e
+    run-717b044ee0936af7421eb57645ec5023 run-2cbd8ca35f5c64cbbd5f389024d3983e
 ```
 
 `--csv` and `--json` write the same figures as a row a run, and `--terminals` adds a table of every

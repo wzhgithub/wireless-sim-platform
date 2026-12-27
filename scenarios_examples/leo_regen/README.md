@@ -239,8 +239,8 @@ earlier now that the terminals move. Three things moved the rest, none of them t
 
 * the park's traffic within capacity is twice what it was first given, on 22 terminals that walk
   and drive where 25 stood still: 176,692 packets are offered where 95,423 were, and 479 are
-  delivered where 288 were. The seconds of service are the same, so with twice the traffic on three
-  terminals fewer about 515 would be delivered; 479 are, and the end of this comparison says why;
+  delivered where 288 were — 1.7 times as many, where 1.85 times as many are offered. Part of the
+  difference is the engine's, as the paragraph after this list says;
 * the `Feeder Station` now hands each packet on to the park's core gateway over a backhaul, where
   before it was the end of the traffic: a path has one leg more — two hops over the transparent
   path where it had one, three when the satellite forwards, six over the relay where it had five —
@@ -254,17 +254,16 @@ The repair moved one figure alone: the regenerative relay delivers 479 packets w
 186, the second passage's 175 being carried now, and its mean delay is taken over both passages. Its
 `Feeder Link` is received as before, at −79.8 dBm and 9.2 dB, for the dish points as it did.
 
-The last difference is the engine's. The transparent direct case is the second experiment's main
-case with six satellites more declared, which take no part; yet it delivers 479 packets where the
-second experiment's record, made on main's engine, has 514. Run under this branch's engine, the
-second experiment's own document delivers the same 479 at the same 35.98 ms —
-`run-717b044ee0936af7421eb57645ec5023`, 439 s and 7.08 GB — so the six satellites change nothing,
-and the 35 packets are the engine's: this engine reads the beams that judge a packet in the frame
-the geometry reads them in, where the engine before the timing of the radio interface joined read
-them in a mirrored frame, and refuses more packets at the edge of the pattern (ADR-0015, "The timing
-of the radio interface"). The second experiment's control gives under this engine what it recorded,
-176,655 packets at 4.51 ms, for no satellite takes part in it. Its record and its documents still
-carry the figures and the run ids of main's engine, and are not this experiment's to set right.
+Part of the difference from the figures measured before the rebuild is the engine's. Those were
+measured on the engine before the timing of the radio interface joined the satellite line, which
+read the beams that judge a packet in a frame mirrored against the one the geometry reads them in,
+and so put on the air packets offered at the edge of the pattern; this engine reads the beams in
+the geometry's frame and refuses those before the air with `LINK_OUTAGE` (ADR-0015, "The timing of
+the radio interface"). The transparent direct case is the second experiment's main case with six
+satellites more declared, which take no part, and it delivers what that case delivers in its record
+under this engine, the same 479 packets at the same 35.98 ms (`run-717b044ee0936af7421eb57645ec5023`);
+the second experiment's control gives what it recorded, 176,655 packets at 4.51 ms, for no
+satellite takes part in it.
 
 **Why the transparent relay case delivers nothing.** The case is built as the experiment means it,
 and nothing in it was bent, to make it deliver or not to deliver. What stops its packets is the
