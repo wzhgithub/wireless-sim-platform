@@ -14,6 +14,7 @@ read from the engine's view of its queues and of its packets when the run is ove
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,14 @@ from presets_examples.venues.campus_walk import campus_walk_profiles
 from wsim.cli.common import load_scenario
 from wsim.compiler import compile_scenario, load_preset_file
 from wsim.compiler.presets import expand_presets
-from wsim.contracts import ChannelAuthorityMode, PluginKind, ScenarioPreset, ScenarioSpec
+from wsim.compiler.semantics import CHANNEL_TRACER_PLUGIN_IDS
+from wsim.contracts import (
+    ChannelAuthorityMode,
+    PluginKind,
+    PluginManifest,
+    ScenarioPreset,
+    ScenarioSpec,
+)
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.materializer import MaterializationRunner
 from wsim.scheduler.official import official_plugins
@@ -258,3 +266,87 @@ def test_the_bundle_conforms_as_a_scenario_preset() -> None:
         "cw-pedestrian-first",
         "cw-fixed-second",
     }
+
+
+# --------------------------------------------------------------------------
+# The store the examples run against
+# --------------------------------------------------------------------------
+
+
+def manifest_before_this_build(manifest: PluginManifest) -> PluginManifest:
+    """A channel tracer's manifest as the build before this one shipped it — the same, without
+    the mobility of a link's two ends — under the version it still has; any other manifest as it
+    is."""
+    if manifest.plugin_id not in CHANNEL_TRACER_PLUGIN_IDS:
+        return manifest
+    schema = copy.deepcopy(manifest.config_schema)
+    ends = schema["properties"]["links"]["items"]["properties"]
+    del ends["src_mobility"], ends["dst_mobility"]
+    return manifest.model_copy(update={"config_schema": schema})
+
+
+def test_the_examples_need_only_a_fresh_store(runner: CliRunner, tmp_path: Path) -> None:
+    """Nothing is seeded into a store by hand for the walking campus: a store that holds no
+    plugin, no preset and no asset compiles both examples once the command line registers the
+    official plugins in it and the bundle is named by ``--preset``, and afterwards the store
+    holds that registry, that bundle and nothing else."""
+    from wsim.cli.main import app
+
+    store_root = tmp_path / "store"
+    with SqliteArtifactStore(store_root) as empty:
+        assert empty.list_presets() == []
+        assert empty.list_assets() == []
+
+    for example in sorted(EXAMPLES_BY_TURN):
+        validated = runner.invoke(
+            app,
+            [
+                "validate",
+                str(EXAMPLES / example),
+                "--preset",
+                str(PRESET_FILE),
+                "--store-root",
+                str(store_root),
+            ],
+        )
+
+        assert validated.exit_code == 0, validated.output
+
+    manifests = official_manifests()
+    with SqliteArtifactStore(store_root) as store:
+        assert [(preset_id, version) for preset_id, version, _ in store.list_presets()] == [
+            (PRESET.preset_id, PRESET.version)
+        ]
+        assert store.list_assets() == []
+        for key, manifest in manifests.items():
+            assert store.get_plugin(*key) == manifest
+
+
+def test_a_store_kept_from_an_earlier_build_refuses_every_compile_as_the_readme_says(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """The two tracers' manifests changed in this build under the version they keep, and a store
+    keeps one manifest to a ``(plugin_id, version)``. On a store seeded by the build before this
+    one the command line registers the official plugins at the start of every compile and is
+    refused, so no scenario compiles against it — not one that binds no tracer. The README says
+    so under *A store kept from an earlier build*; this test and that passage go together when
+    the tracers take a version of their own."""
+    from wsim.cli.main import app
+
+    kept = tmp_path / "kept"
+    with SqliteArtifactStore(kept) as store:
+        for manifest in official_manifests().values():
+            store.register_plugin(manifest_before_this_build(manifest))
+
+    for example, extra in (
+        ("plain_link.yaml", []),
+        ("campus_walk.yaml", ["--preset", str(PRESET_FILE)]),
+    ):
+        refused = runner.invoke(
+            app, ["validate", str(EXAMPLES / example), "--store-root", str(kept), *extra]
+        )
+
+        assert refused.exit_code != 0, refused.output
+        assert "ARTIFACT_INTEGRITY_ERROR" in refused.output
+        assert "plugins_examples.geometry_propagation, 1.0.0" in refused.output
+        assert "immutable version already registered" in refused.output

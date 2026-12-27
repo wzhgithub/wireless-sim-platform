@@ -57,6 +57,31 @@ jammer stands by, and once a blue reception has been adjudicated the jammer's pu
 from arriving. The same document and the same seed always give the same run id and the same
 results; `--seed <n>` runs another seed.
 
+## A store kept from an earlier build
+
+The two channel tracers — the built-in ray caster `plugins_examples.geometry_propagation` and the
+Sionna RT adapter `plugins_examples.sionna_rt_channel` — changed in this build: a traced link may
+name the mobility of an end that moves (`src_mobility`, `dst_mobility`), which is how the walking
+campus is traced along its walk. Their manifests changed with their parameters, and their version
+did not: both are still `1.0.0`. A store keeps one manifest to a `(plugin_id, version)` and
+refuses to overwrite it, and the command line registers every official plugin's manifest at the
+start of every compile. On a store seeded by a build before this one, nothing therefore compiles
+— not `plain_link.yaml`, which binds no tracer — and each command answers:
+
+```
+invalid: ARTIFACT_INTEGRITY_ERROR: plugin (plugins_examples.geometry_propagation, 1.0.0) is an immutable version already registered with sha256 …; refusing to overwrite it with …
+```
+
+The examples need only a fresh store: nothing is seeded into one by hand, and the official
+registry, which every compile registers, with the bundle named by `--preset` is all they need
+(`tests/test_gateway_and_cli/test_campus_walk.py` holds both this and the refusal above). So for
+the first run of this build name a new `--store-root`, or a new `WSIM_STORE_ROOT`; a deployment
+whose data volume was kept from an earlier build drops that volume before its first run
+(`docker compose -f deploy/compose.yaml down -v`, which deletes everything the store held: its
+runs, and the venues and scenes its users stored). That the data in the volume is kept on update
+is the deployment's own way (ADR-0016, and the update paragraph of `deploy/README.md`), and this
+build departs from it until the two tracers take a version of their own.
+
 ## The scene of the reference page 课题四
 
 `campus_walk.yaml` is the scene the platform ships for the venue 步行园区, and
