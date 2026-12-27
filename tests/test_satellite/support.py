@@ -494,7 +494,7 @@ def timed_uplink_scenario(
     ``slot_s``. ``terminal_timing`` is what each terminal's Radio Interface declares under
     :data:`NTN_TIMING` and ``gateway_timing`` what the gateway's does: ``{}`` switches the timing
     of Release 17 on with the values the orbit gives, and ``None`` — the default — declares
-    nothing and leaves the engine's behaviour as it was. The terminal transmits at
+    nothing: the interface is then timed as the engine timed it before. The terminal transmits at
     ``terminal_tx_power_dbm``; the satellite feeds at ``satellite_tx_power_dbm``. The service
     band is the narrow one over which a terminal's uplink closes. A ``terminal_slotted`` terminal
     transmits in the one slot of every frame with ``mac.tdma.v1`` instead.

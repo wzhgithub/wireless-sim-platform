@@ -16,9 +16,10 @@ Three things are built, and each is held here by what a run makes and not by any
   4.3.2, Table 4.3.2-3; TS 38.213 clause 17.2).
 
 Nothing of this exists unless a scenario names a ``Constellation`` and the interface declares it
-under ``ntn_timing``: a scenario on the ground, and a satellite scenario that declares nothing,
-give the results they gave. Every figure below is either a number of Release 17 or a function of the
-geometry, computed in the test from the ephemeris and never taken from the engine.
+under ``ntn_timing``: a scenario on the ground gives the results it gave, and a satellite scenario
+that declares nothing reads none of the timing. Every figure below is either a number of Release 17
+or a function of the geometry, computed in the test from the ephemeris and never taken from the
+engine.
 """
 
 from __future__ import annotations
@@ -75,9 +76,11 @@ SYMBOLS_PER_SLOT = 14
 #: Airtime of the 64-byte packet of the scenarios at MCS 0.
 AIRTIME_S = PhyConfig().airtime_s(64, 0)
 #: The digest of the bent-pipe scenario of N3c — traffic over a ``Transparent Payload`` whose
-#: interfaces declare no timing, run for 0.2 s — on the engine as it stood before the timing
-#: was built.
-UNTIMED_BENT_PIPE_DIGEST = "83b7c5d056929bd83afabfb5cc4de03039954090e821a670c05a19b98d58b9b6"
+#: interfaces declare no timing, run for 6.0 s — on the engine after the timing of Release 17 was
+#: built. An interface that declares nothing shares the correction of the frame the beams that
+#: judge a packet are read in, which the engine of N3c did not have: of the 60 records, 11 are
+#: refused with ``LINK_OUTAGE`` at the edge of the pattern of beams, where that engine refused 5.
+UNTIMED_BENT_PIPE_DIGEST = "49974046cb6006cf0b33d3d9782613c772f1ca85866a1d410c542423e14eb0ef"
 
 
 # ---------------------------------------------------------------------------
@@ -675,13 +678,24 @@ def test_a_slot_given_up_because_a_signal_is_arriving_counts_as_time_with_a_bloc
 
 
 # ---------------------------------------------------------------------------
-# (4) A scenario that does not ask for it is as it was; determinism; a checkpoint
+# (4) A scenario that does not ask for it; determinism; a checkpoint
 # ---------------------------------------------------------------------------
 
 
-def test_a_satellite_scenario_that_declares_no_timing_keeps_its_result() -> None:
-    adapter = run(bent_pipe_scenario(duration_s=0.2))
+def test_a_satellite_scenario_that_declares_no_timing_reads_none_of_the_timing() -> None:
+    """An interface that declares nothing is not timed by Release 17: no timing advance is
+    observed of it. Its result is held to the digest of six seconds of the bent-pipe scenario,
+    which is long enough to reach the edge of the pattern of beams, where the correction of the
+    frame the beams are read in shows: the eleven packets refused there are part of what is
+    pinned, as the comment on the digest says."""
+    adapter = run(bent_pipe_scenario(duration_s=6.0))
     assert digest_of(adapter) == UNTIMED_BENT_PIPE_DIGEST
+    refused = [
+        record
+        for record in records_of(adapter)
+        if record.failure_reason is FailureReasonCode.LINK_OUTAGE
+    ]
+    assert len(refused) == 11
     assert "satellite_timing_advance_s" not in view_of(adapter, "ue").extra
 
 

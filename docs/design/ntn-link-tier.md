@@ -482,8 +482,11 @@ offsets and never as messages on the air. The module is `wsim/engine_ref/ntn_tim
 machines are wired into `mac.py`, `prb.py`, `traffic.py` and `world.py`, and a checkpoint carries
 them (`wsim.engine_ref.world/4`). Nothing of it exists unless a scenario names a `Constellation`
 and a `Radio Interface` declares the timing under `ntn_timing` of its MAC primitive
-(`mac.tdma.v1`, `mac.prb_ofdma.v1`); the compiler refuses the declaration anywhere else, and a
-scenario that declares nothing runs as it did. Every field of the declaration is optional: one left
+(`mac.tdma.v1`, `mac.prb_ofdma.v1`); the compiler refuses the declaration anywhere else. A
+scenario on the ground runs as it did. A satellite scenario that declares nothing reads none of
+this timing, but shares the correction of the frame the beams that judge a packet are read in
+("One correction on the way"), so its result is not what the engine before that correction gave.
+Every field of the declaration is optional: one left
 out is taken from the `Constellation` (its `timing`), then from the orbit and the sets of Release 17.
 The specifications are TS 38.211 V17.7.0, TS 38.213 V17.7.0, TS 38.214 V17.7.0, TS 38.331 V17.7.0 and
 TR 38.821 V16.2.0.
@@ -538,6 +541,15 @@ in `scenarios_examples/README.md`, "Satellites: the price of the timing of the r
 and in `scenarios_examples/results/ntn_timing_harq.csv`; the budget of each run was 60 s and 1 GB,
 and the three experiments took 17.2 s and 368 MB, 36.9 s and 424 MB, and 13.5 s and 194 MB.
 
+The low arm runs at 550 km, on the first shell of Starlink, because the platform ships no
+constellation at the 600 km of TR 38.821 and a document run from the command line can name only
+the four presets. At either height the figures of the timing are the same — the scheduling offset
+covers the round trip inside sixteen HARQ processes, so nothing is waited and every slot carries a
+block — but not the offsets themselves: four legs of 550 km take 7.34 ms and give eight slots and a
+HARQ round trip of ten, where four legs of 600 km take 8.005 ms and would give nine and eleven. The
+orbit of 600 km is held by a test
+(`test_a_terminal_under_geostationary_and_under_leo_satellites_get_different_offsets`).
+
 | Orbit | `K_offset` | HARQ round trip | Waiting with the feedback on | Rate kept | Waiting with the feedback off | Rate kept |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | LEO, 550 km | 8 slots | 10 slots | 0.0 % | 100 % | 0.0 % | 100 % |
@@ -557,3 +569,10 @@ geometry takes `v`. For a pattern laid out about the nadir, as a low orbit's is,
 is the same either way; for the geostationary preset, whose central beam is pointed 45 degrees off
 the nadir, the channel looked where the geometry never puts a terminal, and nothing was served. The
 channel now reads the same axes as the geometry, as ADR-0015 says it should.
+
+A scenario whose interfaces declare no timing shares the correction, since it is in the channel and
+not in the timing. Over the bent-pipe scenario of the tests the first second gives the same records
+as before, all failed in the header; six seconds give 49 packets failed in the header and 11 refused
+with `LINK_OUTAGE` at the edge of the pattern, where the engine before the correction refused 5. A
+digest of those six seconds is pinned by
+`test_a_satellite_scenario_that_declares_no_timing_reads_none_of_the_timing`.

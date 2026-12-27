@@ -289,8 +289,10 @@ The third experiment of the satellite line (ADR-0015, "Three milestones and four
 three `ExperimentSpec` documents, one for each of three orbits: `ntn_timing_leo_550.json`,
 `ntn_timing_leo_1200.json` and `ntn_timing_geo.json`. Each puts one terminal, one satellite and one
 gateway over a `Transparent Payload` under a `Constellation` the platform ships — the first shell of
-Starlink at 550 km, the nearest preset to the 600 km of TR 38.821; the preset at 1,200 km; and the
-geostationary preset — and gives the terminal the same traffic: a 64-byte packet every slot of 1 ms
+Starlink at 550 km, the nearest preset to the 600 km of TR 38.821 (at either height nothing is
+waited, but the offsets differ: eight slots of scheduling offset and a HARQ round trip of ten at
+550 km, where the 8.005 ms that four legs of 600 km take would give nine and eleven); the preset at
+1,200 km; and the geostationary preset — and gives the terminal the same traffic: a 64-byte packet every slot of 1 ms
 to the gateway, as much as one transport block a slot. The terminal's Radio Interface declares the
 timing of Release 17 under `ntn_timing` of `mac.prb_ofdma.v1`, and the sweep of each experiment is
 the HARQ feedback: one variant keeps it on, the other switches it off on all sixteen processes of

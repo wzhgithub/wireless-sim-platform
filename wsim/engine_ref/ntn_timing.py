@@ -4,8 +4,8 @@ non-terrestrial network (ADR-0015, "The timing of the radio interface"; N4).
 The engine keeps this timing as timers and offsets, never as messages on the air: a HARQ feedback
 is the instant at which the transmitter learns the verdict of its transport block, and nothing is
 radiated for it. Nothing of it exists unless a scenario names a ``Constellation`` and the Radio
-Interface declares it under ``ntn_timing`` of its MAC primitive; a scenario on the ground, and a
-satellite scenario that declares nothing, run as they did.
+Interface declares it under ``ntn_timing`` of its MAC primitive: a scenario on the ground runs as
+it did, and a satellite scenario that declares nothing reads none of this timing.
 
 Where each number comes from
 ----------------------------
