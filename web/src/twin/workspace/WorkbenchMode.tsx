@@ -655,15 +655,21 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
 
   // Which way each terminal's traffic runs is the scenario's to say; how much ran is the window's.
   const flows = draft?.scenario.traffic_flows
-  const terminalIds = playback?.meta?.nodes.filter((node) => node.role === "terminal").map((node) => node.node_id)
+  const meta = playback?.meta ?? null
+  // The terminals are read once for a run's shape, so that a render which changes nothing the scene
+  // reads does not make the traffic's ways, and with them the scene, again.
+  const terminalIds = useMemo(
+    () => meta?.nodes.filter((node) => node.role === "terminal").map((node) => node.node_id),
+    [meta],
+  )
   const frame = playback?.frame ?? null
   const linkTraffic = useMemo<Record<string, LinkTraffic>>(
     () => linkTrafficOf(trafficFlowsOf(flows), terminalIds ?? [], frame),
     [flows, terminalIds, frame],
   )
   const place = useMemo(
-    () => buildTwinScene({ venue: draft?.venue ?? null, meta: playback?.meta ?? null, frame, selectedNodeId, linkTraffic }),
-    [draft?.venue, playback?.meta, frame, selectedNodeId, linkTraffic],
+    () => buildTwinScene({ venue: draft?.venue ?? null, meta, frame, selectedNodeId, linkTraffic }),
+    [draft?.venue, meta, frame, selectedNodeId, linkTraffic],
   )
   // A scene being switched to is the newest thing going on, so its estimate is read first; then
   // the estimate of an edit whose exact result is awaited; and once an edit's recomputation has

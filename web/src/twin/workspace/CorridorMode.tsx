@@ -302,7 +302,12 @@ export function CorridorMode(): ReactElement {
   const liveEntities = live.entities
   // Which way each terminal's traffic runs is the preset's to say; how much ran is the window's.
   const flows = preset?.bundle.scenario["traffic_flows"]
-  const terminalIds = (meta ?? cast)?.nodes.filter((node) => node.role === "terminal").map((node) => node.node_id)
+  // The terminals are read once for a cast or a run's shape, so that a render which changes nothing
+  // the scene reads does not make the traffic's ways, and with them the scene, again.
+  const terminalIds = useMemo(
+    () => (meta ?? cast)?.nodes.filter((node) => node.role === "terminal").map((node) => node.node_id),
+    [meta, cast],
+  )
   const linkTraffic = useMemo(() => linkTrafficOf(trafficFlowsOf(flows), terminalIds ?? [], frame), [flows, terminalIds, frame])
   // The scene is the preset's cast until a run's own shape is read, and the run's from then on: the
   // corridor never empties between the two.
