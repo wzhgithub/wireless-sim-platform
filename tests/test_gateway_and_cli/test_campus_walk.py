@@ -14,7 +14,7 @@ read from the engine's view of its queues and of its packets when the run is ove
 
 from __future__ import annotations
 
-import copy
+import json
 from pathlib import Path
 
 import pytest
@@ -27,22 +27,27 @@ from presets_examples.venues.campus_walk import campus_walk_profiles
 from wsim.cli.common import load_scenario
 from wsim.compiler import compile_scenario, load_preset_file
 from wsim.compiler.presets import expand_presets
-from wsim.compiler.semantics import CHANNEL_TRACER_PLUGIN_IDS
 from wsim.contracts import (
     ChannelAuthorityMode,
     PluginKind,
     PluginManifest,
     ScenarioPreset,
     ScenarioSpec,
+    sha256_canonical,
 )
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.materializer import MaterializationRunner
 from wsim.scheduler.official import official_plugins
 from wsim.store import SqliteArtifactStore
 
+from .support import write_yaml
+
 EXAMPLES = Path(__file__).resolve().parents[2] / "scenarios_examples"
 PRESET_FILE = Path(__file__).resolve().parents[2] / "presets_examples" / "campus_walk.yaml"
 PRESET = load_preset_file(PRESET_FILE)
+
+#: The built-in ray caster, by the id the platform registers it under.
+RAY_CASTER = "plugins_examples.geometry_propagation"
 
 #: Each example with the turn its two terminals take.
 EXAMPLES_BY_TURN = {
@@ -161,7 +166,9 @@ def test_each_example_with_the_bundle_is_the_scene_of_the_walking_campus(example
     )
     expanded = composed(example)
     geometry = expanded.plugin_bindings["geometry"]
-    ray_caster = official_manifests()["plugins_examples.geometry_propagation", "1.0.0"]
+    # The ray caster is bound at the version the registry serves it under: 1.1.0, the one whose
+    # links follow an end that walks.
+    ray_caster = official_manifests()[RAY_CASTER, "1.1.0"]
 
     assert expanded.model_copy(update={"plugin_bindings": {}}) == traced
     assert set(expanded.plugin_bindings) == {"geometry", "delivery-report"}
@@ -273,16 +280,41 @@ def test_the_bundle_conforms_as_a_scenario_preset() -> None:
 # --------------------------------------------------------------------------
 
 
-def manifest_before_this_build(manifest: PluginManifest) -> PluginManifest:
-    """A channel tracer's manifest as the build before this one shipped it — the same, without
-    the mobility of a link's two ends — under the version it still has; any other manifest as it
-    is."""
-    if manifest.plugin_id not in CHANNEL_TRACER_PLUGIN_IDS:
-        return manifest
-    schema = copy.deepcopy(manifest.config_schema)
-    ends = schema["properties"]["links"]["items"]["properties"]
-    del ends["src_mobility"], ends["dst_mobility"]
-    return manifest.model_copy(update={"config_schema": schema})
+#: Where the two channel tracers' manifests are kept as the build before this one shipped them —
+#: at ``1.0.0``, before a traced link could name the mobility of an end that walks. The modules of
+#: that build, read from the history of the repository, wrote them.
+MANIFESTS_OF_THE_BUILD_BEFORE = (
+    Path(__file__).resolve().parents[1] / "fixtures" / "plugin_manifests"
+)
+
+#: The digest of each of those manifests, as that build computed it. A store that build seeded
+#: holds them under ``1.0.0``; the fixtures are held to them, so that they are what was written and
+#: not a guess at it.
+DIGEST_OF_THE_BUILD_BEFORE = {
+    "plugins_examples.geometry_propagation": (
+        "3726768ab906960326c3b8574800a091c5bb58eef34d1e1cbc2d68126395777b"
+    ),
+    "plugins_examples.sionna_rt_channel": (
+        "a9f550abc13bebc659d6253a8b50b8944269a42c7132c63cd53b33578738f515"
+    ),
+}
+
+
+def registry_of_the_build_before() -> dict[tuple[str, str], PluginManifest]:
+    """What the build before this one registered: every official plugin as it is offered now, and
+    the two channel tracers as that build offered them, at ``1.0.0``."""
+    before = {
+        manifest.plugin_id: manifest
+        for path in sorted(MANIFESTS_OF_THE_BUILD_BEFORE.glob("*.json"))
+        for manifest in (PluginManifest.model_validate_json(path.read_text(encoding="utf-8")),)
+    }
+    assert {manifest.plugin_id: sha256_canonical(manifest) for manifest in before.values()} == (
+        DIGEST_OF_THE_BUILD_BEFORE
+    )
+    return {
+        (manifest.plugin_id, manifest.version): before.get(manifest.plugin_id, manifest)
+        for manifest in official_manifests().values()
+    }
 
 
 def test_the_examples_need_only_a_fresh_store(runner: CliRunner, tmp_path: Path) -> None:
@@ -322,31 +354,85 @@ def test_the_examples_need_only_a_fresh_store(runner: CliRunner, tmp_path: Path)
             assert store.get_plugin(*key) == manifest
 
 
-def test_a_store_kept_from_an_earlier_build_refuses_every_compile_as_the_readme_says(
+def test_a_store_kept_from_an_earlier_build_compiles_again(
     runner: CliRunner, tmp_path: Path
 ) -> None:
-    """The two tracers' manifests changed in this build under the version they keep, and a store
-    keeps one manifest to a ``(plugin_id, version)``. On a store seeded by the build before this
-    one the command line registers the official plugins at the start of every compile and is
-    refused, so no scenario compiles against it — not one that binds no tracer. The README says
-    so under *A store kept from an earlier build*; this test and that passage go together when
-    the tracers take a version of their own."""
+    """A store seeded by the build before this one holds the two tracers' manifests at ``1.0.0``
+    as that build wrote them, and the command line registers the official plugins at the start of
+    every compile. The tracers take a version of their own now, so the two no longer meet: the
+    store opens, and a scenario that binds no tracer compiles on it. A scenario written before,
+    which binds the ray caster by a range, compiles too — the range resolves to ``1.1.0``, the
+    newest version the registry offers — and one that names ``1.0.0`` exactly is answered as the
+    platform answers a version it no longer serves: not found, with the version it does serve,
+    and never as a fault of the store's integrity."""
     from wsim.cli.main import app
 
     kept = tmp_path / "kept"
     with SqliteArtifactStore(kept) as store:
-        for manifest in official_manifests().values():
-            store.register_plugin(manifest_before_this_build(manifest))
+        for manifest in registry_of_the_build_before().values():
+            store.register_plugin(manifest)
 
-    for example, extra in (
-        ("plain_link.yaml", []),
-        ("campus_walk.yaml", ["--preset", str(PRESET_FILE)]),
-    ):
-        refused = runner.invoke(
-            app, ["validate", str(EXAMPLES / example), "--store-root", str(kept), *extra]
+    # The store opens, and a scenario that binds no tracer compiles on it.
+    validated = runner.invoke(
+        app, ["validate", str(EXAMPLES / "plain_link.yaml"), "--store-root", str(kept)]
+    )
+    assert validated.exit_code == 0, validated.output
+
+    # A scenario written before binds the ray caster by the version it names.
+    def written_before(version: str) -> Path:
+        scenario = load_scenario(EXAMPLES / "campus_walk.yaml")
+        binding = scenario.plugin_bindings["geometry"].model_copy(
+            update={"plugin_version": version}
+        )
+        return write_yaml(
+            tmp_path,
+            f"before-{version.replace('.', '_')}.yaml",
+            scenario.model_copy(
+                update={"plugin_bindings": {**scenario.plugin_bindings, "geometry": binding}}
+            ).model_dump(mode="json"),
         )
 
-        assert refused.exit_code != 0, refused.output
-        assert "ARTIFACT_INTEGRITY_ERROR" in refused.output
-        assert "plugins_examples.geometry_propagation, 1.0.0" in refused.output
-        assert "immutable version already registered" in refused.output
+    by_range = runner.invoke(
+        app,
+        [
+            "validate",
+            str(written_before("^1.0.0")),
+            "--preset",
+            str(PRESET_FILE),
+            "--store-root",
+            str(kept),
+            "--json",
+        ],
+    )
+    assert by_range.exit_code == 0, by_range.output
+    plan = json.loads(by_range.stdout)["build_plan"]
+    assert [(plugin["plugin_id"], plugin["version"]) for plugin in plan["resolved_plugins"]] == [
+        ("analyzer.delivery_stats", "1.0.0"),
+        (RAY_CASTER, "1.1.0"),
+    ]
+    assert plan["expanded_scenario"]["plugin_bindings"]["geometry"]["plugin_version"] == "1.1.0"
+
+    exactly = runner.invoke(
+        app,
+        [
+            "validate",
+            str(written_before("1.0.0")),
+            "--preset",
+            str(PRESET_FILE),
+            "--store-root",
+            str(kept),
+        ],
+    )
+    assert exactly.exit_code != 0, exactly.output
+    assert "RESOURCE_NOT_FOUND" in exactly.output
+    assert f"{RAY_CASTER}@1.0.0" in exactly.output
+    assert "1.1.0" in exactly.output
+    assert "ARTIFACT_INTEGRITY_ERROR" not in exactly.output
+
+    # What the kept store held before is still there, beside what this build registered.
+    with SqliteArtifactStore(kept) as store:
+        assert (
+            sha256_canonical(store.get_plugin(RAY_CASTER, "1.0.0"))
+            == DIGEST_OF_THE_BUILD_BEFORE[RAY_CASTER]
+        )
+        assert store.get_plugin(RAY_CASTER, "1.1.0") == official_manifests()[RAY_CASTER, "1.1.0"]

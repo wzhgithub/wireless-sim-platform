@@ -391,7 +391,9 @@ def test_the_materializers_manifest_declares_a_materialized_model_of_channel_tra
     manifest = geometry_propagation_manifest()
 
     assert manifest.plugin_id == "plugins_examples.geometry_propagation"
-    assert manifest.version == "1.0.0"
+    # The version is the tracer's own, not the one every official plugin shares: 1.0.0 traced a
+    # link whose ends stood still, and the manifest changed when a link learned to follow a walk.
+    assert manifest.version == "1.1.0"
     assert manifest.kind is PluginKind.MATERIALIZED_MODEL
     assert manifest.produces_ir_kind is MaterializedIrKind.CHANNEL_TRACE_TENSOR
     assert (
@@ -1169,7 +1171,7 @@ def test_the_adapters_manifest_declares_the_same_artifact_as_the_built_in_caster
     manifest, builtin = sionna_rt_manifest(), geometry_propagation_manifest()
 
     assert manifest.plugin_id == "plugins_examples.sionna_rt_channel"
-    assert manifest.version == "1.0.0"
+    assert manifest.version == "1.1.0"  # the built-in caster's: its schema is this adapter's
     assert manifest.kind is PluginKind.MATERIALIZED_MODEL
     assert manifest.produces_ir_kind is builtin.produces_ir_kind
     assert manifest.entrypoint == "plugins_examples.sionna_rt_adapter:SionnaRtMaterializer"

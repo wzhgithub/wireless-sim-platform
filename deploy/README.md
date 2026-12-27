@@ -203,7 +203,9 @@ docker compose -f deploy/compose.yaml down          # 停止，保留数据
 docker compose -f deploy/compose.yaml down -v       # 停止，并删除全部数据
 ```
 
-更新到新版本时，先构建新的镜像，再执行 `docker compose -f deploy/compose.yaml up -d`。数据卷里的数据会保留。
+更新到新版本时，先构建新的镜像，再执行 `docker compose -f deploy/compose.yaml up -d`。数据卷里的数据会保留，不需要删掉重建：每次编译场景之前，平台把新版本的插件清单登记到数据目录里，旧版本登记过的清单原样保留。
+
+只有一类场景需要改一下再提交：把内置射线投射器（`plugins_examples.geometry_propagation`）或 Sionna RT 适配器（`plugins_examples.sionna_rt_channel`）的版本写成 `1.0.0` 的场景。这两个插件的清单在新版本里有变化，所以各自升到了 `1.1.0`，平台不再提供 `1.0.0`。提交这样的场景会被拒绝，提示里写着 `RESOURCE_NOT_FOUND`、插件的名称和版本，以及平台现在提供的版本（`this host serves 1.1.0 of it`）。把版本改成 `1.1.0`，或者改成范围 `^1.0.0`（编译时取平台提供的最新版本），就能重新提交。更新之前保存的运行记录不受影响。
 
 ## 第一次使用示例场景
 

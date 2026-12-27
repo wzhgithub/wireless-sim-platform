@@ -207,7 +207,8 @@ plugin_bindings:
   geometry:
     instance_id: geometry
     plugin_id: plugins_examples.geometry_propagation
-    plugin_version: 1.0.0
+    # The version whose links follow an end that walks; a range such as ^1.0.0 resolves to it too.
+    plugin_version: 1.1.0
     params:
       # The carrier the rays are cast at: the centre of the scene's band.
       frequency_hz: 3500000000.0

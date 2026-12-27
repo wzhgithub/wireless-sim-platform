@@ -92,7 +92,9 @@ from wsim.materializer import IR_SCHEMA_VERSION, ir_arrow_schema
 
 #: ``plugin_id`` of the adapter, for the manifest and the plugin registry.
 PLUGIN_ID = "plugins_examples.sionna_rt_channel"
-PLUGIN_VERSION = "1.0.0"
+#: The version of the manifest: this tracer's own, as the built-in ray caster's — its schema is
+#: this adapter's, and it changed with it (see ``plugins_examples.geometry_propagation``).
+PLUGIN_VERSION = "1.1.0"
 #: What a trace's file metadata says computed it, when Sionna RT did.
 SIONNA_METHOD = "sionna_rt"
 #: File-metadata key giving, in a trace the built-in caster wrote for this adapter, why Sionna RT

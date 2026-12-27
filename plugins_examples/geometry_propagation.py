@@ -83,7 +83,11 @@ from wsim.materializer import IR_SCHEMA_VERSION, ir_arrow_schema
 
 #: ``plugin_id`` of the materializer, for the manifest and the plugin registry.
 PLUGIN_ID = "plugins_examples.geometry_propagation"
-PLUGIN_VERSION = "1.0.0"
+#: The version of the manifest: this tracer's own, not the version every official plugin shares.
+#: A plugin whose manifest changes takes a version of its own, since a store keeps one manifest to
+#: a ``(plugin_id, version)``: 1.0.0 traced a link whose ends stood still, 1.1.0 one whose end
+#: walks (``src_mobility``, ``dst_mobility``), and a store seeded by the earlier build keeps both.
+PLUGIN_VERSION = "1.1.0"
 #: What a trace's file metadata says computed it: this ray caster.
 BUILTIN_METHOD = "builtin_ray_caster"
 #: File-metadata key that names who computed a trace: this ray caster or ``sionna_rt``.
