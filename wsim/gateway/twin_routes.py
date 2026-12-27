@@ -563,11 +563,7 @@ def twin_router(
                 f"coverage field field_id={body.field_id!r} is not registered",
                 details={"field_id": body.field_id},
             )
-        if field.venue_id != venue.venue_id:
-            raise ResourceNotFoundError(
-                f"coverage field field_id={body.field_id!r} is not in venue {venue.venue_id!r}",
-                details={"field_id": body.field_id, "venue_id": venue.venue_id},
-            )
+        _refuse_a_field_of_another_venue(field, body.venue_id)
         return analyses.coverage.calibrate(field, venue, read)
 
     @router.post(
@@ -586,7 +582,15 @@ def twin_router(
     def bias_regression(actor: Actor, body: BiasRegressionRequest) -> BiasRegressionResponse:
         """One named walk against the field: the last third of its readings is held out of the
         fit, and the answer carries the errors before and after it on them. To calibrate a field
-        against every walk the venue ships, walk by walk, ask ``/coverage/calibration``."""
+        against every walk the venue ships, walk by walk, ask ``/coverage/calibration``.
+
+        The field must be the venue's own, as for the calibration against every walk: the walk
+        of one venue is not fitted to a field the gateway keeps of another venue, and such a
+        request is not found. A field the venue ships is read from the venue's own documents, so
+        it is the venue's by construction."""
+        kept = analyses.coverage.field_of(body.field_id)
+        if kept is not None:
+            _refuse_a_field_of_another_venue(kept, body.venue_id)
         return analyses.fit_measured_bias(actor, body)
 
     @router.post(
@@ -738,6 +742,17 @@ def twin_router(
 # ---------------------------------------------------------------------------
 # Pieces of the routes
 # ---------------------------------------------------------------------------
+
+
+def _refuse_a_field_of_another_venue(field: CoverageFieldResponse, venue_id: str) -> None:
+    """Refuse a field that is not of ``venue_id``: a venue's walks are fitted to a field of that
+    venue alone, and a request that names another venue's field is not found, as a session of
+    another venue is."""
+    if field.venue_id != venue_id:
+        raise ResourceNotFoundError(
+            f"coverage field field_id={field.field_id!r} is not in venue {venue_id!r}",
+            details={"field_id": field.field_id, "venue_id": venue_id},
+        )
 
 
 def _document_reader(service: GatewayService) -> Callable[[str, str], bytes]:

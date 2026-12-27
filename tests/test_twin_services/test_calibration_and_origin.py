@@ -840,6 +840,47 @@ def test_over_http_a_field_of_another_venue_IS_NOT_CALIBRATED_AGAINST_THIS_ONE(
     assert refused["details"] == {"field_id": field["field_id"], "venue_id": "lab-studio"}
 
 
+def test_over_http_the_fit_of_one_walk_IS_NOT_MADE_TO_A_FIELD_OF_ANOTHER_VENUE(
+    as_alice: TestClient,
+) -> None:
+    """The fit of one named walk is made to a field of the walk's own venue, as the calibration
+    against every walk is: the laboratory's walk is not fitted to a field of the small venue,
+    whatever the request names, and no field of the small venue is kept as calibrated by it."""
+    open_small_session(as_alice, live_site=False)
+    field = as_alice.post(
+        f"{TWIN}/coverage",
+        params={"bundle_id": "small-scene"},
+        json={
+            "venue_id": "small-venue",
+            "grid": {"bounds_m": [0.0, 200.0, 0.0, 100.0], "step_m": 20.0},
+        },
+    ).json()
+
+    answer = as_alice.post(
+        f"{TWIN}/coverage/bias-regression",
+        json={
+            "venue_id": "lab-studio",
+            "field_id": field["field_id"],
+            "asset_id": "walk-test-1",
+            "asset_version": LAB_VERSION,
+            "binding_map": {},
+        },
+    )
+
+    refused = envelope(answer, 404, "RESOURCE_NOT_FOUND")
+    assert refused["details"] == {"field_id": field["field_id"], "venue_id": "lab-studio"}
+    # Nothing stands under the name a calibrated copy of the small venue's field would be kept
+    # under: the gateway keeps no such field.
+    kept = as_alice.post(
+        f"{TWIN}/coverage/delta",
+        json={
+            "current_field_id": f"{field['field_id']}-calibrated",
+            "baseline_field_id": field["field_id"],
+        },
+    )
+    envelope(kept, 404, "RESOURCE_NOT_FOUND")
+
+
 def test_over_http_another_users_venue_HAS_NO_CALIBRATION_TO_READ(
     as_alice: TestClient, as_bob: TestClient
 ) -> None:
