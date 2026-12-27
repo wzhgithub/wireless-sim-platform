@@ -56,8 +56,8 @@ from wsim.engine_ref.physics import SPEED_OF_LIGHT_MPS, NDArrayF
 #: The three orbits TR 38.821 tabulates satellite parameters for.
 CalibrationOrbit = Literal["GEO", "LEO-1200", "LEO-600"]
 
-#: The altitudes of the three orbits, in km (TR 38.821 Table 6.1.1.1-1).
-CALIBRATION_ORBIT_ALTITUDES_KM: dict[str, float] = {
+#: The altitudes of the three orbits, in km (TR 38.821 Table 6.1.1.1-1), by orbit.
+CALIBRATION_ORBIT_ALTITUDES_KM: dict[CalibrationOrbit, float] = {
     "GEO": 35786.0,
     "LEO-1200": 1200.0,
     "LEO-600": 600.0,
@@ -472,7 +472,7 @@ def _derive_band_parameters(tabulated: PayloadParameters, band: FrequencyBand) -
 
 def _payload(
     parameter_set: SatelliteParameterSet,
-    orbit: str,
+    orbit: CalibrationOrbit,
     band: FrequencyBand,
     downlink_aperture_m: float,
     eirp_density_dbw_per_mhz: float,
@@ -503,7 +503,20 @@ def _payload(
 
 def _payload_table() -> dict[tuple[SatelliteParameterSet, str, FrequencyBand], PayloadParameters]:
     rows: tuple[
-        tuple[str, str, FrequencyBand, float, float, float, float, float, float, float, float], ...
+        tuple[
+            str,
+            CalibrationOrbit,
+            FrequencyBand,
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+        ],
+        ...,
     ] = (
         # set, orbit, band, DL aperture m, EIRP density dBW/MHz, Tx max gain dBi, HPBW deg,
         # beam diameter km (nadir, informative), UL aperture m, G/T dB/K, Rx max gain dBi
