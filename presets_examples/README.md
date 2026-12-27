@@ -121,6 +121,7 @@ them. Every builder is deterministic code, so a constellation built twice has on
 | `leo-1200@1.0.0` | `build_leo_1200_constellation` | 1,200 km, 60°, 6 × 12 | 72 | S / Ka |
 | `meo-10000@1.0.0` | `build_meo_10000_constellation` | 10,000 km, 55°, 2 × 5 | 10 | S / Ka |
 | `geo@1.0.0` | `build_geo_constellation` | 35,786 km, equatorial, 1 × 1 | 1 | S / Ka |
+| `starlink-gen1-regenerative@1.0.0` | `build_starlink_gen1_regenerative_constellation` | The shells of `starlink-gen1`, with a `Regenerative Payload` and the grid of `Inter-Satellite Link` s | 4,408 | Ku / Ka |
 
 - **Starlink's first generation** is the four orbital shells it was authorised as. Its fourth
   carries two counts of satellites to a plane, so it is two `Orbital Shell`s of one altitude and
