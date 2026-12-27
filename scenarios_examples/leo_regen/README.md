@@ -302,7 +302,8 @@ From `sat-5`, the satellite that does feed the station, a `Transparent Payload` 
 at all: the station stands 1,603.0 km away, 13.4° up, and a transparent satellite radiates through
 the beams that serve the ground, which lie about its nadir — the station stands far outside the
 pattern, where the model has no loss for the link. The `Regenerative Payload` feeds it with a radio
-of its own, the dish of 40 dBi: the loss is the free-space loss at 20 GHz over 1,603 km, 184.8 dB;
+of its own, the dish of 40 dBi: the loss is the channel's whole loss at 20 GHz over 1,603 km,
+184.8 dB (the free-space loss, 182.6 dB, and the gases and the scintillation of TR 38.811);
 and, the dish pointing as it does (above), the station gets the floor of its pattern, 20 dBi.
 
 So the comparison of the relay cases is fair and says what it should: served by the same
