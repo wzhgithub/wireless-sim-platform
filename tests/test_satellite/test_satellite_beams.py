@@ -1119,3 +1119,118 @@ def test_a_satellite_grants_no_blocks_to_a_terminal_on_the_far_side_of_the_earth
     assert "prb_allocation" not in kinds
     results = adapter.collect_results()
     assert not {record.dst_node_id for record in results.packet_records if record.delivered_hop}
+
+
+# ---------------------------------------------------------------------------
+# A satellite's beams and a station's uplink grants, in one engine
+# ---------------------------------------------------------------------------
+
+#: The band of the ground cell of the test below: apart from the satellite's S band, so that
+#: neither cell is heard in the other and the test is about blocks alone.
+GROUND_BAND = (5.9e9, 20e6)
+#: The station of that cell grants its uplink by ``mac.ul_grant.v1`` in a slot of 1 ms and 50
+#: blocks; a 64-byte packet at MCS 0 takes 36 of them, so a slot holds one such packet.
+UL_GRANT = "mac.ul_grant.v1"
+STATION_PARAMS = {"scheduler": "rr", "total_prbs": 50, "slot_duration_s": 0.001}
+BLOCKS_PER_UPLINK_PACKET = 36
+
+
+def beams_and_grants_scenario() -> ScenarioSpec:
+    """One satellite scheduling its downlink over two terminals in two of its beams, as in
+    :func:`beam_cell_scenario`, and beside it on the ground a station that grants its uplink to two
+    terminals, as in the tests of ``mac.ul_grant.v1``: each of the four streams is backlogged, so
+    every slot of both schedulers has something to grant."""
+    builder = ScenarioBuilder("beams-and-grants", duration_s=0.1)
+    builder.with_propagation("prop.log_distance.v1", exponent=1.0)
+    builder.with_profiles(
+        profile("beam-terminal", NodeRole.TERMINAL, interface("rf0", S_BAND)),
+        profile(
+            "satellite",
+            NodeRole.SATELLITE,
+            ofdma_interface("service", S_BAND),
+            mobility="mob.orbit.v1",
+        ),
+        profile(
+            "granted-terminal",
+            NodeRole.TERMINAL,
+            interface("rf0", GROUND_BAND, stack=UL_GRANT, stack_params={}),
+        ),
+        profile(
+            "granting-station",
+            NodeRole.GATEWAY,
+            interface("rf0", GROUND_BAND, stack=UL_GRANT, stack_params=STATION_PARAMS),
+        ),
+    )
+    builder.with_node("sat-ue-east", "beam-terminal", position=(27_500.0, 0.0, 1.5))
+    builder.with_node("sat-ue-west", "beam-terminal", position=(-27_500.0, 0.0, 1.5))
+    builder.with_node("bs", "granting-station", position=(0.0, 0.0, 20.0))
+    for terminal, position in (("ue-a", (30.0, 0.0, 1.5)), ("ue-b", (0.0, 150.0, 1.5))):
+        builder.with_node(terminal, "granted-terminal", position=position)
+        builder.with_link(terminal, "rf0", "bs", "rf0", link_id=f"{terminal}-up")
+        builder.with_flow(
+            f"{terminal}-up", terminal, "bs", rate_pps=4000.0, packet_size_bytes=64, mcs=0
+        )
+    builder.nodes["sat-1"] = satellite_node()
+    for terminal in ("sat-ue-east", "sat-ue-west"):
+        builder.with_link(
+            "sat-1", "service", terminal, "rf0", link_id=f"down-{terminal}", role=LinkRole.SERVICE
+        )
+        builder.with_flow(
+            f"to-{terminal}", "sat-1", terminal, rate_pps=1000.0, packet_size_bytes=64, mcs=0
+        )
+    return builder.build().model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+
+
+def test_a_satellite_s_beams_and_a_station_s_uplink_grants_each_hold_beside_the_other() -> None:
+    """The grant says who sends and in which slot; the beam says from which budget of blocks the
+    grant is paid. In one engine the satellite pays each of its two downlinks from the budget of
+    the beam that holds its terminal — a block to each in every slot, each from the first block of
+    its own budget — while the station on the ground pays the uplinks it grants from the one budget
+    of its interface: a packet of 36 blocks to one terminal in each slot, the two in turn. The
+    views of the same instant count the satellite's blocks as those of all its 19 beams and the
+    station's as the 50 of its one cell, and every packet of the four streams is delivered."""
+    adapter = prepared(beams_and_grants_scenario())
+
+    adapter.step_until(0.1)
+
+    grants: dict[str, list[dict[str, Any]]] = {}
+    for event in adapter.collect_trace_events():
+        if event.event_kind == "prb_allocation":
+            grants.setdefault(event.target_id, []).append(event.payload)
+    assert set(grants) == {"iface:sat-1:service", "iface:bs:rf0"}
+
+    satellite = grants["iface:sat-1:service"]
+    by_slot: dict[int, dict[str, int]] = {}
+    for grant in satellite:
+        by_slot.setdefault(grant["slot_index"], {})[grant["node_id"]] = grant["prb_count"]
+    assert by_slot[2] == {"sat-ue-east": 1, "sat-ue-west": 1}
+    assert by_slot[4] == {"sat-ue-east": 1, "sat-ue-west": 1}
+    assert {grant["link_direction"] for grant in satellite} == {"downlink"}
+    # Two budgets: neither terminal's block begins where the other's ends.
+    assert {grant["start_prb"] for grant in satellite} == {0}
+
+    station = grants["iface:bs:rf0"]
+    assert {grant["link_direction"] for grant in station} == {"uplink"}
+    assert {grant["prb_count"] for grant in station} == {BLOCKS_PER_UPLINK_PACKET}
+    assert {grant["start_prb"] for grant in station} == {0}  # one budget: the slot's first block
+    station_slots = {grant["slot_index"] for grant in station}
+    per_slot = [sum(grant["slot_index"] == slot for grant in station) for slot in station_slots]
+    assert per_slot and set(per_slot) == {1}  # one packet of 36 blocks fits in 50
+    order = [grant["node_id"] for grant in station]
+    assert set(order) == {"ue-a", "ue-b"}
+    assert abs(order.count("ue-a") - order.count("ue-b")) <= 1  # the two terminals in turn
+
+    views = adapter.snapshot_views(
+        ["iface:sat-1:service", "iface:bs:rf0", "iface:ue-a:rf0", "iface:sat-ue-east:rf0"]
+    )
+    assert views["iface:sat-1:service"].extra["prb_total"] == 19  # the blocks of all its beams
+    assert views["iface:sat-1:service"].extra["prb_used"] == 2
+    assert views["iface:bs:rf0"].extra["prb_total"] == 50  # the one budget of its interface
+    assert views["iface:bs:rf0"].extra["prb_used"] == BLOCKS_PER_UPLINK_PACKET
+    # A terminal has no blocks of its own, whether a beam carries its link or it waits for a grant.
+    assert views["iface:ue-a:rf0"].extra["prb_total"] == 0
+    assert views["iface:sat-ue-east:rf0"].extra["prb_total"] == 0
+
+    results = adapter.collect_results()
+    delivered = {record.dst_node_id for record in results.packet_records if record.delivered_hop}
+    assert delivered == {"sat-ue-east", "sat-ue-west", "bs"}
