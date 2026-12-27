@@ -453,72 +453,84 @@ The second experiment (ADR-0015; Q35; the conventions of the record's fourth and
 the park's terminals under the first shell of Starlink, `shell-550-53`, and sets two cases beside
 each other: the park with its five stations taken out, every terminal reaching the network by
 satellite alone under the policy of handover, and the park served by its stations as on the ground,
-the satellites declared as well. The documents are `scenarios_examples/leo_park/
+the satellites declared as well. The park is the one the appearance line rebuilt — its terminals
+walk and drive on their routes, its stations grant the uplink, its policy hands a terminal from
+station to station and every station hands what it receives to a core gateway — and the traffic of
+every terminal ends at that core in both cases: in the main case the `Feeder Station` hands it on
+over a backhaul like a station's. The documents are `scenarios_examples/leo_park/
 leo_park_by_satellite.yaml` and `leo_park_by_stations.yaml`, written from the park's own builder;
-`scenarios_examples/README.md` says what each assumes, the budget and what was measured. What bears
-on the figures is this.
+`scenarios_examples/README.md` says what each assumes, what stays of what the rebuild added, the
+budget and what was measured. What bears on the figures is this.
 
 With the phases the preset gives the shell at the start of the simulation, the beams of two of its
 1,584 satellites pass over the park in 2,260 s: plane 20, satellite 19 — the satellite of the first
-experiment — holds every terminal from 1,396.7 s to 1,401.0 s, and plane 67, satellite 0 from
-2,248.6 s to 2,251.1 s.
+experiment — holds the park's terminals from about 1,396.7 s to 1,401.0 s, and plane 67, satellite 0
+from about 2,248.6 s to 2,251.1 s. The park's terminals move within less than a kilometre of one
+another, which the pattern crosses in a quarter of a second, so a passage holds them all within a
+second of one another.
 The run lasts as long as it does so that a terminal lives through both passages and changes
-satellite once. Each case keeps 25 of the park's 200 terminals, one in eight of each kind, to keep
-within a budget of 20 minutes and 8 GB a case; with all 200 the main case would take about an hour
-and some 45 GB, for the engine traces each terminal's view of each satellite it is linked to at
-every refresh of the coupling. The main case took 306 s and 6.24 GB and the control 137 s and
-1.51 GB, with seed 42, on the Apple M4 Max the first experiment was measured on.
+satellite once. Each case keeps 22 of the park's 200 terminals, one in ten of each kind, to keep
+within a budget of 20 minutes and 8 GB a case, the budget the experiment was first given; with the
+25 it kept before, the main case would end at about 7.6 GB on the rebuilt park, within the budget
+by less than a twentieth. The main case took 462 s and 6.78 GB and the control 398 s and 4.57 GB,
+with seed 42, on the Apple M4 Max the first experiment was measured on.
 
-| Measure | By satellite alone | By the park's stations |
-| --- | --- | --- |
-| Run | `run-e59a4bfe03b10ac45b7a53200519c6d7` | `run-175b8f61fba24d6b6c3d369f98dff569` |
-| Mean share of time with service | 0.0029 | 1.0000 |
-| Mean seconds without service, a terminal | 2,253.6 s | 0.0 s |
-| Worst seconds without service, a terminal | 2,253.7 s | 0.0 s |
-| Changes of satellite, a terminal | 1.00 | 0.00 |
-| Changes of beam, a terminal | 6.00 | 0.00 |
-| Throughput delivered, the park | 65 bit/s | 21,617 bit/s |
-| Delay of a delivered packet | 135.89 ms | 153.29 ms |
-| Share of packets lost | 0.9970 | 0.00003 |
-| Packets offered / delivered | 95,423 / 288 | 95,423 / 95,420 |
+| Measure | By satellite alone | By the park's stations | Before the rebuild, by satellite | Before, by the stations |
+| --- | --- | --- | --- | --- |
+| Run | `run-90a31a646649773122d44adfa5f6f865` | `run-a59aaf14a310ce5e34f2d265d1f1243e` | `run-e59a4bfe03b10ac45b7a53200519c6d7` | `run-175b8f61fba24d6b6c3d369f98dff569` |
+| Terminals | 22 | 22 | 25 | 25 |
+| Mean share of time with service | 0.0029 | 1.0000 | 0.0029 | 1.0000 |
+| Mean seconds without service, a terminal | 2,253.5 s | 0.0 s | 2,253.6 s | 0.0 s |
+| Changes of satellite, a terminal | 1.00 | 0.00 | 1.00 | 0.00 |
+| Changes of beam, a terminal | 5.95 | 0.00 | 6.00 | 0.00 |
+| Changes of station, a terminal | 0.00 | 15.18 | 0.00 | 0.00 |
+| Throughput delivered, the park | 116 bit/s | 40,021 bit/s | 65 bit/s | 21,617 bit/s |
+| Delay of a delivered packet | 35.80 ms | 4.51 ms | 135.89 ms | 153.29 ms |
+| Share of packets lost | 0.9971 | 0.0002 | 0.9970 | 0.00003 |
+| Packets offered / delivered | 176,692 / 514 | 176,692 / 176,655 | 95,423 / 288 | 95,423 / 95,420 |
 
-The figures are computed from the two runs' records and traces by `scenarios_examples/leo_park/
-measures.py`, and kept as a document in `scenarios_examples/results/leo_park_measures.csv`. What
-they say:
+The figures are computed from the runs' records and traces by `scenarios_examples/leo_park/
+measures.py`, and kept as a document in `scenarios_examples/results/leo_park_measures.csv`; the
+two columns on the right are the same experiment on the park before it was rebuilt, whose
+terminals stood still and whose access was a frame of 0.2 s. What they say:
 
 * **Serving by satellite alone costs nearly all the service, and the pattern of the beams is
-  why.** A terminal is held by a satellite's beams for 6.4 s of the 2,260 s — the two passages —
-  and by none for the rest, while the stations serve it throughout. The pattern of nineteen beams
-  of Set 1 is 34 km across in Ku band and crosses the park at 7 km a second; a satellite serves the
-  park only while its ground track passes within 17 km of it, which two satellites of the shell do
-  in 2,260 s. Of the 95,423 packets offered, the 288 delivered are nearly all of the 300 offered
-  during the 6.8 s of service; the others are refused before the air with `LINK_OUTAGE`. The
-  channel and the policy were not changed to produce these figures: every packet that goes on the
-  air while a beam holds its terminal is delivered, as in the first experiment.
-* **It costs the handovers, kept apart.** Every terminal changes satellite once and beam six times
-  in the run, where on the ground it changes nothing. Four of the changes of beam come as
-  `sat-1`'s pattern sweeps over the park — for one terminal, from beam 16 to 4, 6, 5 and 17; the
-  `Satellite Handover` follows at 2,248.6 s, when `sat-1` no longer reaches the
-  terminal and `sat-2`'s beams arrive, at the policy's first decision after; two more changes of
-  beam come under `sat-2`. The policy decided by its rule for a satellite that no longer reaches a
-  terminal, without waiting for the hysteresis or the time to trigger, which have no part in the
-  passage from one satellite's pattern to the next's — between the patterns the terminal is reached
-  by nothing.
-* **It neither costs nor saves delay.** The delay of a delivered packet is the park's access frame
-  in both cases: a packet waits for its terminal's slot in a frame of 0.2 s, and a vehicle's
-  packets wait behind one another, so the mean is 76 to 80 ms for a camera's packets, about 130 ms
-  for a pedestrian's and 211 to 264 ms for a vehicle's alike in the two cases. The two legs over
-  the satellite, 3.7 ms together at 88° of elevation, are to be found in the least delay of the
-  run, 4.4 ms, and not in the mean; the mean of the main case is the lower because the packets
-  delivered there are those offered in the passages, another mix of the three kinds.
+  why.** A terminal is held by a satellite's beams for 6.3 to 6.7 s of the 2,260 s — the two
+  passages — and by none for the rest, while the stations serve it throughout. The pattern of
+  nineteen beams of Set 1 is 34 km across in Ku band and crosses the park at 7 km a second; a
+  satellite serves the park only while its ground track passes within 17 km of it, which two
+  satellites of the shell do in 2,260 s. Of the 176,692 packets offered — twice the number before,
+  for the park's traffic within capacity is twice what it was first given — the 514 delivered are
+  about all of those offered during the seconds of service; the others are refused before the air
+  with `LINK_OUTAGE`. The channel and the policy were not changed to produce these figures: every
+  packet that went on the air while a beam held its terminal was delivered. That the terminals now
+  walk and drive changes none of this by a tenth of a second.
+* **It costs the handovers, kept apart.** Every terminal changes satellite once, at 2,248.6 s to
+  2,248.8 s, by the policy's rule for a satellite that no longer reaches a terminal, and beam four
+  times under `sat-1` — for one terminal, from beam 16 to 4, 6, 5 and 17 — and once or twice under
+  `sat-2`: 5.95 to a terminal, where the terminals stood still for 6.00, one pedestrian leaving the
+  shorter second passage a beam earlier. On the ground the rebuilt park hands its terminals from
+  station to station as they move, 15.18 times each on average — a camera never, a pedestrian up
+  to 15 times and a vehicle 33 to 81 — where before they stood still and changed none; and 37 of
+  its packets fail on the air at the edges of cells, four attempts each, where before 3 were lost.
+  The stations refuse none before the air, so service on the ground is still the whole run.
+* **It costs delay, and the frame of the VSAT is why.** Before the rebuild the delay of a delivered
+  packet was the park's access frame in both cases, 0.2 s to a terminal's slot. The park's access
+  is now a grant: its stations grant the uplink in slots of 5 ms and hand each packet to the core
+  in a backhaul slot of 0.72 ms, so the control's mean delay is 4.51 ms, against 153.29 ms. The
+  park's granted uplink cannot be carried over to the satellite — a terminal that waits for a grant
+  can wait only on a station, and the compiler refuses a link from it to a satellite — and a
+  terminal that took blocks from the beam holding it would keep everything offered while no beam
+  did; so the VSAT sends in a transmit slot of its own, in a frame of 50 ms. By satellite a packet
+  waits for that slot, is 0.7 ms on the air, travels the two legs — 3.7 ms together near the
+  zenith — and rides the same backhaul from the Feeder Station to the core: the mean is 35.80 ms,
+  against 135.89 ms before, when the VSAT shared the park's frame. The main case's delay is now
+  eight times the control's, and 3.7 ms of the difference is the satellite path; the rest is the
+  VSAT's frame, an assumption of the experiment and not a finding about a satellite network.
 
 What the experiment does not measure: the other shells of the constellation, by the convention of
-the record's fourth round; the whole park's 200 terminals, for the budget; and the park as the
-appearance line rebuilt it — its vehicles driving their routes and its handover between stations
-by policy — which stands on `main` and not on the branch the experiment was built on, so its
-terminals stand still and change no station in either case. The record has the experiment's formal
-figures run again once the appearance line is merged; the documents take the park from its builder,
-so that run needs the two commands and nothing else.
+the record's fourth round; and the whole park's 200 terminals, for the budget — with all of them the
+main case would take about 70 minutes and some 60 GB.
 
 ### What is assumed, and what is left
 
@@ -532,7 +544,7 @@ so that run needs the two commands and nothing else.
   elevation the report names, which is not the park either. How a satellite steers its pattern over a terminal — towards the
   place the scenario is about, or in a wider field of view — is a decision for the work on beams.
   The second experiment (above) shows what the pattern as it stands does to a whole park: under
-  the first shell of Starlink a terminal is served for 6.4 s of 2,260, in two passages.
+  the first shell of Starlink a terminal is served for 6.5 s of 2,260, in two passages.
 * **The feeder segment of a transparent path radiates nothing into other receivers.** The
   transmission the engine puts on the air for a transparent path is the ground sender's; the
   satellite's retransmission on the feeder link is read for the wanted channel only, and a
