@@ -56,6 +56,9 @@ this README (which names utilities only to speak of them).
   copy carries a version of its own, and of two vocabularies offered under one id — the console's
   copy and one the gateway stores — the one with the greater version stands; so a gateway seeded
   before the correction, which answers the earlier words under the same id, does not put them back.
+  The builder of the vocabularies the gateway seeds (`presets_examples/venues/terminology.py`)
+  makes the same words at the same versions, and `tests/test_twin_store/test_terminology.py` holds
+  the builder and these copies to each other.
 - **The gateway client.** A page sends every request through `src/api/gatewayClient.ts`
   (`useGatewayClient()`), never with a bare `fetch`. The client carries the session cookie
   (`credentials: "include"`) and the `X-CSRF-Token` header on every state-changing request, and

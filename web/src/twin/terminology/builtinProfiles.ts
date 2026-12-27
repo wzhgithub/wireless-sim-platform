@@ -17,9 +17,10 @@
  * left out as well, even where a subject used it for the thing: no pack files `gNB` for a base
  * station or `UE` for a terminal, and none files the bare 资源块, 吞吐量 or a heatmap, which are
  * the Chinese the glossary's lists are read in. `./glossary.test.ts` reads every pack against
- * `GLOSSARY.md` itself, in its English names and in their Chinese readings. A pack corrected here
- * carries a version of its own, so that it stands over the copy a gateway seeded before the
- * correction answers under the same id (`offeredProfiles`).
+ * `GLOSSARY.md` itself, in its English names and in their Chinese readings. The builder makes the
+ * same words at the same versions, and `tests/test_twin_store/test_terminology.py` holds this file
+ * to it. A pack corrected here carries a version of its own, so that it stands over the copy a
+ * gateway seeded before the correction answers under the same id (`offeredProfiles`).
  *
  * The console labels things with these the moment it opens. What the gateway stores under
  * GET /api/v1/twin/terminology is offered beside them, and takes the place of a copy with the same

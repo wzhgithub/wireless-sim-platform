@@ -389,6 +389,28 @@ version's walks and answered as `recorded`, since nothing marks those. That is n
 readings are the same program-made ones as `1.1.0` ships, under another label. The marked walks
 are had by naming `1.1.0`, or the scene that names it.
 
+### The vocabularies the console offers
+
+`venues/terminology.py` builds the five vocabularies the gateway seeds (`TerminologyProfile`s):
+the platform's own words, 平台规范, as `GLOSSARY.md` names each of the forty terms, and the four
+alias packs of the design's terminology table — 滨江科创园, 实验室工作台, 课题四 / 3GPP and
+高速异构 — in which a subject's own words stand for each term. A word the design's table filed
+under a term whose thing it does not name is left out, as the record's correction 3 found them: a
+blockage by a building and a propagation path are not a `Logical Link`, SINR and a propagation
+loss are not the received power, a serving cell is not a `Cell Handover`, and the name of one term
+is never filed under another. So is every name `GLOSSARY.md` says to avoid, in English (`gNB`,
+`UE`) and in Chinese (the bare 资源块 and 吞吐量, a heatmap, 传播场, 负载). Where a subject's every
+word for a term was left out, the vocabulary carries the platform's own name for it, as it does
+where the table leaves a cell empty.
+
+The console keeps a copy of each pack of its own, to label things with before the gateway
+answers (`web/src/twin/terminology/builtinProfiles.ts`), and of two vocabularies offered under
+one id it shows the one with the greater version. The builder and the console's copy of each
+alias pack therefore say the same words at the same version, `1.1.0`, and
+`tests/test_twin_store/test_terminology.py` holds them to each other. A store seeded before the
+correction keeps `1.0.0`, whose words are the table's as it was first read; the gateway starts on
+such a store, seeds `1.1.0` beside it, and the console shows the newer.
+
 ## The link parameters of the presets
 
 Each constellation serves in one band, and a copy of it may serve in another. The numbers a
