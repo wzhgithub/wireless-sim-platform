@@ -245,6 +245,19 @@ def test_the_route_is_the_pedestrians_80_metre_walk_at_the_pages_speed(venue: Tw
     assert route.waypoints_m == ((-40.0, -80.0, 0.0), (40.0, -80.0, 0.0))
 
 
+def test_the_venues_description_names_terminal_b_where_the_venue_stands_it(
+    venue: TwinVenue,
+) -> None:
+    """The description is what the console shows of the venue, so the place it gives Terminal B is
+    the venue's, where the page's depth is turned round: the page stands B at (-48, 45) and the
+    venue at (-48, -45), 48 m west of the mast and 45 m south of it, between the mast and A's
+    walk."""
+    x_m, y_m, _height_m = walk.FIXED_TERMINAL_POSITION
+
+    assert f"固定终端 B 站在 ({x_m:g}, {y_m:g})" in venue.description
+    assert f"({x_m:g}, {-y_m:g})" not in venue.description
+
+
 def test_the_furniture_of_the_page_is_kept_in_its_own_numbers(venue: TwinVenue) -> None:
     """The venue contract has no kind for a car, a lamp or a bench, so the venue document cannot
     draw them yet. The page's places for them are kept beside it, in the venue's frame, for the

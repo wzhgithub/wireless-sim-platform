@@ -540,7 +540,9 @@ def build_campus_walk_venue() -> TwinVenue:
         seed=VENUE_SEED,
         description="按参考页面「课题四」的代码重建的园区："
         "一座基站立在原点的天线杆上，天线离地 15 m；"
-        "行人 A 沿着一条 80 m 长的路行走，固定终端 B 站在 (-48, 45)；"
+        "行人 A 沿着一条 80 m 长的路行走，固定终端 B 站在 "
+        # In the venue's frame, where the page's depth is turned round; the page has (-48, 45).
+        f"({FIXED_TERMINAL_POSITION[0]:g}, {FIXED_TERMINAL_POSITION[1]:g})；"
         "园区里有 13 栋楼，正中的中心楼高 12 m，只有它遮挡链路；"
         "外围有 30 栋楼围成一圈。",
         bounds_m=BOUNDS_M,
