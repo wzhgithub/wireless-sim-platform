@@ -1,14 +1,19 @@
 /**
  * The coverage of the place as numbers and as a choice (features 23–27): how much of the ground is
- * covered, the field's median, who traced the field, and the controls that trace it again, keep it
- * as the one to compare with, and fit it to what was measured. Which layer of the field is drawn
- * over the plan is chosen apart (`CoverageLayerChoice`), where the Twin Workspace floats the
- * layers over the scene.
+ * covered, the field's median, who computed it, its Calibration and its errors, and the controls
+ * that trace it again, keep it as the one to compare with, and turn the calibration on and off.
+ * Which layer of the field is drawn over the plan is chosen apart (`CoverageLayerChoice`), where
+ * the Twin Workspace floats the layers over the scene.
  *
  * A coverage field is an estimate — a link budget, not a run of the engine — and the panel says so
- * beside every number. It also says which of the gateway's two ways traced the field: one asked of
- * Sionna RT on a host without it is answered by the built-in ray caster, and the field itself says
- * which of the two made it.
+ * beside every number, and says who computed it in the words of the gateway's answer
+ * (`coverageOriginWords`): Sionna RT, the built-in ray caster, or a measurement. One asked of
+ * Sionna RT on a host without it is answered by the built-in ray caster, and the panel says both.
+ *
+ * The Calibration is the gateway's (the record's Q5): its error on the readings held out of the
+ * fit is shown beside the field's error on them before any calibration, and the answer says
+ * whether the walks were a measurement or synthetic reference data. A place with no measurement
+ * says that it is not calibrated, and offers no calibration to switch on.
  *
  * The precomputed ray fields a venue ships are listed here by what the venue's document says of
  * them — their names, who computed them and under what digest they are stored. The walks are read
@@ -21,9 +26,10 @@ import { Button, CheckField, LabeledField, Panel, SelectBox, StatusTag } from ".
 import type { Kpis } from "./workbenchMetrics"
 import { formatDb, formatRate, formatRatio, kpisOfField } from "./workbenchMetrics"
 import { confidenceLevelLabel } from "../../results/runData"
-import type { BiasRegressionResponseJson, TwinVenueJson } from "../api/types"
-import { COVERAGE_SOURCE_WORD, rayFieldIdsOf } from "./useCoverageField"
+import type { BiasRegressionResponseJson, CoverageCalibrationJson, TwinVenueJson } from "../api/types"
+import { notCalibratedWord, rayFieldIdsOf } from "./useCoverageField"
 import type { CoverageController, CoverageLayer, RayMethod } from "./useCoverageField"
+import { coverageOriginWords } from "../shared/coverageSource"
 
 export interface CoveragePanelProps {
   readonly coverage: CoverageController
@@ -42,13 +48,74 @@ const HEIGHTS: readonly (readonly [number, string])[] = [
   [3, "3 m（基站高度）"],
 ]
 
-/** The coverage of the place: its numbers, its source, and the way to trace it again or compare it. */
+/** The tracer as the control's values name it: the empty value is no choice, and the host's own tracer applies. */
+const methodValue = (method: RayMethod | null): string => method ?? ""
+
+const db = (value: number | null | undefined): string => (typeof value === "number" ? value.toFixed(1) : "—")
+
+/** How the held-out readings were chosen, in a word. */
+const heldOutByWord = (fit: BiasRegressionResponseJson): string => {
+  if (fit.held_out_by === "walk") {
+    return "留出最后一次步行"
+  }
+  return fit.held_out_by === "group" ? "留出一次步行的最后一段" : "没有留出读数"
+}
+
+/** The Calibration's errors: the Hold-out Error beside the error before the calibration. */
+export function CalibrationErrors({ calibration }: { readonly calibration: CoverageCalibrationJson }): ReactElement | null {
+  const fit = calibration.fit
+  if (fit === null) {
+    return null
+  }
+  const held = typeof fit.held_out_mae_db === "number"
+  return (
+    <dl aria-label="校准误差" className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs leading-5">
+      <dt className="text-muted-foreground">留出误差</dt>
+      <dd className="tabular-nums text-foreground">
+        {held ? (
+          <>
+            平均绝对 {db(fit.held_out_mae_db)} dB · 均方根 {db(fit.held_out_rmse_db)} dB
+            <span className="text-muted-foreground">（{String(fit.held_out_count ?? 0)} 个读数，{heldOutByWord(fit)}）</span>
+          </>
+        ) : (
+          "—"
+        )}
+      </dd>
+      <dt className="text-muted-foreground">校准前的误差</dt>
+      <dd className="tabular-nums text-foreground">
+        {held ? (
+          <>
+            平均绝对 {db(fit.uncalibrated_mae_db)} dB · 均方根 {db(fit.uncalibrated_rmse_db)} dB
+            <span className="text-muted-foreground">（同样这些留出读数上）</span>
+          </>
+        ) : (
+          "—"
+        )}
+      </dd>
+      <dt className="text-muted-foreground">拟合用过的读数上的误差</dt>
+      <dd className="tabular-nums text-foreground">
+        平均绝对 {db(fit.mae_db)} dB · 均方根 {db(fit.rmse_db)} dB
+      </dd>
+    </dl>
+  )
+}
+
+/** What the calibration was made against, in a word: a measurement, or synthetic reference data. */
+export const calibrationBasisWord = (calibration: CoverageCalibrationJson): string =>
+  calibration.measurement_kind === "synthetic_reference" ? "合成参考数据（未接入实测）" : "实测步行"
+
+/** The coverage of the place: its numbers, its source, its calibration and the way to trace it again or compare it. */
 export function CoveragePanel({ coverage, venue, kpis, hoveredDbm, hoveredDeltaDb }: CoveragePanelProps): ReactElement {
   const field = coverage.field
-  const words = field === null ? { coverage: null, medianDbm: null } : kpisOfField(field)
+  const plain = coverage.plainField
+  const words = plain === null ? { coverage: null, medianDbm: null } : kpisOfField(plain)
   const rayFields = (venue?.precomputed_fields ?? []).filter((item) => item.kind === "ray_field")
   const chosen = rayFields.find((item) => item.field_id === coverage.precomputedId) ?? null
   const delta = coverage.delta
+  const calibration = coverage.calibration
+  const walks = (venue?.precomputed_fields ?? []).filter((item) => item.kind === "measured_walk")
+  const synthetic = walks.length > 0 && walks.every((walk) => walk.method !== "")
+  const origin = field === null ? null : coverageOriginWords(field.source, field.grid.method)
 
   return (
     <Panel label="覆盖场" description="覆盖场是按场景的基站与场所几何估算的参考信号功率，不是引擎的运行结果。">
@@ -59,7 +126,7 @@ export function CoveragePanel({ coverage, venue, kpis, hoveredDbm, hoveredDeltaD
             <p className="text-xl font-semibold tabular-nums text-foreground">{formatRatio(words.coverage)}</p>
           </div>
           <div className="rounded-lg bg-muted/50 p-3">
-            <p className="truncate text-xs font-medium text-muted-foreground">中位 RSRP</p>
+            <p className="truncate text-xs font-medium text-muted-foreground">中位接收功率</p>
             <p className="text-xl font-semibold tabular-nums text-foreground">{formatDb(words.medianDbm)} dBm</p>
           </div>
           <div className="rounded-lg bg-muted/50 p-3">
@@ -68,30 +135,34 @@ export function CoveragePanel({ coverage, venue, kpis, hoveredDbm, hoveredDeltaD
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="text-muted-foreground">传播场来源：</span>
-          {field === null ? (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="覆盖场的来源">
+          <span className="text-muted-foreground">覆盖场来源：</span>
+          {origin === null ? (
             <span className="text-muted-foreground">{coverage.working ? "正在计算…" : "—"}</span>
           ) : (
             <>
-              <StatusTag tone="neutral">{COVERAGE_SOURCE_WORD[field.source] ?? field.source}</StatusTag>
-              <StatusTag tone={field.confidence_level === "hybrid_calibrated" ? "success" : "neutral"}>
-                {confidenceLevelLabel(field.confidence_level)}
+              <StatusTag tone="neutral">{origin.computedBy}</StatusTag>
+              <StatusTag tone={field?.confidence_level === "hybrid_calibrated" ? "success" : "neutral"}>
+                {field === null ? "" : confidenceLevelLabel(field.confidence_level)}
               </StatusTag>
-              <span className="text-muted-foreground">链路预算估算 · {field.grid.step_m} m 网格 · 高度 {field.grid.height_m} m</span>
+              {origin.estimate && <span className="text-muted-foreground">估算（链路预算，不是引擎的运行结果）</span>}
+              {plain !== null && <span className="text-muted-foreground">· {plain.grid.step_m} m 网格 · 高度 {plain.grid.height_m} m</span>}
             </>
           )}
           {coverage.working && field !== null && <span className="text-muted-foreground">正在重新计算…</span>}
         </div>
+        {origin?.sentence !== undefined && origin?.sentence !== "" && (
+          <p role="status" aria-label="覆盖场的计算者" className="text-xs leading-5 text-muted-foreground">
+            {origin.sentence}
+          </p>
+        )}
         {coverage.failure !== null && <p className="text-sm text-destructive">{coverage.failure}</p>}
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <LabeledField label="射线追踪方法">
-            <SelectBox
-              value={coverage.method}
-              onChange={(event) => coverage.setMethod(event.target.value as RayMethod)}
-            >
-              <option value="builtin_ray_caster">内置射线追踪</option>
+          <LabeledField label="射线追踪方法" hint="不选时由主机决定：装有 Sionna RT 时用它，否则用内置射线投射器。">
+            <SelectBox value={methodValue(coverage.method)} onChange={(event) => coverage.setMethod(event.target.value === "" ? null : (event.target.value as RayMethod))}>
+              <option value="">由主机决定</option>
+              <option value="builtin_ray_caster">内置射线投射器</option>
               <option value="sionna_rt">Sionna RT</option>
             </SelectBox>
           </LabeledField>
@@ -132,12 +203,42 @@ export function CoveragePanel({ coverage, venue, kpis, hoveredDbm, hoveredDeltaD
         )}
         {hoveredDbm !== null && (
           <p role="status" aria-label="场强读数" className="text-xs leading-5 text-muted-foreground">
-            指针处的参考信号：{hoveredDbm.toFixed(1)} dBm
+            指针处的接收功率：{hoveredDbm.toFixed(1)} dBm
           </p>
         )}
 
+        <section aria-label="校准" className="flex flex-col gap-2 border-t border-border pt-3">
+          <h3 className="text-sm font-medium text-foreground">校准</h3>
+          {calibration === null ? (
+            <p className="text-xs leading-5 text-muted-foreground">
+              {coverage.calibrationFailure ?? (coverage.working || plain !== null ? "正在读取校准…" : "覆盖场算出后，这里读取它的校准。")}
+            </p>
+          ) : calibration.calibrated ? (
+            <>
+              <p role="status" aria-label="校准依据" className="text-xs leading-5">
+                <StatusTag tone={synthetic ? "warning" : "success"}>{calibrationBasisWord(calibration)}</StatusTag>
+                <span className="text-muted-foreground">
+                  {" "}按场所随附的 {String(calibration.walk_count)} 次步行校准；留出误差是校准在没有参与拟合的读数上的误差，说明这个场在没人测过的地方能信到多远。
+                </span>
+              </p>
+              <CalibrationErrors calibration={calibration} />
+            </>
+          ) : (
+            <p role="status" aria-label="校准" className="text-xs leading-5 text-muted-foreground">
+              {notCalibratedWord(calibration)}
+            </p>
+          )}
+          <CheckField
+            label="校准：按场所随附的步行校准覆盖场"
+            checked={coverage.calibrated}
+            disabled={calibration === null || !calibration.calibrated}
+            onChange={coverage.setCalibrated}
+          />
+          <p className="text-xs leading-5 text-muted-foreground">打开后，覆盖场按场所随附的步行校准；关闭后回到校准前的场。校准场仍是估算，它的置信级别为 HYBRID_CALIBRATED（混合校准）。</p>
+        </section>
+
         {rayFields.length > 0 && (
-          <LabeledField label="预计算射线场" hint="场所随附的射线场。网关不回传它们的网格数值：这里列出它们的来源，并用它们对实测步行做偏置回归。">
+          <LabeledField label="预计算射线场" hint="场所随附的射线场。网关不回传它们的网格数值：这里列出它们的来源，并用它们对步行做拟合。">
             <SelectBox value={coverage.precomputedId ?? ""} onChange={(event) => coverage.setPrecomputed(event.target.value === "" ? null : event.target.value)}>
               <option value="">当前重算的覆盖场</option>
               {rayFields.map((item) => (
@@ -160,27 +261,23 @@ export function CoveragePanel({ coverage, venue, kpis, hoveredDbm, hoveredDeltaD
             <dd className="text-foreground">{chosen.source_note}</dd>
           </dl>
         )}
-        <CheckField label="实测偏置回归" checked={coverage.biasOn} onChange={coverage.setBias} />
-        <p className="text-xs leading-5 text-muted-foreground">
-          偏置回归把覆盖场与场所随附的实测步行拟合为一条直线，并给出校准后的场；校准场的置信级别为 HYBRID_CALIBRATED（混合校准）。
-        </p>
-        {rayFieldIdsOf(venue).length > 0 && (
-          <p className="text-xs leading-5 text-muted-foreground">这个场所随附 {rayFieldIdsOf(venue).length} 个预计算射线场。</p>
+        {walks.length > 0 && (
+          <p className="text-xs leading-5 text-muted-foreground">
+            这个场所随附 {walks.length} 次步行（{synthetic ? "合成参考数据：由程序按场所几何生成，未接入实测" : "实测步行"}）和 {rayFieldIdsOf(venue).length} 个预计算射线场。
+          </p>
         )}
-        <FitsWord fits={coverage.fits} />
       </div>
     </Panel>
   )
 }
 
-/** Which coverage layer is drawn over the plan: the field itself, its difference from the baseline, or the calibrated field. */
-export function CoverageLayerChoice({ coverage }: { readonly coverage: Pick<CoverageController, "layer" | "setLayer" | "delta" | "fits"> }): ReactElement {
-  const ready = (layer: CoverageLayer): boolean =>
-    layer === "field" || (layer === "delta" && coverage.delta !== null) || (layer === "calibrated" && coverage.fits.size > 0)
+/** Which coverage layer is drawn over the plan: the field itself or its difference from the baseline. */
+export function CoverageLayerChoice({ coverage }: { readonly coverage: Pick<CoverageController, "layer" | "setLayer" | "delta" | "calibrated"> }): ReactElement {
+  const ready = (layer: CoverageLayer): boolean => layer === "field" || (layer === "delta" && coverage.delta !== null)
   return (
     <div role="radiogroup" aria-label="显示的图层" className="flex flex-wrap items-center gap-3 text-field">
-      {(["field", "delta", "calibrated"] as const).map((layer) => {
-        const word = layer === "field" ? "场强" : layer === "delta" ? "差值" : "实测校准"
+      {(["field", "delta"] as const).map((layer) => {
+        const word = layer === "field" ? (coverage.calibrated ?? false ? "校准场" : "场强") : "差值"
         return (
           <label key={layer} className="inline-flex cursor-pointer items-center gap-1.5 has-disabled:cursor-not-allowed">
             <input
@@ -196,18 +293,5 @@ export function CoverageLayerChoice({ coverage }: { readonly coverage: Pick<Cove
         )
       })}
     </div>
-  )
-}
-
-/** What the fits say, once they are in. */
-function FitsWord({ fits }: { readonly fits: ReadonlyMap<string, BiasRegressionResponseJson> }): ReactElement | null {
-  if (fits.size === 0) {
-    return null
-  }
-  return (
-    <p className="flex flex-wrap items-center gap-1.5 text-xs">
-      <StatusTag tone="success">混合校准（HYBRID_CALIBRATED）</StatusTag>
-      <span className="text-muted-foreground">{fits.size} 次实测步行已拟合；各步行的误差见「实测步行对照」。</span>
-    </p>
   )
 }

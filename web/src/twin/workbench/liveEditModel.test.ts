@@ -328,6 +328,16 @@ describe("what the workbench asks of a scene", () => {
     expect((Math.floor(900 / campus.step_m) + 1) * (Math.floor(600 / campus.step_m) + 1)).toBeLessThanOrEqual(4096)
   })
 
+  it("names no tracer in the grid until a person chooses one, so that the host's own default traces the field", () => {
+    // The gateway traces a grid that names no tracer with the best one the host has — Sionna RT
+    // where it is installed, the built-in ray caster elsewhere (ADR-0016). A grid that named the
+    // built-in caster would keep that default from ever applying.
+    const unchosen = coverageGridFor(workbenchVenueFixture(), {})
+    expect("method" in unchosen).toBe(false)
+    expect(coverageGridFor(workbenchVenueFixture(), { method: "sionna_rt" }).method).toBe("sionna_rt")
+    expect(coverageGridFor(workbenchVenueFixture(), { method: "builtin_ray_caster" }).method).toBe("builtin_ray_caster")
+  })
+
   it("finds an edit that changes nothing, for asking an estimate of a scene as it stands", () => {
     const probe = estimateProbePatch(initial(), 25)
     expect(probe).toEqual(set("node", OTHER_STATION, "enabled", true))

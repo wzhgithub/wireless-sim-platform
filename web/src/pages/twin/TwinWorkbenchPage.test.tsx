@@ -524,12 +524,35 @@ describe("the coverage of the place", () => {
     expect(coverageAsks(gateway)[0]?.path).toBe("/api/v1/twin/coverage?session_id=sess-1")
     expect(bodyOf(coverageAsks(gateway)[0])).toMatchObject({
       venue_id: "lab-studio",
-      grid: { bounds_m: [0, 40, 0, 24], height_m: 1.5, method: "builtin_ray_caster" },
+      grid: { bounds_m: [0, 40, 0, 24], height_m: 1.5 },
     })
     expect(plan().querySelectorAll('[data-layer="coverage"] rect')).toHaveLength(41 * 25)
     expect(screen.getByRole("group", { name: "RSRP 色标（dBm）" })).not.toBeNull()
-    // The source badge says which of the gateway's two ways traced the field (the method list names it too).
-    expect(screen.getAllByText("内置射线追踪").length).toBeGreaterThan(1)
+    // The source badge says who computed the field, in the words of the gateway's answer (the method list names it too).
+    expect(screen.getAllByText("内置射线投射器").length).toBeGreaterThan(1)
+  })
+
+  it("asks for a field without naming a tracer until a person chooses one, so that the host's own default applies", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
+    await waitFor(() => expect(coverageAsks(gateway).length).toBeGreaterThan(0))
+
+    // The gateway traces a grid that names no tracer with the best one the host has; the console
+    // names none until a person chooses, so Sionna RT is used wherever it is installed.
+    const first = bodyOf(coverageAsks(gateway)[0])
+    expect(first["grid"]).not.toHaveProperty("method")
+    const picker = screen.getByRole("combobox", { name: "射线追踪方法" })
+    expect((picker as HTMLSelectElement).value).toBe("")
+
+    // A field asked of Sionna RT on a host without it is answered by the built-in caster; the
+    // field itself says which of the two made it, and the console says both.
+    fireEvent.change(picker, { target: { value: "sionna_rt" } })
+    await waitFor(() => expect(coverageAsks(gateway).length).toBeGreaterThan(1))
+    expect((bodyOf(coverageAsks(gateway).at(-1))["grid"] as Record<string, unknown>)["method"]).toBe("sionna_rt")
+
+    fireEvent.change(picker, { target: { value: "" } })
+    await waitFor(() => expect(coverageAsks(gateway).length).toBeGreaterThan(2))
+    expect(bodyOf(coverageAsks(gateway).at(-1))["grid"]).not.toHaveProperty("method")
   })
 
   it("lays the coverage field over the scene as well, with its legend and who traced it, and lets its layer be hidden there", async () => {
@@ -545,8 +568,8 @@ describe("the coverage of the place", () => {
     // The legend stands with the numbers in the dock, where it covers nothing of the scene.
     const legend = within(screen.getByRole("complementary", { name: /面板$/ })).getByLabelText("覆盖场图例")
     expect(within(legend).getByRole("group", { name: "RSRP 色标（dBm）" })).toBeDefined()
-    // It names who traced the field in the same words as the plan's panels.
-    expect(textOf(legend)).toContain("来源：内置射线追踪")
+    // It names who computed the field in the same words as the plan's panels.
+    expect(textOf(legend)).toContain("来源：内置射线投射器 · 估算")
 
     // The layer is offered in the scene as on the plan, and hiding it takes the field from the scene.
     const layers = screen.getByRole("group", { name: "图层" })
@@ -580,8 +603,8 @@ describe("the coverage of the place", () => {
     const user = userEvent.setup()
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
 
-    // The field is on the page, with the word of who traced it, before it is kept as the one to compare with.
-    await waitFor(() => expect(screen.getAllByText("内置射线追踪").length).toBeGreaterThan(0))
+    // The field is on the page, with the word of who computed it, before it is kept as the one to compare with.
+    await waitFor(() => expect(screen.getAllByText("内置射线投射器").length).toBeGreaterThan(0))
     await user.click(screen.getByRole("button", { name: "设为对照" }))
     expect(textOf(screen.getByRole("status", { name: "对照场" }))).toContain("coverage-1")
 
@@ -599,8 +622,8 @@ describe("the coverage of the place", () => {
     expect(textOf(screen.getByRole("status", { name: "差值读数" }))).toContain("+2.5")
   })
 
-  it("retraces the rays through Sionna RT when asked, and says which of the two answered", async () => {
-    const gateway = serveWorkbench()
+  it("says who computed the field as the gateway's answer says it: Sionna RT where it traced it", async () => {
+    const gateway = serveWorkbench({ sionnaInstalled: true })
     await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
 
@@ -608,27 +631,114 @@ describe("the coverage of the place", () => {
 
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(2))
     expect((bodyOf(coverageAsks(gateway)[1])["grid"] as Record<string, unknown>)["method"]).toBe("sionna_rt")
-    expect((await screen.findAllByText("Sionna RT")).length).toBeGreaterThan(1)
+    // The answer says Sionna RT traced it, and the panel and the legend say the same.
+    const legend = within(screen.getByRole("complementary", { name: /面板$/ })).getByText("来源：Sionna RT · 估算", { exact: false })
+    expect(legend).toBeDefined()
+    expect(screen.queryByRole("status", { name: "覆盖场的计算者" })).toBeNull()
   })
 
-  it("fits the field to the laboratory's three measured walks and shows how far it was off", async () => {
+  it("says when the host fell back: a field asked of Sionna RT where it is not installed is said to be the built-in caster's", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
+    await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
+
+    fireEvent.change(screen.getByRole("combobox", { name: "射线追踪方法" }), { target: { value: "sionna_rt" } })
+
+    // The gateway's answer names the caster as `source` and Sionna RT as the grid's method: the
+    // console reads both and says that the one was asked and the other traced.
+    await waitFor(() => expect(screen.getByRole("status", { name: "覆盖场的计算者" })).toBeDefined())
+    expect(textOf(screen.getByRole("status", { name: "覆盖场的计算者" }))).toBe("请求由 Sionna RT 计算，这台主机上没有它，由内置射线投射器计算。")
+    expect(
+      within(screen.getByRole("complementary", { name: /面板$/ })).getByText("来源：内置射线投射器 · 估算 · 请求由 Sionna RT 计算，这台主机上没有它，由内置射线投射器计算。", {
+        exact: false,
+      }),
+    ).toBeDefined()
+  })
+
+  /** The way to the Calibration in the dock's page of the data. */
+  const CALIBRATION = "/api/v1/twin/coverage/calibration"
+  const CALIBRATION_SWITCH = "校准：按场所随附的步行校准覆盖场"
+  const calibrations = (gateway: Network): FakeRequest[] => sent(gateway, "POST", CALIBRATION)
+  const calibratedAsks = (gateway: Network): FakeRequest[] => coverageAsks(gateway).filter((request) => request.path.includes("calibrated=true"))
+
+  it("reads the Calibration of the field from the gateway, and shows its error on the held-out readings beside the error before the calibration", async () => {
+    const gateway = serveWorkbench({ labFields: true })
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
+
+    // The Calibration is of the field as computed, against every walk the venue ships, and is asked of the gateway once the field is in.
+    await waitFor(() => expect(calibrations(gateway)).toHaveLength(1))
+    expect(bodyOf(calibrations(gateway)[0])).toEqual({ venue_id: "lab-studio", venue_version: "1.0.0", field_id: "coverage-1" })
+    const errors = await screen.findByLabelText("校准误差")
+    expect(textOf(errors)).toContain("留出误差")
+    expect(textOf(errors)).toContain("平均绝对 3.4 dB")
+    expect(textOf(errors)).toContain("36 个读数")
+    expect(textOf(errors)).toContain("留出最后一次步行")
+    // The error before any calibration stands beside it, on the same held-out readings.
+    expect(textOf(errors)).toContain("校准前的误差")
+    expect(textOf(errors)).toContain("平均绝对 7.8 dB")
+    // The laboratory's walks were made by a program: the answer says so, and so does the page.
+    const basis = screen.getByRole("status", { name: "校准依据" })
+    expect(textOf(basis)).toContain("合成参考数据（未接入实测）")
+    expect(textOf(basis)).toContain("3 次步行")
+  })
+
+  it("turns the calibration on and off: the field is then asked for calibrated, and the legend says the field is the calibrated one", async () => {
     const gateway = serveWorkbench({ labFields: true })
     await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
     const user = userEvent.setup()
-    await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
+    await waitFor(() => expect(calibrations(gateway)).toHaveLength(1))
+    await waitFor(() => expect(screen.getAllByText("内置射线投射器").length).toBeGreaterThan(0))
 
-    await user.click(screen.getByRole("checkbox", { name: "实测偏置回归" }))
+    // The switch reaches the request: the same field is asked for with its Calibration applied.
+    await user.click(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))
+    await waitFor(() => expect(calibratedAsks(gateway).length).toBeGreaterThan(0))
+    expect(calibratedAsks(gateway).at(-1)?.path).toBe("/api/v1/twin/coverage?session_id=sess-1&calibrated=true")
+    expect(bodyOf(calibratedAsks(gateway).at(-1))).toMatchObject({ venue_id: "lab-studio", grid: { bounds_m: [0, 40, 0, 24], height_m: 1.5 } })
+    const origin = within(screen.getByRole("complementary", { name: /面板$/ })).getByText("来源：校准场 · 估算 · 由内置射线投射器计算，按场所随附的步行校准。", {
+      exact: false,
+    })
+    expect(textOf(origin)).toContain("内置射线投射器")
+    expect(screen.getAllByText("混合校准（HYBRID_CALIBRATED）").length).toBeGreaterThan(0)
+
+    // Switched off, the field is asked for as computed again, and the legend names the tracer.
+    await user.click(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))
+    await waitFor(() => expect(coverageAsks(gateway).at(-1)?.path ?? "").not.toContain("calibrated"))
+    await waitFor(() => expect(within(screen.getByRole("complementary", { name: /面板$/ })).getByText("来源：内置射线投射器 · 估算", { exact: false })).toBeDefined())
+  })
+
+  it("says a place with no measurement is not calibrated, and offers no calibration to switch on", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
+
+    const word = await screen.findByRole("status", { name: "校准" })
+    expect(textOf(word)).toBe("未校准：这个场所没有实测数据。")
+    expect(isDisabled(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))).toBe(true)
+    expect(calibrations(gateway)).toHaveLength(1)
+  })
+
+  it("fits each of the laboratory's three walks when the calibration is switched on, and shows each fit's hold-out error beside the error before it", async () => {
+    const gateway = serveWorkbench({ labFields: true })
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
+    const user = userEvent.setup()
+    await waitFor(() => expect(calibrations(gateway)).toHaveLength(1))
+
+    await user.click(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))
 
     await waitFor(() => expect(sent(gateway, "POST", "/api/v1/twin/coverage/bias-regression")).toHaveLength(3))
     const fits = sent(gateway, "POST", "/api/v1/twin/coverage/bias-regression").map((request) => bodyOf(request))
     expect(fits.map((fit) => fit["asset_id"])).toEqual(["walk-test-1", "walk-test-2", "walk-test-3"])
     expect(fits[0]).toMatchObject({ venue_id: "lab-studio", field_id: "coverage-1", asset_version: "1.0.0" })
-    const table = screen.getByRole("table", { name: "实测步行对照" })
+    const table = screen.getByRole("table", { name: "步行对照" })
     expect(within(table).getAllByRole("row")).toHaveLength(4)
-    for (const word of ["1.02", "-3.2", "1.1", "1.6"]) {
-      expect(textOf(table)).toContain(word)
-    }
-    expect(screen.getAllByText("混合校准（HYBRID_CALIBRATED）").length).toBeGreaterThan(0)
+    // Each walk's Hold-out Error stands beside the error before any calibration.
+    await waitFor(() => {
+      for (const word of ["1.02", "-3.2", "1.1", "1.6", "3.4", "7.8"]) {
+        expect(textOf(table)).toContain(word)
+      }
+    })
+    // A walk made by a program is marked so, wherever it is named.
+    expect(within(table).getAllByText("合成参考数据")).toHaveLength(3)
+    expect(screen.getAllByText("合成参考数据（未接入实测）").length).toBeGreaterThan(0)
   })
 
   it("reads the walks against one of the laboratory's precomputed ray fields when one is chosen", async () => {
@@ -639,7 +749,7 @@ describe("the coverage of the place", () => {
     const picker = screen.getByRole("combobox", { name: "预计算射线场" })
     expect(within(picker).getAllByRole("option").map((option) => option.getAttribute("value"))).toContain("rt-live-2g4")
     fireEvent.change(picker, { target: { value: "rt-live-2g4" } })
-    fireEvent.click(screen.getByRole("checkbox", { name: "实测偏置回归" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))
 
     await waitFor(() => expect(sent(gateway, "POST", "/api/v1/twin/coverage/bias-regression")).toHaveLength(3))
     const fields = sent(gateway, "POST", "/api/v1/twin/coverage/bias-regression").map((request) => bodyOf(request)["field_id"])
@@ -651,10 +761,10 @@ describe("the coverage of the place", () => {
     await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
     const user = userEvent.setup()
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(1))
-    await user.click(screen.getByRole("checkbox", { name: "实测偏置回归" }))
+    await user.click(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))
     await waitFor(() => expect(sent(gateway, "POST", "/api/v1/twin/coverage/bias-regression")).toHaveLength(3))
 
-    await user.click(screen.getByRole("button", { name: "实测步行对照 walk-test-2" }))
+    await user.click(screen.getByRole("button", { name: "步行对照 walk-test-2" }))
 
     const chart = screen.getByRole("img", { name: "步行曲线 walk-test-2" })
     expect(chart.querySelectorAll("polyline")).toHaveLength(2)
@@ -1260,7 +1370,19 @@ describe("refusals across the gateway's routes", () => {
         await user.click(screen.getByRole("button", { name: "重算射线" }))
       },
     },
-    { name: "a measured-walk fit", path: "/api/v1/twin/coverage/bias-regression", run: async (user) => void (openTab("数据") ?? (await user.click(screen.getByRole("checkbox", { name: "实测偏置回归" })))) },
+    {
+      name: "a walk's fit",
+      path: "/api/v1/twin/coverage/bias-regression",
+      run: async (user) => {
+        openTab("数据")
+        // The calibration is switched on only once the gateway has said the venue is calibrated.
+        const switchControl = screen.getByRole("checkbox", { name: "校准：按场所随附的步行校准覆盖场" })
+        await waitFor(() => expect(switchControl.hasAttribute("disabled")).toBe(false))
+        await user.click(switchControl)
+      },
+    },
+    // The Calibration is read as each field arrives, so asking for the field again asks for it again.
+    { name: "a calibration", path: "/api/v1/twin/coverage/calibration", run: async (user) => void (openTab("数据") ?? (await user.click(screen.getByRole("button", { name: "重算射线" })))) },
     { name: "a comparison of runs", path: "/api/v1/twin/compare", run: async (user) => void (openDrawer("调度策略与运行对比") ?? (await user.click(screen.getByRole("button", { name: "对比运行" })))) },
     { name: "a station recommendation", path: "/api/v1/twin/recommend-stations", run: async (user) => void (openDrawer("基站组合推荐") ?? (await user.click(screen.getByRole("button", { name: "推荐基站组合" })))) },
     { name: "a restoration of the Live Site", path: sessionRoute("restore-site"), run: async (user) => void (await user.click(screen.getByRole("button", { name: "恢复现场" }))) },

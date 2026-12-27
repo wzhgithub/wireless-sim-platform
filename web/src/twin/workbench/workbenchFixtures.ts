@@ -12,6 +12,7 @@ import { metricsSummaryFixture } from "../../testing/jobFixtures"
 import type {
   BiasRegressionResponseJson,
   BindingMapJson,
+  CoverageCalibrationJson,
   CoverageFieldResponseJson,
   PlaybackFrameJson,
   PlaybackMetaJson,
@@ -435,15 +436,17 @@ export function labFieldRefsFixture(): PrecomputedFieldRefJson[] {
     artifact_sha256: fieldId.padEnd(64, "0").slice(0, 64),
     source_note: "A reference field computed from the venue's own geometry.",
   })
+  // The laboratory's walks are synthetic reference data, as its venue ships them since version
+  // 1.1.0: `method` names what made them, where a recorded walk's is empty.
   const walk = (fieldId: string, name: string): PrecomputedFieldRefJson => ({
     field_id: fieldId,
     name,
     kind: "measured_walk",
-    method: "",
+    method: "synthetic_reference",
     center_freq_hz: 2.4e9,
     uri: `objects/twin_fields/cd/${fieldId}.json`,
     artifact_sha256: fieldId.padEnd(64, "1").slice(0, 64),
-    source_note: "A reference trace in the layout of the laboratory's walk.",
+    source_note: "合成参考数据：按场所几何由程序生成的一次步行读数，用于代替实测导出，未接入实测。",
   })
   return [
     ...["rru-live-1", "rru-live-2", "rru-3", "rru-4", "rru-5", "rru-6"].map((branch) => ray(`rt-${branch}-2g4`, `${branch} 的参考信号场（2.4 GHz）`)),
@@ -452,9 +455,9 @@ export function labFieldRefsFixture(): PrecomputedFieldRefJson[] {
     ray("rt-live-2g4", "现场两台 RRU 的最强参考信号场（2.4 GHz）"),
     ray("rt-all-5g8", "全分支最强参考信号场（5.8 GHz）"),
     ray("rt-all-2g4-no-partition", "反事实：移走隔断后的全分支最强参考信号场（2.4 GHz）"),
-    walk("walk-test-1", "实测步行 Test 1：西侧机房"),
-    walk("walk-test-2", "实测步行 Test 2：东侧机房"),
-    walk("walk-test-3", "实测步行 Test 3：穿过隔断通道"),
+    walk("walk-test-1", "合成参考数据 Test 1：西侧机房"),
+    walk("walk-test-2", "合成参考数据 Test 2：东侧机房"),
+    walk("walk-test-3", "合成参考数据 Test 3：穿过隔断通道"),
   ]
 }
 
@@ -474,7 +477,7 @@ export function walkRoutesFixture(): VenueRouteJson[] {
   ]
 }
 
-/** What fitting a field to a walk answers. */
+/** What fitting a field to a walk answers: the last third of the walk's readings held out of the fit. */
 export function biasFitFixture(fieldId: string, assetId: string, overrides: Partial<BiasRegressionResponseJson> = {}): BiasRegressionResponseJson {
   return {
     field_id: fieldId,
@@ -487,6 +490,30 @@ export function biasFitFixture(fieldId: string, assetId: string, overrides: Part
     mae_db: 1.1,
     rmse_db: 1.6,
     confidence_level: "hybrid_calibrated",
+    held_out_count: 15,
+    held_out_by: "group",
+    uncalibrated_mae_db: 7.8,
+    uncalibrated_rmse_db: 9.1,
+    held_out_mae_db: 3.4,
+    held_out_rmse_db: 4.0,
+    measurement_kind: "synthetic_reference",
+    ...overrides,
+  }
+}
+
+/** The Calibration of a field against every walk a venue ships, the last walk held out of the fit. */
+export function calibrationFixture(fieldId: string, overrides: Partial<CoverageCalibrationJson> = {}): CoverageCalibrationJson {
+  return {
+    venue_id: VENUE_ID,
+    venue_version: VENUE_VERSION,
+    field_id: fieldId,
+    calibrated: true,
+    reason: null,
+    walk_count: 3,
+    measurement_kind: "synthetic_reference",
+    field_origin: { kind: "geometry", computed_by: "builtin_ray_caster", asked_of: null, is_estimate: true, note: "" },
+    measurement_origin: { kind: "geometry", computed_by: "", asked_of: null, is_estimate: false, note: "made by a program from the venue's geometry" },
+    fit: biasFitFixture(fieldId, "walks", { corrected_field_id: `${fieldId}-calibrated`, held_out_count: 36, held_out_by: "walk" }),
     ...overrides,
   }
 }

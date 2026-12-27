@@ -276,7 +276,10 @@ What a page passes the viewport (`Viewport3D`, which keeps every property it had
   `coverageOfDelta(delta)` for a difference against a baseline (`coverageOverlay.ts`); for a
   throughput field it gives `mostMbps`, the top of the scale. The field is drawn with the legend
   beside it, over the same ground as the plan lays the same cells and in the colours the plan
-  gives them, and the legend says who computed the field when the page says (`source`). The colour
+  gives them, and the legend says who computed the field as the gateway's answer names it
+  (`coverageOriginWords` in `src/twin/shared/coverageSource.ts`: Sionna RT, the built-in ray
+  caster, a measurement — and, where the host fell back from Sionna RT, both the one asked and the
+  one that traced). The colour
   of a point is decided in one place for the plan and the scene alike
   (`src/twin/shared/coverageColours.ts`: `coverageColour` for a field, `deltaColour` for a
   difference); neither the plan's arithmetic (`workbench/coverageMath.ts`) nor the scene's
@@ -302,10 +305,37 @@ the terminal shared between the two ways as the scenario's flows share it. The w
 corridor pass it.
 
 The workbench (`WorkbenchMode`) lays its coverage field over the scene as it lays it over the
-plan: the field, its difference from the one kept as the baseline, or the field with a measured
-walk's fit applied — whichever layer is chosen — in the colours the plan gives each point. Its
-layers are offered over the scene as over the plan (覆盖场 and 图例 in both; 编辑手柄 on the plan
-alone, where the editors work), so the field can be hidden from the scene or the plan at once.
+plan: the field — as computed, or with its Calibration applied while the calibration is switched
+on — or its difference from the one kept as the baseline, whichever layer is chosen, in the colours
+the plan gives each point. Its layers are offered over the scene as over the plan (覆盖场 and 图例
+in both; 编辑手柄 on the plan alone, where the editors work), so the field can be hidden from the
+scene or the plan at once.
+
+## Where a number comes from, and the calibration
+
+- **Who computed a coverage field** is read from the gateway's answer alone, never chosen by the
+  console: the field's `source` names who traced it and its grid's `method` names who was asked.
+  The panel, the legend in the dock and the drawer of the data origin all take their words from
+  `coverageOriginWords` (`src/twin/shared/coverageSource.ts`), and say beside every field that it
+  is an estimate — a link budget, not a run of the engine. A field asked of Sionna RT on a host
+  without it is answered by the built-in ray caster, and the console says both.
+- **The console names no tracer until a person chooses one.** The grid of a request for a coverage
+  field carries `method` only where the 射线追踪方法 control names a tracer; otherwise the gateway
+  traces the field with the best one the host has — Sionna RT where it is installed (ADR-0016) —
+  and the console reads who traced it from the answer.
+- **The Calibration is the gateway's** (the record's Q5). Of every field as computed the console
+  asks `POST /api/v1/twin/coverage/calibration` and shows the fit's error on the readings held out
+  of it (the Hold-out Error) beside the field's error on the same readings before any calibration,
+  with how many readings were held out and how they were chosen. The switch 校准 asks the field
+  with `?calibrated=true`, and the gateway answers it with the Calibration applied, so that
+  switching the calibration on and off fits nothing again; the legend then names the field as the
+  calibrated one and the tracer of the model under it. A venue with no walk is answered as not
+  calibrated, the panel says 未校准 and offers no switch; each walk the venue ships is still fitted
+  on its own for its chart, with the same errors per walk.
+- **A walk made by a program is marked so.** A walk whose `method` names what made it
+  (`synthetic_reference`) is 合成参考数据 wherever the console names it — in the list of the
+  venue's data, in the chart of the walks and in the word for what a calibration was made against
+  (合成参考数据（未接入实测）) — and a recorded walk's `method` is empty.
 
 ## Testing
 

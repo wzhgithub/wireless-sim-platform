@@ -28,8 +28,10 @@ export interface CoverageOverlaySpec {
   readonly values: ReadonlyArray<readonly number[]>
   /** The top of the scale of a throughput field, in Mbit/s; the other scales have ends of their own. */
   readonly mostMbps?: number
-  /** Who computed the field, in a word or two, as the legend says beside it. */
+  /** Who computed the field, as the gateway's answer names it (`source`). */
   readonly source?: string
+  /** Who was asked to compute it, as the grid's `method` names it: another than `source` where the host fell back. */
+  readonly method?: string
 }
 
 /** The top of the scale of a throughput field, in Mbit/s, where a page does not say. */
@@ -43,7 +45,15 @@ export const DEFAULT_MOST_MBPS = 100
  */
 export function coverageOfField(field: CoverageFieldResponseJson, values: ReadonlyArray<readonly number[]> = field.values, mostMbps?: number): CoverageOverlaySpec {
   const throughput = field.metric.toLowerCase().includes("throughput")
-  return { scale: throughput ? "throughput" : "rsrp", bounds: field.grid.bounds_m, stepM: field.grid.step_m, values, source: field.source, ...(mostMbps === undefined ? {} : { mostMbps }) }
+  return {
+    scale: throughput ? "throughput" : "rsrp",
+    bounds: field.grid.bounds_m,
+    stepM: field.grid.step_m,
+    values,
+    source: field.source,
+    method: field.grid.method,
+    ...(mostMbps === undefined ? {} : { mostMbps }),
+  }
 }
 
 /** The difference between a field and the one it was set against, as the viewport lays it over the ground. */

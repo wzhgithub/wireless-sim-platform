@@ -24,6 +24,8 @@ import { twinVenuePath } from "../api/twinClient"
 import type {
   BiasRegressionRequestJson,
   BiasRegressionResponseJson,
+  CoverageCalibrationJson,
+  CoverageCalibrationRequestJson,
   CoverageDeltaResponseJson,
   CoverageFieldResponseJson,
   CoverageRecomputeRequestJson,
@@ -166,8 +168,10 @@ export const SESSIONS_PATH = "/api/v1/twin/sessions"
 export const COVERAGE_PATH = "/api/v1/twin/coverage"
 /** A coverage field against the field it was set from. */
 export const COVERAGE_DELTA_PATH = "/api/v1/twin/coverage/delta"
-/** A coverage field fitted to a measured walk. */
+/** A coverage field fitted to one walk the venue ships. */
 export const BIAS_REGRESSION_PATH = "/api/v1/twin/coverage/bias-regression"
+/** The Calibration of a coverage field against every walk its venue ships. */
+export const COVERAGE_CALIBRATION_PATH = "/api/v1/twin/coverage/calibration"
 /** Runs side by side. */
 export const COMPARE_PATH = "/api/v1/twin/compare"
 /** Which base stations to leave on. */
@@ -328,13 +332,19 @@ export function restoreSite(client: GatewayClient, sessionId: string): Promise<T
   return client.request<TwinRestoreSiteResponseJson>("POST", sessionPath(sessionId, "restore-site"))
 }
 
-/** Which scene a coverage field is computed for. */
+/** Which scene a coverage field is computed for, and whether it is asked for calibrated. */
 export interface CoverageSceneQuery {
   readonly sessionId?: string
   readonly bundleId?: string
+  /** Ask for the field with its Calibration against the venue's walks applied (`?calibrated=true`). */
+  readonly calibrated?: boolean
 }
 
-/** The reference-signal power over a grid, from the stations of one of a venue's scenes. */
+/**
+ * The reference-signal power over a grid, from the stations of one of a venue's scenes. The grid
+ * names a tracer only where a person chose one: a grid that names none is traced by the best one
+ * the host has, Sionna RT where it is installed.
+ */
 export function computeCoverage(
   client: GatewayClient,
   body: CoverageRecomputeRequestJson,
@@ -347,8 +357,17 @@ export function computeCoverage(
   if (query.bundleId !== undefined) {
     parameters.set("bundle_id", query.bundleId)
   }
+  if (query.calibrated === true) {
+    parameters.set("calibrated", "true")
+  }
   const text = parameters.toString()
   return client.request<CoverageFieldResponseJson>("POST", `${COVERAGE_PATH}${text === "" ? "" : `?${text}`}`, body)
+}
+
+/** The Calibration of a coverage field against every walk its venue ships: the fit with the error
+ * before it and its Hold-out Error, or that the venue is not calibrated. */
+export function coverageCalibration(client: GatewayClient, body: CoverageCalibrationRequestJson): Promise<CoverageCalibrationJson> {
+  return client.request<CoverageCalibrationJson>("POST", COVERAGE_CALIBRATION_PATH, body)
 }
 
 /** A coverage field against the field it was set from. */

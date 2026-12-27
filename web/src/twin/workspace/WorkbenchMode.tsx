@@ -29,7 +29,7 @@ import { useSearchParams } from "react-router-dom"
 import { useGatewayClient } from "../../session/SessionContext"
 import { ErrorNotice } from "../../results/RequestStates"
 import { Button, LabeledField, Panel, SelectBox } from "../../ui/kit"
-import type { BiasRegressionResponseJson, LiveEditPatchJson, TwinSceneBundleJson, TwinVenueJson as VenueJson, VenueObstacleJson } from "../api/types"
+import type { LiveEditPatchJson, TwinSceneBundleJson, TwinVenueJson as VenueJson, VenueObstacleJson } from "../api/types"
 import { fetchScene, fetchScenes, fetchVenueDocument, workbenchErrorMessage } from "../workbench/workbenchApi"
 import type { TwinSceneBundleSummaryJson } from "../workbench/workbenchApi"
 import type { LiveEditController } from "../workbench/useLiveEditSession"
@@ -37,13 +37,14 @@ import { useLiveEditSession } from "../workbench/useLiveEditSession"
 import type { WorkbenchEdit } from "../workbench/liveEditModel"
 import type { PlanDrop, PlanTool } from "../workbench/WorkbenchOverlay"
 import { WorkbenchOverlay } from "../workbench/WorkbenchOverlay"
-import { confidenceLevelOf } from "../shared/ConfidenceBadge"
+import { confidenceBoundary, confidenceLevelOf } from "../shared/ConfidenceBadge"
 import type { ConfidenceSource } from "../shared/ConfidenceBadge"
 import { useToasts } from "../shared/ToastStack"
 import { buildTwinScene, linkTrafficOf, trafficFlowsOf } from "../shared/twinScene"
 import type { LinkTraffic } from "../shared/twinScene"
 import { coverageOfDelta, coverageOfField } from "../viewport3d/coverageOverlay"
 import type { CoverageOverlaySpec } from "../viewport3d/coverageOverlay"
+import { coverageOriginWords } from "../shared/coverageSource"
 import { useTerminology } from "../terminology/TerminologyProvider"
 import { usePlaybackController } from "../playback/usePlaybackController"
 import type { PlaybackController } from "../playback/usePlaybackController"
@@ -78,7 +79,6 @@ import { CoverageOverlay } from "../workbench/CoverageOverlay"
 import { MeasuredWalkCompare } from "../workbench/MeasuredWalkCompare"
 import { LegendColorbar } from "../shared/LegendColorbar"
 import type { GroundPointer } from "../viewport2d/Viewport2D"
-import { calibratedValues } from "../workbench/coverageMath"
 import { kpisOfEstimate, kpisOfFrame } from "../workbench/workbenchMetrics"
 import { TwinWorkspaceFrame } from "./TwinWorkspaceFrame"
 import type { WorkspaceTab } from "./TwinWorkspaceFrame"
@@ -94,7 +94,7 @@ import { StatusTag } from "../../ui/kit"
 import type { ConfidenceLevel, EngineBackendKind } from "../api/types"
 import type { CoverageController } from "../workbench/useCoverageField"
 import { PlaybackBar } from "../playback/PlaybackBar"
-import { COVERAGE_SOURCE_WORD, rayFieldIdsOf } from "../workbench/useCoverageField"
+import { rayFieldIdsOf, walkKindWord } from "../workbench/useCoverageField"
 import { confidenceLevelLabel } from "../../results/runData"
 import "../../pages/twin/workbench.css"
 import "../../pages/twin/twin.css"
@@ -108,23 +108,15 @@ const RADIO_FIELD_WORD: Readonly<Record<RadioField, string>> = {
 
 /**
  * The field the workbench shows over the place, as the scene lays it over its ground: the field
- * itself, how it differs from the one kept as the baseline, or the field with a measured walk's
- * fit applied — the layer the person chose on the plan, drawn by the scene in the same colours.
+ * itself — as computed, or with its Calibration applied while the calibration is on — or how it
+ * differs from the one kept as the baseline; the layer the person chose on the plan, drawn by the
+ * scene in the same colours. Both fields are the gateway's answers: the console applies no line.
  */
-function sceneCoverageOf(coverage: Pick<CoverageController, "field" | "delta" | "layer">, fit: BiasRegressionResponseJson | null): CoverageOverlaySpec | null {
+function sceneCoverageOf(coverage: Pick<CoverageController, "field" | "delta" | "layer">): CoverageOverlaySpec | null {
   if (coverage.layer === "delta") {
     return coverage.delta === null ? null : coverageOfDelta(coverage.delta)
   }
-  const field = coverage.field
-  if (field === null) {
-    return null
-  }
-  if (coverage.layer === "calibrated") {
-    // The field with the fitted line applied is what the gateway calls a calibrated field, and the
-    // legend says so; no route hands such a field back, so it is read here from the line's two numbers.
-    return fit === null ? null : { ...coverageOfField(field, calibratedValues(field, fit)), source: "measured_calibrated" }
-  }
-  return coverageOfField(field)
+  return coverage.field === null ? null : coverageOfField(coverage.field)
 }
 
 /** An id no body of the venue has yet, under a name of its own. */
@@ -696,11 +688,10 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
     onNotice: (notice) => toasts.push(notice),
   })
   const chosenWalk = walkIdsOf(draft?.venue ?? null).find((id) => id === walkId) ?? walkIdsOf(draft?.venue ?? null)[0] ?? null
-  const chosenFit = chosenWalk === null ? undefined : coverage.fits.get(chosenWalk)
   const field = coverage.field
   const delta = coverage.delta
   const layer = coverage.layer
-  const sceneCoverage = useMemo(() => sceneCoverageOf({ field, delta, layer }, chosenFit ?? null), [field, delta, layer, chosenFit])
+  const sceneCoverage = useMemo(() => sceneCoverageOf({ field, delta, layer }), [field, delta, layer])
 
   /** What a field reads where the pointer rests; null off its grid. */
   const readAt = (values: ReadonlyArray<readonly number[]> | undefined, pointerAt: readonly [number, number] | null): number | null => {
@@ -889,10 +880,11 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
           coverage={coverage}
           venue={draft?.venue ?? null}
           kpis={kpis}
-          hoveredDbm={coverage.layer === "delta" ? null : readAt(coverage.layer === "calibrated" && coverage.field !== null && chosenFit !== undefined ? calibratedValues(coverage.field, chosenFit) : coverage.field?.values, pointer)}
+          hoveredDbm={coverage.layer === "delta" ? null : readAt(coverage.field?.values, pointer)}
           hoveredDeltaDb={coverage.layer === "delta" ? readAt(coverage.delta?.delta_db, pointer) : null}
         />
-        <MeasuredWalkCompare venue={draft?.venue ?? null} field={coverage.field} fits={coverage.fits} walkId={chosenWalk} simTimeS={simTimeS} onSelectWalk={setWalkId} />
+        {/* The walk's chart reads the field as computed, which each walk's fit is of. */}
+        <MeasuredWalkCompare venue={draft?.venue ?? null} field={coverage.plainField} fits={coverage.fits} walkId={chosenWalk} simTimeS={simTimeS} onSelectWalk={setWalkId} />
         {ways(["origin", "数据来源"], ["library", "场景库"])}
       </>
     ),
@@ -1002,7 +994,7 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
           // The dots of traffic stand still while the playback does.
           trafficFlowing={playback?.playing ?? true}
         >
-          {fieldShown && <CoverageOverlay field={coverage.field} delta={coverage.delta} layer={coverage.layer} fit={chosenFit ?? null} />}
+          {fieldShown && <CoverageOverlay field={coverage.field} delta={coverage.delta} layer={coverage.layer} />}
           {draft !== null && handlesShown && (
             <WorkbenchOverlay scene={place} view={planView} draft={draft} tool={tool} disabled={!live.ready} selectedObstacleId={obstacleId} selectedRouteId={routeId} onGroundClick={onGroundClick} onDrop={onDrop} />
           )}
@@ -1090,7 +1082,14 @@ function DockCoverageLegend({ spec }: { readonly spec: CoverageOverlaySpec }): R
   return (
     <section aria-label="覆盖场图例" className="rounded-panel border border-border px-2.5 py-2">
       <LegendColorbar scale={spec.scale} maxMbps={spec.mostMbps} />
-      {spec.source !== undefined && spec.source !== "" && <p className="mt-1 text-xs leading-5 text-muted-foreground">来源：{COVERAGE_SOURCE_WORD[spec.source] ?? spec.source}</p>}
+      {spec.source !== undefined && spec.source !== "" && (() => {
+        const origin = coverageOriginWords(spec.source, spec.method ?? spec.source)
+        return (
+          <p className="mt-1 text-xs leading-5 text-muted-foreground" data-coverage-origin>
+            来源：{origin.computedBy} · 估算{origin.sentence === "" ? "" : ` · ${origin.sentence}`}
+          </p>
+        )
+      })()}
     </section>
   )
 }
@@ -1142,24 +1141,28 @@ function DataOriginDrawer({
           <p className="text-sm text-muted-foreground">{coverage.working ? "正在计算…" : "—"}</p>
         ) : (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <StatusTag tone="neutral">{COVERAGE_SOURCE_WORD[field.source] ?? field.source}</StatusTag>
+            <StatusTag tone="neutral">{coverageOriginWords(field.source, field.grid.method).computedBy}</StatusTag>
             <StatusTag tone={field.confidence_level === "hybrid_calibrated" ? "success" : "neutral"}>{confidenceLevelLabel(field.confidence_level)}</StatusTag>
             <span className="text-muted-foreground">
               {field.grid.step_m} m 网格 · 高度 {field.grid.height_m} m
             </span>
           </div>
         )}
+        {field !== null && coverageOriginWords(field.source, field.grid.method).sentence !== "" && (
+          <p className="text-xs leading-5 text-muted-foreground">{coverageOriginWords(field.source, field.grid.method).sentence}</p>
+        )}
+        <p className="text-xs leading-5 text-muted-foreground">{confidenceBoundary("model_assumption")}</p>
       </Panel>
       <Panel label="场所随附的数据" description={rayFieldIdsOf(venue).length > 0 ? `这个场所随附 ${rayFieldIdsOf(venue).length} 个预计算射线场。` : undefined}>
         {fields.length === 0 ? (
-          <p className="text-sm text-muted-foreground">这个场所没有随附预计算场或实测步行。</p>
+          <p className="text-sm text-muted-foreground">这个场所没有随附预计算场或步行，因此未校准：没有实测数据。</p>
         ) : (
           <ul className="flex flex-col gap-2 text-xs">
             {fields.map((item) => (
               <li key={item.field_id} className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-foreground">
                   {item.name === "" ? item.field_id : item.name}
-                  <span className="ml-2 text-muted-foreground">{item.kind === "ray_field" ? "射线场" : "实测步行"}</span>
+                  <span className="ml-2 text-muted-foreground">{walkKindWord(item)}</span>
                 </span>
                 {item.source_note !== "" && <span className="text-muted-foreground">{item.source_note}</span>}
               </li>

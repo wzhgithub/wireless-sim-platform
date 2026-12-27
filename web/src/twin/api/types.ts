@@ -153,7 +153,7 @@ export interface PrecomputedFieldRefJson {
   readonly field_id: string
   readonly name: string
   readonly kind: PrecomputedFieldKind
-  /** Who computed a ray field, such as `sionna_rt`; empty for a measured walk. */
+  /** Who computed a ray field, such as `sionna_rt`; for a walk, what made it when a program did (`synthetic_reference`), and empty when a campaign recorded it. */
   readonly method: string
   readonly center_freq_hz: number | null
   readonly uri: string
@@ -432,7 +432,24 @@ export interface BiasRegressionRequestJson {
   readonly binding_map: BindingMapJson
 }
 
-/** A fitted offset between a model's field and a measured walk. */
+/** What stands behind one quantity, in the terms of the glossary's Data Origin (`DataOrigin`). */
+export interface DataOriginJson {
+  /** Which of the five stands behind it: a configuration, a derivation from geometry, a Simulation Engine statistic, a derivation from a Collected Data Asset, or a network identity or event. */
+  readonly kind: "configuration" | "geometry" | "engine_statistic" | "collected_data" | "network_event"
+  /** Who computed it: a tracer, the engine, a measurement or an estimate; empty where nothing computed it. */
+  readonly computed_by: string
+  /** Who was asked to compute it, when that is not who did: Sionna RT on a host without it. */
+  readonly asked_of: string | null
+  /** Whether it is an estimate; an estimate is never shown in the place of an exact value. */
+  readonly is_estimate: boolean
+  /** What the value leaves out, or how who computed it is to be read. */
+  readonly note: string
+}
+
+/** Whether the readings of a walk are a measurement, or stand in for one as synthetic reference data. */
+export type MeasurementKind = "recorded" | "synthetic_reference"
+
+/** A fitted line from a coverage field to a walk, and its errors (`BiasRegressionResponse`). */
 export interface BiasRegressionResponseJson {
   readonly field_id: string
   readonly sample_count: number
@@ -440,10 +457,51 @@ export interface BiasRegressionResponseJson {
   readonly slope: number
   /** Null when there are too few distinct points for the fit to have one. */
   readonly r_squared: number | null
+  /** The error of the fitted line on the readings it was fitted on. */
   readonly mae_db: number
   readonly rmse_db: number
   readonly corrected_field_id: string | null
   readonly confidence_level: ConfidenceLevel
+  /** How many readings were held out of the fit; absent for an answer written before any was. */
+  readonly held_out_count?: number
+  /** How the held-out readings were chosen: whole walks, or the last part of the one walk. */
+  readonly held_out_by?: "walk" | "group" | null
+  /** The error before any calibration, on the readings held out. */
+  readonly uncalibrated_mae_db?: number | null
+  readonly uncalibrated_rmse_db?: number | null
+  /** The Hold-out Error: the fitted line's error on the readings held out of the fit. */
+  readonly held_out_mae_db?: number | null
+  readonly held_out_rmse_db?: number | null
+  /** Whether the readings were recorded by a campaign or made as synthetic reference data. */
+  readonly measurement_kind?: MeasurementKind | null
+}
+
+/** A request for the Calibration of a coverage field against every walk its venue ships (`CoverageCalibrationRequest`). */
+export interface CoverageCalibrationRequestJson {
+  readonly venue_id: string
+  readonly venue_version: string
+  readonly field_id: string
+}
+
+/** The Calibration of a coverage field against its venue's walks (`CoverageCalibration`). */
+export interface CoverageCalibrationJson {
+  readonly venue_id: string
+  readonly venue_version: string
+  readonly field_id: string
+  /** Whether the field was calibrated against what the venue ships. */
+  readonly calibrated: boolean
+  /** Why there is none, when there is none. */
+  readonly reason: "no_measurement" | "no_measured_point_on_the_field" | null
+  /** How many walks the venue ships. */
+  readonly walk_count: number
+  /** `recorded` only when every walk was; `synthetic_reference` otherwise; null when the venue ships no walk. */
+  readonly measurement_kind: MeasurementKind | null
+  /** What stands behind the field that was calibrated. */
+  readonly field_origin: DataOriginJson
+  /** What stands behind the readings: a Collected Data Asset, or the venue's geometry when a program made them. */
+  readonly measurement_origin: DataOriginJson | null
+  /** The fit, with the error before it, its error on the readings it was fitted on and its Hold-out Error. */
+  readonly fit: BiasRegressionResponseJson | null
 }
 
 /** A request for the best set of base stations to leave on in a scene. */
@@ -922,10 +980,13 @@ export interface TwinSnapshotListResponseJson {
   readonly snapshots: readonly TwinSnapshotResponseJson[]
 }
 
-/** A request to compute a coverage field over a venue's grid, by one method. */
+/** The grid a coverage field is asked over: as `CoverageGridSpecJson`, with the tracer named only where a person chose one. */
+export type CoverageGridRequestJson = Omit<CoverageGridSpecJson, "method"> & { readonly method?: CoverageMethod }
+
+/** A request to compute a coverage field over a venue's grid; a grid that names no tracer is traced by the host's default. */
 export interface CoverageRecomputeRequestJson {
   readonly venue_id: string
-  readonly grid: CoverageGridSpecJson
+  readonly grid: CoverageGridRequestJson
 }
 
 /** A request to run one benchmark algorithm on an input, with values for its parameters. */
