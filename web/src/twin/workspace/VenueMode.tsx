@@ -430,7 +430,8 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
           </Panel>
         )}
         {support.length > 0 && (
-          <Panel label="支持节点" description="中继、被动监测节点与干扰机：它们支持终端，自己不是基站。">
+          // A relay that carries a cell is listed with the stations above, as the glossary counts it a Base Station.
+          <Panel label="支持节点" description="被动监测节点与干扰机：它们支持终端，自己不是基站。">
             {scriptedCastList("支持节点", support)}
           </Panel>
         )}

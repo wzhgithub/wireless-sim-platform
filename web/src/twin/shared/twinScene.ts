@@ -26,6 +26,12 @@ import type {
  */
 export type SceneNodeKind = "station" | "terminal" | "monitor" | "jammer" | "core"
 
+/**
+ * The type the park's scenario gives its core gateway, which a run's cast carries for each of its
+ * nodes (`terminal_type`): the scenario's own word for the station no terminal is linked to.
+ */
+const CORE_GATEWAY_TYPE = "core_gateway"
+
 /** One of a scenario's `Logical Link`s, as the scene reads it: its two ends. */
 export interface SceneLink {
   readonly from: string
@@ -341,8 +347,8 @@ export interface TwinSceneInput {
   readonly linkTraffic?: Readonly<Record<string, LinkTraffic>>
   /**
    * The scenario's `Logical Links` (`linksOf` of its table), for a page that knows the scenario.
-   * They are what tells a station no terminal is linked to — a core gateway — from the stations;
-   * where none are given, every station is drawn as a station.
+   * They tell a station no terminal is linked to — a core gateway — from the stations, as the
+   * type the cast gives a node does; where neither is given, every station is drawn as a station.
    */
   readonly links?: readonly SceneLink[]
 }
@@ -356,16 +362,25 @@ function kindOf(role: PlaybackNodeInfoJson["role"], isCore: boolean): SceneNodeK
 }
 
 /**
- * The stations of a cast that no terminal is linked to, by id, read off the scenario's links.
+ * The stations of a cast that are core gateways, by id, read off the cast and off the scenario's
+ * links.
  *
- * A link with one terminal end names the station at its other end as one a terminal may reach; a
- * link between two stations, a backhaul, says nothing of access. Where no link joins a terminal
- * to any station — the links were not given, or the scenario has no access — nothing can be told
- * from them, and no station is taken for a core.
+ * A node of a station's role — gateway or relay — that the cast types as a core gateway is one
+ * whatever the links say: a run's cast carries each node's type, so the playback of a run, which
+ * knows no links, tells the park's core by it. Where links are given they are read as well: a link
+ * with one terminal end names the station at its other end as one a terminal may reach, and a link
+ * between two stations, a backhaul, says nothing of access. Where no link joins a terminal to any
+ * station — the links were not given, or the scenario has no access — nothing can be told from
+ * them, and a core is told by its type alone or not at all.
  */
 function coresOf(cast: readonly PlaybackNodeInfoJson[], links: readonly SceneLink[] | undefined): ReadonlySet<string> {
+  const cores = new Set(
+    cast
+      .filter((node) => (node.role === "gateway" || node.role === "relay") && node.terminal_type === CORE_GATEWAY_TYPE)
+      .map((node) => node.node_id),
+  )
   if (links === undefined) {
-    return new Set()
+    return cores
   }
   const terminals = new Set(cast.filter((node) => node.role === "terminal").map((node) => node.node_id))
   const linked = new Set<string>()
@@ -375,9 +390,14 @@ function coresOf(cast: readonly PlaybackNodeInfoJson[], links: readonly SceneLin
     }
   }
   if (linked.size === 0) {
-    return new Set()
+    return cores
   }
-  return new Set(cast.filter((node) => (node.role === "gateway" || node.role === "relay") && !linked.has(node.node_id)).map((node) => node.node_id))
+  for (const node of cast) {
+    if ((node.role === "gateway" || node.role === "relay") && !linked.has(node.node_id)) {
+      cores.add(node.node_id)
+    }
+  }
+  return cores
 }
 
 /** The cast of the run as it is listed before the first frame, or as the first frame names it. */

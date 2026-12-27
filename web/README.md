@@ -266,11 +266,14 @@ wears the same colour in both. It is drawn in the manner of the reference pages 
   cabinet and not a mast; its tag and its line read 核心网关, where a station's tag is its own name.
   It takes no station's colour, so the five stations keep five colours of their own, and the
   opening view lists it under 核心网关 and counts it with neither the stations nor the terminals.
-  Where a page passes no links, every station is drawn as a station. The playback of a run
-  (`PlaybackMode`) is such a page: it knows the run's venue and its cast, and nothing tells it the
-  scenario's links — the playback's metadata (`PlaybackMeta`) carries none, and no route returns a
-  run's scenario — so a park run's core gateway is drawn there as a sixth station until the
-  contract names the links or the cores.
+  A page that knows no links tells the core by the cast instead: a run's cast carries each node's
+  type (`terminal_type`), and the park's scenario types its core `core_gateway`. The playback of a
+  run (`PlaybackMode`) knows the run's venue and its cast and nothing of the scenario's links — the
+  playback's metadata (`PlaybackMeta`) carries none, and no route returns a run's scenario — and
+  tells the park's core by that type, so a park run's core gateway is drawn there as it is in the
+  opening view. Where neither a link nor a type says so, every station is drawn as a station. The
+  stations' page of the playback's dock still lists the core among the stations, as the gateway's
+  window lists every node of a station's role.
 - **Access lines** are drawn in the station's colour, bright for the station or the terminal
   chosen on the page, with dots of traffic that run towards the station for uplink and away from
   it for downlink, as many of them as the traffic's rate. The dots are an illustration, and a word
