@@ -585,7 +585,12 @@ class TerminalServiceRecord(FrozenModel):
     above the constellation's minimum elevation, with the Earth not between them — and one of its
     ``Beam`` s holds the terminal. That is when the satellite grants the terminal ``Physical
     Resource Block`` s and the terminal receives its power; a satellite in sight of a terminal
-    that stands in none of its beams gives it neither, and the terminal has no service. Each beam
+    that stands in none of its beams gives it neither, and the terminal has no service. The beams
+    govern what the terminal is granted in both directions: an interface that schedules
+    ``mac.prb_ofdma.v1``, the satellite's or the terminal's own, is given no block for a
+    ``Service Link`` while no beam holds the terminal, and the terminal's packets wait for one. A
+    terminal that transmits in slots of its own sends as its slots say, and the ``Unified
+    Per-Packet Adjudication Chain`` judges its packets. Each beam
     covers a few tens of kilometres and moves with its satellite, so a terminal is held by a
     satellite's beams for seconds of a pass that lasts minutes. ``service_share`` is the share of
     the run's time it had service, ``served_s`` and ``no_service_s`` the seconds on each side,

@@ -25,6 +25,11 @@ The interface that mounts the MAC schedules its own transmit queue: a station mo
 schedules its downlink, a terminal its uplink. That queue is kept per link (:class:`LinkQueues`):
 planning a slot walks the links that have packets waiting, never the packets themselves, so a
 backlog of any size costs a slot the same.
+
+In a scenario with satellites a link between a satellite and a node on the ground is carried by
+the ``Beam`` of the satellite that holds the node (ADR-0015, "Beams"): whichever end schedules
+the link, its blocks come from that beam's budget, and a node standing in none of the satellite's
+beams is granted nothing and keeps its packets waiting (:func:`cell_of`).
 """
 
 from __future__ import annotations
@@ -108,8 +113,8 @@ class PrbState:
     planned_slots: int = 0
     #: How many cells the interface schedules, each with its own budget of ``total_prbs`` blocks:
     #: one, or one per ``Beam`` of a ``Satellite Node`` (ADR-0015, "Beams") when its beams serve
-    #: the links the interface carries; set when the world is built. A link's cell is the beam its
-    #: destination stands in, and the interface's first cell for a link the beams do not carry.
+    #: the links the interface carries; set when the world is built. Which cell a link's blocks
+    #: come from is :func:`cell_of`'s to say.
     cells: int = 1
 
 
@@ -242,8 +247,9 @@ def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     state = interface.prb
     assert state is not None
     if not state.grants:
-        # Nothing waiting can be sent in this slot — a link whose destination stands in no beam
-        # of the satellite. The next slot is looked at when it opens, and not this one again.
+        # Nothing waiting can be sent in this slot — a service link whose node on the ground
+        # stands in no beam of the satellite. The next slot is looked at when it opens, and not
+        # this one again.
         params = interface.mac
         assert isinstance(params, PrbOfdmaParams)
         world.schedule(
@@ -327,7 +333,8 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
             assert packet.link is not None
             cell = cell_of(world, interface, packet.link)
             if cell is None:
-                continue  # the destination stands in no beam of the satellite: nothing carries it
+                # No beam of the satellite holds the node on the ground: nothing carries the link.
+                continue
             demand = demand_prbs(world, interface, packet)
             if used_in_cell.get(cell, 0) + demand > total:
                 continue  # not enough blocks left in the cell for a whole packet: the link waits
@@ -419,16 +426,33 @@ def granted_node(interface: InterfaceRuntime, link: LogicalLink) -> tuple[str, s
 
 
 def cell_of(world: SimulationWorld, interface: InterfaceRuntime, link: LogicalLink) -> int | None:
-    """The cell a link's blocks come from: the one cell of an interface that has no beams; for a
-    link the beams do not carry (:data:`LINKS_OUTSIDE_THE_BEAMS`), the interface's first cell; or,
-    for a ``Satellite Node``, the index of the ``Beam`` its destination stands in — ``None`` when
-    it stands in none, and the link is given no blocks."""
+    """The cell a link's blocks come from, or ``None`` when the link is given no blocks.
+
+    A link the beams do not carry (:data:`LINKS_OUTSIDE_THE_BEAMS`) takes the interface's first
+    cell, and so does a link that does not join a satellite to a node on the ground. One that does
+    takes the ``Beam`` of the satellite that holds the node on the ground, at whichever end the
+    link is scheduled: the satellite sends downlink from the budget of that beam, and the node's
+    own interface — which has the one cell of any interface on the ground — is granted blocks for
+    its uplink only while a beam holds it. A node standing in none of the satellite's beams is
+    given no block in either direction, and its packets wait for one.
+
+    A terminal whose Radio Interface transmits in slots of its own (``mac.tdma.v1``,
+    ``mac.csma.v1``) is not asked: it sends as its slots say, and its packets are judged by the
+    Unified Per-Packet Adjudication Chain at the satellite.
+    """
     state = interface.prb
-    if state is None or state.cells == 1:
+    if state is None:
         return 0
     if link.link_role in LINKS_OUTSIDE_THE_BEAMS:
         return 0  # no beam says where the far end of this link stands
-    beam = world.satellites.beam_of(interface.node.node_id, link.dst_node_id, world.now)
+    sender, receiver = interface.node, world.nodes[link.dst_node_id]
+    if sender.role is NodeRole.SATELLITE and receiver.role is not NodeRole.SATELLITE:
+        satellite_id, ground_node_id = sender.node_id, receiver.node_id
+    elif receiver.role is NodeRole.SATELLITE and sender.role is not NodeRole.SATELLITE:
+        satellite_id, ground_node_id = receiver.node_id, sender.node_id
+    else:
+        return 0  # the link does not join a satellite to a node on the ground
+    beam = world.satellites.beam_of(satellite_id, ground_node_id, world.now)
     return None if beam is None else beam.index
 
 

@@ -28,13 +28,18 @@ from presets_examples.constellations import (
 from test_satellite.support import (
     S_BAND,
     TEST_CONSTELLATION_REF,
+    beam_index_by_the_orbits,
     orbiting_constellation,
     satellite_node,
     two_satellite_constellation,
 )
 from wsim.compiler import compile_scenario
 from wsim.contracts import LinkRole, NodeRole, RadioInterfaceSpec, ScenarioSpec
-from wsim.contracts.constellation import Constellation
+from wsim.contracts.constellation import (
+    PARK_LATITUDE_DEG,
+    PARK_LONGITUDE_DEG,
+    Constellation,
+)
 from wsim.contracts.models import GroundOrigin
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.engine_ref.beams import beam_layout, layout_of, satellite_axes, uv_coordinates
@@ -697,6 +702,145 @@ def test_a_link_between_two_satellites_is_granted_blocks_from_the_interface_s_ow
     assert by_slot[6] == {"sat-2": 1}
     view = adapter.snapshot_views(["iface:sat-1:service"])["iface:sat-1:service"]
     assert view.extra["prb_total"] == 1
+
+
+# ---------------------------------------------------------------------------
+# The uplink of a terminal, and a satellite of one beam
+# ---------------------------------------------------------------------------
+
+
+def uplink_scenario(
+    terminals: dict[str, float], *, duration_s: float = 0.2, rate_pps: float = 1000.0
+) -> ScenarioSpec:
+    """Terminals sending packets up to one satellite at the zenith of the park, from Radio
+    Interfaces that schedule ``mac.prb_ofdma.v1``: each stands ``value`` metres east of the park,
+    under its key, and sends ``rate_pps`` packets a second over its own ``Service Link``."""
+    builder = ScenarioBuilder("uplink-cells", duration_s=duration_s)
+    builder.with_propagation("prop.log_distance.v1", exponent=1.0)
+    builder.with_profiles(
+        profile("terminal", NodeRole.TERMINAL, ofdma_interface("rf0", S_BAND)),
+        profile(
+            "satellite",
+            NodeRole.SATELLITE,
+            interface("service", S_BAND),
+            mobility="mob.orbit.v1",
+        ),
+    )
+    for node_id, east_m in terminals.items():
+        builder.with_node(node_id, "terminal", position=(east_m, 0.0, 1.5))
+        builder.with_link(
+            node_id, "rf0", "sat-1", "service", link_id=f"up-{node_id}", role=LinkRole.SERVICE
+        )
+        builder.with_flow(
+            f"from-{node_id}", node_id, "sat-1", rate_pps=rate_pps, packet_size_bytes=64, mcs=0
+        )
+    builder.nodes["sat-1"] = satellite_node()
+    return builder.build().model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+
+
+def test_a_terminal_in_no_beam_of_its_satellite_is_granted_no_blocks_for_its_uplink() -> None:
+    """The beams of a satellite carry its service links both ways. A terminal is granted blocks
+    for its uplink only while one of its satellite's beams holds it: the terminal under the central
+    beam of a satellite at the zenith is sent in every slot, and the one three hundred kilometres
+    away — in sight of the satellite, outside every beam — is granted no block in any slot. Its
+    packets wait at the terminal, and none is dropped: the run's record of it says that it had no
+    second of service, as before, and that no packet of its stream was delivered. Before, its uplink
+    was granted blocks from the one cell of its own interface while the same seconds were counted
+    as seconds without service."""
+    adapter = prepared(uplink_scenario({"ue-near": 0.0, "ue-far": 300_000.0}))
+
+    adapter.step_until(0.2)
+
+    by_slot = grants_by_slot(adapter)
+    assert by_slot[4] == {"ue-near": 1}
+    assert by_slot[6] == {"ue-near": 1}
+    assert {node for blocks in by_slot.values() for node in blocks} == {"ue-near"}
+    results = adapter.collect_results()
+    delivered_from = {
+        record.src_node_id for record in results.packet_records if record.delivered_hop
+    }
+    assert delivered_from == {"ue-near"}
+    far = {record.node_id: record for record in results.terminal_service}["ue-far"]
+    assert far.packets_sent > 0
+    assert far.packets_delivered == 0
+    assert far.served_s == pytest.approx(0.0)
+    assert far.no_service_s == pytest.approx(0.2)
+    # Every packet it generated is still waiting at its interface.
+    waiting = adapter.snapshot_views(["node:ue-far"])["node:ue-far"].queue_depth
+    assert waiting == far.packets_sent
+
+
+def test_a_terminal_is_granted_uplink_blocks_only_while_a_beam_of_its_satellite_holds_it() -> None:
+    """The satellite of the sweep stays in sight of the terminal for the whole run, and its beams
+    pass over it once. The terminal's uplink is granted blocks in that passage alone: every grant
+    is made at an instant at which, by the mathematics of orbits and the layout of the beams, a
+    beam holds the terminal — by nothing of the engine — and the grants run from the sampling
+    instant at which the beams first hold it to the one after they last do. The packets the
+    terminal sent before the beams reached it arrive only after they have."""
+    constellation = orbiting_constellation(phase_offset_deg=SWEEP_PHASE_DEG)
+    spec = uplink_scenario({"ue": TERMINAL_EAST_M}, duration_s=SWEEP_DURATION_S, rate_pps=200.0)
+    adapter = prepared(spec, constellation)
+
+    adapter.step_until(SWEEP_DURATION_S)
+
+    east, _, up = local_axes(PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG)
+    place = ground_position_m(PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG) + TERMINAL_EAST_M * east
+    place = place + 1.5 * up
+    grants = [
+        event for event in adapter.collect_trace_events() if event.event_kind == "prb_allocation"
+    ]
+    assert grants
+    assert all(
+        beam_index_by_the_orbits(constellation, "polar", 0, 0, place, grant.sim_time_s) is not None
+        for grant in grants
+    )
+    # The engine samples the terminal at every refresh of the coupling, 0.1 s apart, and the run's
+    # time from each sample to the next is taken as the terminal stood at the sample.
+    refresh_s = 0.1
+    held = [
+        step * refresh_s
+        for step in range(round(SWEEP_DURATION_S / refresh_s))
+        if beam_index_by_the_orbits(constellation, "polar", 0, 0, place, step * refresh_s)
+        is not None
+    ]
+    first_s, last_s = held[0], held[-1] + refresh_s
+    assert first_s == pytest.approx(1.0, abs=1.5)  # the passage the tests of service describe
+    assert last_s == pytest.approx(24.0, abs=1.5)
+    assert min(grant.sim_time_s for grant in grants) == pytest.approx(first_s, abs=refresh_s)
+    assert max(grant.sim_time_s for grant in grants) == pytest.approx(last_s, abs=refresh_s)
+    delivered_at = [
+        record.sim_time_s
+        for record in adapter.collect_results().packet_records
+        if record.delivered_hop
+    ]
+    assert delivered_at
+    assert min(delivered_at) >= held[0]
+
+
+def test_a_satellite_of_one_beam_grants_blocks_only_within_that_beam() -> None:
+    """A constellation may give its satellites one beam. The satellite's interface then has the one
+    budget of one cell, and its blocks go only within that beam, as the blocks of a satellite of
+    nineteen beams go only within theirs: of two terminals, the one ten kilometres from the point
+    beneath the satellite is sent to, and the one 27.5 km east of it, outside the beam by the
+    layout of TR 38.821, is granted nothing."""
+    sky = orbiting_constellation().model_copy(update={"beam_count": 1})
+    east, _, up = local_axes(PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG)
+    origin = ground_position_m(PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG) + 1.5 * up
+    inside = origin - 10_000.0 * east
+    outside = origin + 27_500.0 * east
+    assert beam_index_by_the_orbits(sky, "polar", 0, 0, inside, 0.0) == 0
+    assert beam_index_by_the_orbits(sky, "polar", 0, 0, outside, 0.0) is None
+
+    adapter = prepared(beam_cell_scenario(west_m=-10_000.0), sky)
+
+    adapter.step_until(0.2)
+
+    grants = [
+        event.payload
+        for event in adapter.collect_trace_events()
+        if event.event_kind == "prb_allocation"
+    ]
+    assert grants and {grant["node_id"] for grant in grants} == {"ue-west"}
 
 
 # ---------------------------------------------------------------------------
