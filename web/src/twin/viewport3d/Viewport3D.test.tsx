@@ -6,7 +6,7 @@ import { playbackFrameFixture, playbackMetaFixture, venueFixture } from "../api/
 import { chartThemeFor } from "../../ui/chartTheme"
 import { buildTwinScene } from "../shared/twinScene"
 import type { CoverageFieldResponseJson } from "../api/types"
-import { coverageColour } from "../workbench/coverageMath"
+import { coverageColour } from "../shared/coverageColours"
 import { fitView } from "../viewport2d/projection"
 import { coverageOfField } from "./coverageOverlay"
 import type { CoverageOverlaySpec } from "./coverageOverlay"
@@ -450,7 +450,8 @@ describe("a coverage field over the ground", () => {
     const legend = screen.getByLabelText("覆盖场图例")
     expect(within(legend).getByRole("group", { name: "RSRP 色标（dBm）" })).toBeDefined()
     expect(legend.textContent).toContain("-110")
-    expect(legend.textContent).toContain("来源：内置射线投射器")
+    // In the words the plan and the dock name the same source by.
+    expect(legend.textContent).toContain("来源：内置射线追踪")
     expect(screen.queryByRole("application", { name: "场所平面图" })).toBeNull()
   })
 

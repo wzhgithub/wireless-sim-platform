@@ -29,7 +29,7 @@ import { useSearchParams } from "react-router-dom"
 import { useGatewayClient } from "../../session/SessionContext"
 import { ErrorNotice } from "../../results/RequestStates"
 import { Button, LabeledField, Panel, SelectBox } from "../../ui/kit"
-import type { LiveEditPatchJson, TwinSceneBundleJson, TwinVenueJson as VenueJson, VenueObstacleJson } from "../api/types"
+import type { BiasRegressionResponseJson, LiveEditPatchJson, TwinSceneBundleJson, TwinVenueJson as VenueJson, VenueObstacleJson } from "../api/types"
 import { fetchScene, fetchScenes, fetchVenueDocument, workbenchErrorMessage } from "../workbench/workbenchApi"
 import type { TwinSceneBundleSummaryJson } from "../workbench/workbenchApi"
 import type { LiveEditController } from "../workbench/useLiveEditSession"
@@ -40,7 +40,10 @@ import { WorkbenchOverlay } from "../workbench/WorkbenchOverlay"
 import { confidenceLevelOf } from "../shared/ConfidenceBadge"
 import type { ConfidenceSource } from "../shared/ConfidenceBadge"
 import { useToasts } from "../shared/ToastStack"
-import { buildTwinScene } from "../shared/twinScene"
+import { buildTwinScene, linkTrafficOf, trafficFlowsOf } from "../shared/twinScene"
+import type { LinkTraffic } from "../shared/twinScene"
+import { coverageOfDelta, coverageOfField } from "../viewport3d/coverageOverlay"
+import type { CoverageOverlaySpec } from "../viewport3d/coverageOverlay"
 import { useTerminology } from "../terminology/TerminologyProvider"
 import { usePlaybackController } from "../playback/usePlaybackController"
 import type { PlaybackController } from "../playback/usePlaybackController"
@@ -101,6 +104,27 @@ const RADIO_FIELD_WORD: Readonly<Record<RadioField, string>> = {
   band_center_hz: "中心频率",
   bandwidth_hz: "带宽",
   pointing_az_deg: "波束指向",
+}
+
+/**
+ * The field the workbench shows over the place, as the scene lays it over its ground: the field
+ * itself, how it differs from the one kept as the baseline, or the field with a measured walk's
+ * fit applied — the layer the person chose on the plan, drawn by the scene in the same colours.
+ */
+function sceneCoverageOf(coverage: Pick<CoverageController, "field" | "delta" | "layer">, fit: BiasRegressionResponseJson | null): CoverageOverlaySpec | null {
+  if (coverage.layer === "delta") {
+    return coverage.delta === null ? null : coverageOfDelta(coverage.delta)
+  }
+  const field = coverage.field
+  if (field === null) {
+    return null
+  }
+  if (coverage.layer === "calibrated") {
+    // The field with the fitted line applied is what the gateway calls a calibrated field, and the
+    // legend says so; no route hands such a field back, so it is read here from the line's two numbers.
+    return fit === null ? null : { ...coverageOfField(field, calibratedValues(field, fit)), source: "measured_calibrated" }
+  }
+  return coverageOfField(field)
 }
 
 /** An id no body of the venue has yet, under a name of its own. */
@@ -629,9 +653,17 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
 
   // -- what is shown ------------------------------------------------------------------------------
 
+  // Which way each terminal's traffic runs is the scenario's to say; how much ran is the window's.
+  const flows = draft?.scenario.traffic_flows
+  const terminalIds = playback?.meta?.nodes.filter((node) => node.role === "terminal").map((node) => node.node_id)
+  const frame = playback?.frame ?? null
+  const linkTraffic = useMemo<Record<string, LinkTraffic>>(
+    () => linkTrafficOf(trafficFlowsOf(flows), terminalIds ?? [], frame),
+    [flows, terminalIds, frame],
+  )
   const place = useMemo(
-    () => buildTwinScene({ venue: draft?.venue ?? null, meta: playback?.meta ?? null, frame: playback?.frame ?? null, selectedNodeId }),
-    [draft?.venue, playback?.meta, playback?.frame, selectedNodeId],
+    () => buildTwinScene({ venue: draft?.venue ?? null, meta: playback?.meta ?? null, frame, selectedNodeId, linkTraffic }),
+    [draft?.venue, playback?.meta, frame, selectedNodeId, linkTraffic],
   )
   // A scene being switched to is the newest thing going on, so its estimate is read first; then
   // the estimate of an edit whose exact result is awaited; and once an edit's recomputation has
@@ -659,6 +691,10 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
   })
   const chosenWalk = walkIdsOf(draft?.venue ?? null).find((id) => id === walkId) ?? walkIdsOf(draft?.venue ?? null)[0] ?? null
   const chosenFit = chosenWalk === null ? undefined : coverage.fits.get(chosenWalk)
+  const field = coverage.field
+  const delta = coverage.delta
+  const layer = coverage.layer
+  const sceneCoverage = useMemo(() => sceneCoverageOf({ field, delta, layer }, chosenFit ?? null), [field, delta, layer, chosenFit])
 
   /** What a field reads where the pointer rests; null off its grid. */
   const readAt = (values: ReadonlyArray<readonly number[]> | undefined, pointerAt: readonly [number, number] | null): number | null => {
@@ -954,6 +990,11 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
           onViewChange={setPlanView}
           onGroundPointer={(at: GroundPointer) => setPointer(at.nodeId === null ? [at.x, at.y] : null)}
           overlay={playback === null ? undefined : <PlaybackOverlay controls={playback} estimating={estimate !== null} />}
+          coverage={fieldShown ? sceneCoverage : null}
+          // The legend of the field stands in the dock, not over a corner of the scene.
+          coverageLegend={false}
+          // The dots of traffic stand still while the playback does.
+          trafficFlowing={playback?.playing ?? true}
         >
           {fieldShown && <CoverageOverlay field={coverage.field} delta={coverage.delta} layer={coverage.layer} fit={chosenFit ?? null} />}
           {draft !== null && handlesShown && (
@@ -969,16 +1010,12 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
           camera={camera}
           layers={[
             { id: "field", label: "覆盖场", shown: fieldShown, onToggle: setFieldShown },
-            { id: "handles", label: "编辑手柄", shown: handlesShown, onToggle: setHandlesShown },
+            // The editors work on the plan alone.
+            { id: "handles", label: "编辑手柄", shown: handlesShown, onToggle: setHandlesShown, modes: ["plan"] },
             { id: "legend", label: "图例", shown: legendShown, onToggle: setLegendShown },
           ]}
         >
-          {mode === "plan" && (
-            <>
-              <CoverageLayerChoice coverage={coverage} />
-              {legendShown && coverage.field !== null && <LegendColorbar scale={coverage.layer === "delta" ? "delta" : "rsrp"} className="w-56" />}
-            </>
-          )}
+          {mode === "plan" && <CoverageLayerChoice coverage={coverage} />}
         </ViewControls>
       }
       playback={playback === null ? undefined : <PlaybackBar controls={playback} compact />}
@@ -986,6 +1023,7 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
         <>
           <BaselineBar live={live} />
           <KpiCards kpis={kpis} baseline={baselineKpis} source={source} level={level} engineBackend={engineBackend ?? undefined} />
+          {fieldShown && legendShown && sceneCoverage !== null && <DockCoverageLegend spec={sceneCoverage} />}
         </>
       }
       tab={tab}
@@ -1038,6 +1076,16 @@ function BaselineBar({ live }: { readonly live: LiveEditController }): ReactElem
         {live.pinnedBaselineRunId === null ? "锁定当前运行为对照" : "取消锁定对照"}
       </Button>
     </div>
+  )
+}
+
+/** The legend of the coverage field laid over the place, standing with the numbers in the dock: it covers nothing of the scene, and is in reach whatever page of the dock is open. */
+function DockCoverageLegend({ spec }: { readonly spec: CoverageOverlaySpec }): ReactElement {
+  return (
+    <section aria-label="覆盖场图例" className="rounded-panel border border-border px-2.5 py-2">
+      <LegendColorbar scale={spec.scale} maxMbps={spec.mostMbps} />
+      {spec.source !== undefined && spec.source !== "" && <p className="mt-1 text-xs leading-5 text-muted-foreground">来源：{COVERAGE_SOURCE_WORD[spec.source] ?? spec.source}</p>}
+    </section>
   )
 }
 

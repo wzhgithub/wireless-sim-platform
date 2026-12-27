@@ -217,6 +217,8 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
         nodes: scripted.cast,
         events: [],
       }
+  // No run is on screen, so no station serves a terminal yet and no access line is drawn: the
+  // lines, and which way their traffic runs, are the run's to say when one is opened.
   const scene = useMemo(
     () => buildTwinScene({ venue, meta: castMeta, frame: null, selectedNodeId }),
     [venue, castMeta, selectedNodeId],

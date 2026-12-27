@@ -17,6 +17,7 @@ import type { GroundPointer } from "../viewport2d/Viewport2D"
 import { Viewport2D } from "../viewport2d/Viewport2D"
 import type { PlanView } from "../viewport2d/projection"
 import { Viewport3D } from "../viewport3d/Viewport3D"
+import type { CoverageOverlaySpec } from "../viewport3d/coverageOverlay"
 import type { CameraControls } from "../viewport3d/cameraControls"
 import { CAMERA_PRESETS } from "../shared/cameraPresets"
 import type { CameraPresetId } from "../shared/cameraPresets"
@@ -40,6 +41,12 @@ export interface WorkspaceStageProps {
   readonly children?: ReactNode
   /** What covers the scene while it waits or says it has nothing to show. */
   readonly overlay?: ReactNode
+  /** A coverage field laid over the ground of the scene, with its legend; null for none. */
+  readonly coverage?: CoverageOverlaySpec | null
+  /** Whether the legend of the coverage field stands beside the scene. */
+  readonly coverageLegend?: boolean
+  /** Whether the dots of traffic run along the access lines; a playback that stands still stills them. */
+  readonly trafficFlowing?: boolean
 }
 
 /** The place, in three dimensions or as a plan, filling its room. */
@@ -55,6 +62,9 @@ export function WorkspaceStage({
   onGroundPointer,
   children,
   overlay,
+  coverage = null,
+  coverageLegend = true,
+  trafficFlowing = true,
 }: WorkspaceStageProps): ReactElement {
   // The viewport is on screen before the place is read: when the place arrives — or changes for
   // another — the view is taken to the whole of it again, as the viewport itself does for a view
@@ -73,6 +83,9 @@ export function WorkspaceStage({
           onSelect={onSelect}
           camera={camera}
           basemapUri={basemapUri}
+          coverage={coverage}
+          coverageLegend={coverageLegend}
+          trafficFlowing={trafficFlowing}
           className="h-full w-full"
         />
       ) : (
@@ -85,6 +98,7 @@ export function WorkspaceStage({
           cameraRequest={camera.order}
           followedNodeId={camera.followedNodeId}
           basemapUri={basemapUri}
+          trafficFlowing={trafficFlowing}
           onGroundPointer={onGroundPointer}
           className="h-full w-full rounded-none border-0"
         >
@@ -100,9 +114,12 @@ export interface ViewControlsProps {
   readonly mode: StageMode
   readonly onModeChange: (mode: StageMode) => void
   readonly camera: CameraControls
-  /** The layers a page draws over the plan, each with its name and whether it is shown. */
-  readonly layers?: readonly { readonly id: string; readonly label: string; readonly shown: boolean; readonly onToggle: (shown: boolean) => void }[]
-  /** What else belongs beside the layers: which field is drawn, and its legend. */
+  /**
+   * The layers a page draws over the scene or the plan, each with its name and whether it is
+   * shown; a layer may belong to the plan alone, where a page's editors work.
+   */
+  readonly layers?: readonly { readonly id: string; readonly label: string; readonly shown: boolean; readonly onToggle: (shown: boolean) => void; readonly modes?: readonly StageMode[] }[]
+  /** What else belongs beside the layers, in the plan: which field is drawn, and its legend. */
   readonly children?: ReactNode
 }
 
@@ -116,6 +133,8 @@ export function ViewControls({ mode, onModeChange, camera, layers = [], children
     // The other view starts from the whole place.
     camera.reset()
   }
+  // The layers that belong to the view on screen; the plan's editors are not offered over the scene.
+  const offered = layers.filter((layer) => layer.modes === undefined || layer.modes.includes(mode))
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <div role="group" aria-label="视图方式" className="flex gap-1 rounded-control bg-muted p-1">
@@ -142,14 +161,14 @@ export function ViewControls({ mode, onModeChange, camera, layers = [], children
           ))}
         </div>
       )}
-      {layers.length > 0 && mode === "plan" && (
+      {offered.length > 0 && (
         <div role="group" aria-label="图层" className="flex flex-wrap gap-x-3 gap-y-1 rounded-control bg-card/80 px-2.5 py-1.5">
-          {layers.map((layer) => (
+          {offered.map((layer) => (
             <CheckField key={layer.id} label={layer.label} checked={layer.shown} onChange={layer.onToggle} />
           ))}
         </div>
       )}
-      {children}
+      {mode === "plan" && children}
     </div>
   )
 }

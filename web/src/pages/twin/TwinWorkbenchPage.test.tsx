@@ -532,6 +532,48 @@ describe("the coverage of the place", () => {
     expect(screen.getAllByText("内置射线追踪").length).toBeGreaterThan(1)
   })
 
+  it("lays the coverage field over the scene as well, with its legend and who traced it, and lets its layer be hidden there", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
+    await waitFor(() => expect(plan().querySelectorAll('[data-layer="coverage"] rect')).toHaveLength(41 * 25))
+
+    // Where a browser cannot draw the scene, the viewport lays the plan in its place with the field
+    // over it: what the scene would lay over its ground, in the colours the plan gives each point.
+    fireEvent.click(screen.getByRole("button", { name: "三维场景" }))
+    const view = screen.getByRole("region", { name: "三维场景视图" })
+    await waitFor(() => expect(view.querySelectorAll("[data-coverage-cell]")).toHaveLength(41 * 25))
+    // The legend stands with the numbers in the dock, where it covers nothing of the scene.
+    const legend = within(screen.getByRole("complementary", { name: /面板$/ })).getByLabelText("覆盖场图例")
+    expect(within(legend).getByRole("group", { name: "RSRP 色标（dBm）" })).toBeDefined()
+    // It names who traced the field in the same words as the plan's panels.
+    expect(textOf(legend)).toContain("来源：内置射线追踪")
+
+    // The layer is offered in the scene as on the plan, and hiding it takes the field from the scene.
+    const layers = screen.getByRole("group", { name: "图层" })
+    expect(checked(within(layers).getByRole("checkbox", { name: "覆盖场" }))).toBe(true)
+    fireEvent.click(within(layers).getByRole("checkbox", { name: "覆盖场" }))
+    await waitFor(() => expect(view.querySelectorAll("[data-coverage-cell]")).toHaveLength(0))
+    expect(screen.queryByLabelText("覆盖场图例")).toBeNull()
+  })
+
+  it("stills the dots on the access lines while the playback is paused, and runs them once it plays", async () => {
+    const gateway = serveWorkbench()
+    await openWorkbench(gateway)
+    const dots = (): number => plan().querySelectorAll("[data-traffic-dot]").length
+    await waitFor(() => expect(plan().querySelectorAll("[data-access-line]").length).toBeGreaterThan(0))
+    // The run is opened paused at its first window, which says the terminals carried traffic.
+    expect(screen.getByRole("button", { name: "播放" })).toBeDefined()
+    await waitFor(() => expect(plan().querySelector('[data-access-line][stroke-opacity="0.55"]')).not.toBeNull())
+    expect(dots()).toBe(0)
+
+    fireEvent.click(screen.getByRole("button", { name: "播放" }))
+    expect(screen.getByRole("button", { name: "暂停" })).toBeDefined()
+    await waitFor(() => expect(dots()).toBeGreaterThan(0))
+
+    fireEvent.click(screen.getByRole("button", { name: "暂停" }))
+    await waitFor(() => expect(dots()).toBe(0))
+  })
+
   it("keeps a field as the baseline and draws how the next one differs from it", async () => {
     const gateway = serveWorkbench()
     await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })

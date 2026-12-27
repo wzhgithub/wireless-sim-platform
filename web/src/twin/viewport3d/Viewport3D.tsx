@@ -22,6 +22,7 @@ import { cn } from "../../lib/utils"
 import type { CameraRequest } from "../shared/cameraPresets"
 import { readoutText } from "../shared/sceneReadout"
 import type { HoverReadout } from "../shared/sceneReadout"
+import { COVERAGE_SOURCE_WORD } from "../shared/coverageSource"
 import { LegendColorbar } from "../shared/LegendColorbar"
 import type { LegendScale } from "../shared/LegendColorbar"
 import type { TwinScene } from "../shared/twinScene"
@@ -58,26 +59,24 @@ export interface Viewport3DProps {
   readonly trafficFlowing?: boolean
   /** Told the three-dimensional scene each time one is made for the viewport, for a page that wants to ask it things while it is drawn. */
   readonly onScene?: (scene: TwinScene3D) => void
+  /**
+   * Whether the legend of the coverage field is drawn over the scene; a page that shows the legend
+   * elsewhere on its screen — the workbench's dock, say — says so here. The legend is then the
+   * page's to draw, from the same field.
+   */
+  readonly coverageLegend?: boolean
   readonly className?: string
 }
 
 /** The scale of the legend a coverage field is drawn with, as the console's legends name them. */
 const LEGEND_OF: Readonly<Record<CoverageOverlaySpec["scale"], LegendScale>> = { rsrp: "rsrp", throughput: "throughput", delta: "delta" }
 
-/** Who computed a field, in the words the console uses for who did; a source it does not know is named as it was given. */
-const SOURCE_WORDS: Readonly<Record<string, string>> = {
-  builtin_ray_caster: "内置射线投射器",
-  sionna_rt: "Sionna RT",
-  measured: "实测",
-  measured_calibrated: "实测校准",
-}
-
 /** The legend of the coverage field laid over the ground: its scale, and who computed it where the page said. */
 function CoverageLegend({ coverage }: { readonly coverage: CoverageOverlaySpec }): ReactElement {
   return (
     <div aria-label="覆盖场图例" className="pointer-events-none absolute bottom-12 left-3 w-60 rounded-lg border border-border bg-card/90 p-2 shadow-card">
       <LegendColorbar scale={LEGEND_OF[coverage.scale]} maxMbps={coverage.mostMbps} />
-      {coverage.source !== undefined && coverage.source !== "" && <p className="mt-1 text-xs leading-5 text-muted-foreground">来源：{SOURCE_WORDS[coverage.source] ?? coverage.source}</p>}
+      {coverage.source !== undefined && coverage.source !== "" && <p className="mt-1 text-xs leading-5 text-muted-foreground">来源：{COVERAGE_SOURCE_WORD[coverage.source] ?? coverage.source}</p>}
     </div>
   )
 }
@@ -109,7 +108,7 @@ const SECONDARY_ORDER: CameraRequest = { preset: "overview", serial: 0 }
 type ViewportSlot = "main" | "inset"
 
 /** The place in three dimensions, or as a plan; with the controls that work it. */
-export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri = null, coverage = null, trafficFlowing = true, onScene, className }: Viewport3DProps): ReactElement {
+export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri = null, coverage = null, trafficFlowing = true, onScene, coverageLegend = true, className }: Viewport3DProps): ReactElement {
   const theme = useChartTheme()
   const colours = useMemo(() => sceneColoursOf(theme), [theme])
   // The scene is drawn in three dimensions wherever the browser knows WebGL, and the plan is
@@ -255,7 +254,7 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
       >
         {webgl ? "拖动旋转视角，右键拖动平移，滚轮缩放；点击节点查看详情。" : "此环境没有 WebGL，已切换到二维兼容视图：拖动平移，滚轮缩放，点击节点查看详情。"}
       </p>
-      {coverage !== null && <CoverageLegend coverage={coverage} />}
+      {coverage !== null && coverageLegend && <CoverageLegend coverage={coverage} />}
       {webgl && dotsFlow && (
         <p
           role="status"

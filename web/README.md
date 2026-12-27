@@ -262,16 +262,36 @@ What a page passes the viewport (`Viewport3D`, which keeps every property it had
   `coverageOfDelta(delta)` for a difference against a baseline (`coverageOverlay.ts`); for a
   throughput field it gives `mostMbps`, the top of the scale. The field is drawn with the legend
   beside it, over the same ground as the plan lays the same cells and in the colours the plan
-  gives them, and the legend says who computed the field when the page says (`source`).
+  gives them, and the legend says who computed the field when the page says (`source`). The colour
+  of a point is decided in one place for the plan and the scene alike
+  (`src/twin/shared/coverageColours.ts`: `coverageColour` for a field, `deltaColour` for a
+  difference); neither the plan's arithmetic (`workbench/coverageMath.ts`) nor the scene's
+  (`viewport3d/coverageOverlay.ts`) keeps a copy of it.
+- `coverageLegend`: false where a page draws the legend elsewhere on its screen and the viewport
+  is to draw the field alone. The workbench does so: the legend of its field stands with the
+  numbers in the dock, where it covers nothing of the scene, and is hidden with the field.
 - `trafficFlowing`: false stills the dots on the lines, as while a playback is paused — in the
   scene and, where the plan stands in for it, in the plan alike; they run unless a page says
-  otherwise.
+  otherwise. The workbench, the playback of a run and the corridor pass whether their playback is
+  playing, so the dots stand still whenever it is paused.
 - `onScene`: told the scene each time one is made for the viewport, for a page that wants to ask
   it things while it is drawn.
 
 A page that knows a scenario's Traffic Flows tells the scene which way each terminal's traffic ran
 by passing `linkTraffic` to `buildTwinScene`; where it does not, a line is taken to carry what the
-window says towards its station.
+window says towards its station. The record is made in `src/twin/shared/twinScene.ts`:
+`trafficFlowsOf(scenario.traffic_flows)` reads each flow's way and the rate it offers (its packets
+a second by their size, the contract's 512 bytes where the scenario names none), and
+`linkTrafficOf(flows, terminalIds, frame)` says, for every terminal with a readable flow, how much
+ran each way — what the scenario offers before any window is read, and the window's own rate for
+the terminal shared between the two ways as the scenario's flows share it. The workbench and the
+corridor pass it.
+
+The workbench (`WorkbenchMode`) lays its coverage field over the scene as it lays it over the
+plan: the field, its difference from the one kept as the baseline, or the field with a measured
+walk's fit applied — whichever layer is chosen — in the colours the plan gives each point. Its
+layers are offered over the scene as over the plan (覆盖场 and 图例 in both; 编辑手柄 on the plan
+alone, where the editors work), so the field can be hidden from the scene or the plan at once.
 
 ## Testing
 

@@ -90,6 +90,83 @@ export interface LinkTraffic {
   readonly downlinkMbps: number
 }
 
+/** One of a scenario's Traffic Flows as the scene reads it: from which node to which, and how fast. */
+export interface SceneTrafficFlow {
+  readonly from: string
+  readonly to: string
+  /** The rate the flow offers, in Mbit/s: its packets a second by their size. */
+  readonly mbps: number
+}
+
+/** The size of a packet a Traffic Flow does not name, in bytes, as the contract's own default holds. */
+const DEFAULT_PACKET_BYTES = 512
+
+/**
+ * A scenario's table of Traffic Flows, as the console reads them for the scene: which way each
+ * runs and how fast it offers its traffic. A flow that says neither where it runs nor how fast —
+ * no endpoints, or a rate that is not a number — is passed over, as a page shows no number for it.
+ */
+export function trafficFlowsOf(table: unknown): readonly SceneTrafficFlow[] {
+  const flows: SceneTrafficFlow[] = []
+  const entries: readonly unknown[] = Array.isArray(table) ? table : table !== null && typeof table === "object" ? Object.values(table as Record<string, unknown>) : []
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== "object") {
+      continue
+    }
+    const flow = entry as Record<string, unknown>
+    const model = flow["model"]
+    const params = model !== null && typeof model === "object" ? (model as Record<string, unknown>)["params"] : null
+    const pps = params !== null && typeof params === "object" ? (params as Record<string, unknown>)["rate_pps"] : undefined
+    const size = flow["packet_size_bytes"]
+    const packetBytes = typeof size === "number" && size > 0 ? size : DEFAULT_PACKET_BYTES
+    if (typeof flow["src_node_id"] !== "string" || typeof flow["dst_node_id"] !== "string" || typeof pps !== "number" || !Number.isFinite(pps) || pps < 0) {
+      continue
+    }
+    flows.push({ from: flow["src_node_id"], to: flow["dst_node_id"], mbps: (pps * packetBytes * 8) / 1e6 })
+  }
+  return flows
+}
+
+/**
+ * How much each terminal's traffic ran each way, for {@link buildTwinScene}'s `linkTraffic`.
+ *
+ * Which way a terminal's traffic runs is the scenario's to say: a flow a terminal sends runs
+ * uplink, one it is sent runs downlink. How much ran is the window's to say: where the window
+ * being shown gives a terminal a rate, that rate is shared between the two ways as the scenario's
+ * flows share it, and a terminal the window says carried nothing carries nothing. Before any
+ * window is read, each way carries what the scenario's flows offer. A terminal the scenario gives
+ * no readable flow is left out, for the scene to read the window its own way.
+ */
+export function linkTrafficOf(flows: readonly SceneTrafficFlow[], terminalIds: Iterable<string>, frame: PlaybackFrameJson | null): Record<string, LinkTraffic> {
+  const offered = new Map<string, { uplink: number; downlink: number }>()
+  const terminals = new Set(terminalIds)
+  for (const flow of flows) {
+    for (const [id, way] of [
+      [flow.from, "uplink"],
+      [flow.to, "downlink"],
+    ] as const) {
+      if (terminals.has(id)) {
+        const entry = offered.get(id) ?? { uplink: 0, downlink: 0 }
+        entry[way] += flow.mbps
+        offered.set(id, entry)
+      }
+    }
+  }
+  const carried = new Map<string, number>((frame?.terminals ?? []).map((sample) => [sample.node_id, sample.effective_throughput_mbps]))
+  const traffic: Record<string, LinkTraffic> = {}
+  for (const [id, rates] of offered) {
+    const rate = carried.get(id)
+    if (rate === undefined) {
+      traffic[id] = { uplinkMbps: rates.uplink, downlinkMbps: rates.downlink }
+      continue
+    }
+    const whole = rates.uplink + rates.downlink
+    const uplink = rate <= 0 ? 0 : whole > 0 ? (rate * rates.uplink) / whole : rate
+    traffic[id] = { uplinkMbps: uplink, downlinkMbps: rate <= 0 ? 0 : rate - uplink }
+  }
+  return traffic
+}
+
 /** The line from a terminal to the station serving it. */
 export interface AccessLine {
   readonly terminalId: string

@@ -255,6 +255,24 @@ describe("the playback of a run", () => {
     expect(tenthsOf(clock())).toBe(pausedAt + 1)
   })
 
+  it("stills the dots on the access lines while the playback is paused, and runs them while it plays", async () => {
+    const gateway = new FakeGateway()
+    serveRun(gateway)
+    renderPlayback(gateway)
+    await opened()
+    const dots = (): number => document.querySelectorAll("[data-traffic-dot]").length
+    await waitFor(() => expect(document.querySelectorAll("[data-access-line]").length).toBeGreaterThan(0))
+    // The window says the terminals carried traffic: the lines are drawn for it, but nothing runs while the playback stands still.
+    expect(document.querySelector('[data-access-line][stroke-opacity="0.55"]')).not.toBeNull()
+    expect(dots()).toBe(0)
+
+    fireEvent.keyDown(document.body, { key: " " })
+    await waitFor(() => expect(dots()).toBeGreaterThan(0))
+
+    fireEvent.keyDown(document.body, { key: " " })
+    await waitFor(() => expect(dots()).toBe(0))
+  })
+
   it("keeps its keys from the playback while the person is typing in the search", async () => {
     const gateway = new FakeGateway()
     serveRun(gateway)

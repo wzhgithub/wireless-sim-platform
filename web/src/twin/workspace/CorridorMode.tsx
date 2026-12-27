@@ -36,7 +36,7 @@ import { fetchEngineBackends, fetchTwinRunManifest, fetchTwinVenue } from "../ap
 import type { EngineBackendListResponseJson, TerminalWindowSampleJson, TwinRunManifestJson, TwinSceneBundleResponseJson, TwinVenueJson } from "../api/types"
 import { confidenceLevelOf } from "../shared/ConfidenceBadge"
 import { ConfidenceBadge } from "../shared/ConfidenceBadge"
-import { buildTwinScene } from "../shared/twinScene"
+import { buildTwinScene, linkTrafficOf, trafficFlowsOf } from "../shared/twinScene"
 import { useTerminology } from "../terminology/TerminologyProvider"
 import { TerminalList } from "../panels/TerminalList"
 import { PlaybackBar } from "../playback/PlaybackBar"
@@ -300,11 +300,15 @@ export function CorridorMode(): ReactElement {
   const meta = playback?.meta ?? null
   const frame = playback?.frame ?? null
   const liveEntities = live.entities
+  // Which way each terminal's traffic runs is the preset's to say; how much ran is the window's.
+  const flows = preset?.bundle.scenario["traffic_flows"]
+  const terminalIds = (meta ?? cast)?.nodes.filter((node) => node.role === "terminal").map((node) => node.node_id)
+  const linkTraffic = useMemo(() => linkTrafficOf(trafficFlowsOf(flows), terminalIds ?? [], frame), [flows, terminalIds, frame])
   // The scene is the preset's cast until a run's own shape is read, and the run's from then on: the
   // corridor never empties between the two.
   const scene = useMemo(
-    () => withLivePositions(buildTwinScene({ venue, meta: meta ?? cast, frame, selectedNodeId }), liveEntities),
-    [venue, cast, meta, frame, selectedNodeId, liveEntities],
+    () => withLivePositions(buildTwinScene({ venue, meta: meta ?? cast, frame, selectedNodeId, linkTraffic }), liveEntities),
+    [venue, cast, meta, frame, selectedNodeId, linkTraffic, liveEntities],
   )
   const samples = useMemo(
     () =>
@@ -562,6 +566,8 @@ export function CorridorMode(): ReactElement {
             basemapUri={venue?.coordinate_system.basemap_uri ?? null}
             planView={planView}
             onViewChange={setPlanView}
+            // The dots of traffic stand still while the playback does.
+            trafficFlowing={playback?.playing ?? true}
             overlay={
               failed && playback !== null ? (
                 <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/70 p-6">

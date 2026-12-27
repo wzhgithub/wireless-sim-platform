@@ -435,6 +435,8 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
           basemapUri={venue?.coordinate_system.basemap_uri ?? null}
           planView={planView}
           onViewChange={setPlanView}
+          // The dots of traffic stand still while the playback does.
+          trafficFlowing={playback.playing}
           overlay={
             failed ? (
               <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/70 p-6">

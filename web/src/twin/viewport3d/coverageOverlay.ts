@@ -13,7 +13,7 @@
 
 import type { ChartTheme } from "../../ui/chartTheme"
 import type { CoverageDeltaResponseJson, CoverageFieldResponseJson } from "../api/types"
-import { coverageColour, deltaColour } from "../workbench/coverageMath"
+import { coverageColour, deltaColour, rgbOf } from "../shared/coverageColours"
 
 /** What a coverage field reads: the power received, the throughput given, or a difference against a baseline. */
 export type CoverageScale = "rsrp" | "throughput" | "delta"
@@ -67,20 +67,6 @@ export function coverageColourOf(scale: CoverageScale, value: number, theme: Cha
   }
   const share = Math.min(1, Math.max(0, value / Math.max(mostMbps, 1e-9)))
   return `rgb(${surface.map((channel, index) => Math.round(channel + (hue[index]! - channel) * (0.12 + 0.88 * share))).join(", ")})`
-}
-
-/** A colour as CSS writes it (`#rrggbb` or `rgb(...)`) as its red, green and blue shares; null for any other writing. */
-function rgbOf(colour: string): [number, number, number] | null {
-  const hex = /^#([0-9a-f]{6})$/i.exec(colour.trim())
-  if (hex !== null) {
-    const value = Number.parseInt(hex[1]!, 16)
-    return [(value >> 16) & 255, (value >> 8) & 255, value & 255]
-  }
-  const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(colour.trim())
-  if (rgb !== null) {
-    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
-  }
-  return null
 }
 
 /** A colour's shares of red, green and blue, as a picture of a field holds them; black where the theme gave none. */
