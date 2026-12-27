@@ -175,6 +175,35 @@ def test_a_rollback_names_the_copy_of_the_newer_store_when_the_old_one_cannot_be
     assert not [call for call in kubectl_calls(rig, before) if "apply" in call]
 
 
+def test_a_rollback_whose_copy_of_the_upgrade_cannot_be_read_keeps_the_newer_store_and_names_it(
+    tmp_path: Path,
+) -> None:
+    # The copy of the upgrade is read through before anything is removed from the store. One that
+    # cannot be read stops the rollback there: the newer store, kept a moment before, is named,
+    # and nothing is written into the store.
+    rig = Installer(tmp_path)
+    settings, upgrade_copy = installed_then_upgraded(rig)
+    rig.stub(
+        "kubectl",
+        [*IN_NAMESPACE, "exec", "-i", COPY_POD, "--", "tar", "-tf", "-"],
+        "",
+        error="tar: Unexpected EOF in archive",
+        status=2,
+    )
+    before = len(rig.calls())
+
+    rollback = rig.install("rollback", settings=settings)
+
+    assert rollback.status != 0
+    kept = copy_made_by(rollback)
+    assert kept.exists() and kept.read_text(encoding="utf-8") == f"{TAR_STREAM}\n"
+    assert str(upgrade_copy) in rollback.text and "数据目录没有改动" in rollback.text
+    told = next_step(rollback)
+    assert str(kept) in told and "--replicas=1" in told, told
+    asked = kubectl_calls(rig, before)
+    assert not [call for call in asked if "-c" in call or "apply" in call], asked
+
+
 def test_a_rollback_without_a_copy_made_before_an_upgrade_changes_nothing(tmp_path: Path) -> None:
     rig = Installer(tmp_path)
     installer_tests.server_with_a_gpu(rig)
