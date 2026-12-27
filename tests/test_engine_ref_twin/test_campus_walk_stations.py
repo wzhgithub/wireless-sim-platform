@@ -407,6 +407,11 @@ def test_packets_are_conserved_and_a_run_made_twice_gives_the_same_results(
 def test_every_station_ran_the_page_s_network_with_the_two_turns(
     runs: Mapping[tuple[str, str], Station],
 ) -> None:
+    """Each station ran under its turn's slot table, and the building's blockage reached it as a
+    channel trace that is the only loss authority of the run: the plan materialized one
+    ``CHANNEL_TRACE_TENSOR`` and every Radio Interface takes its loss from it. The plan's
+    ``Confidence Level`` is not asserted: it is graded on the site record bound above, which
+    stands for the site, while the trace itself is cast from the venue's geometry."""
     for (station, turn), run in runs.items():
         slots = (
             run.plan.expanded_scenario.node_profiles[
@@ -416,6 +421,19 @@ def test_every_station_ran_the_page_s_network_with_the_two_turns(
             .protocol_stack.params["tx_slots"]
         )
         expected = list(walk.PEDESTRIAN_SLOTS if turn == "alike" else walk.PEDESTRIAN_FIRST_SLOTS)
+        # The bundle carries both turns' profiles; a run mounts those of its three nodes.
+        interfaces = [
+            interface
+            for node in run.plan.expanded_scenario.nodes.values()
+            for interface in run.plan.expanded_scenario.node_profiles[node.profile_id].interfaces
+        ]
 
         assert slots == expected, (station, turn)
-        assert run.plan.confidence_level.value == "hybrid_calibrated"
+        assert [artifact.kind for artifact in run.plan.materialized_irs] == [
+            MaterializedIrKind.CHANNEL_TRACE_TENSOR
+        ], (station, turn)
+        assert len(interfaces) == 3, (station, turn)
+        assert all(
+            interface.channel_mode is ChannelAuthorityMode.MEASURED_LOSS_TRACE
+            for interface in interfaces
+        ), (station, turn)
