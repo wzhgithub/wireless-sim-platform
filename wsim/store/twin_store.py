@@ -1174,8 +1174,8 @@ class TwinStore:
 def seed_builtin_twin_catalog(twin_store: TwinStore) -> BuiltinCatalog:
     """Put what the platform ships into ``twin_store`` and return it.
 
-    That is five venues — the four of the Digital Twin and the corridor of the high-speed
-    preset — the nine scenes made in them and the five vocabularies, each stored as the
+    That is six venues — the five of the Digital Twin and the corridor of the high-speed
+    preset — the twelve scenes made in them and the five vocabularies, each stored as the
     Administrator's, with no owner, so that every user sees them. The documents a venue
     ships with, such as the laboratory's ray fields and measured walks, are written to the
     store's objects first, so that a stored venue never names a document the store lacks.
