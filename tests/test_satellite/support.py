@@ -484,6 +484,7 @@ def timed_uplink_scenario(
     ground_origin: tuple[float, float] | None = None,
     residual_s: float | None = None,
     satellite: HeterogeneousNodeSpec | None = None,
+    terminal_slotted: bool = False,
 ) -> ScenarioSpec:
     """Terminals at the park and a gateway at the park, joined through one satellite overhead by
     its ``Service Link`` and its ``Feeder Link``: a ``Transparent Payload``, one radio path.
@@ -495,7 +496,8 @@ def timed_uplink_scenario(
     of Release 17 on with the values the orbit gives, and ``None`` — the default — declares
     nothing and leaves the engine's behaviour as it was. The terminal transmits at
     ``terminal_tx_power_dbm``; the satellite feeds at ``satellite_tx_power_dbm``. The service
-    band is the narrow one over which a terminal's uplink closes.
+    band is the narrow one over which a terminal's uplink closes. A ``terminal_slotted`` terminal
+    transmits in the one slot of every frame with ``mac.tdma.v1`` instead.
     """
     if terminals is None:
         terminals = {"ue": (0.0, 0.0, 1.5)}
@@ -503,6 +505,13 @@ def timed_uplink_scenario(
 
     def stack(declared: dict[str, Any] | None) -> dict[str, Any]:
         return dict(prb) if declared is None else {**prb, NTN_TIMING: dict(declared)}
+
+    tdma = {"frame_duration_s": slot_s, "slots_per_frame": 1, "tx_slots": [0]}
+
+    def slotted(declared: dict[str, Any] | None) -> dict[str, Any]:
+        """A terminal that transmits in the one slot of every frame of ``slot_s``: the TDMA frame as
+        a grant fixed in advance."""
+        return dict(tdma) if declared is None else {**tdma, NTN_TIMING: dict(declared)}
 
     builder = ScenarioBuilder("timed-uplink", duration_s=duration_s)
     builder.with_propagation(NTN_PROPAGATION)
@@ -524,8 +533,10 @@ def timed_uplink_scenario(
                 "rf0",
                 NARROW_SERVICE_BAND,
                 tx_power_dbm=terminal_tx_power_dbm,
-                stack="mac.prb_ofdma.v1",
-                stack_params=stack(terminal_timing),
+                stack="mac.tdma.v1" if terminal_slotted else "mac.prb_ofdma.v1",
+                stack_params=slotted(terminal_timing)
+                if terminal_slotted
+                else stack(terminal_timing),
             ),
         ),
         profile("gateway", NodeRole.GATEWAY, gateway),

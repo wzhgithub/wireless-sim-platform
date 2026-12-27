@@ -615,3 +615,43 @@ def test_a_checkpoint_written_in_another_layout_is_refused() -> None:
     from wsim.engine_ref.checkpoint_state import STATE_FORMAT
 
     assert STATE_FORMAT == "wsim.engine_ref.world/4"
+
+
+# ---------------------------------------------------------------------------
+# A terminal that transmits in slots of its own
+# ---------------------------------------------------------------------------
+
+
+def test_a_slotted_terminal_keeps_the_timing_advance_and_the_harq_wait() -> None:
+    """A terminal with ``mac.tdma.v1``, one slot of a millisecond granted in advance, keeps the
+    timing of Release 17 as a scheduled one does: its slot ``k`` leaves early by the round trip
+    of its path and reaches the gateway at the start of slot ``k`` less ``N_TA,offset``; a
+    transport block occupies its HARQ process until its feedback could come back; and with a HARQ
+    round trip longer than sixteen slots the terminal waits, where a scheduled terminal waits the
+    same. Its opportunity to transmit, at which it sends nothing because the slot of its grant
+    has not come, arms the next slot and not the slot it stands in, so the run ends."""
+    spec = timed_uplink_scenario(
+        terminal_timing={"k_offset_slots": LONG_OFFSET_SLOTS},
+        duration_s=0.1,
+        terminal_slotted=True,
+    )
+    adapter = run(spec)
+    transmissions = transmissions_from(adapter, "ue")
+    assert transmissions
+    for event in transmissions:
+        arrival_s = event.payload["arrival_s"]
+        assert abs(arrival_s - (slot_of(arrival_s) * SLOT_S - NTA_OFFSET_S)) < 1e-7
+    record = adapter.collect_results().terminal_service[0]
+    scheduled = (
+        run(
+            timed_uplink_scenario(
+                terminal_timing={"k_offset_slots": LONG_OFFSET_SLOTS}, duration_s=0.1
+            )
+        )
+        .collect_results()
+        .terminal_service[0]
+    )
+    assert record.packets_delivered == pytest.approx(scheduled.packets_delivered, rel=0.05)
+    assert record.uplink_harq_wait_share == pytest.approx(
+        scheduled.uplink_harq_wait_share, abs=0.05
+    )

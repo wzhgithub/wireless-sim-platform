@@ -292,8 +292,15 @@ def next_slot_start(world: SimulationWorld, interface: InterfaceRuntime) -> floa
     for slot in interface.tx_slots:
         index = cell + (slot - cell) % count
         start = _in_gateway_frame(world, interface, index * slot_s)
-        if start < world.now - 1e-12:
-            start = _in_gateway_frame(world, interface, (index + count) * slot_s)
+        # An opportunity that falls on the slot it is armed for is this slot's own, already taken
+        # or given up; under the timing of Release 17 an opportunity may send nothing and arm
+        # again, and must then look at the next occurrence of the slot. The slot it stands in can
+        # be found as the one before when the frame's shift has moved by less than a nanosecond,
+        # so the search goes on until an occurrence lies after now.
+        passed = world.now - 1e-12 if interface.timing is None else world.now + 1e-9
+        while start < passed:
+            index += count
+            start = _in_gateway_frame(world, interface, index * slot_s)
         starts.append(grid_instant(start))
     return min(starts) if starts else world.now + slot_s
 

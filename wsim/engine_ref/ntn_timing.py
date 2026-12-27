@@ -854,10 +854,10 @@ def tick(interface: InterfaceRuntime, period_s: float) -> None:
     """Count one slot — or one frame, for an interface that transmits in slots of its own among
     others — of the interface's frame in its measures, for each destination it sends to.
 
-    A slot counts for a destination when the interface holds a transport block of it, queued or in
-    flight. It counts as waiting for a feedback when a transport block of that destination was
-    ready — its grant's slot had come — and no HARQ process could carry it: every one held a block
-    whose feedback had not come back, or whose slot to repeat in had not come."""
+    A slot counts for a destination when the interface holds a transport block of it in flight, or
+    has one ready — the slot of its grant come. It counts as waiting for a feedback when one was
+    ready and no HARQ process could carry it: every one held a block whose feedback had not come
+    back, or whose slot to repeat in had not come."""
     timing = interface.timing
     if timing is None:
         return
