@@ -102,6 +102,7 @@ from wsim.engine_ref.ntn_channel import (
     terminal_parameters,
     tropospheric_scintillation_db,
 )
+from wsim.engine_ref.ntn_timing import measures_of
 from wsim.engine_ref.orbits import (
     EARTH_RADIUS_M,
     SatelliteState,
@@ -516,6 +517,10 @@ class SatelliteGeometry:
 
     def satellite_state(self, satellite_id: str, at_s: float) -> SatelliteState:
         return self._satellites[satellite_id].state_at(at_s)
+
+    def altitude_of(self, satellite_id: str) -> float:
+        """The altitude above the ground of ``satellite_id``'s orbital shell, in kilometres."""
+        return self._altitudes_km[satellite_id]
 
     def ground_position_m(self, node_id: str, at_s: float) -> npt.NDArray[np.float64]:
         """Where the node ``node_id`` stands in the frame fixed to the Earth at ``at_s``: the
@@ -974,6 +979,10 @@ class SatelliteGeometry:
                     loss_ratio=1.0 - delivered / sent if sent else 0.0,
                     throughput_bps=payload_bytes * 8 / now if now > 0.0 else 0.0,
                     mean_delay_ms=1000.0 * delay_sum_s / delivered if delivered else None,
+                    # The time the terminal waited for a HARQ feedback, where its Radio Interface
+                    # declares the timing of Release 17 (ADR-0015, "The timing of the radio
+                    # interface").
+                    **measures_of(world, node_id),
                 )
             )
         return tuple(records)

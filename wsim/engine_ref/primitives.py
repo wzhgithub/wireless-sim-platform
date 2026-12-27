@@ -35,6 +35,7 @@ from wsim.engine_ref.capability import (
     PRB_SCHEDULERS,
 )
 from wsim.engine_ref.ir_readers import AntennaGainGrid
+from wsim.engine_ref.ntn_timing import NTN_TIMING, TimingParams, parse_timing
 from wsim.engine_ref.orbits import SatelliteState, local_axes, satellite_state, to_local_frame
 
 NDArrayF = npt.NDArray[np.float64]
@@ -62,6 +63,9 @@ class TdmaParams:
     slots_per_frame: int = TDMA_SLOTS_PER_FRAME
     tx_slots: tuple[int, ...] | None = None  # None: assigned automatically at build time
     max_tx_attempts: int = MAX_TX_ATTEMPTS
+    #: The timing of the radio interface of Release 17 the interface declares under ``ntn_timing``,
+    #: or ``None`` when it declares none (ADR-0015, "The timing of the radio interface").
+    timing: TimingParams | None = None
 
     @property
     def slot_duration_s(self) -> float:
@@ -103,6 +107,9 @@ class PrbOfdmaParams:
     scheduler: str = PF_SCHEDULER
     priority_node_ids: tuple[str, ...] = ()
     max_tx_attempts: int = MAX_TX_ATTEMPTS
+    #: The timing of the radio interface of Release 17 the interface declares under ``ntn_timing``,
+    #: or ``None`` when it declares none (ADR-0015, "The timing of the radio interface").
+    timing: TimingParams | None = None
 
     def __post_init__(self) -> None:
         _checked(self.slot_duration_s, "slot_duration_s", at_least=PRB_MIN_SLOT_S)
@@ -765,6 +772,17 @@ def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams | Prb
     """Build the MAC primitive of a Radio Interface's ``protocol_stack``."""
     _require(ref, PrimitiveCategory.MAC)
     params = ref.params
+    if ref.type in {"mac.csma.v1", "mac.tx_only.v1"} and NTN_TIMING in params:
+        # The timing of Release 17 is the timing of a frame; a carrier-sense interface or a
+        # transmit-only one has none to time, and the random access of a satellite link is not
+        # built.
+        raise CapabilityMismatchError(
+            f"'{ref.type}' does not take the parameter '{NTN_TIMING}': the timing of the radio"
+            " interface of Release 17 is declared on a Radio Interface that transmits in slots"
+            " (mac.tdma.v1, mac.prb_ofdma.v1)",
+            details={"model_type": ref.type, "parameter": NTN_TIMING},
+        )
+    timing = parse_timing(params)
     if ref.type == "mac.tdma.v1":
         tx_slots = params.get("tx_slots")
         return TdmaParams(
@@ -772,6 +790,7 @@ def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams | Prb
             slots_per_frame=_integer(params, "slots_per_frame", TDMA_SLOTS_PER_FRAME),
             tx_slots=None if tx_slots is None else tuple(sorted(int(slot) for slot in tx_slots)),
             max_tx_attempts=_integer(params, "max_tx_attempts", MAX_TX_ATTEMPTS),
+            timing=timing,
         )
     if ref.type == "mac.csma.v1":
         return CsmaParams(
@@ -802,6 +821,7 @@ def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams | Prb
             scheduler=str(scheduler),
             priority_node_ids=tuple(str(node) for node in params.get("priority_node_ids", ())),
             max_tx_attempts=_checked_count(params, "max_tx_attempts", MAX_TX_ATTEMPTS, at_least=1),
+            timing=timing,
         )
     raise _unknown(ref, PrimitiveCategory.MAC)
 

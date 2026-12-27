@@ -39,6 +39,15 @@ from wsim.contracts import (
     PrimitiveCategory,
     PrimitiveSchema,
 )
+from wsim.contracts.constellation import (
+    NTN_DEFAULT_K2_SLOTS,
+    NTN_HARQ_PROCESS_COUNTS,
+    NTN_K1_MAX_VALUES,
+    NTN_K1_RANGE_SLOTS,
+    NTN_K2_RANGE_SLOTS,
+    NTN_K_OFFSET_RANGE_SLOTS,
+    NTN_TIMING_PARAMETER,
+)
 
 #: Capability API version exported by this engine build (SemVer).
 ENGINE_CAPABILITY_API = "1.0.0"
@@ -125,6 +134,65 @@ def _vector3(**limits: Any) -> dict[str, Any]:
 
 _EMPTY_OBJECT = _object({})
 
+
+def _ntn_timing_schema() -> dict[str, Any]:
+    """The timing of the radio interface of Release 17 a Radio Interface declares for a scenario
+    that names a ``Constellation`` (ADR-0015, "The timing of the radio interface"). Every field is
+    optional: one left out is taken from the constellation, then from the orbit and the sets of
+    Release 17. The compiler refuses the parameter where the scenario names no constellation."""
+    return _object(
+        {
+            "k_offset_slots": _integer(
+                minimum=NTN_K_OFFSET_RANGE_SLOTS[0],
+                maximum=NTN_K_OFFSET_RANGE_SLOTS[1],
+                description="The scheduling offset K_offset of every beam, in slots of 1 ms"
+                " (cellSpecificKoffset-r17, TS 38.331). When omitted it is the least number of"
+                " slots that covers the round trip between the gateway and the reference point"
+                " of the beam the terminal stands in.",
+            ),
+            "k1_slots": {
+                "type": "array",
+                "items": _integer(minimum=NTN_K1_RANGE_SLOTS[0], maximum=NTN_K1_RANGE_SLOTS[1]),
+                "minItems": 1,
+                "maxItems": NTN_K1_MAX_VALUES,
+                "description": "The HARQ-ACK timing K1 the terminal may be given, in slots"
+                " (dl-DataToUL-ACK-r17, TS 38.331). [1] when omitted.",
+            },
+            "k2_slots": {
+                "type": "array",
+                "items": _integer(minimum=NTN_K2_RANGE_SLOTS[0], maximum=NTN_K2_RANGE_SLOTS[1]),
+                "minItems": 1,
+                "maxItems": 16,
+                "description": "The PUSCH timing K2 a grant may name, in slots (TS 38.214 Table"
+                f" 6.1.2.1.1-2). {list(NTN_DEFAULT_K2_SLOTS)} when omitted.",
+            },
+            "harq_processes": {
+                "enum": list(NTN_HARQ_PROCESS_COUNTS),
+                "description": "The HARQ processes in flight: of the uplink for a terminal, sixteen"
+                " or thirty-two (nrofHARQ-ProcessesForPUSCH-r17, TS 38.214 clause 6.1), and of the"
+                " downlink for a gateway (nrofHARQ-ProcessesForPDSCH, TS 38.214 clause 5.1). When"
+                " omitted, sixteen on the uplink and eight on the downlink.",
+            },
+            "feedback_disabled_processes": {
+                "type": "array",
+                "items": _integer(minimum=0, maximum=31),
+                "minItems": 1,
+                "maxItems": 32,
+                "description": "The HARQ processes whose feedback is switched off, by number from"
+                " zero (downlinkHARQ-FeedbackDisabled-r17, TS 38.331): a transport block on one of"
+                " them holds it no longer than its slot, and a lost one is repeated by the radio"
+                " link control after the round trip. None when omitted.",
+            },
+            "half_duplex_guard_s": _number(
+                minimum=0,
+                description="The time the interface keeps between a reception and a transmission"
+                " on it, in seconds. 13.0 microseconds when omitted: the transition time N_Rx-Tx"
+                " and N_Tx-Rx of FR1 (TS 38.211 Table 4.3.2-3).",
+            ),
+        }
+    )
+
+
 _FRAME_FIELDS: dict[str, Any] = {
     "frame_duration_s": _number(exclusiveMinimum=0),
     "slots_per_frame": _integer(minimum=1),
@@ -168,6 +236,7 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 "max_tx_attempts": _integer(
                     minimum=1, description="ARQ attempts per hop before the packet is abandoned."
                 ),
+                NTN_TIMING_PARAMETER: _ntn_timing_schema(),
             }
         ),
     ),
@@ -242,6 +311,7 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 "max_tx_attempts": _integer(
                     minimum=1, description="ARQ attempts per hop before the packet is abandoned."
                 ),
+                NTN_TIMING_PARAMETER: _ntn_timing_schema(),
             }
         ),
     ),
@@ -627,6 +697,56 @@ OBSERVABLES: dict[str, dict[str, Any]] = {
         minimum=0,
         description="In ``extra``: how many Satellite Handovers the node has had — changes of the"
         " Satellite Node that serves it — counted apart from its changes of beam.",
+    ),
+    # The timing of the radio interface (Release 17; ADR-0015, "The timing of the radio interface").
+    # Read by a Radio Interface that declares the timing under ``ntn_timing`` of its MAC primitive.
+    "satellite_timing_advance_s": {
+        "type": "object",
+        "additionalProperties": _number(minimum=0.0),
+        "description": "In ``extra``: the timing advance the node computes over each satellite it"
+        " is linked to, in seconds: the time by which it starts an uplink frame before the"
+        " downlink frame of the same number (TS 38.211 clause 4.3.1). Twice the round trip of"
+        " its path, the constant N_TA,offset and the residual the scenario declares.",
+    },
+    "satellite_timing_advance_common_s": {
+        "type": "object",
+        "additionalProperties": _number(minimum=0.0),
+        "description": "In ``extra``: the common component of the timing advance over each"
+        " satellite, in seconds: the round trip of the Feeder Link between the gateway and the"
+        " satellite (N_TA,adjcommon; TS 38.213 clause 4.2), the same for every terminal of the"
+        " beam.",
+    },
+    "satellite_timing_advance_specific_s": {
+        "type": "object",
+        "additionalProperties": _number(minimum=0.0),
+        "description": "In ``extra``: the node's own component of the timing advance over each"
+        " satellite, in seconds: the round trip of its Service Link, computed from its position and"
+        " the satellite's ephemeris (N_TA,adjUE; TS 38.213 clause 4.2).",
+    },
+    "satellite_timing_advance_residual_s": {
+        "type": "object",
+        "additionalProperties": _number(),
+        "description": "In ``extra``: what remains of the timing advance over each satellite after"
+        " the node's compensation, in seconds: the scenario's timing_advance_residual_s, zero"
+        " unless it sets one.",
+    },
+    "satellite_k_offset_slots": {
+        "type": "object",
+        "additionalProperties": _integer(minimum=1),
+        "description": "In ``extra``: the scheduling offset K_offset of the beam of each satellite"
+        " the node stands in, in slots (cellSpecificKoffset-r17, TS 38.331): the declared one,"
+        " or the least number of slots that covers the round trip between the gateway and the"
+        " reference point of the beam.",
+    },
+    "harq_processes_busy": _integer(
+        minimum=0,
+        description="In ``extra``: how many of the node's uplink HARQ processes hold a transport"
+        " block whose feedback has not come back.",
+    ),
+    "harq_feedback_wait_s": _number(
+        minimum=0.0,
+        description="In ``extra``: the seconds so far in which the node had a transport block to"
+        " send and could send none, every HARQ process of its uplink awaiting a feedback.",
     ),
 }
 

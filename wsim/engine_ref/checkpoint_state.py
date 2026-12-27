@@ -13,7 +13,11 @@ derived: a ``Control Knob`` may change the state it was read from before the pac
 the wanted channel is written with the reception it belongs to.
 
 A transmission that travels carries its delay of propagation, and its arrival and its end are
-events of the queue like any other (ADR-0015, "Delay and Doppler"). What has left the air and
+events of the queue like any other (ADR-0015, "Delay and Doppler"). A Radio Interface that
+declares the timing of Release 17 carries besides the HARQ processes it keeps for each destination
+it sends to, the instants its last transmission and its last reception ended, and the time it
+waited for a feedback; a packet waiting at it carries the first slot it may be sent in
+(ADR-0015, "The timing of the radio interface"). What has left the air and
 is still travelling towards the Radio Interfaces that may hear it is written too, so that the
 carrier sense of a resumed run hears what a listener would hear were the run unbroken, and a
 reception that begins after the resume is interfered with by what is still arriving.
@@ -61,6 +65,13 @@ from wsim.engine_ref.adjudication import WantedChannel
 from wsim.engine_ref.dual_graph import CouplingEdge
 from wsim.engine_ref.knobs import KnobCommitState, PendingKnobCommit
 from wsim.engine_ref.measurements import MeasurementRun, NeighborTable
+from wsim.engine_ref.ntn_timing import (
+    NTN_TIMING,
+    SentTiming,
+    TimingParams,
+    TimingRoute,
+    parse_timing,
+)
 from wsim.engine_ref.physics import InterfererInterval
 from wsim.engine_ref.prb import (
     GRANT_EVENT as PRB_GRANT_EVENT,
@@ -83,7 +94,7 @@ if TYPE_CHECKING:
     )
 
 #: What a checkpoint's ``state`` says it is, so that a state written in another layout is refused.
-STATE_FORMAT = "wsim.engine_ref.world/3"
+STATE_FORMAT = "wsim.engine_ref.world/4"
 
 #: Fields of a state in which an infinite number is what the engine computes: an interval with no
 #: end, a signal that is absent. Everywhere else, and everywhere for ``NaN``, such a number
@@ -101,6 +112,10 @@ INFINITE_ALLOWED = frozenset(
         "last_noise_dbm",
         "last_interference_dbm",
         "floor_dbm",
+        # The instants a half-duplex interface last transmitted and last received, before it has
+        # done either (wsim.engine_ref.ntn_timing).
+        "last_tx_end_s",
+        "last_rx_end_s",
     }
 )
 
@@ -424,6 +439,8 @@ def _write_interface(
         "failed_adjudications": interface.failed_adjudications,
         "mac": _write_mac(interface.mac),
     }
+    if interface.timing is not None:
+        state["timing"] = _write_timing(interface)
     scheduler = interface.prb
     if scheduler is not None:
         state["prb"] = {
@@ -438,6 +455,84 @@ def _write_interface(
     return state
 
 
+def _write_timing(interface: InterfaceRuntime) -> dict[str, Any]:
+    """What the timing of Release 17 keeps for one interface: its HARQ processes by destination,
+    the instants of its last transmission and reception, and its two measures per destination."""
+    timing = interface.timing
+    assert timing is not None
+    return {
+        "route": None
+        if timing.route is None
+        else [
+            timing.route.uplink,
+            timing.route.satellite_id,
+            timing.route.terminal_id,
+            timing.route.gateway_id,
+        ],
+        "last_tx_end_s": timing.last_tx_end_s,
+        "last_rx_end_s": timing.last_rx_end_s,
+        "links": [
+            [
+                destination,
+                {
+                    "uplink": link.uplink,
+                    "processes": [
+                        [process.index, process.free_at_slot, process.holding]
+                        for process in link.processes
+                    ],
+                    "has_packets_s": link.has_packets_s,
+                    "wait_s": link.wait_s,
+                },
+            ]
+            for destination, link in sorted(timing.links.items())
+        ],
+    }
+
+
+def _read_timing(state: Any, where: str) -> dict[str, Any]:
+    """A timing state as it was written, checked: what is not sound refuses the checkpoint."""
+    table = _table(state, where)
+    route = _field(table, "route")
+    if route is not None:
+        route = _list(route, f"{where}.route")
+        if len(route) != 4:
+            raise _invalid(f"{where}.route is not a route over a Transparent Payload")
+        route = [
+            _flag(route[0], f"{where}.route[0]"),
+            *(_text(item, f"{where}.route[{i}]") for i, item in enumerate(route[1:], 1)),
+        ]
+    links = []
+    for position, entry in enumerate(_list(_field(table, "links"), f"{where}.links")):
+        at = f"{where}.links[{position}]"
+        destination, fields = _list(entry, at)
+        fields = _table(fields, at)
+        processes = []
+        for item in _list(_field(fields, "processes"), f"{at}.processes"):
+            index, free_at, holding = _list(item, f"{at}.processes")
+            processes.append(
+                (
+                    _whole(index, f"{at}.processes"),
+                    None if free_at is None else _whole(free_at, f"{at}.processes"),
+                    None if holding is None else _text(holding, f"{at}.processes"),
+                )
+            )
+        links.append(
+            (
+                _text(destination, at),
+                _flag(_field(fields, "uplink"), f"{at}.uplink"),
+                processes,
+                _number(_field(fields, "has_packets_s"), f"{at}.has_packets_s"),
+                _number(_field(fields, "wait_s"), f"{at}.wait_s"),
+            )
+        )
+    return {
+        "route": route,
+        "last_tx_end_s": _number(_field(table, "last_tx_end_s"), f"{where}.last_tx_end_s"),
+        "last_rx_end_s": _number(_field(table, "last_rx_end_s"), f"{where}.last_rx_end_s"),
+        "links": links,
+    }
+
+
 def _write_mac(params: Any) -> dict[str, Any]:
     kind = {
         TdmaParams: "tdma",
@@ -445,7 +540,14 @@ def _write_mac(params: Any) -> dict[str, Any]:
         TxOnlyParams: "tx_only",
         PrbOfdmaParams: "prb_ofdma",
     }[type(params)]
-    return {"kind": kind, **vars(params)}
+    written = dict(vars(params))
+    timing = written.get("timing")
+    if isinstance(timing, TimingParams):
+        written["timing"] = {
+            name: list(value) if isinstance(value, tuple) else value
+            for name, value in vars(timing).items()
+        }
+    return {"kind": kind, **written}
 
 
 def _write_packet(packet: QueuedPacket) -> dict[str, Any]:
@@ -456,6 +558,7 @@ def _write_packet(packet: QueuedPacket) -> dict[str, Any]:
         "mcs": packet.mcs,
         "generated_at_s": packet.generated_at_s,
         "link": None if packet.link is None else packet.link.link_id,
+        "earliest_slot": packet.earliest_slot,
     }
 
 
@@ -477,6 +580,20 @@ def _write_transmission(
         "finished": tx.finished,
         "delay_s": tx.delay_s,
         "stopped_s": tx.stopped_s,
+        "timing": _write_sent_timing(tx.timing),
+    }
+
+
+def _write_sent_timing(sent: SentTiming | None) -> dict[str, int | float | bool] | None:
+    """The timing of Release 17 a transmission was sent under, as plain data."""
+    if sent is None:
+        return None
+    return {
+        "slot": sent.slot,
+        "offset": sent.offset,
+        "k_offset": sent.k_offset,
+        "round_trip_s": sent.round_trip_s,
+        "uplink": sent.uplink,
     }
 
 
@@ -585,6 +702,7 @@ class _InterfaceState:
     rng: dict[str, Any] | None
     mac: Any
     prb: PrbState | None
+    timing: dict[str, Any] | None = None
 
 
 @dataclass
@@ -812,6 +930,13 @@ def _read_interfaces(items: list[Any], world: SimulationWorld) -> dict[str, _Int
             rng=None if rng is None else _table(rng, f"{where}.rng"),
             mac=_read_mac(_table(_field(table, "mac"), f"{where}.mac"), f"{where}.mac"),
             prb=_read_scheduler(_field(table, "prb", optional=True), f"{where}.prb"),
+            # Written since the timing of the radio interface of Release 17; absent before, and
+            # then the interface declares no timing.
+            timing=(
+                None
+                if _field(table, "timing", optional=True) is None
+                else _read_timing(table["timing"], f"{where}.timing")
+            ),
         )
     _same_names(interfaces, world.by_target, "interfaces")
     return interfaces
@@ -865,6 +990,10 @@ def _read_scheduler(state: Any, where: str) -> PrbState | None:
 def _read_mac(state: dict[str, Any], where: str) -> Any:
     kind = _text(_field(state, "kind"), f"{where}.kind")
     fields = {name: value for name, value in state.items() if name != "kind"}
+    if kind in {"tdma", "prb_ofdma"}:
+        fields["timing"] = _read_timing_declaration(fields.get("timing"), where)
+    else:
+        fields.pop("timing", None)
     try:
         if kind == "tdma":
             slots = fields["tx_slots"]
@@ -884,12 +1013,31 @@ def _read_mac(state: dict[str, Any], where: str) -> Any:
                     for node in _list(fields["priority_node_ids"], f"{where}.priority_node_ids")
                 ),
                 max_tx_attempts=_whole(fields["max_tx_attempts"], f"{where}.max_tx_attempts"),
+                timing=fields["timing"],
             )
     except KeyError as error:
         raise _invalid(f"{where} is missing {error.args[0]!r}") from error
     except (TypeError, ValueError) as error:
         raise _invalid(f"{where} does not describe a MAC this engine mounts: {error}") from error
     raise _invalid(f"{where} names the MAC {kind!r}, which this engine does not mount")
+
+
+def _read_timing_declaration(state: Any, where: str) -> TimingParams | None:
+    """The timing a MAC declares, as it was written: a declaration of Release 17 or nothing."""
+    if state is None:
+        return None
+    table = _table(state, f"{where}.timing")
+    written: dict[str, Any] = {}
+    for name in ("k_offset_slots", "harq_processes", "half_duplex_guard_s"):
+        value = _field(table, name, optional=True)
+        written[name] = None if value is None else value
+    for name in ("k1_slots", "k2_slots", "feedback_disabled_processes"):
+        value = _field(table, name, optional=True)
+        written[name] = None if value is None else tuple(_list(value, f"{where}.timing.{name}"))
+    timing = parse_timing({NTN_TIMING: written})
+    if timing is None:
+        raise _invalid(f"{where}.timing is not a declaration of the timing")
+    return timing
 
 
 def _read_packet(state: Any, where: str, world: SimulationWorld) -> QueuedPacket:
@@ -914,6 +1062,11 @@ def _read_packet(state: Any, where: str, world: SimulationWorld) -> QueuedPacket
         mcs=_whole(_field(table, "mcs"), f"{where}.mcs"),
         generated_at_s=_number(_field(table, "generated_at_s"), f"{where}.generated_at_s"),
         link=link,
+        earliest_slot=(
+            None
+            if _field(table, "earliest_slot", optional=True) is None
+            else _whole(table["earliest_slot"], f"{where}.earliest_slot")
+        ),
     )
 
 
@@ -1022,11 +1175,26 @@ def _read_transmissions(
                 finished=_flag(_field(table, "finished"), f"{where}.finished"),
                 delay_s=_number(_field(table, "delay_s"), f"{where}.delay_s"),
                 stopped_s=_optional_number(_field(table, "stopped_s"), f"{where}.stopped_s"),
+                timing=_read_sent_timing(_field(table, "timing", optional=True), where),
             )
         )
     if on_air > len(transmissions):
         raise _invalid(f"on_air is {on_air}, but {len(transmissions)} transmissions are written")
     return transmissions, on_air
+
+
+def _read_sent_timing(state: Any, where: str) -> SentTiming | None:
+    """The timing a transmission was sent under, as it was written."""
+    if state is None:
+        return None
+    table = _table(state, f"{where}.timing")
+    return SentTiming(
+        slot=_whole(_field(table, "slot"), f"{where}.timing.slot"),
+        offset=_whole(_field(table, "offset"), f"{where}.timing.offset"),
+        k_offset=_whole(_field(table, "k_offset"), f"{where}.timing.k_offset"),
+        round_trip_s=_number(_field(table, "round_trip_s"), f"{where}.timing.round_trip_s"),
+        uplink=_flag(_field(table, "uplink"), f"{where}.timing.uplink"),
+    )
 
 
 def _read_receptions(
@@ -1458,12 +1626,40 @@ def _give_interface(
     interface.adjudicated = int(values["adjudicated"])
     interface.failed_adjudications = int(values["failed_adjudications"])
     interface.mac = state.mac
+    if state.timing is not None and interface.timing is not None:
+        _give_timing(interface, state.timing)
     if state.prb is not None and interface.prb is not None:
         # How many cells an interface schedules is a property of the plan — one, or one per beam
         # of a satellite (ADR-0015, "Beams") — set when the world is built; the checkpoint does not
         # carry it, so the scheduler's state put back keeps the count the plan gives.
         state.prb.cells = interface.prb.cells
     interface.prb = state.prb
+
+
+def _give_timing(interface: InterfaceRuntime, written: dict[str, Any]) -> None:
+    """Put back the timing of Release 17 an interface keeps: its HARQ processes, its measures and
+    the instants of its guard."""
+    timing = interface.timing
+    assert timing is not None
+    route = written["route"]
+    timing.route = (
+        None if route is None else TimingRoute(bool(route[0]), route[1], route[2], route[3])
+    )
+    timing.last_tx_end_s = float(written["last_tx_end_s"])
+    timing.last_rx_end_s = float(written["last_rx_end_s"])
+    timing.links.clear()
+    for destination, uplink, processes, has_s, wait_s in written["links"]:
+        link = timing.link_of(destination, uplink)
+        link.has_packets_s = has_s
+        link.wait_s = wait_s
+        for index, free_at, holding in processes:
+            found = next((item for item in link.processes if item.index == index), None)
+            if found is None:
+                raise _invalid(
+                    f"a HARQ process names number {index}, which the interface does not keep"
+                )
+            found.free_at_slot = free_at
+            found.holding = holding
 
 
 # ---------------------------------------------------------------------------

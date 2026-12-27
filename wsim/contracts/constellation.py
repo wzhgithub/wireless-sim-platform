@@ -24,9 +24,18 @@ only where a caller remembers to check.
 from __future__ import annotations
 
 import math
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
-from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, model_validator
+from pydantic import (
+    Field,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from wsim.contracts.twin import TwinFrozenModel
 
@@ -70,6 +79,34 @@ DEFAULT_TERMINAL_BY_BAND: dict[str, TerminalKind] = {
 #: The count of beams a satellite has when the constellation names none: 19, as in the evaluation
 #: of TR 38.821 and by the decision of ADR-0015 ("Beams").
 DEFAULT_BEAM_COUNT = 19
+
+# --- The timing of the radio interface in a Non-Terrestrial Network (Release 17; ADR-0015) -----
+# These are the sets Release 17 keeps for a satellite link. A scenario declares a choice from them
+# on a Radio Interface, under ``ntn_timing`` of its MAC primitive, and a constellation may declare
+# one for every interface under it; the engine takes what is not declared from the orbit.
+
+#: The parameter of a MAC primitive under which a Radio Interface declares the timing: an object
+#: whose fields are chosen from the sets below, or absent. A scenario that declares it must name a
+#: ``Constellation``.
+NTN_TIMING_PARAMETER = "ntn_timing"
+
+#: The scheduling offset ``K_offset``, in slots of the 15 kHz numerology:
+#: ``cellSpecificKoffset-r17`` of TS 38.331, ``INTEGER (1..1023)``.
+NTN_K_OFFSET_RANGE_SLOTS: tuple[int, int] = (1, 1023)
+#: The HARQ-ACK timing ``K1``, in slots: ``dl-DataToUL-ACK-r17`` of TS 38.331, a list of at most
+#: eight values, each in ``-1..127``.
+NTN_K1_RANGE_SLOTS: tuple[int, int] = (-1, 127)
+NTN_K1_MAX_VALUES = 8
+#: The PUSCH timing ``K2``, in slots, and the rows of the default allocation of TS 38.214 Table
+#: 6.1.2.1.1-2: ``j``, ``j+1``, ``j+2`` and ``j+3``, where ``j`` is one slot at 15 kHz for a
+#: terminal of processing capability 1.
+NTN_K2_RANGE_SLOTS: tuple[int, int] = (0, 32)
+NTN_DEFAULT_K2_SLOTS: tuple[int, ...] = (1, 2, 3, 4)
+#: The numbers of HARQ processes a cell may be given: ``nrofHARQ-ProcessesForPDSCH`` —
+#: ``{n2, n4, n6, n10, n12, n16}`` — with ``nrofHARQ-ProcessesForPDSCH-v1700`` adding ``n32``; the
+#: uplink has sixteen, or thirty-two by ``nrofHARQ-ProcessesForPUSCH-r17`` (TS 38.331).
+NTN_HARQ_PROCESS_COUNTS: tuple[int, ...] = (2, 4, 6, 10, 12, 16, 32)
+NTN_UPLINK_HARQ_PROCESS_COUNTS: tuple[int, ...] = (16, 32)
 
 
 def _is_a_hexagonal_count(count: int) -> bool:
@@ -147,6 +184,104 @@ PARK_FEEDER_STATION = FeederStation(
 )
 
 
+class NtnTiming(ConstellationFrozenModel):
+    """What a constellation declares of the timing of the radio interface over its satellites
+    (Release 17; ADR-0015, "The timing of the radio interface").
+
+    Every field is optional. One that is left out is taken, for each Radio Interface of a scenario
+    under the constellation, from what the interface declares itself under ``ntn_timing`` of its MAC
+    primitive, and where that declares nothing either, from the orbit: the scheduling offset from
+    the round trip at the reference point of the beam, the HARQ-ACK and the PUSCH timing from the
+    sets of Release 17, eight HARQ processes on the downlink and sixteen on the uplink (TS 38.214
+    clauses 5.1 and 6.1), the feedback on for every process, and the transition time of a
+    half-duplex terminal (TS 38.211 Table 4.3.2-3).
+    """
+
+    k_offset_slots: int | None = Field(default=None, ge=1, le=1023)
+    """The scheduling offset ``K_offset`` of every beam, in slots: ``cellSpecificKoffset-r17`` of
+    TS 38.331. Left out, it is the least number of slots that covers the round trip between the
+    gateway and the reference point of the beam a terminal stands in."""
+    k1_slots: tuple[int, ...] | None = Field(default=None, min_length=1, max_length=8)
+    """The HARQ-ACK timing ``K1`` a terminal may be given, in slots: ``dl-DataToUL-ACK-r17`` of
+    TS 38.331, at most eight values from -1 to 127. Left out, it is one slot: with ``K_offset``
+    covering the round trip, the smallest value is the one that meets the decoding time."""
+    k2_slots: tuple[int, ...] | None = Field(default=None, min_length=1, max_length=16)
+    """The PUSCH timing ``K2`` a grant may name, in slots, each from 0 to 32 (TS 38.214). Left out,
+    it is ``j`` to ``j+3`` of Table 6.1.2.1.1-2 with ``j = 1``."""
+    harq_processes_downlink: int | None = None
+    """How many HARQ processes carry transport blocks to each terminal: one of the counts of
+    TS 38.331. Left out, eight (TS 38.214 clause 5.1)."""
+    harq_processes_uplink: int | None = None
+    """How many HARQ processes carry a terminal's transport blocks: sixteen or thirty-two (TS 38.214
+    clause 6.1). Left out, sixteen."""
+    feedback_disabled_processes: tuple[int, ...] | None = None
+    """The HARQ processes whose feedback is switched off, by number from zero —
+    ``downlinkHARQ-FeedbackDisabled-r17`` of TS 38.331, which Release 17 keeps per terminal and per
+    process (TR 38.821, the clause on HARQ). Left out, no process has it off."""
+    half_duplex_guard_s: float | None = Field(default=None, ge=0.0)
+    """The time a terminal that transmits and receives on one Radio Interface keeps between the two,
+    in seconds. Left out, it is the transition time of Release 17, ``N_Rx-Tx·T_c = N_Tx-Rx·T_c``:
+    25600 units of ``T_c``, or 13.0 µs, in FR1 (TS 38.211 Table 4.3.2-3)."""
+
+    @field_validator("k1_slots")
+    @classmethod
+    def _its_harq_ack_timings_are_release_17_values(
+        cls, value: tuple[int, ...] | None
+    ) -> tuple[int, ...] | None:
+        if value is not None and not all(
+            NTN_K1_RANGE_SLOTS[0] <= slot <= NTN_K1_RANGE_SLOTS[1] for slot in value
+        ):
+            raise ValueError(
+                "the HARQ-ACK timing K1 is a list of values from -1 to 127 slots"
+                f" (dl-DataToUL-ACK-r17), not {list(value)}"
+            )
+        return value
+
+    @field_validator("k2_slots")
+    @classmethod
+    def _its_pusch_timings_are_release_17_values(
+        cls, value: tuple[int, ...] | None
+    ) -> tuple[int, ...] | None:
+        if value is not None and not all(
+            NTN_K2_RANGE_SLOTS[0] <= slot <= NTN_K2_RANGE_SLOTS[1] for slot in value
+        ):
+            raise ValueError(
+                "the PUSCH timing K2 is a list of values from 0 to 32 slots (TS 38.214), not"
+                f" {list(value)}"
+            )
+        return value
+
+    @field_validator("harq_processes_downlink")
+    @classmethod
+    def _its_downlink_processes_are_a_count_release_17_keeps(cls, value: int | None) -> int | None:
+        if value is not None and value not in NTN_HARQ_PROCESS_COUNTS:
+            raise ValueError(
+                "the downlink has one of the counts of HARQ processes of TS 38.331 —"
+                f" {', '.join(str(count) for count in NTN_HARQ_PROCESS_COUNTS)} — not {value}"
+            )
+        return value
+
+    @field_validator("harq_processes_uplink")
+    @classmethod
+    def _its_uplink_processes_are_a_count_release_17_keeps(cls, value: int | None) -> int | None:
+        if value is not None and value not in NTN_UPLINK_HARQ_PROCESS_COUNTS:
+            raise ValueError(
+                "the uplink has sixteen HARQ processes, or thirty-two by"
+                f" nrofHARQ-ProcessesForPUSCH-r17, not {value}"
+            )
+        return value
+
+    @field_validator("feedback_disabled_processes")
+    @classmethod
+    def _its_disabled_processes_exist(cls, value: tuple[int, ...] | None) -> tuple[int, ...] | None:
+        if value is not None and not all(0 <= process < 32 for process in value):
+            raise ValueError(
+                "a HARQ process is switched off by its number, from 0 to 31"
+                f" (downlinkHARQ-FeedbackDisabled-r17), not {list(value)}"
+            )
+        return value
+
+
 class Constellation(ConstellationFrozenModel):
     """A named set of ``Satellite Node`` s in one or more ``Orbital Shell`` s, defined apart from
     the ``ScenarioSpec`` that says what communicates through it.
@@ -185,12 +320,28 @@ class Constellation(ConstellationFrozenModel):
     antenna_parameter_set: AntennaParameterSet = "set_1"
     antenna_orbit: AntennaOrbit | None = None
     terminal_kind: TerminalKind | None = None
+    # The timing of the radio interface (Release 17; ADR-0015). Left out of what a constellation
+    # writes while it is ``None``, so that one written before it keeps the digest it had.
+    timing: NtnTiming | None = None
+    """What the constellation declares of the timing of the radio interface over its satellites,
+    for every Radio Interface of a scenario under it that declares the timing (ADR-0015, "The
+    timing of the radio interface"). ``None`` declares nothing: each interface's own declaration
+    and the orbit say what applies."""
 
     def terminal_in(self, band: FrequencyBand) -> TerminalKind:
         """The kind of terminal a ``Service Link`` of the constellation uses in ``band``."""
         if self.terminal_kind is not None:
             return self.terminal_kind
         return DEFAULT_TERMINAL_BY_BAND[band]
+
+    @model_serializer(mode="wrap")
+    def _leave_out_a_timing_the_constellation_does_not_declare(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> Any:
+        written = handler(self)
+        if self.timing is None and isinstance(written, dict):
+            written.pop("timing", None)
+        return written
 
     @model_validator(mode="after")
     def _its_beams_make_whole_tiers_about_a_centre(self) -> Self:

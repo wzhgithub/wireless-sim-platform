@@ -242,6 +242,17 @@
           "default": null,
           "title": "Terminal Kind"
         },
+        "timing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NtnTiming"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "version": {
           "minLength": 1,
           "title": "Version",
@@ -910,6 +921,114 @@
       "title": "NodeRole",
       "type": "string"
     },
+    "NtnTiming": {
+      "additionalProperties": false,
+      "description": "What a constellation declares of the timing of the radio interface over its satellites\n(Release 17; ADR-0015, \"The timing of the radio interface\").\n\nEvery field is optional. One that is left out is taken, for each Radio Interface of a scenario\nunder the constellation, from what the interface declares itself under ``ntn_timing`` of its MAC\nprimitive, and where that declares nothing either, from the orbit: the scheduling offset from\nthe round trip at the reference point of the beam, the HARQ-ACK and the PUSCH timing from the\nsets of Release 17, eight HARQ processes on the downlink and sixteen on the uplink (TS 38.214\nclauses 5.1 and 6.1), the feedback on for every process, and the transition time of a\nhalf-duplex terminal (TS 38.211 Table 4.3.2-3).",
+      "properties": {
+        "feedback_disabled_processes": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Feedback Disabled Processes"
+        },
+        "half_duplex_guard_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Half Duplex Guard S"
+        },
+        "harq_processes_downlink": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Harq Processes Downlink"
+        },
+        "harq_processes_uplink": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Harq Processes Uplink"
+        },
+        "k1_slots": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "K1 Slots"
+        },
+        "k2_slots": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "K2 Slots"
+        },
+        "k_offset_slots": {
+          "anyOf": [
+            {
+              "maximum": 1023,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "K Offset Slots"
+        }
+      },
+      "title": "NtnTiming",
+      "type": "object"
+    },
     "OrbitSlot": {
       "additionalProperties": false,
       "description": "Which ``Satellite Node`` of a ``Constellation`` a node is: its place in an ``Orbital Shell``.\n\nThe shell is named by ``shell_id``, and the satellite by its plane and its place in that plane,\nboth counted from zero. Where that satellite is at each simulation time follows from the\nshell's own numbers and nothing else (ADR-0015, \"Ephemerides\").",
@@ -1300,6 +1419,18 @@
           "minLength": 1,
           "title": "Scenario Id",
           "type": "string"
+        },
+        "timing_advance_residual_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timing Advance Residual S"
         },
         "traffic_flows": {
           "additionalProperties": {

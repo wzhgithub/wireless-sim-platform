@@ -7,6 +7,7 @@ from wsim.contracts.constellation import (
     Constellation,
     ConstellationFrozenModel,
     FeederStation,
+    NtnTiming,
     OrbitalShell,
 )
 from wsim.contracts.enums import (
@@ -350,6 +351,7 @@ __all__ = [
     "ModelSpecRef",
     "NodeProfile",
     "NodeRole",
+    "NtnTiming",
     "OutOfRangeError",
     "OutOfRangePolicy",
     "OrbitalShell",

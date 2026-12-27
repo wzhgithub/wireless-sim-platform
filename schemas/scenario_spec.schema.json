@@ -956,6 +956,18 @@
       "title": "Scenario Id",
       "type": "string"
     },
+    "timing_advance_residual_s": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Timing Advance Residual S"
+    },
     "traffic_flows": {
       "additionalProperties": {
         "$ref": "#/$defs/TrafficFlowSpec"

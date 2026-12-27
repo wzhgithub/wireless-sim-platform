@@ -35,6 +35,114 @@
       "title": "FeederStation",
       "type": "object"
     },
+    "NtnTiming": {
+      "additionalProperties": false,
+      "description": "What a constellation declares of the timing of the radio interface over its satellites\n(Release 17; ADR-0015, \"The timing of the radio interface\").\n\nEvery field is optional. One that is left out is taken, for each Radio Interface of a scenario\nunder the constellation, from what the interface declares itself under ``ntn_timing`` of its MAC\nprimitive, and where that declares nothing either, from the orbit: the scheduling offset from\nthe round trip at the reference point of the beam, the HARQ-ACK and the PUSCH timing from the\nsets of Release 17, eight HARQ processes on the downlink and sixteen on the uplink (TS 38.214\nclauses 5.1 and 6.1), the feedback on for every process, and the transition time of a\nhalf-duplex terminal (TS 38.211 Table 4.3.2-3).",
+      "properties": {
+        "feedback_disabled_processes": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Feedback Disabled Processes"
+        },
+        "half_duplex_guard_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Half Duplex Guard S"
+        },
+        "harq_processes_downlink": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Harq Processes Downlink"
+        },
+        "harq_processes_uplink": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Harq Processes Uplink"
+        },
+        "k1_slots": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "K1 Slots"
+        },
+        "k2_slots": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "K2 Slots"
+        },
+        "k_offset_slots": {
+          "anyOf": [
+            {
+              "maximum": 1023,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "K Offset Slots"
+        }
+      },
+      "title": "NtnTiming",
+      "type": "object"
+    },
     "OrbitalShell": {
       "additionalProperties": false,
       "description": "One ring of a ``Constellation``: the ``Orbit`` s of one altitude and one inclination.\n\n``altitude_km`` is the height above the Earth, which is a sphere of 6,371 km, and\n``inclination_deg`` the angle between the orbital plane and the equator, from 0 (an equatorial\norbit) to 180 (a retrograde one). The shell has ``plane_count`` orbital planes, spaced evenly\nin right ascension from ``raan_offset_deg``, and each carries ``satellites_per_plane``\nsatellites, spaced evenly along the plane.\n\nWhere each satellite is at the start of the simulation follows from these fields alone. The\nfirst satellite of the first plane starts at ``phase_offset_deg`` along its orbit; the\nsatellites of one plane are a full turn apart in ``satellites_per_plane`` equal steps; and the\npattern turns by ``phasing_factor_f`` steps of that size from each plane to the next — the\nphasing factor of a Walker delta pattern, from zero to one less than the number of planes. A\nphasing factor of zero starts every plane at the same place along the orbit.",
@@ -218,6 +326,17 @@
       ],
       "default": null,
       "title": "Terminal Kind"
+    },
+    "timing": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NtnTiming"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "version": {
       "minLength": 1,

@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING
 
 from wsim.contracts import LinkRole, NodeRole
 from wsim.contracts.twin import PrbAllocationEntry
+from wsim.engine_ref import ntn_timing
 from wsim.engine_ref.measurements import BASE_STATION_ROLES
 from wsim.engine_ref.primitives import PrbOfdmaParams
 
@@ -155,6 +156,18 @@ class LinkQueues:
         """The ``position``-th packet waiting for ``link``, counting the first as zero."""
         return self._lines[link][position]
 
+    def take_packet(self, packet: QueuedPacket) -> QueuedPacket:
+        """Take ``packet`` itself out of the line of its link, wherever it waits in it."""
+        link = packet.link
+        if link is None:  # unreachable: a packet is queued only once it has a link to go by
+            raise ValueError("a packet reaches a transmit queue only with its Logical Link chosen")
+        line = self._lines[link_key(link)]
+        line.remove(packet)
+        self._count -= 1
+        if not line:
+            del self._lines[link_key(link)]
+        return packet
+
     @property
     def waiting(self) -> dict[str, int]:
         """How many packets wait for each link, by link, in link order."""
@@ -214,7 +227,12 @@ def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     else:
         params = interface.mac
         assert isinstance(params, PrbOfdmaParams)
-        when = next_slot_start(world.now, params.slot_duration_s)
+        if interface.timing is None:
+            when = next_slot_start(world.now, params.slot_duration_s)
+        else:
+            # The slots are those of the interface's own frame, which its timing advance shifts
+            # where it declares the timing of Release 17 (ADR-0015).
+            when = ntn_timing.next_slot_start(world, interface, world.now)
         world.schedule(when, PRIORITY_START, SLOT_EVENT, interface)
     interface.opportunity_pending = True
 
@@ -243,6 +261,22 @@ def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
         # A packet longer than a slot is still on the air: nothing is scheduled until it ends.
         traffic.schedule_next(world, interface)
         return
+    if ntn_timing.blocks_transmit(world, interface):
+        # Under the timing of Release 17 a signal is arriving at an interface that does not
+        # transmit and receive at once: this slot is given up and the next one is looked at.
+        params = interface.mac
+        assert isinstance(params, PrbOfdmaParams)
+        world.schedule(
+            ntn_timing.next_slot_start(world, interface, world.now + params.slot_duration_s / 2.0),
+            PRIORITY_START,
+            SLOT_EVENT,
+            interface,
+        )
+        interface.opportunity_pending = True
+        return
+    params = interface.mac
+    assert isinstance(params, PrbOfdmaParams)
+    ntn_timing.tick(interface, params.slot_duration_s)
     plan_slot(world, interface)
     state = interface.prb
     assert state is not None
@@ -254,12 +288,13 @@ def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
         # for a beam (traffic.schedule_next returns at once).
         params = interface.mac
         assert isinstance(params, PrbOfdmaParams)
-        world.schedule(
-            next_slot_start(world.now + params.slot_duration_s / 2.0, params.slot_duration_s),
-            PRIORITY_START,
-            SLOT_EVENT,
-            interface,
+        later = world.now + params.slot_duration_s / 2.0
+        when = (
+            next_slot_start(later, params.slot_duration_s)
+            if interface.timing is None
+            else ntn_timing.next_slot_start(world, interface, later)
         )
+        world.schedule(when, PRIORITY_START, SLOT_EVENT, interface)
         interface.opportunity_pending = True
         return
     traffic.schedule_next(world, interface)
@@ -276,8 +311,14 @@ def on_prb_grant(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     interface.opportunity_pending = True
     try:
         while state.grants and not interface.busy:
+            if ntn_timing.blocks_transmit(world, interface):
+                break  # a signal began arriving at the interface: the rest of the slot is given up
             grant = state.grants.pop(0)
-            packet = queued.take(grant.link)
+            packet = (
+                queued.take(grant.link)
+                if interface.timing is None
+                else _take_sendable(interface, queued, grant.link)
+            )
             if packet is None:
                 continue  # nothing is left for this link: the grant is given up
             reason = mac.pre_tx_failure(world, interface, packet)
@@ -307,9 +348,20 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     params = interface.mac
     state = interface.prb
     assert isinstance(params, PrbOfdmaParams) and state is not None
-    slot_index = int(round(world.now / params.slot_duration_s))
+    if interface.timing is None:
+        slot_index = int(round(world.now / params.slot_duration_s))
+        eligible = None
+    else:
+        # The slot is one of the interface's own frame, and only the packets whose slot has come
+        # and that a HARQ process can carry may be granted in it (ADR-0015, the timing of
+        # Release 17).
+        slot_index = ntn_timing.slot_index_at(world, interface, world.now)
+        eligible = _eligible_packets(interface, slot_index)
     queued_lines = _lines(interface)
-    waiting = queued_lines.waiting  # the links with packets waiting, and how many each
+    if eligible is None:
+        waiting = queued_lines.waiting  # the links with packets waiting, and how many each
+    else:
+        waiting = {link: len(packets) for link, packets in eligible.items()}
 
     # The slot planned last is over: fold what it granted into the throughput averages.
     for history in state.history.values():
@@ -326,13 +378,14 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     progress = True
     while progress:
         progress = False
-        for destination in _scheduling_order(world, interface, waiting):
+        for destination in _scheduling_order(world, interface, waiting, eligible):
             count = granted.get(destination, 0)
             if count >= waiting[destination]:
                 continue
             # The packets of a link are granted in the order they queued, so the next one is the
-            # ``count``-th of its line; the first is asked for directly.
-            packet = queued_lines.packet(destination, count)
+            # ``count``-th of its line; the first is asked for directly. Under the timing of
+            # Release 17 the line counts only the packets the slot may carry.
+            packet = _packet_at(queued_lines, eligible, destination, count)
             assert packet.link is not None
             cell = cell_of(world, interface, packet.link)
             if cell is None:
@@ -404,6 +457,7 @@ def set_scheduler(interface: InterfaceRuntime, scheduler: str) -> None:
         scheduler=scheduler,
         priority_node_ids=params.priority_node_ids,
         max_tx_attempts=params.max_tx_attempts,
+        timing=params.timing,
     )
 
 
@@ -471,6 +525,77 @@ def utilization(interfaces: list[InterfaceRuntime]) -> tuple[int, int, float]:
     return used, total, used / total if total else 0.0
 
 
+def _eligible_packets(interface: InterfaceRuntime, slot: int) -> dict[str, list[QueuedPacket]]:
+    """The packets waiting at ``interface`` that the slot ``slot`` of its frame may carry, by link
+    and in the order they queued: those whose slot has come, and as many of each destination as its
+    free HARQ processes can carry in the slot."""
+    eligible: dict[str, list[QueuedPacket]] = {}
+    free: dict[str, int] = {}
+    # A transport block waiting to be repeated goes before a new one of its link: the feedback on
+    # it has already cost the terminal a round trip.
+    waiting = sorted(
+        interface.queue, key=lambda packet: not ntn_timing.is_repeated(interface, packet)
+    )
+    for packet in waiting:
+        assert packet.link is not None
+        destination = packet.dst_node_id
+        if destination not in free:
+            timing = interface.timing
+            assert timing is not None
+            free[destination] = sum(
+                1
+                for process in timing.link_of(destination, _uplink(packet)).processes
+                if process.free_in(slot)
+            )
+        process = ntn_timing.process_for(interface, packet)
+        if process is None:
+            continue
+        if process.holding is None:
+            if free[destination] == 0:
+                continue
+            free[destination] -= 1
+        eligible.setdefault(link_key(packet.link), []).append(packet)
+    return eligible
+
+
+def _uplink(packet: QueuedPacket) -> bool:
+    link = packet.link
+    return link is not None and link.link_role is LinkRole.SERVICE
+
+
+def _packet_at(
+    queued: LinkQueues,
+    eligible: dict[str, list[QueuedPacket]] | None,
+    destination: str,
+    position: int,
+) -> QueuedPacket:
+    """The ``position``-th packet of ``destination`` the slot may grant."""
+    return (
+        queued.packet(destination, position)
+        if eligible is None
+        else eligible[destination][position]
+    )
+
+
+def _take_sendable(
+    interface: InterfaceRuntime, queued: LinkQueues, link: str
+) -> QueuedPacket | None:
+    """Take out of the line of ``link`` its first packet that a HARQ process can carry now."""
+    sendable = [
+        packet
+        for packet in queued
+        if packet.link is not None
+        and link_key(packet.link) == link
+        and ntn_timing.process_for(interface, packet) is not None
+    ]
+    if not sendable:
+        return None
+    chosen = next(
+        (packet for packet in sendable if ntn_timing.is_repeated(interface, packet)), sendable[0]
+    )
+    return queued.take_packet(chosen)
+
+
 def _lines(interface: InterfaceRuntime) -> LinkQueues:
     """The per-link queue of a PRB interface."""
     queued = interface.queue
@@ -486,7 +611,10 @@ def _round_robin_order(rotation: list[str], waiting: dict[str, int]) -> list[str
 
 
 def _scheduling_order(
-    world: SimulationWorld, interface: InterfaceRuntime, waiting: dict[str, int]
+    world: SimulationWorld,
+    interface: InterfaceRuntime,
+    waiting: dict[str, int],
+    eligible: dict[str, list[QueuedPacket]] | None = None,
 ) -> list[str]:
     """The links with packets waiting, the first to be offered the slot's blocks first."""
     params = interface.mac
@@ -498,19 +626,21 @@ def _scheduling_order(
         first: list[str] = []
         rest: list[str] = []
         for destination in order:
-            link = _lines(interface).packet(destination, 0).link
+            link = _packet_at(_lines(interface), eligible, destination, 0).link
             assert link is not None
             node_id, _ = granted_node(interface, link)
             (first if node_id in preferred else rest).append(destination)
         return first + rest
     if params.scheduler == "pf":
-        metric = _proportional_fair_metric(world, interface)
+        metric = _proportional_fair_metric(world, interface, eligible)
         return sorted(waiting, key=lambda destination: (-metric(destination), destination))
     return order
 
 
 def _proportional_fair_metric(
-    world: SimulationWorld, interface: InterfaceRuntime
+    world: SimulationWorld,
+    interface: InterfaceRuntime,
+    eligible: dict[str, list[QueuedPacket]] | None = None,
 ) -> Callable[[str], float]:
     """``bits a link would be sent with now, per unit of its average throughput``.
 
@@ -525,7 +655,7 @@ def _proportional_fair_metric(
 
     def metric(destination: str) -> float:
         history = state.history.setdefault(destination, LinkHistory())
-        packet = _lines(interface).packet(destination, 0)
+        packet = _packet_at(_lines(interface), eligible, destination, 0)
         sinr_db = UNKNOWN_SINR_DB if history.sinr_db is None else history.sinr_db
         efficiency = 0.0 if sinr_db == float("-inf") else math.log2(1.0 + 10.0 ** (sinr_db / 10.0))
         promised_bps = demand_prbs(world, interface, packet) * blocks_hz * efficiency

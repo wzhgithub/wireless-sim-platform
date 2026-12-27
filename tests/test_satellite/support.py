@@ -18,7 +18,7 @@ from test_engine_and_golden_phy.support import (
 
 from wsim.contracts import LinkRole, NodeProfile, NodeRole, RadioInterfaceSpec, ScenarioSpec
 from wsim.contracts.constellation import Constellation, OrbitalShell
-from wsim.contracts.models import HeterogeneousNodeSpec, OrbitSlot
+from wsim.contracts.models import GroundOrigin, HeterogeneousNodeSpec, OrbitSlot
 from wsim.engine_ref.beams import layout_of, satellite_axes, uv_coordinates
 from wsim.engine_ref.orbits import satellite_state
 
@@ -42,6 +42,10 @@ BENT_PIPE_POWER_DBM = 30.0
 #: The antenna a gateway mounts to hear the feeder link of a satellite over the park: a dish
 #: pointed at the zenith, wide enough to hold a satellite that stands high over the park.
 GATEWAY_DISH = {"max_gain_db": 40.0, "beamwidth_3db_deg": 60.0, "pointing_el_deg": 90.0}
+
+#: A dish wide enough to hear a satellite anywhere from the zenith down to the 45 degrees of
+#: elevation the geostationary preset serves at: the gateway of the scenarios timed by Release 17.
+WIDE_GATEWAY_DISH = {"max_gain_db": 40.0, "beamwidth_3db_deg": 160.0, "pointing_el_deg": 90.0}
 
 #: Where the first satellite of the test constellation stands at the start, over the park.
 OVERHEAD_PHASE_DEG = 30.0
@@ -393,17 +397,216 @@ def park_link_scenario(
     )
 
 
+def geostationary_constellation(**changes: Any) -> Constellation:
+    """One satellite on the geostationary orbit, over the park's meridian for the whole run.
+
+    The frames coincide at the start, so a satellite 120° along the equator stands over 120° east
+    at the start of the simulation; as the orbit is geostationary, it stands there ever after. Its
+    antenna is the one the presets take at the geostationary orbit: Set 1, whose central beam is
+    pointed at the target of 45° of elevation of TR 38.821, not at the point beneath it.
+    """
+    shell = OrbitalShell.model_validate(
+        {
+            "shell_id": "equatorial",
+            "altitude_km": 35786.0,
+            "inclination_deg": 0.0,
+            "plane_count": 1,
+            "satellites_per_plane": 1,
+            "phase_offset_deg": 120.0,
+            **changes,
+        }
+    )
+    return Constellation(
+        constellation_id="test-geo",
+        version="1.0.0",
+        name="测试同步星座",
+        service_band="S",
+        feeder_band="Ka",
+        shells=(shell,),
+    )
+
+
+def ground_point_of_beam(
+    constellation: Constellation, beam_index: int, *, at_s: float = 0.0
+) -> tuple[float, float]:
+    """Where on Earth the axis of the ``beam_index``-th beam of the constellation's first
+    satellite meets the ground at ``at_s``, as ``(latitude, longitude)`` in degrees: by the
+    ephemeris and the layout of the beams, and by nothing of the engine. A terminal standing there
+    is at the centre of that beam."""
+    import math
+
+    import numpy as np
+
+    from wsim.engine_ref.ntn_channel import ray_from_satellite
+
+    shell = constellation.shells[0]
+    state = satellite_state(shell, 0, 0, at_s)
+    layout = layout_of(constellation, shell.altitude_km, band=constellation.service_band)
+    u, v = (float(value) for value in layout.boresights[beam_index])
+    u_axis, v_axis, zenith = satellite_axes(state)
+    towards = u * u_axis + v * v_axis - math.sqrt(1.0 - u * u - v * v) * zenith
+    slant_range_m, _ = ray_from_satellite(u, v, shell.altitude_km * 1e3)
+    place = state.position_m + towards * slant_range_m
+    radius = float(np.linalg.norm(place))
+    return (
+        math.degrees(math.asin(float(place[2]) / radius)),
+        math.degrees(math.atan2(float(place[1]), float(place[0]))),
+    )
+
+
+#: The parameter of a MAC primitive that switches on the timing of the radio interface of
+#: Release 17 (N4): an object whose fields are the offsets and the processes the interface
+#: declares, and whose absence keeps the engine's behaviour as it was.
+NTN_TIMING = "ntn_timing"
+#: A slot of the radio interface: the 15 kHz numerology of Release 17.
+SLOT_S = 0.001
+#: ``N_TA,offset`` and the transition times ``N_Rx-Tx`` and ``N_Tx-Rx`` of FR1, in units of
+#: ``T_c`` (TS 38.211 clause 4.3.1 and Table 4.3.2-3).
+FR1_OFFSET_TC = 25600
+#: ``T_c``, the basic time unit of NR: ``1 / (480 kHz · 4096)`` (TS 38.211 clause 4.1).
+TC_S = 1.0 / (480e3 * 4096.0)
+
+
+def timed_uplink_scenario(
+    *,
+    duration_s: float = 0.03,
+    terminals: dict[str, tuple[float, float, float]] | None = None,
+    uplink_pps: float = 1000.0,
+    downlink_pps: float = 0.0,
+    packet_size_bytes: int = 64,
+    slot_s: float = SLOT_S,
+    total_prbs: int = 50,
+    terminal_timing: dict[str, Any] | None = None,
+    gateway_timing: dict[str, Any] | None = None,
+    terminal_tx_power_dbm: float = 30.0,
+    satellite_tx_power_dbm: float = BENT_PIPE_POWER_DBM,
+    gateway_position_m: tuple[float, float, float] = (0.0, 0.0, 20.0),
+    ground_origin: tuple[float, float] | None = None,
+    residual_s: float | None = None,
+    satellite: HeterogeneousNodeSpec | None = None,
+) -> ScenarioSpec:
+    """Terminals at the park and a gateway at the park, joined through one satellite overhead by
+    its ``Service Link`` and its ``Feeder Link``: a ``Transparent Payload``, one radio path.
+
+    Each terminal sends ``uplink_pps`` packets a second to the gateway and the gateway
+    ``downlink_pps`` to the first terminal, with ``mac.prb_ofdma.v1`` on both sides, in slots of
+    ``slot_s``. ``terminal_timing`` is what each terminal's Radio Interface declares under
+    :data:`NTN_TIMING` and ``gateway_timing`` what the gateway's does: ``{}`` switches the timing
+    of Release 17 on with the values the orbit gives, and ``None`` — the default — declares
+    nothing and leaves the engine's behaviour as it was. The terminal transmits at
+    ``terminal_tx_power_dbm``; the satellite feeds at ``satellite_tx_power_dbm``. The service
+    band is the narrow one over which a terminal's uplink closes.
+    """
+    if terminals is None:
+        terminals = {"ue": (0.0, 0.0, 1.5)}
+    prb = {"slot_duration_s": slot_s, "total_prbs": total_prbs}
+
+    def stack(declared: dict[str, Any] | None) -> dict[str, Any]:
+        return dict(prb) if declared is None else {**prb, NTN_TIMING: dict(declared)}
+
+    builder = ScenarioBuilder("timed-uplink", duration_s=duration_s)
+    builder.with_propagation(NTN_PROPAGATION)
+    gateway = interface(
+        "rf0", KA_BAND, stack="mac.prb_ofdma.v1", stack_params=stack(gateway_timing)
+    )
+    gateway = gateway.model_copy(
+        update={
+            "antenna": gateway.antenna.model_copy(
+                update={"type": "ant.directional.v1", "params": dict(WIDE_GATEWAY_DISH)}
+            )
+        }
+    )
+    builder.with_profiles(
+        profile(
+            "terminal",
+            NodeRole.TERMINAL,
+            interface(
+                "rf0",
+                NARROW_SERVICE_BAND,
+                tx_power_dbm=terminal_tx_power_dbm,
+                stack="mac.prb_ofdma.v1",
+                stack_params=stack(terminal_timing),
+            ),
+        ),
+        profile("gateway", NodeRole.GATEWAY, gateway),
+        profile(
+            "satellite",
+            NodeRole.SATELLITE,
+            interface("service", NARROW_SERVICE_BAND, tx_power_dbm=satellite_tx_power_dbm),
+            interface("feeder", KA_BAND, tx_power_dbm=satellite_tx_power_dbm),
+            mobility="mob.orbit.v1",
+        ),
+    )
+    builder.with_node("gw", "gateway", position=gateway_position_m)
+    for node_id, position in terminals.items():
+        builder.with_node(node_id, "terminal", position=position)
+        builder.with_link(
+            node_id,
+            "rf0",
+            "sat-1",
+            "service",
+            link_id=f"service-up-{node_id}",
+            role=LinkRole.SERVICE,
+        )
+        builder.with_link(
+            "sat-1",
+            "service",
+            node_id,
+            "rf0",
+            link_id=f"service-down-{node_id}",
+            role=LinkRole.SERVICE,
+        )
+    builder.nodes["sat-1"] = satellite_node() if satellite is None else satellite
+    builder.with_link("gw", "rf0", "sat-1", "feeder", link_id="feeder-up", role=LinkRole.FEEDER)
+    builder.with_link("sat-1", "feeder", "gw", "rf0", link_id="feeder-down", role=LinkRole.FEEDER)
+    for node_id in terminals:
+        if uplink_pps:
+            builder.with_flow(
+                f"uplink-{node_id}",
+                node_id,
+                "gw",
+                rate_pps=uplink_pps,
+                packet_size_bytes=packet_size_bytes,
+                mcs=0,
+            )
+    if downlink_pps:
+        builder.with_flow(
+            "downlink",
+            "gw",
+            next(iter(terminals)),
+            rate_pps=downlink_pps,
+            packet_size_bytes=packet_size_bytes,
+            mcs=0,
+        )
+    spec = builder.build().model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+    changes: dict[str, Any] = {}
+    if ground_origin is not None:
+        changes["ground_origin"] = GroundOrigin(
+            latitude_deg=ground_origin[0], longitude_deg=ground_origin[1]
+        )
+    if residual_s is not None:
+        changes["timing_advance_residual_s"] = residual_s
+    return spec.model_copy(update=changes) if changes else spec
+
+
 __all__ = [
     "ANTIPODE_PHASE_DEG",
     "BENT_PIPE_POWER_DBM",
+    "FR1_OFFSET_TC",
     "GATEWAY_DISH",
     "KA_BAND",
     "NARROW_SERVICE_BAND",
     "NTN_PROPAGATION",
+    "NTN_TIMING",
+    "SLOT_S",
+    "TC_S",
+    "WIDE_GATEWAY_DISH",
     "beam_index_by_the_orbits",
     "bent_pipe_scenario",
     "feeder_downlink",
     "feeder_interface",
+    "geostationary_constellation",
+    "ground_point_of_beam",
     "gateway_with_a_dish",
     "orbiting_constellation",
     "OVERHEAD_PHASE_DEG",
@@ -413,5 +616,6 @@ __all__ = [
     "satellite_profile",
     "single_pass_scenario",
     "TEST_CONSTELLATION_REF",
+    "timed_uplink_scenario",
     "two_satellite_constellation",
 ]

@@ -49,7 +49,7 @@ from wsim.contracts import (
     TrafficFlowSpec,
 )
 from wsim.contracts.twin import HandoverEventRecord, PrbAllocationEntry
-from wsim.engine_ref import measurements, prb, satellites
+from wsim.engine_ref import measurements, ntn_timing, prb, satellites
 from wsim.engine_ref.adjudication import PhyConfig, UnifiedAdjudicationChain, WantedChannel
 from wsim.engine_ref.channel import ChannelAuthority
 from wsim.engine_ref.dual_graph import (
@@ -64,6 +64,7 @@ from wsim.engine_ref.ir_readers import (
     PerLookupTable,
     StreamEvent,
 )
+from wsim.engine_ref.ntn_timing import InterfaceTiming, SentTiming
 from wsim.engine_ref.orbits import EARTH_RADIUS_M
 from wsim.engine_ref.physics import SPEED_OF_LIGHT_MPS, InterfererInterval, unit_vectors
 from wsim.engine_ref.primitives import (
@@ -194,9 +195,17 @@ class QueuedPacket:
     mcs: int
     generated_at_s: float
     link: LogicalLink | None = None
+    #: The first slot of the transmitting Radio Interface's frame in which the packet may be sent,
+    #: where the interface declares the timing of Release 17 (ADR-0015, "The timing of the radio
+    #: interface"); ``None`` when any slot may carry it.
+    earliest_slot: int | None = None
 
     def with_lineage(self, lineage: PacketLineage, link: LogicalLink | None = None) -> QueuedPacket:
         return replace(self, lineage=lineage, link=link)
+
+    def with_earliest_slot(self, earliest_slot: int | None) -> QueuedPacket:
+        """The packet bound for the slot it may next be sent in, under the timing of Release 17."""
+        return replace(self, earliest_slot=earliest_slot)
 
 
 @dataclass(eq=False)
@@ -226,6 +235,9 @@ class Transmission:
     #: short — and ``None`` while it is on the air. Where the signal travels, what it radiated
     #: keeps arriving for a delay after this.
     stopped_s: float | None = None
+    #: The timing of Release 17 the transmission was sent under, where its source declares it: the
+    #: slot it was sent in and what times a feedback or a retransmission from it.
+    timing: SentTiming | None = None
 
     @property
     def arrival_s(self) -> float:
@@ -361,6 +373,10 @@ class InterfaceRuntime:
     rng: SeededRng | None = None
     #: Scheduler state of an interface mounting ``mac.prb_ofdma.v1``; ``None`` on every other.
     prb: prb.PrbState | None = None
+    #: The timing of the radio interface of Release 17, where the interface declares it under
+    #: ``ntn_timing`` of its MAC and the scenario names a ``Constellation`` (ADR-0015, "The timing
+    #: of the radio interface"); ``None`` otherwise.
+    timing: InterfaceTiming | None = None
     # observability of the most recent adjudication
     last_sinr_db: float | None = None
     last_interference_dbm: float | None = None
@@ -490,6 +506,8 @@ class SimulationWorld:
                     self.seed, f"csma/{interface.node.node_id}/{interface.interface_id}"
                 )
         self._build_links()
+        # The timing of the radio interface is declared on an interface and read over its links.
+        ntn_timing.attach(self)
         self._assign_tdma_slots()
         faults.build_jammers(self)
         traffic.build_flows(self)
@@ -874,6 +892,9 @@ class SimulationWorld:
         extra.update(measurements.node_view(self, owners))
         extra.update(measurements.neighbor_view(self, owners))
         extra.update(self.satellites.node_view(owners))
+        # The timing advance and the scheduling offset, for an interface that declares the timing
+        # of Release 17 (ADR-0015, "The timing of the radio interface").
+        extra.update(ntn_timing.node_view(self, owners))
         # The residual of the Carrier Doppler Shift after the terminal's compensation is read
         # beside the shift: the scenario's parameter, zero unless it sets one (ADR-0015).
         shift = extra.get("satellite_carrier_doppler_shift_hz")

@@ -453,6 +453,8 @@ def test_a_scenario_spec_is_what_it_was() -> None:
         "constellation_ref",
         "ground_origin",
         "doppler_residual_hz",
+        # The timing of the radio interface (Release 17), by addition.
+        "timing_advance_residual_s",
     ]
 
 

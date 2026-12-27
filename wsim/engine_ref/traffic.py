@@ -27,6 +27,7 @@ from wsim.contracts import (
 )
 from wsim.engine_ref.adjudication import ChainVerdict
 from wsim.engine_ref.dual_graph import LogicalLink
+from wsim.engine_ref.ntn_timing import admit, give_up_process
 from wsim.engine_ref.primitives import (
     TRAFFIC_PRIMITIVE_IDS,
     CbrTraffic,
@@ -120,8 +121,14 @@ def generate_packet(world: SimulationWorld, flow: FlowRuntime) -> None:
     enqueue(world, world.nodes[entry.src_node_id], packet)
 
 
-def enqueue(world: SimulationWorld, node: NodeRuntime, packet: QueuedPacket) -> None:
-    """Route ``packet`` at ``node`` and queue it on the Radio Interface that forwards it."""
+def enqueue(
+    world: SimulationWorld, node: NodeRuntime, packet: QueuedPacket, *, admitted: bool = True
+) -> None:
+    """Route ``packet`` at ``node`` and queue it on the Radio Interface that forwards it.
+
+    Where the interface declares the timing of Release 17, a packet queued on it is admitted to
+    the first slot the interface may send it in (ADR-0015, "The timing of the radio interface");
+    a retransmission whose slot the verdict already fixed is queued with ``admitted`` false."""
     next_link = route(world, node, packet.dst_node_id)
     origin = (node.node_id, "")
     destination = (packet.dst_node_id, "")
@@ -153,6 +160,8 @@ def enqueue(world: SimulationWorld, node: NodeRuntime, packet: QueuedPacket) -> 
             None,
         )
         return
+    if admitted and source.timing is not None:
+        queued = admit(world, source, queued)
     source.queue.append(queued)
     schedule_next(world, source)
 
@@ -269,19 +278,44 @@ def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
 
 
 def next_slot_start(world: SimulationWorld, interface: InterfaceRuntime) -> float:
-    """Start of the next TDMA cell, at or after now, whose index is one of the TX slots."""
+    """Start of the next TDMA cell, at or after now, whose index is one of the TX slots.
+
+    The cells are those of the interface's own frame: shifted by its timing advance where it
+    declares the timing of Release 17 (ADR-0015, "The timing of the radio interface").
+    """
     params = interface.mac
     assert isinstance(params, TdmaParams)
     slot_s = params.slot_duration_s
     count = params.slots_per_frame
-    cell = math.floor(world.now / slot_s + 1e-9)
+    cell = math.floor(_in_frame(world, interface, world.now) / slot_s + 1e-9)
     starts = []
     for slot in interface.tx_slots:
-        start = (cell + (slot - cell) % count) * slot_s
+        index = cell + (slot - cell) % count
+        start = _in_gateway_frame(world, interface, index * slot_s)
         if start < world.now - 1e-12:
-            start += count * slot_s  # this frame's occurrence has passed: take the next frame's
+            start = _in_gateway_frame(world, interface, (index + count) * slot_s)
         starts.append(grid_instant(start))
     return min(starts) if starts else world.now + slot_s
+
+
+def _in_frame(world: SimulationWorld, interface: InterfaceRuntime, at_s: float) -> float:
+    """Where the instant ``at_s`` falls in the frame of ``interface``'s own transmissions, counted
+    from the origin of its slots."""
+    if interface.timing is None:
+        return at_s
+    from wsim.engine_ref import ntn_timing
+
+    return at_s - ntn_timing.slot_shift_s(world, interface, at_s)
+
+
+def _in_gateway_frame(world: SimulationWorld, interface: InterfaceRuntime, frame_s: float) -> float:
+    """The instant at which slot boundary ``frame_s`` of ``interface``'s frame occurs, in the time
+    of the world."""
+    if interface.timing is None:
+        return frame_s
+    from wsim.engine_ref import ntn_timing
+
+    return frame_s + ntn_timing.slot_shift_s(world, interface, frame_s)
 
 
 def record(
@@ -361,17 +395,30 @@ def deliver(world: SimulationWorld, packet: QueuedPacket, receiving: NodeRuntime
 
 
 def requeue_for_retry(
-    world: SimulationWorld, interface: InterfaceRuntime, packet: QueuedPacket
+    world: SimulationWorld,
+    interface: InterfaceRuntime,
+    packet: QueuedPacket,
+    *,
+    earliest_slot: int | None = None,
 ) -> bool:
-    """Queue an ARQ retransmission of a lost hop attempt; ``False`` once attempts are exhausted."""
+    """Queue an ARQ retransmission of a lost hop attempt; ``False`` once attempts are exhausted.
+
+    Where the interface declares the timing of Release 17, the attempt was carried by a HARQ
+    process: an abandoned packet gives its process up, and a repeated one is queued for the slot
+    the verdict fixed, ``earliest_slot`` (ADR-0015, "The timing of the radio interface").
+    """
     if packet.lineage.attempt_id >= interface.max_tx_attempts:
+        if interface.timing is not None:
+            give_up_process(interface, packet)
         return False
     retried = packet.with_lineage(world.tracker.retry(packet.lineage))
+    if interface.timing is not None:
+        retried = retried.with_earliest_slot(earliest_slot)
     world.emit(
         "arq_retransmission_scheduled",
         interface.target_id,
         transmission_id=packet.lineage.transmission_id,
         next_attempt_id=retried.lineage.attempt_id,
     )
-    enqueue(world, interface.node, retried)
+    enqueue(world, interface.node, retried, admitted=False)
     return True

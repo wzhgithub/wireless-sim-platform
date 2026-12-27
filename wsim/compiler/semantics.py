@@ -26,6 +26,7 @@ from wsim.compiler._topology import (
     require_interface,
     require_node,
 )
+from wsim.contracts.constellation import NTN_TIMING_PARAMETER as NTN_TIMING
 from wsim.contracts.constellation import Constellation
 from wsim.contracts.enums import (
     ChannelAuthorityMode,
@@ -310,6 +311,33 @@ def check_satellites(topology: ScenarioTopology, constellation: Constellation | 
                     "link_role": link.link_role.value,
                     "src_node_id": link.src_node_id,
                     "dst_node_id": link.dst_node_id,
+                },
+            )
+
+
+def check_ntn_timing(topology: ScenarioTopology, constellation: Constellation | None) -> None:
+    """The timing of the radio interface of Release 17 is declared under ``ntn_timing`` of a MAC
+    primitive and exists only in a scenario that names a ``Constellation`` (ADR-0015, "The timing
+    of the radio interface"): declared anywhere else, the scenario is refused before any compute,
+    since there is no satellite link for it to time."""
+    if constellation is not None:
+        return
+    for profile_id, profile in sorted(topology.spec.node_profiles.items()):
+        for interface in profile.interfaces:
+            declared = interface.protocol_stack.params.get(NTN_TIMING)
+            if declared is None:
+                continue
+            raise SemanticValidationError(
+                f"Radio Interface '{profile_id}/{interface.interface_id}' declares the"
+                f" timing of the radio interface under '{NTN_TIMING}', but the scenario names no"
+                " constellation:"
+                " the timing of Release 17 is that of a satellite link. Give the scenario"
+                " a"
+                " constellation_ref, or leave the declaration out",
+                details={
+                    "profile_id": profile_id,
+                    "interface_id": interface.interface_id,
+                    "parameter": NTN_TIMING,
                 },
             )
 

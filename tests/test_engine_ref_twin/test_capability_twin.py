@@ -92,6 +92,16 @@ NEW_OBSERVABLES = {
     "serving_satellite_node_id",
     "beam_handover_count",
     "satellite_handover_count",
+    # The timing of the radio interface (Release 17; ADR-0015, "The timing of the radio interface"):
+    # the timing advance and its components, the scheduling offset, and the HARQ processes of an
+    # interface that declares the timing.
+    "satellite_timing_advance_s",
+    "satellite_timing_advance_common_s",
+    "satellite_timing_advance_specific_s",
+    "satellite_timing_advance_residual_s",
+    "satellite_k_offset_slots",
+    "harq_processes_busy",
+    "harq_feedback_wait_s",
 }
 
 LEGACY_KNOBS = {
@@ -162,7 +172,7 @@ def test_the_manifest_keeps_its_sixteen_primitives_and_adds_five() -> None:
     assert {value[1] for value in declared.values()} == {"1.0.0"}
 
 
-def test_the_manifest_keeps_its_ten_observables_and_adds_twelve() -> None:
+def test_the_manifest_keeps_its_ten_observables_and_adds_nineteen() -> None:
     manifest = reference_capability_manifest()
 
     assert set(manifest.observables) >= LEGACY_OBSERVABLES

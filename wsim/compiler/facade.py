@@ -49,6 +49,7 @@ from wsim.compiler.semantics import (
     BoundAsset,
     check_channel_authority,
     check_keyed_sections,
+    check_ntn_timing,
     check_protocol_stacks,
     check_satellites,
     check_structure,
@@ -294,6 +295,7 @@ def compile_scenario(
     check_keyed_sections(expanded)
     check_structure(topology)
     check_satellites(topology, constellation)
+    check_ntn_timing(topology, constellation)
     for fault_id, fault in expanded.faults.items():
         expand_scope_over(fault.target_scope, topology, what=f"fault '{fault_id}' target_scope")
 

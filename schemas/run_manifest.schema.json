@@ -265,6 +265,19 @@
           "title": "Beam Handover Count",
           "type": "integer"
         },
+        "downlink_harq_wait_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Downlink Harq Wait S",
+          "type": "number"
+        },
+        "downlink_harq_wait_share": {
+          "default": 0.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Downlink Harq Wait Share",
+          "type": "number"
+        },
         "loss_ratio": {
           "default": 0.0,
           "maximum": 1.0,
@@ -330,6 +343,19 @@
           "default": 0.0,
           "minimum": 0.0,
           "title": "Throughput Bps",
+          "type": "number"
+        },
+        "uplink_harq_wait_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Uplink Harq Wait S",
+          "type": "number"
+        },
+        "uplink_harq_wait_share": {
+          "default": 0.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Uplink Harq Wait Share",
           "type": "number"
         }
       },

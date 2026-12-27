@@ -28,10 +28,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from wsim.contracts import FailureReasonCode
-from wsim.engine_ref import interference, knob_runtime, prb, traffic
+from wsim.engine_ref import interference, knob_runtime, ntn_timing, prb, traffic
 from wsim.engine_ref.adjudication import ChainVerdict
 from wsim.engine_ref.ntn_link import RadioLeg, is_satellite
-from wsim.engine_ref.primitives import CsmaParams
+from wsim.engine_ref.primitives import CsmaParams, TdmaParams
 from wsim.engine_ref.world import (
     PRIORITY_COMPLETION,
     PRIORITY_SIGNAL,
@@ -61,6 +61,11 @@ def on_tx_opportunity(world: SimulationWorld, payload: tuple[InterfaceRuntime, i
     """A TDMA TX slot of ``interface`` opened: transmit, then arm the next slot."""
     interface, epoch = payload
     interface.opportunity_pending = False
+    if interface.timing is not None:
+        # One frame of the interface went by: it counts in the measures of the timing (ADR-0015).
+        params = interface.mac
+        assert isinstance(params, TdmaParams)
+        ntn_timing.tick(interface, params.frame_duration_s)
     if epoch != interface.slot_table_epoch:
         # Armed on a slot table that has since been replaced: re-arm on the current one.
         traffic.schedule_next(world, interface)
@@ -97,11 +102,20 @@ def on_csma_attempt(world: SimulationWorld, interface: InterfaceRuntime) -> None
 
 
 def drain_queue(world: SimulationWorld, interface: InterfaceRuntime) -> None:
-    """Start the head-of-queue transmission, recording every attempt the MAC stops before it."""
+    """Start the head-of-queue transmission, recording every attempt the MAC stops before it.
+
+    Where the interface declares the timing of Release 17, the head of the queue is the first
+    packet its slot has come for and a HARQ process can carry, and nothing is sent while a signal
+    is arriving at an interface that does not transmit and receive at once (ADR-0015, "The timing
+    of the radio interface").
+    """
     for _ in range(len(interface.queue)):
-        if interface.busy:
+        if interface.busy or ntn_timing.blocks_transmit(world, interface):
             return
-        packet = interface.queue.pop(0)
+        sendable = 0 if interface.timing is None else ntn_timing.first_sendable(interface)
+        if sendable is None:
+            return
+        packet = interface.queue.pop(sendable)
         reason = pre_tx_failure(world, interface, packet)
         if reason is None:
             if start_data_tx(world, interface, packet):
@@ -118,6 +132,13 @@ def drain_queue(world: SimulationWorld, interface: InterfaceRuntime) -> None:
             None,
         )
         traffic.requeue_for_retry(world, interface, packet)
+
+
+def _leaves_on_a_service_link(packet: QueuedPacket) -> bool:
+    """Whether ``packet``'s next hop is over its sender's ``Service Link``: an uplink of a terminal
+    towards a satellite, as against a gateway's downlink over its ``Feeder Link``."""
+    link = packet.link
+    return link is not None and link.link_role.value == "service"
 
 
 def pre_tx_failure(
@@ -191,6 +212,25 @@ def start_data_tx(
         return False
     destination = departure.destination
     mcs = interface.mcs_override if interface.mcs_override is not None else packet.mcs
+    timing = None
+    if interface.timing is not None and departure.legs is not None:
+        # The transmission goes over a Transparent Payload under the timing of Release 17: a HARQ
+        # process carries it from the slot of the interface's own frame it is sent in.
+        route = ntn_timing.route_of(world, departure.legs, uplink=_leaves_on_a_service_link(packet))
+        interface.timing.route = route
+        timing = ntn_timing.timing_of_departure(
+            world,
+            interface,
+            route,
+            ntn_timing.slot_index_at(world, interface, world.now),
+            world.now,
+        )
+        try:
+            ntn_timing.take_process(interface, packet)
+        except AssertionError:
+            # No process can carry it after all: it waits, as one whose slot has not come.
+            traffic.enqueue(world, interface.node, packet, admitted=False)
+            return False
     tx = Transmission(
         kind="data",
         src=interface,
@@ -200,6 +240,7 @@ def start_data_tx(
         packet=packet,
         mcs=mcs,
         delay_s=departure.delay_s,
+        timing=timing,
     )
     interface.current_tx = tx
     world.active.append(tx)
@@ -243,6 +284,7 @@ def on_tx_end(world: SimulationWorld, tx: Transmission) -> None:
     interface = tx.src
     interference.end_transmission(world, tx)
     interface.current_tx = None
+    ntn_timing.note_transmission_end(interface, tx.end_s)
     if tx.kind == "data" and not world.delays_propagation:
         # Adjudicate with the state that applied while the packet was on the air: a Control Knob
         # commit waiting for this TX boundary is applied only afterwards, so the packet that
@@ -265,7 +307,11 @@ def on_rx_begin(world: SimulationWorld, tx: Transmission) -> None:
     assert reception is not None
     destination = reception.dst
     if reception.mac_failure is None:
-        blocked = FailureReasonCode.HALF_DUPLEX_BLOCKED if destination.busy else None
+        blocked = (
+            FailureReasonCode.HALF_DUPLEX_BLOCKED
+            if destination.busy or ntn_timing.blocks_receive(world, destination)
+            else None
+        )
         reception.mac_failure = blocked
         reception.receives = blocked is None
         if reception.receives:
@@ -310,6 +356,7 @@ def cut_transmission(world: SimulationWorld, tx: Transmission, reason: FailureRe
     interface, packet, reception = tx.src, tx.packet, tx.reception
     tx.finished = True
     interference.end_transmission(world, tx)
+    ntn_timing.note_transmission_end(interface, world.now)
     if interface.current_tx is tx:
         interface.current_tx = None
     if packet is None or reception is None:
@@ -347,7 +394,9 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
     target = (destination.node.node_id, destination.interface_id)
     if reception.mac_failure is not None:
         traffic.record(world, packet, source, target, reception.mac_failure, None)
-        traffic.requeue_for_retry(world, interface, packet)
+        traffic.requeue_for_retry(
+            world, interface, packet, earliest_slot=_released(interface, tx, False)
+        )
         return
     assert destination.chain is not None
     wanted = (
@@ -372,6 +421,7 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
         crc_stream_key=f"crc/{lineage.transmission_id}/a{lineage.attempt_id}",
     )
     _observe(world, destination, verdict)
+    ntn_timing.note_reception_end(destination, tx.arrival_end_s)
     prb.note_verdict(world, interface, destination, verdict)
     world.edges_evaluated += verdict.interferer_count
     delivered_e2e = verdict.delivered and traffic.deliver(world, packet, destination.node)
@@ -394,7 +444,21 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
     )
     knob_runtime.on_interface_idle(world, destination)
     if not verdict.delivered:
-        traffic.requeue_for_retry(world, interface, packet)
+        traffic.requeue_for_retry(
+            world, interface, packet, earliest_slot=_released(interface, tx, False)
+        )
+    else:
+        _released(interface, tx, True)
+
+
+def _released(interface: InterfaceRuntime, tx: Transmission, delivered: bool) -> int | None:
+    """Keep the HARQ process that carried the transport block of ``tx`` as Release 17 times it
+    after the verdict ``delivered``, and give the slot its retransmission may be sent in when the
+    verdict was negative; ``None`` where the interface declares no timing or the block was
+    acknowledged."""
+    if interface.timing is None or tx.timing is None:
+        return None
+    return ntn_timing.on_verdict(interface.timing.world, interface, tx, delivered)
 
 
 def _observe(world: SimulationWorld, destination: InterfaceRuntime, verdict: ChainVerdict) -> None:
