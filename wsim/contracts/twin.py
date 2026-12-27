@@ -702,19 +702,63 @@ class BiasRegressionRequest(TwinFrozenModel):
 
 class BiasRegressionResponse(TwinFrozenModel):
     """A fitted offset between a model's field and a measured walk: the field is a multiple of
-    the measurement plus a constant, as far as the points allow one to say."""
+    the measurement plus a constant, as far as the points allow one to say.
+
+    The line is fitted on part of the measured readings, and the rest are held out of the fit as a
+    ``Hold-out Error`` is taken: ``mae_db`` and ``rmse_db`` are the line's errors on the readings
+    it was fitted on, the ``held_out_`` errors are its errors on the readings it was not, and the
+    ``uncalibrated_`` errors are the field's own, before any calibration, on those same held-out
+    readings. An answer written before any reading was held out says so: none was.
+    """
 
     field_id: str = Field(min_length=1)
     sample_count: NonNegativeInt
+    """Every measured reading that lies on the field's grid, those fitted on and those held out
+    alike."""
     intercept_db: float
     slope: float
     r_squared: float | None = None
     """``None`` when there are too few distinct points for the fit to have one."""
     mae_db: NonNegativeFloat
+    """The error of the fitted line on the readings it was fitted on."""
     rmse_db: NonNegativeFloat
     corrected_field_id: str | None = None
     """The field with the fitted offset applied, when one was made."""
     confidence_level: ConfidenceLevel
+    held_out_count: NonNegativeInt = 0
+    """How many readings were held out of the fit. Zero for an answer written before any was."""
+    held_out_by: Literal["walk", "group"] | None = None
+    """How the held-out readings were chosen: whole walks, where more than one was given, or the
+    last part of the one walk by the order its readings were taken. ``None`` when none was held
+    out."""
+    uncalibrated_mae_db: NonNegativeFloat | None = None
+    """The error before any calibration, on the held-out readings: the field as it was, against
+    what was measured."""
+    uncalibrated_rmse_db: NonNegativeFloat | None = None
+    held_out_mae_db: NonNegativeFloat | None = None
+    """The ``Hold-out Error``: the error of the fitted line on the readings held out of the fit."""
+    held_out_rmse_db: NonNegativeFloat | None = None
+    measurement_kind: Literal["recorded", "synthetic_reference"] | None = None
+    """Whether the readings come from a measurement campaign or were made by a program as
+    synthetic reference data. ``None`` when what gave them did not say."""
+
+    @model_validator(mode="after")
+    def _its_hold_out_errors_go_with_its_count(self) -> Self:
+        held_out = self.held_out_count > 0
+        errors = (
+            self.uncalibrated_mae_db,
+            self.uncalibrated_rmse_db,
+            self.held_out_mae_db,
+            self.held_out_rmse_db,
+        )
+        if held_out != (self.held_out_by is not None) or any(
+            (error is not None) != held_out for error in errors
+        ):
+            raise ValueError(
+                "a fit that held out readings says how many, how they were chosen and its errors"
+                " on them; one that held out none says none of these"
+            )
+        return self
 
 
 class StationRecommendationRequest(TwinFrozenModel):

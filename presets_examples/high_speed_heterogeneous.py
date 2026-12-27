@@ -16,7 +16,7 @@ plaza — are kept in the venue and named in each node's ``metadata``.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 
 from presets_examples.venues._common import (
     Band,
@@ -546,7 +546,7 @@ def uavs() -> Iterator[_Terminal]:
     per_heading = UAV_COUNT // 4
     along = (EAST_END_M - WEST_END_M - UAV_SPEED_MPS * DURATION_S) / (per_heading - 1)
     across = (2.0 * HALF_WIDTH_M - UAV_SPEED_MPS * DURATION_S) / (per_heading - 1)
-    headings = (
+    headings: tuple[tuple[str, Callable[[int], Position], str], ...] = (
         (
             "hs-uav-east",
             lambda i: (WEST_END_M + along * i, -300.0 + 16.0 * i, _UAV_HEIGHT_M),

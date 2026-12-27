@@ -20,6 +20,9 @@ Conventions shared with the runtime bridge and the engine
   a passthrough token such as ``prop.passthrough.v1``; ``MEASURED_LOSS_TRACE`` requires one.
 * A MAC primitive is transmit-only when its id says so (``mac.tx_only.v1``); every other MAC
   primitive is assumed to run a receiver and is rejected on ``JAMMER`` nodes.
+* A MAC primitive is the one a station grants its uplink by when its id is ``mac.ul_grant.v1``;
+  it is mounted at both ends of a link (a station and the terminals that wait for its grants) or
+  at neither.
 * A ``windowed_event`` trigger whose ``event_kind`` names a raw per-packet callback
   (``on_packet_rx``, ``per_packet``, ...) is rejected regardless of its cooldown.
 * A preset's ``default_analyzers`` join ``BuildPlan.expanded_scenario.plugin_bindings``; the
@@ -55,10 +58,12 @@ Rules that fail closed
 
 from wsim.compiler._naming import (
     ORBIT_MOBILITY,
+    STATION_GRANTED_UPLINK_MAC,
     is_orbit_mobility,
     is_passthrough_propagation_model,
     is_raw_per_packet_trigger,
     is_rx_capable_mac,
+    is_station_granted_uplink_mac,
 )
 from wsim.compiler._target_ids import (
     GLOBAL_TARGET_ID,
@@ -84,6 +89,7 @@ __all__ = [
     "EngineCapability",
     "GLOBAL_TARGET_ID",
     "ORBIT_MOBILITY",
+    "STATION_GRANTED_UPLINK_MAC",
     "blackboard_owner_key",
     "build_plan_digest_payload",
     "check_host_requirements",
@@ -95,6 +101,7 @@ __all__ = [
     "is_passthrough_propagation_model",
     "is_raw_per_packet_trigger",
     "is_rx_capable_mac",
+    "is_station_granted_uplink_mac",
     "knob_owner_key",
     "load_preset_file",
     "node_target_id",

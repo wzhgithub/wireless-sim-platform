@@ -19,6 +19,16 @@ quantity the engine did not trace is absent — ``None`` — and never made up. 
 ``Physical Resource Block`` allocations, as one made on the containerized engine may not, answers
 the third tier with an empty list.
 
+Beside the windows, a folded run says of each ``Base Station`` over the whole run what it was
+granted and what it carried (:meth:`AggregatedRun.resources`): the blocks its scheduler granted,
+the blocks it had, the ``Resource Utilisation`` of the one over the other — the same share each
+window's ``prb_utilization`` is, over a longer time — and its ``Carrying Efficiency``, a payload
+divided by the blocks it was granted. The payload is what was delivered on the station's grants: a
+station that grants the uplink (:class:`StationResources` says which) is measured by what its
+terminals sent it and it handed on, and by what it sent its terminals; any other station, by what
+it sent that arrived, as it always was. A station that granted no blocks, as one whose access is
+not scheduled in blocks does not, has no carrying efficiency: there is nothing to divide by.
+
 The aggregated windows of a run are kept in memory by :class:`AggregationCache`, under the run and
 the window length, and never past a bound. Two runs share nothing there, and a cache that is
 cleared holds nothing.
@@ -38,6 +48,7 @@ from typing import Any, Protocol
 import numpy as np
 import numpy.typing as npt
 import pyarrow.parquet as pq
+from pydantic import Field
 
 from wsim.contracts import (
     BuildPlan,
@@ -66,8 +77,10 @@ from wsim.contracts.twin import (
     PlaybackMeta,
     PlaybackNodeInfo,
     PrbAllocationEntry,
+    Ratio,
     StationWindowSample,
     TerminalWindowSample,
+    TwinFrozenModel,
 )
 from wsim.engine_ref.primitives import build_mobility
 from wsim.runtime.trace import (
@@ -88,6 +101,9 @@ __all__ = [
     "AggregatedRun",
     "AggregationCache",
     "RunDirectory",
+    "RunResourcesResponse",
+    "StationResources",
+    "StationResourcesResponse",
     "TwinReplayService",
     "aggregate_run",
     "read_run_traces",
@@ -116,6 +132,12 @@ _NODE_STATE_EVENT = "node_state"
 _JAMMER_STATE_EVENT = "jammer_state"
 
 _PRB_ENTRY_FIELDS = ("slot_index", "node_id", "link_direction", "start_prb", "prb_count")
+#: The MAC by which a node is measured: it schedules its own queue by ``mac.prb_ofdma.v1``, and
+#: grants the uplinks of its terminals by ``mac.ul_grant.v1``.
+_SCHEDULING_MACS = frozenset({"mac.prb_ofdma.v1", "mac.ul_grant.v1"})
+#: The MAC by which a ``Base Station`` grants the uplink of its terminals. Both kinds of its
+#: grants are paid for from the station's blocks, so the hops of both directions are its payload.
+_UPLINK_GRANT_MAC = "mac.ul_grant.v1"
 _NODE_PREFIX = "node:"
 
 #: File-level metadata key under which ``plugins_examples.geometry_propagation`` writes what each
@@ -203,6 +225,8 @@ class RunTraces:
     """``Physical Resource Block`` s in a slot, by the node whose interface schedules them."""
     prb_slot_s: Mapping[str, float] = field(default_factory=dict)
     """Length of a slot of each such interface, in seconds."""
+    uplink_granting: frozenset[str] = frozenset()
+    """The nodes one of whose Radio Interfaces mounts ``mac.ul_grant.v1``."""
 
 
 def read_run_traces(manifest: RunManifest, source: ArtifactStore | RunSource | Path) -> RunTraces:
@@ -228,6 +252,7 @@ def read_run_traces(manifest: RunManifest, source: ArtifactStore | RunSource | P
     occlusions: list[OcclusionSample] = []
     prb_blocks: dict[str, int] = {}
     prb_slot_s: dict[str, float] = {}
+    uplink_granting: frozenset[str] = frozenset()
     try:
         plan = source.get_build_plan(manifest.build_plan_digest)
     except LookupError:
@@ -235,6 +260,7 @@ def read_run_traces(manifest: RunManifest, source: ArtifactStore | RunSource | P
     if plan is not None:
         scenario = plan.expanded_scenario
         prb_blocks, prb_slot_s = _prb_interfaces(scenario)
+        uplink_granting = _uplink_granting(scenario)
         for artifact in plan.materialized_irs:
             if artifact.kind is MaterializedIrKind.CHANNEL_TRACE_TENSOR:
                 occlusions.extend(
@@ -251,12 +277,14 @@ def read_run_traces(manifest: RunManifest, source: ArtifactStore | RunSource | P
         occlusions=tuple(occlusions),
         prb_blocks=prb_blocks,
         prb_slot_s=prb_slot_s,
+        uplink_granting=uplink_granting,
     )
 
 
 def _prb_interfaces(scenario: ScenarioSpec) -> tuple[dict[str, int], dict[str, float]]:
     """The ``Physical Resource Block`` s of a slot, and the length of a slot, by the node that
-    schedules them. Only a node with ``mac.prb_ofdma.v1`` on an interface has either."""
+    schedules them. Only a node with ``mac.prb_ofdma.v1`` or ``mac.ul_grant.v1`` on an interface
+    has either."""
     blocks: dict[str, int] = {}
     slots: dict[str, float] = {}
     for node_id, node in scenario.nodes.items():
@@ -264,11 +292,26 @@ def _prb_interfaces(scenario: ScenarioSpec) -> tuple[dict[str, int], dict[str, f
         if profile is None:
             continue
         for interface in profile.interfaces:
-            if interface.protocol_stack.type == "mac.prb_ofdma.v1":
+            if interface.protocol_stack.type in _SCHEDULING_MACS:
                 params = interface.protocol_stack.params
                 blocks[node_id] = int(params.get("total_prbs", 0))
                 slots[node_id] = float(params.get("slot_duration_s", 0.001))
     return blocks, slots
+
+
+def _uplink_granting(scenario: ScenarioSpec) -> frozenset[str]:
+    """The nodes one of whose Radio Interfaces mounts ``mac.ul_grant.v1``: the stations whose
+    blocks paid for the uplinks of their terminals as well as for their own packets."""
+    return frozenset(
+        node_id
+        for node_id, node in scenario.nodes.items()
+        for interface in (
+            scenario.node_profiles[node.profile_id].interfaces
+            if node.profile_id in scenario.node_profiles
+            else ()
+        )
+        if interface.protocol_stack.type == _UPLINK_GRANT_MAC
+    )
 
 
 def _occlusions_of(channel_trace: Path) -> Iterator[OcclusionSample]:
@@ -308,6 +351,93 @@ def _occlusions_of(channel_trace: Path) -> Iterator[OcclusionSample]:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class StationResources:
+    """What one ``Base Station`` was granted and carried over a whole run.
+
+    ``prb_granted`` counts the ``Physical Resource Block`` s its scheduler granted and
+    ``prb_available`` those of every slot of the run, so ``resource_utilisation`` is the share of
+    its blocks that were granted, as each window's is of that window's; the mean of the windows is
+    the run's own share only when the run is a whole number of windows of one length, since a run
+    that ends inside a window leaves a shorter last one, measured against a whole window's blocks.
+
+    ``payload_delivered_bytes`` is the payload delivered on those blocks, and which hops are the
+    station's depends on how its access is scheduled:
+
+    * A station that mounts ``mac.ul_grant.v1`` is granted blocks in both directions — for the
+      packets of its own queue and for the uplinks of its terminals — so its payload is what was
+      delivered between it and its terminals. What it sent a terminal is delivered when it
+      arrives. What a terminal sent it is delivered when the station hands the packet on and that
+      arrives, or when the station is where the packet was bound for. A packet a terminal sent
+      that the station then lost on its way on, or still holds when the run ends, is not carried.
+    * Any other station, as one mounting ``mac.prb_ofdma.v1`` alone, is granted blocks for its own
+      packets only, so its payload is what it sent that arrived, whoever received it: what its
+      terminals send it by a schedule of their own used none of its blocks.
+
+    The ``Carrying Efficiency`` is that payload divided by the blocks the station was granted:
+    ``None`` when it was granted none, since there is then nothing to divide by.
+    """
+
+    node_id: str
+    prb_granted: int
+    prb_available: float
+    payload_delivered_bytes: int
+
+    @property
+    def resource_utilisation(self) -> float:
+        return self.prb_granted / self.prb_available if self.prb_available else 0.0
+
+    @property
+    def carrying_efficiency_bytes_per_prb(self) -> float | None:
+        if self.prb_granted <= 0:
+            return None
+        return self.payload_delivered_bytes / self.prb_granted
+
+
+# ---------------------------------------------------------------------------
+# What a run's stations were granted and carried, as the gateway answers it
+# ---------------------------------------------------------------------------
+
+
+class StationResourcesResponse(TwinFrozenModel):
+    """What one ``Base Station`` of a run was granted and carried over the whole run.
+
+    ``prb_granted`` counts the ``Physical Resource Block`` s its scheduler granted and
+    ``prb_available`` those of every slot of the run. ``resource_utilisation`` is the share of the
+    latter that were granted — the measure of the windowed playback, over the whole run — and
+    ``carrying_efficiency_bytes_per_prb`` the payload delivered on its grants divided by their
+    number of blocks: for a station that grants the uplink, what it sent its terminals and what its
+    terminals sent it and it handed on; for any other station, what it sent that arrived. It is
+    absent when it was granted none.
+    """
+
+    node_id: str = Field(min_length=1)
+    prb_granted: int = Field(ge=0)
+    prb_available: float = Field(ge=0.0)
+    resource_utilisation: Ratio = 0.0
+    payload_delivered_bytes: int = Field(ge=0)
+    carrying_efficiency_bytes_per_prb: float | None = None
+    """``None`` for a station that granted no blocks: there is nothing to divide its payload by."""
+
+
+class RunResourcesResponse(TwinFrozenModel):
+    """A run's stations' resources over the whole run, and how many ``Cell Handover`` it had."""
+
+    run_id: str = Field(min_length=1)
+    handover_count: int = Field(ge=0)
+    stations: tuple[StationResourcesResponse, ...] = ()
+
+
+def _blocks_available(run: AggregatedRun, node_id: str) -> float:
+    """The blocks a station's scheduler had over the whole run: those of one slot, as many times as
+    the run holds slots; ``0.0`` for a station that schedules no blocks."""
+    blocks = run.traces_prb_blocks.get(node_id, 0)
+    if not blocks:
+        return 0.0
+    slot_s = run.traces_prb_slot_s.get(node_id, 0.0)
+    return blocks * math.floor(run.duration_s / slot_s + 1e-9) if slot_s > 0.0 else 0.0
+
+
 @dataclass
 class AggregatedRun:
     """A run folded into windows: the arrays the three tiers of the playback read.
@@ -335,6 +465,12 @@ class AggregatedRun:
     """Every ``Physical Resource Block`` span the engine traced, each with its window."""
     handovers: tuple[tuple[int, HandoverEventRecord], ...]
     columns: dict[str, Any]
+    traces_prb_blocks: Mapping[str, int] = field(default_factory=dict)
+    """``Physical Resource Block`` s in a slot, by the station whose interface schedules them."""
+    traces_prb_slot_s: Mapping[str, float] = field(default_factory=dict)
+    """Length of a slot of each such station's interface, in seconds."""
+    traces_uplink_granting: frozenset[str] = field(default_factory=frozenset)
+    """The nodes one of whose Radio Interfaces mounts ``mac.ul_grant.v1``."""
 
     @property
     def window_s(self) -> float:
@@ -354,6 +490,32 @@ class AggregatedRun:
         if not 0 <= index < self.frame_count:
             raise IndexError(f"window {index} is not one of the {self.frame_count} of this run")
         return _frame(self, index)
+
+    def resources(self) -> tuple[StationResources, ...]:
+        """What each ``Base Station`` was granted and carried over the whole run, in station order.
+
+        The blocks a station granted are those of every ``prb_allocation`` its scheduler traced,
+        and the blocks it had are those of every slot of the run: a station that schedules no
+        blocks had none and granted none. The payload is the one :class:`StationResources` describes
+        for how the station's access is scheduled; it is divided by the blocks only where there
+        are any.
+        """
+        granting = self.traces_uplink_granting
+        return tuple(
+            StationResources(
+                node_id=node_id,
+                prb_granted=int(round(self.columns["prb_granted"][:, column].sum())),
+                prb_available=_blocks_available(self, node_id),
+                payload_delivered_bytes=int(
+                    round(
+                        self.columns["access_bytes" if node_id in granting else "downlink_bytes"][
+                            :, column
+                        ].sum()
+                    )
+                ),
+            )
+            for column, node_id in enumerate(self.stations)
+        )
 
     def detail(self, window_idx: int, node_id: str) -> PlaybackDetailResponse:
         """One node in one window: its ``Physical Resource Block`` s and its packets."""
@@ -478,6 +640,7 @@ class _Folder:
             "attached",
             "downlink_bytes",
             "uplink_bytes",
+            "access_bytes",
             "prb_utilization",
             "load",
             "throughput",
@@ -487,6 +650,7 @@ class _Folder:
             "latency_sum",
             "latency_count",
             "prb_used",
+            "prb_granted",
             "handovers",
             "rsrp",
             "radio_count",
@@ -523,6 +687,9 @@ class _Folder:
             prb=tuple(self.prb),
             handovers=tuple(self.handovers),
             columns=c,
+            traces_prb_blocks=dict(self.traces.prb_blocks),
+            traces_prb_slot_s=dict(self.traces.prb_slot_s),
+            traces_uplink_granting=frozenset(self.traces.uplink_granting),
         )
 
     # -- the packet trace --------------------------------------------------------
@@ -580,11 +747,17 @@ class _Folder:
             keep = (ends >= 0) & delivered & (ends < len(self.stations))
             c[target] += self._cells(windows[keep], ends[keep], size[keep])
         # A terminal attached to a station: the two had a hop between them in the window.
-        one_is_station = ((src >= 0) & (src < len(self.stations)) & (dst >= len(self.stations))) | (
-            (dst >= 0) & (dst < len(self.stations)) & (src >= len(self.stations))
-        )
-        station_end = np.where(src < len(self.stations), src, dst)[one_is_station]
+        station_to_terminal = (src >= 0) & (src < len(self.stations)) & (dst >= len(self.stations))
+        terminal_to_station = (dst >= 0) & (dst < len(self.stations)) & (src >= len(self.stations))
+        one_is_station = station_to_terminal | terminal_to_station
+        station_end_of = np.where(src < len(self.stations), src, dst)
+        station_end = station_end_of[one_is_station]
         terminal_end = np.where(src < len(self.stations), dst, src)[one_is_station]
+        # What a station delivered to a terminal, and what a terminal sent it that the station
+        # then handed on intact: its payload. A hop between two stations is counted for neither.
+        arrived_here = terminal_to_station & delivered
+        access = (station_to_terminal | (arrived_here & self._handed_on(arrived_here))) & delivered
+        c["access_bytes"] += self._cells(windows[access], station_end_of[access], size[access])
         pairs = np.unique(
             np.stack((windows[one_is_station], station_end, terminal_end), axis=1), axis=0
         )
@@ -615,6 +788,30 @@ class _Folder:
         self._packet_accounting(size, windows, done, first, arrived, last_window)
         self._radio(windows, src, dst, sinr)
         self._retransmissions(windows, src, dst)
+
+    def _handed_on(self, arrived: npt.NDArray[np.bool_]) -> npt.NDArray[np.bool_]:
+        """Whether each hop that arrived at a station from a terminal was handed on by the station.
+
+        A station that grants the uplink delivers what a terminal sends it only by handing the
+        packet on: the hop the station then makes with it must have arrived. Where the station is
+        where the packet was bound for, the hop that reached it is the delivery. A packet the
+        station lost on its way on, or still holds when the run ends, was not handed on.
+
+        ``arrived`` marks the hops that arrived; the answer is ``True`` only where it does.
+        """
+        records = self.traces.records
+        arrived_hops = {
+            (record.lineage.flow_packet_id, record.lineage.hop_id)
+            for record in records
+            if record.delivered_hop
+        }
+        handed_on = np.zeros(len(records), dtype=bool)
+        for which in np.flatnonzero(arrived):
+            record = records[which]
+            handed_on[which] = record.delivered_e2e or (
+                (record.lineage.flow_packet_id, record.lineage.hop_id + 1) in arrived_hops
+            )
+        return handed_on
 
     def _cells(
         self, windows: npt.NDArray[np.int64], nodes: npt.NDArray[np.int64], weights: Any
@@ -779,6 +976,9 @@ class _Folder:
                 scheduler = event.target_id.removeprefix("iface:").partition(":")[0]
                 busy.setdefault((window, scheduler), set()).add(entry.slot_index)
                 granted[(window, scheduler)] = granted.get((window, scheduler), 0) + entry.prb_count
+                granted_column = self.station_column.get(scheduler)
+                if granted_column is not None:
+                    c["prb_granted"][window, granted_column] += entry.prb_count
             elif kind == _HANDOVER_EVENT:
                 record = _handover_of(at, event.target_id, payload)
                 if record is None:

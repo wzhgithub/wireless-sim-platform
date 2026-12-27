@@ -28,6 +28,7 @@ from presets_examples.venues import (
     store_lab_fields,
 )
 from presets_examples.venues.campus_binjiang import reference_document
+from presets_examples.venues.lab_studio import VENUE_VERSION as LAB_VERSION
 from wsim.contracts import (
     ArtifactIntegrityError,
     CoverageFieldResponse,
@@ -77,10 +78,11 @@ def test_the_platform_ships_four_twin_venues_and_the_corridor_of_the_high_speed_
         "厂房",
         "高速异构走廊",
     ]
-    # The park was rebuilt from the reference page after it was first shipped, and a stored
-    # version of a venue keeps the content it was first stored with: the rebuilt park is a
-    # version of its own.
-    assert [venue.version for venue in venues] == ["2.0.0", "1.0.0", "1.0.0", "1.0.0", "1.0.0"]
+    # The park was rebuilt from the reference page after it was first shipped, and the
+    # laboratory's walks were marked as synthetic reference data after it was first shipped. A
+    # stored version of a venue keeps the content it was first stored with, so each is a version
+    # of its own.
+    assert [venue.version for venue in venues] == ["2.0.0", "1.0.0", LAB_VERSION, "1.0.0", "1.0.0"]
 
 
 @pytest.mark.parametrize("venue_id", list(VENUE_BUILDERS))

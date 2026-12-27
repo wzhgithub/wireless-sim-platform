@@ -222,6 +222,18 @@ class VenueKind(StrEnum):
     HIGH_SPEED_CORRIDOR = "high_speed_corridor"
 
 
+class LoadLevel(StrEnum):
+    """How a scenario's traffic stands against the capacity of its network (Q37).
+
+    A ``Scenario Preset`` that is built in several levels states the one each of its scenarios
+    was built for; the engine does not measure it, so a scenario that states none is unstated.
+    """
+
+    WITHIN_CAPACITY = "within_capacity"
+    AT_THE_EDGE = "at_the_edge"
+    OVER_CAPACITY = "over_capacity"
+
+
 class RealtimeEventType(StrEnum):
     """The five kinds of ``RealtimeEvent`` of the Real-Time Event IDL v1."""
 
