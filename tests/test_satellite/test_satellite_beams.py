@@ -649,6 +649,10 @@ def test_a_satellite_grants_blocks_on_its_feeder_link_wherever_its_feeder_statio
     results = adapter.collect_results()
     delivered = {record.dst_node_id for record in results.packet_records if record.delivered_hop}
     assert delivered == {"ue", "gateway"}
+    # The Feeder Station is no terminal of the constellation: the run measures the service of the
+    # terminal alone, and does not report the station, whose link the beams do not carry, as a
+    # terminal without service.
+    assert [record.node_id for record in results.terminal_service] == ["ue"]
 
 
 def test_a_link_between_two_satellites_is_granted_blocks_from_the_interface_s_own_cell() -> None:

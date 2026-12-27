@@ -436,23 +436,30 @@ class SatelliteGeometry:
         self._terminal: TerminalParameters | None = None
 
     def _read_links(self) -> None:
-        """Index, by ground node, the links that join it to a satellite, and give each of a
+        """Index, by ground node, the links that join it to a satellite and that the satellite's
+        beams carry — its ``Service Link`` s, through which the node is served — and give each of a
         satellite's scheduling interfaces its cells: a budget of blocks for each beam when its beams
-        serve the links the interface carries, and the one cell of any interface otherwise."""
+        serve the links the interface carries, and the one cell of any interface otherwise.
+
+        A link the beams do not carry (:data:`LINKS_OUTSIDE_THE_BEAMS`) joins a ``Feeder Station``
+        or another satellite to the satellite. Such a node is not served through the beams, is not
+        observed or measured as a terminal, and its link is granted the interface's own cell."""
         if self._links is not None:
             return
         world = self._world
         links: dict[str, dict[str, SatelliteLink]] = {}
         served_by_beams: set[tuple[str, str]] = set()
         for link in sorted(world.logical.links.values(), key=lambda item: item.link_id):
+            carried = link.link_role not in LINKS_OUTSIDE_THE_BEAMS
             for ground_id, ground_interface, satellite_id, satellite_interface in (
                 (link.src_node_id, link.src_interface_id, link.dst_node_id, link.dst_interface_id),
                 (link.dst_node_id, link.dst_interface_id, link.src_node_id, link.src_interface_id),
             ):
                 if satellite_id not in self._satellites or ground_id in self._satellites:
                     continue
-                if link.link_role not in LINKS_OUTSIDE_THE_BEAMS:
-                    served_by_beams.add((satellite_id, satellite_interface))
+                if not carried:
+                    continue
+                served_by_beams.add((satellite_id, satellite_interface))
                 interface = world.interface((ground_id, ground_interface))
                 links.setdefault(ground_id, {}).setdefault(
                     satellite_id,
@@ -891,9 +898,10 @@ class SatelliteGeometry:
     # -- results ------------------------------------------------------------------
 
     def terminal_service_records(self) -> tuple[TerminalServiceRecord, ...]:
-        """The measures of each node on the ground linked to a satellite, for the run's results:
-        its share of time with service, its seconds without, its two counts of handovers kept
-        apart, and its traffic over the flows it is an end of."""
+        """The measures of each node on the ground that a ``Service Link`` joins to a satellite, for
+        the run's results: its share of time with service, its seconds without, its two counts of
+        handovers kept apart, and its traffic over the flows it is an end of. A ``Feeder Station``,
+        joined by a ``Feeder Link``, is not a terminal and is not measured."""
         world = self._world
         now = world.now
         flows_of: dict[str, set[str]] = {}
