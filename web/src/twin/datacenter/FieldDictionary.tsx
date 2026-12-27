@@ -6,6 +6,11 @@
  * the models and the trace schemas themselves each time it is asked, so a field added to a model
  * appears here with the next request. The console searches what it answered and writes it to a
  * file — with every cell a spreadsheet would read as a formula made safe first.
+ *
+ * Each field says what stands behind it, the glossary's Data Origin: the gateway answers it beside
+ * every field, and the page names it in Chinese in a column of its own and writes it to the file.
+ * A field that is not a quantity — an identifier, a digest, a unit — has nothing behind it, and
+ * the column says so with a dash.
  */
 
 import { useMemo, useState } from "react"
@@ -13,7 +18,7 @@ import type { ReactElement } from "react"
 import { ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { Button, DataTable, Input, LabeledField, Panel, SelectBox } from "../../ui/kit"
 import { csvText, jsonDocument, saveTextFile } from "./exports"
-import { FIELD_EXPORT_COLUMNS, fieldRow, filterFields } from "./datacenterLogic"
+import { FIELD_EXPORT_COLUMNS, fieldOriginWords, fieldRow, filterFields } from "./datacenterLogic"
 import type { DataDictionaryFieldJson, DataDictionaryJson } from "./datacenterApi"
 
 /** How many fields a page lists; a larger dictionary is counted whole and listed in part. */
@@ -106,7 +111,7 @@ export function FieldDictionary({ dictionary, failure, onReload }: FieldDictiona
           {listed.length === 0 ? (
             <p className="text-sm leading-6 text-muted-foreground">没有符合这些条件的字段。</p>
           ) : (
-            <DataTable caption="字段字典表" bare columns={["字段", "来源", "类型", "单位", "说明", ""]} tableClassName="text-xs">
+            <DataTable caption="字段字典表" bare columns={["字段", "来源", "类型", "单位", "说明", "数据来源", ""]} tableClassName="text-xs">
               {listed.map((field) => (
                 <tr key={fieldKey(field)}>
                   <td className="font-mono">{field.path}</td>
@@ -114,6 +119,8 @@ export function FieldDictionary({ dictionary, failure, onReload }: FieldDictiona
                   <td className="font-mono">{field.type}</td>
                   <td>{field.unit ?? "—"}</td>
                   <td className="text-muted-foreground">{field.description === "" ? "—" : field.description}</td>
+                  {/* The glossary's Data Origin: what stands behind the field and who computed it, as the gateway answers it; nothing for a field that is not a quantity. */}
+                  <td>{fieldOriginWords(field.origin) ?? "—"}</td>
                   <td className="text-right">
                     <Button variant="ghost" size="sm" aria-label={`查看样例 ${field.path}（${titleOfSource(field.source_id)}）`} onClick={() => setSampleOf(fieldKey(field))}>
                       查看样例

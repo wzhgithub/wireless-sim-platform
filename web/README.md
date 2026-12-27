@@ -335,6 +335,16 @@ scene or the plan at once.
   node's slots, say in a sentence that their numbers are the engine's statistics of the run and
   not estimates; a terminal's serving station, which the access lines are drawn from, is the
   engine's own finding.
+- **Every field of the Run Data Center's dictionary says what stands behind it.** The gateway
+  answers the Data Origin of each field beside it (`origin`, `GET /api/v1/twin/data-dictionary`),
+  and the field dictionary shows it in a column of its own, 数据来源 (`FieldDictionary.tsx`): which
+  of the five things the glossary names stands behind the value and who computed it, in Chinese —
+  配置, 由几何推导, 仿真引擎统计 · 仿真引擎, 由真实采集数据资产推导 · 实测, 网络身份或事件 — and an
+  estimate is marked 估算, so that it is never read as an exact value (`fieldOriginWords`). A field
+  that is not a quantity — an identifier, a digest, a unit, a statement of confidence — has nothing
+  behind it, the gateway answers no origin for it, and the column says so with a dash. The CSV
+  download writes the origin in the gateway's own words in three columns (`origin_kind`,
+  `origin_computed_by`, `origin_is_estimate`), and the JSON download keeps each field whole.
 - **Who computed a coverage field** is read from the gateway's answer alone, never chosen by the
   console: the field's `source` names who traced it and its grid's `method` names who was asked.
   The panel, the legend in the dock and the drawer of the data origin all take their words from
