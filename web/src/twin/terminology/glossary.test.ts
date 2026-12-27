@@ -64,6 +64,35 @@ const A_PROPAGATION_PATH_OR_A_BLOCKAGE = ["直视", "视距", "楼宇遮挡", "�
 const A_RATIO_OR_A_LOSS = ["SINR", "RSRQ", "信噪比", "信噪干扰比", "传播损耗", "耦合损耗", "路损"]
 const A_CELL_OR_A_STATION = ["服务小区", "服务基站"]
 
+/**
+ * The names the glossary says to avoid, in the Chinese a pack could reach for them. The glossary's
+ * lists are in English and the packs are written in Chinese, so without these readings the
+ * comparison cannot see 资源块 filed for a Physical Resource Block, 吞吐量 for an Effective
+ * Throughput or a heatmap for a Coverage Field. Each key is the glossary's own name, with the
+ * qualifier it gives it: a name read "(alone)" is avoided as the bare word — a subject's compound
+ * that says what it is, `NR PRB 资源块`, is not the bare word — and any other is avoided also as
+ * the end of a longer word, since Chinese builds a thing's name on the word for the thing.
+ */
+const AVOIDED_IN_CHINESE: Readonly<Record<string, readonly string[]>> = {
+  "Resource block (alone)": ["资源块"],
+  "throughput (alone)": ["吞吐量"],
+  "Heatmap (its drawing)": ["热图", "热力图"],
+  "propagation map": ["传播场"],
+  "Load": ["负载"],
+}
+
+/** Whether a word a pack files is a name the glossary says to avoid, read in Chinese; the name it refuses, or null. */
+function avoidedNameInChinese(alias: string): string | null {
+  const word = alias.trim()
+  for (const [name, readings] of Object.entries(AVOIDED_IN_CHINESE)) {
+    const bare = /\(alone\)$/.test(name)
+    if (readings.some((reading) => (bare ? word === reading : word.endsWith(reading)))) {
+      return name
+    }
+  }
+  return null
+}
+
 describe("the vocabularies the console ships, read against GLOSSARY.md", () => {
   let glossary: readonly GlossaryTerm[] = []
   beforeAll(async () => {
@@ -120,12 +149,20 @@ describe("the vocabularies the console ships, read against GLOSSARY.md", () => {
     (_id, profile) => {
       // A subject's own word for a thing is kept where it names the thing, but not when it is a
       // name the glossary says to avoid: `gNB` and `UE` are not filed by any pack, whatever a
-      // subject calls a base station or a terminal.
+      // subject calls a base station or a terminal. The glossary's lists are in English, and the
+      // words the packs are written in are read against it in Chinese as well.
       const avoided = new Set(glossary.flatMap((term) => term.avoid.map((word) => word.trim().toLowerCase())))
-      const filed = Object.values(profile.aliases).flatMap((aliases) => aliases.map((alias) => alias.trim().toLowerCase()))
-      expect(filed.filter((alias) => avoided.has(alias))).toEqual([])
+      const filed = Object.values(profile.aliases).flatMap((aliases) => aliases.map((alias) => alias.trim()))
+      expect(filed.filter((alias) => avoided.has(alias.toLowerCase()))).toEqual([])
+      expect(filed.filter((alias) => avoidedNameInChinese(alias) !== null)).toEqual([])
     },
   )
+
+  it("reads the Chinese names to avoid off the glossary: each is the reading of a name the glossary lists", () => {
+    const listed = new Set(glossary.flatMap((term) => term.avoid.map((word) => word.trim().toLowerCase())))
+    // A key keeps the glossary's qualifier, which the reading of the name depends on.
+    expect(Object.keys(AVOIDED_IN_CHINESE).filter((name) => !listed.has(withoutReason(name).toLowerCase()))).toEqual([])
+  })
 
   it("names each thing in the plain words of the record's Q12: a base station, a terminal, a pedestrian, a vehicle, a robot dog", () => {
     const plain = BUILTIN_TERMINOLOGY_PROFILES.find((profile) => profile.profile_id === PLAIN_PROFILE_ID)

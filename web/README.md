@@ -49,7 +49,10 @@ this README (which names utilities only to speak of them).
   corrected where the table filed a word under a term whose thing it does not name: a blockage by a
   building and a propagation path are not a `Logical Link`, the ratio of signal to interference and
   noise and a propagation loss are not the received power, and the name of one term is never filed
-  under another (`glossary.test.ts` reads every pack against `GLOSSARY.md` itself). A corrected
+  under another (`glossary.test.ts` reads every pack against `GLOSSARY.md` itself). A name the
+  glossary says to avoid is left out of every pack in its Chinese reading as well as in English:
+  the bare 资源块, 吞吐量, a heatmap (热图, 场强热图), 传播场 and 负载, which the glossary's lists
+  name in English alone. A corrected
   copy carries a version of its own, and of two vocabularies offered under one id — the console's
   copy and one the gateway stores — the one with the greater version stands; so a gateway seeded
   before the correction, which answers the earlier words under the same id, does not put them back.

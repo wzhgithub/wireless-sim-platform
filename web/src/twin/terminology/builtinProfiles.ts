@@ -15,9 +15,11 @@
  * ratio of signal to interference and noise and a propagation loss are not the received power, and
  * the name of one term is not filed under another. A name the glossary lists as one to avoid is
  * left out as well, even where a subject used it for the thing: no pack files `gNB` for a base
- * station or `UE` for a terminal. `./glossary.test.ts` reads every pack against
- * `GLOSSARY.md` itself. A pack corrected here carries a version of its own, so that it stands over
- * the copy a gateway seeded before the correction answers under the same id (`offeredProfiles`).
+ * station or `UE` for a terminal, and none files the bare 资源块, 吞吐量 or a heatmap, which are
+ * the Chinese the glossary's lists are read in. `./glossary.test.ts` reads every pack against
+ * `GLOSSARY.md` itself, in its English names and in their Chinese readings. A pack corrected here
+ * carries a version of its own, so that it stands over the copy a gateway seeded before the
+ * correction answers under the same id (`offeredProfiles`).
  *
  * The console labels things with these the moment it opens. What the gateway stores under
  * GET /api/v1/twin/terminology is offered beside them, and takes the place of a copy with the same
@@ -196,7 +198,7 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
       "mob.waypoints.v1": ["闭环轨迹", "路线"],
       "trafficflowspec": ["业务(视频/监控/普通)"],
       "effective throughput": ["有效吞吐量", "有效速率"],
-      "physical resource block": ["资源块", "物理资源块"],
+      "physical resource block": ["物理资源块"],
       "queue_depth": ["排队包数"],
       "attempt_id": ["重传"],
       "rx_power_dbm": ["RSRP"],
@@ -243,7 +245,7 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
       "venue obstacle": ["遮挡物", "障碍", "隔断", "设备"],
       "mob.waypoints.v1": ["航点", "步行轨迹", "运行路线", "驻留"],
       "trafficflowspec": ["多路视频回传", "并发业务"],
-      "effective throughput": ["吞吐量", "有效吞吐量"],
+      "effective throughput": ["有效吞吐量"],
       "physical resource block": ["资源池", "资源竞争"],
       "queue_depth": ["待发队列", "排队数据"],
       "attempt_id": ["协议重传"],
@@ -264,7 +266,7 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
       "twin snapshot": ["快照"],
       "artifact export": ["导出本次预测 CSV", "导出对照", "导出 250 窗"],
       "web console": ["场景工作台", "演示区", "离线工作台"],
-      "coverage field": ["覆盖场", "传播场", "内场覆盖"],
+      "coverage field": ["覆盖场", "内场覆盖"],
       "jobstatus": ["待运行", "已暂停", "已完成", "正在计算"],
     },
   },
@@ -360,7 +362,7 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
       "twin snapshot": ["状态快照", "想定库"],
       "artifact export": ["轨迹与指标导出"],
       "web console": ["仿真工作台"],
-      "coverage field": ["空间覆盖场", "场强热图"],
+      "coverage field": ["空间覆盖场"],
       "jobstatus": ["在线", "失联", "运行中", "已暂停"],
     },
   },
