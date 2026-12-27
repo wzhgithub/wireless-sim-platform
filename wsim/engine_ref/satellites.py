@@ -26,8 +26,9 @@ What is the engine's own here, and each part kept apart from the adjudication of
   a ``Cell Handover`` by beam — counted and traced on its own, apart from a ``Satellite
   Handover``, which a ``Control Policy Plugin`` decides by writing ``routing.next_hop`` on the
   terminal (:func:`note_route_change` in :mod:`wsim.engine_ref.measurements`).
-* Whether each terminal had service — a serving satellite it can see — is kept over the run, and
-  with the two counts of handovers goes into the run's results (:func:`terminal_service_records`).
+* Whether each terminal had service — a serving satellite it can see, with one of its beams over
+  it — is kept over the run, and with the two counts of handovers goes into the run's results
+  (:func:`terminal_service_records`).
 * A satellite enters the ``Interference Coupling`` only while a node on the ground can see it
   (:class:`SatelliteChannelAuthority`). That is a cut by geometry — the Earth stands between the
   two or it does not — and never by the ``Logical Link`` graph: a satellite above the horizon is
@@ -252,7 +253,8 @@ class ServiceState:
     beam_index: int | None = None
     """The ``Beam`` of the node's serving satellite it stood in at the last sample, if any."""
     served: bool | None = None
-    """Whether the node had service at the last sample: a serving satellite it can see."""
+    """Whether the node had service at the last sample: a serving satellite it can see, with a
+    beam over it."""
     sampled_at_s: float = -1.0
     """The instant of the last sample; negative before the first."""
     served_s: float = 0.0
@@ -751,6 +753,11 @@ class SatelliteGeometry:
         Returns the traced ``(target id, payload)`` in node and satellite order: one
         :data:`GEOMETRY_EVENT` each. Between two instants the node is taken to have had the service
         it had at the earlier one, so the seconds of service and of no service are counted.
+
+        A node has service when the satellite serving it is in sight of it and one of its beams
+        holds it: that is when the satellite's scheduler grants the node blocks and the node
+        receives its power. A satellite in sight of a node that stands in none of its beams gives
+        it neither, and the node has no service, however long the satellite stays visible.
         """
         self._read_links()
         assert self._ground_ids is not None
@@ -763,7 +770,8 @@ class SatelliteGeometry:
                 for satellite_id in self.candidates_of(node_id, now)
             }
             serving = self.serving_satellite(node_id)
-            served = serving is not None and observations[serving].visible
+            reached = None if serving is None else observations[serving]
+            served = reached is not None and reached.visible and reached.beam is not None
             self._account_service(state, served, now)
             if serving is not None:
                 self._follow_the_beam(state, node_id, serving, observations[serving].beam, now)

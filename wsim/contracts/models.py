@@ -582,10 +582,15 @@ class TerminalServiceRecord(FrozenModel):
     "Consequences").
 
     A terminal has service while the ``Satellite Node`` that serves it is in sight of it — at or
-    above the constellation's minimum elevation, with the Earth not between them. ``service_share``
-    is the share of the run's time it had service, ``served_s`` and ``no_service_s`` the seconds on
-    each side, which add up to the run's duration. Its ``Cell Handover`` s by beam — passages from
-    one ``Beam`` of its satellite to the next, as the beams sweep over it — and its ``Satellite
+    above the constellation's minimum elevation, with the Earth not between them — and one of its
+    ``Beam`` s holds the terminal. That is when the satellite grants the terminal ``Physical
+    Resource Block`` s and the terminal receives its power; a satellite in sight of a terminal
+    that stands in none of its beams gives it neither, and the terminal has no service. Each beam
+    covers a few tens of kilometres and moves with its satellite, so a terminal is held by a
+    satellite's beams for seconds of a pass that lasts minutes. ``service_share`` is the share of
+    the run's time it had service, ``served_s`` and ``no_service_s`` the seconds on each side,
+    which add up to the run's duration. Its ``Cell Handover`` s by beam — passages from one
+    ``Beam`` of its satellite to the next, as the beams sweep over it — and its ``Satellite
     Handover`` s are counted apart, in ``beam_handover_count`` and ``satellite_handover_count``.
     Its traffic is counted over the flows it is an end of: the packets sent, those that arrived
     intact at their final destination, the share lost, the rate at which the intact ones arrived

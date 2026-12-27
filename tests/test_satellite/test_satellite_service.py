@@ -4,8 +4,10 @@ measures it did not have before: the share of time a terminal has service, the s
 has none, and the count of its changes of beam and of satellite, kept apart").
 
 Everything is read from the run's results and its event trace, at the public seams. The facts the
-tests pin come from the mathematics of orbits: a satellite sets below the constellation's minimum
-elevation at an instant the orbits fix, and from then on the terminal linked to it has no service.
+tests pin come from the mathematics of orbits and from the layout of the beams, not from the engine:
+a terminal has service while the satellite that serves it is in sight of it and one of its beams
+holds it, which is when the engine grants it blocks and the terminal receives its power. A satellite
+in sight of a terminal whose beams reach elsewhere gives it none, however long it stays visible.
 """
 
 from __future__ import annotations
@@ -32,15 +34,17 @@ from test_satellite.support import (
 )
 from test_satellite.test_satellite_beams import (
     SWEEP_PHASE_DEG,
+    TERMINAL_EAST_M,
     sweep_scenario,
 )
 from test_satellite.test_satellite_beams import prepared as prepared_sweep
 from wsim.compiler import compile_scenario
 from wsim.contracts import LinkRole, NodeRole
-from wsim.contracts.constellation import Constellation
+from wsim.contracts.constellation import PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG, Constellation
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
+from wsim.engine_ref.beams import layout_of, satellite_axes, uv_coordinates
+from wsim.engine_ref.orbits import ground_position_m, local_axes, satellite_state
 from wsim.engine_ref.orbits import is_visible as satellite_is_visible
-from wsim.engine_ref.orbits import satellite_state
 from wsim.runtime import run_simulation
 from wsim.store import SqliteArtifactStore
 
@@ -66,6 +70,17 @@ def setting_time_s(constellation: Constellation, duration_s: float) -> float:
         ):
             last_seen = at_s
     return last_seen
+
+
+def beam_holds(constellation: Constellation, place_m: Any, at_s: float) -> bool:
+    """Whether a beam of the constellation's first satellite holds the place ``place_m``, in metres
+    in the frame fixed to the Earth, at ``at_s``: by the mathematics of orbits and the layout the
+    beams of TR 38.821, and by nothing of the engine."""
+    shell = constellation.shells[0]
+    state = satellite_state(shell, 0, 0, at_s)
+    layout = layout_of(constellation, shell.altitude_km, band=constellation.service_band)
+    u, v = uv_coordinates(state.position_m, satellite_axes(state), place_m)
+    return layout.beam_at(float(u), float(v)) is not None
 
 
 def two_satellite_constellation() -> Constellation:
@@ -189,26 +204,68 @@ def events_of(adapter: ReferenceDiscreteEventAdapter, kind: str) -> list[Any]:
 def test_a_terminal_that_has_service_for_part_of_a_run_has_the_rest_in_its_seconds_without() -> (
     None
 ):
-    """The terminal is linked to a satellite that sets 25 s into a run of 60 s. Its seconds with
-    service and its seconds without add up to the run's duration, its share of service is the
-    first over the whole, and the service ends when the orbits say the satellite sets."""
+    """The satellite of the sweep stays in sight of the terminal for the whole run of 28 s, but its
+    beams pass over the terminal once, from about 1 s to about 24 s in. The terminal has service
+    for those seconds — found by the mathematics of orbits and the layout of the beams, and not by
+    the engine — and for the rest of the run it has none, though it still sees the satellite: the
+    beams are elsewhere, and they carry nothing to the terminal. Its seconds with service and its
+    seconds without add up to the run's duration, and its share of service is the first over the
+    whole."""
+    spec = sweep_scenario()
+    constellation = orbiting_constellation(phase_offset_deg=SWEEP_PHASE_DEG)
+    adapter = prepared_sweep(spec, constellation)
+    east, _, up = local_axes(PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG)
+    place = ground_position_m(PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG) + TERMINAL_EAST_M * east
+    place = place + 1.5 * up
+
+    adapter.step_until(spec.duration_s)
+
+    record = record_of(adapter, "ue")
+    # The engine samples the terminal at every refresh of the coupling, the run's time from each
+    # sample to the next being counted as the terminal stood at the sample.
+    samples = round(spec.duration_s / REFRESH_S)
+    held = [step for step in range(samples) if beam_holds(constellation, place, step * REFRESH_S)]
+    first_s, last_s = held[0] * REFRESH_S, (held[-1] + 1) * REFRESH_S
+    assert first_s == pytest.approx(1.0, abs=1.5)
+    assert last_s == pytest.approx(24.0, abs=1.5)
+    assert held == list(range(held[0], held[-1] + 1))  # one passage of the footprint, no more
+    assert record.served_s == pytest.approx(last_s - first_s, abs=REFRESH_S)
+    assert record.no_service_s == pytest.approx(spec.duration_s - record.served_s, abs=1e-9)
+    assert record.served_s + record.no_service_s == pytest.approx(spec.duration_s, abs=1e-9)
+    assert record.service_share == pytest.approx(record.served_s / spec.duration_s, abs=1e-9)
+    assert 0.78 < record.service_share < 0.86
+    assert adapter.snapshot_views(["node:ue"])["node:ue"].extra["satellite_visible"]["sat-1"]
+
+
+def test_a_terminal_that_sees_its_satellite_from_outside_every_beam_has_no_service() -> None:
+    """The satellite stands 13.5° of phase past the park's zenith, about 1,300 km from the
+    terminal: in sight of it for 23 s of a run of 60 s, at and above the minimum elevation. Its
+    beams cover about a hundred kilometres about the point beneath it and never reach the terminal,
+    which is granted no blocks and receives no power from it. Sight alone is not service: the run
+    counts no second of service for the terminal, and the whole run as seconds without."""
     duration_s = 60.0
     constellation = orbiting_constellation(phase_offset_deg=SETTING_PHASE_DEG)
     adapter = prepared(service_scenario(duration_s=duration_s), constellation)
+    adapter.step_until(0.0)
+
+    view = adapter.snapshot_views(["node:ue"])["node:ue"].extra
+    assert view["satellite_visible"]["sat-1"] is True
+    assert "sat-1" not in view["satellite_beam_index"]
+    assert "sat-1" not in view["satellite_rx_power_dbm"]
 
     adapter.step_until(duration_s)
 
-    record = record_of(adapter, "ue")
     sets_at_s = setting_time_s(constellation, duration_s)
-    assert 20.0 < sets_at_s < 30.0  # about 25 s in, by the orbits
-    assert record.served_s == pytest.approx(sets_at_s + REFRESH_S, abs=REFRESH_S)
-    assert record.no_service_s == pytest.approx(duration_s - record.served_s, abs=1e-9)
-    assert record.served_s + record.no_service_s == pytest.approx(duration_s, abs=1e-9)
-    assert record.service_share == pytest.approx(record.served_s / duration_s, abs=1e-9)
-    assert 0.38 < record.service_share < 0.42
+    assert 20.0 < sets_at_s < 30.0  # about 25 s in sight, by the orbits
+    record = record_of(adapter, "ue")
+    assert record.served_s == pytest.approx(0.0)
+    assert record.no_service_s == pytest.approx(duration_s)
+    assert record.service_share == pytest.approx(0.0)
 
 
 def test_a_terminal_whose_satellite_is_overhead_has_service_the_whole_run() -> None:
+    """The satellite passes over the park: the terminal stands under its central beam, and has
+    service for the whole of the short run."""
     adapter = prepared(
         service_scenario(duration_s=3.0, phase_offset_deg=30.0), orbiting_constellation()
     )
@@ -275,7 +332,9 @@ def test_a_satellite_handover_is_counted_and_traced_apart_from_a_change_of_beam(
     assert event.payload["reason"] == "the policy decided"
     record = record_of(adapter, "ue")
     assert record.satellite_handover_count == 1
-    assert record.service_share == pytest.approx(1.0)  # both satellites were in sight throughout
+    # Both satellites reached the terminal throughout, in sight and with a beam over it, before
+    # and after the handover.
+    assert record.service_share == pytest.approx(1.0)
 
 
 def test_a_change_of_beam_is_counted_on_its_own_and_never_as_a_change_of_satellite() -> None:

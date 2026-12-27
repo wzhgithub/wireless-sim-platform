@@ -48,6 +48,7 @@ from wsim.contracts.constellation import Constellation
 from wsim.contracts.models import BuildPlan
 from wsim.contracts.protocols import ReadOnlyBlackboard
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
+from wsim.engine_ref.adapter import DEFAULT_COUPLING_REFRESH_INTERVAL_S as REFRESH_S
 from wsim.runtime import CENTRALIZED_STATE_KEY, TickBatchedControlBridge, load_entrypoint
 
 NEXT_HOP = "routing.next_hop"
@@ -661,6 +662,9 @@ def test_a_scenario_binding_the_policy_without_a_trigger_is_refused() -> None:
 
 
 def test_without_the_policy_a_terminal_stays_with_the_satellite_its_links_name_first() -> None:
+    """With no policy bound, the terminal stays with ``sat-1`` after its beams have swept past it,
+    although ``sat-2``'s hold it and both satellites stay in sight. From then on it has no service,
+    and the run counts the rest of its seconds as seconds without."""
     spec = crossing_scenario(policy_bound=False)
 
     adapter = engine_for(spec)
@@ -668,7 +672,12 @@ def test_without_the_policy_a_terminal_stays_with_the_satellite_its_links_name_f
 
     assert ue_extra(adapter)["serving_satellite_node_id"] == S1
     assert S1 not in ue_extra(adapter)["satellite_rx_power_dbm"]  # its beams have left the terminal
+    assert S2 in ue_extra(adapter)["satellite_rx_power_dbm"]
     assert adapter.collect_results().terminal_service[0].satellite_handover_count == 0
+    record = adapter.collect_results().terminal_service[0]
+    assert 0.0 < record.served_s < 3.0  # until sat-1's beams left the terminal, about 1.4 s in
+    assert record.no_service_s == pytest.approx(spec.duration_s - record.served_s, abs=1e-9)
+    assert record.service_share == pytest.approx(record.served_s / spec.duration_s, abs=1e-9)
 
 
 def test_a_terminal_is_handed_to_the_satellite_whose_beams_now_hold_it() -> None:
@@ -686,7 +695,8 @@ def test_a_terminal_is_handed_to_the_satellite_whose_beams_now_hold_it() -> None
             break
     assert left_at_s is not None and 1.0 < left_at_s < 3.0  # about two seconds in, by the orbits
 
-    adapter, replay = run_with_policy(crossing_scenario())
+    spec = crossing_scenario()
+    adapter, replay = run_with_policy(spec)
 
     (event,) = handover_events(adapter)
     assert event.target_id == UE
@@ -699,7 +709,13 @@ def test_a_terminal_is_handed_to_the_satellite_whose_beams_now_hold_it() -> None
     record = adapter.collect_results().terminal_service[0]
     assert record.satellite_handover_count == 1
     assert record.beam_handover_count >= 1  # counted apart, under the new satellite
-    assert record.service_share == pytest.approx(1.0)  # both satellites were in sight throughout
+    # Before the handover sat-1's beams held the terminal and after it sat-2's do. In between —
+    # from the moment sat-1's beams left the terminal until the handover took effect, within one
+    # decision period and a frame — the terminal was served by a satellite that no longer reached
+    # it, and the run counts that gap, to the sampling period, and nothing else, as seconds
+    # without service.
+    assert 0.0 <= record.no_service_s <= step_s + FRAME_S + REFRESH_S
+    assert record.service_share == pytest.approx(1.0 - record.no_service_s / spec.duration_s)
     assert ue_extra(adapter)["serving_satellite_node_id"] == S2
     decided = [entry.actions for entry in replay if entry.actions]
     assert len(decided) == 1 and decided[0][0].target_id == UE
