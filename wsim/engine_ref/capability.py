@@ -58,8 +58,12 @@ NS3_BASELINE_ID = "wsim-reference-python-1.0.0"
 #: that made it. The satellite line's tier of links raised it to 1.2.0: in a scenario that names a
 #: ``Constellation`` a reception begins when its signal arrives, a packet over a ``Transparent
 #: Payload`` is judged once at the ground, and the channel of TR 38.811 judges the links between
-#: the satellites and the ground (ADR-0015). A scenario on the ground gives the results it gave.
-ADAPTER_VERSION = "1.2.0"
+#: the satellites and the ground (ADR-0015). The timing of the radio interface raised it to 1.3.0:
+#: the beams that judge a packet are read in the frame the geometry reads them in, so a scenario
+#: with satellites gives other results than before, whether or not an interface declares the
+#: timing. A scenario on the ground gives the results it gave; a run of any scenario that is made
+#: again receives a new run id, as at each raise before (ADR-0015, "Consequences").
+ADAPTER_VERSION = "1.3.0"
 #: ``ir_schema_version`` accepted by every reader.
 SUPPORTED_IR_VERSION = "1.0"
 

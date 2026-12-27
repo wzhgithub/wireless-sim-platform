@@ -594,6 +594,9 @@ def _write_sent_timing(sent: SentTiming | None) -> dict[str, int | float | bool]
         "k_offset": sent.k_offset,
         "round_trip_s": sent.round_trip_s,
         "uplink": sent.uplink,
+        # Whether the block left on a process whose feedback is switched off: no process then
+        # waits for its verdict, and a lost block is asked for again after the round trip.
+        "feedback_off": sent.feedback_off,
     }
 
 
@@ -1194,6 +1197,8 @@ def _read_sent_timing(state: Any, where: str) -> SentTiming | None:
         k_offset=_whole(_field(table, "k_offset"), f"{where}.timing.k_offset"),
         round_trip_s=_number(_field(table, "round_trip_s"), f"{where}.timing.round_trip_s"),
         uplink=_flag(_field(table, "uplink"), f"{where}.timing.uplink"),
+        # Absent in a state written before it was kept: the feedback was on.
+        feedback_off=_flag(_field(table, "feedback_off", optional=True) or False, where),
     )
 
 

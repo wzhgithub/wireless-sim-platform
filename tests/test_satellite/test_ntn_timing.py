@@ -24,6 +24,7 @@ geometry, computed in the test from the ephemeris and never taken from the engin
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from pathlib import Path
 from typing import Any
@@ -646,10 +647,81 @@ def test_two_runs_with_one_seed_give_the_same_results_and_a_resumed_run_the_same
         checkpoint.unlink(missing_ok=True)
 
 
-def test_a_checkpoint_written_in_another_layout_is_refused() -> None:
+def test_a_resumed_run_with_the_feedback_off_repeats_a_lost_block_after_the_round_trip() -> None:
+    """A checkpoint carries whether a block in flight left on a process whose feedback is switched
+    off. Without it a resumed run would hold the process for a verdict that never comes and repeat
+    the block at once; the run resumed from the checkpoint repeats it after the round trip, as the
+    whole run does (TR 38.821 clause 7.2.2)."""
+    spec = timed_uplink_scenario(
+        terminal_timing={"feedback_disabled_processes": list(range(16)), "k_offset_slots": 12},
+        duration_s=0.04,
+        uplink_pps=100.0,
+        terminal_tx_power_dbm=-100.0,
+    )
+    whole = run(spec)
+    split = prepared(spec)
+    split.step_until(0.015)
+    checkpoint = Path(__file__).parent / "ntn_timing_feedback_off_checkpoint.tmp"
+    try:
+        split.save_checkpoint(checkpoint)
+        written = json.loads(checkpoint.read_bytes())
+        in_flight = [
+            tx
+            for tx in written["state"]["transmissions"]
+            if tx["packet"] is not None and not tx["finished"]
+        ]
+        assert in_flight, "no block was in flight at the checkpoint"
+        assert all(tx["timing"]["feedback_off"] for tx in in_flight)
+        resumed = ReferenceDiscreteEventAdapter()
+        resumed.load_checkpoint(checkpoint, hashlib.sha256(checkpoint.read_bytes()).hexdigest())
+        resumed.prepare(compile_satellite_plan(spec), {}, 42)
+        resumed.step_until(spec.duration_s)
+        after = 0.015
+        assert records_of(resumed) == [
+            record for record in records_of(whole) if record.sim_time_s >= after
+        ]
+        for kind in ("signal_arrived", "arq_retransmission_scheduled"):
+            assert events_of(resumed, kind) == [
+                event for event in events_of(whole, kind) if event.sim_time_s >= after
+            ]
+    finally:
+        checkpoint.unlink(missing_ok=True)
+
+
+def test_the_engine_that_times_the_interface_is_a_new_version_and_keeps_a_new_layout_of_state() -> (
+    None
+):
+    """What the engine computes changed for a scenario with satellites — the timing of Release 17
+    and the correction of the frame the beams are read in — so a run stored before and a run
+    stored after must not share an engine image digest, which names the adapter's version; and the
+    state a checkpoint keeps gained the timing, so its layout is a new one."""
+    from wsim.engine_ref.capability import ADAPTER_VERSION
     from wsim.engine_ref.checkpoint_state import STATE_FORMAT
 
+    assert ADAPTER_VERSION == "1.3.0"
     assert STATE_FORMAT == "wsim.engine_ref.world/4"
+
+
+def test_a_checkpoint_written_in_another_layout_is_refused() -> None:
+    """A checkpoint whose state is written in the layout before the timing of Release 17,
+    ``wsim.engine_ref.world/3``, is refused before any of it is read into a world."""
+    from wsim.engine_ref.checkpoint_state import STATE_FORMAT
+
+    whole = prepared(timed_uplink_scenario(terminal_timing={"k_offset_slots": 12}, duration_s=0.03))
+    whole.step_until(0.012)
+    checkpoint = Path(__file__).parent / "ntn_timing_layout.tmp"
+    try:
+        whole.save_checkpoint(checkpoint)
+        document = json.loads(checkpoint.read_bytes())
+        assert document["state"]["format"] == STATE_FORMAT
+        document["state"]["format"] = "wsim.engine_ref.world/3"
+        data = json.dumps(document).encode()
+        checkpoint.write_bytes(data)
+        resumed = ReferenceDiscreteEventAdapter()
+        with pytest.raises(SchemaValidationError, match=r"wsim\.engine_ref\.world/3"):
+            resumed.load_checkpoint(checkpoint, hashlib.sha256(data).hexdigest())
+    finally:
+        checkpoint.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
