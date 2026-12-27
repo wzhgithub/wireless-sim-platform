@@ -270,6 +270,18 @@ _Avoid_: Doppler (alone), Doppler offset, frequency drift
 The width of the band over which a terminal's motion spreads what it receives on a terrestrial link. It sets how fast the fading varies and carries no sign.
 _Avoid_: Doppler (alone), fading bandwidth, Doppler bandwidth
 
+**Timing Advance (定时提前)**:
+The time by which a `Terminal Node` starts uplink frame `k` before the downlink frame `k` it receives, so that a `Base Station` hears every terminal of a `Beam` at the start of the slot its grant named. Over a satellite the terminal computes it from its own position and the satellite's `Ephemeris`: its own part is twice the delay of its `Service Link`, the common part twice the delay of the `Feeder Link`, and what the compensation leaves out is the scenario's residual.
+_Avoid_: TA (alone), uplink offset, timing correction
+
+**Scheduling Offset (调度偏移)**:
+The number of slots, `K_offset`, that Release 17 puts between a grant and the uplink slot it names, and between a downlink block and the slot in which its acknowledgement is sent, so that neither comes before the round trip of the link allows. Over a satellite it is taken per `Beam`, as the least number of slots that covers the round trip between the `Base Station` and the reference point of the beam.
+_Avoid_: K_offset (alone), scheduling delay, grant offset
+
+**HARQ Process (HARQ 进程)**:
+One of a `Terminal Node`'s parallel processes of hybrid automatic repeat request, each holding one transport block from the slot it was sent in until its feedback could have returned and a retransmission could have been granted. The round trip of a satellite link is many slots, so the `Scheduling Offset` lengthens the time a process is held, and the feedback may be switched off process by process; a block then lost is asked for again by the radio link control. It is a state machine of the `Simulation Engine` and never a `Control Policy Plugin`'s.
+_Avoid_: HARQ channel, HARQ entity, retransmission process
+
 **Resource Utilisation (资源块利用率)**:
 The share of a `Base Station`'s `Physical Resource Block`s that were granted, counted as granted whether or not each carried payload.
 _Avoid_: Load, PRB usage, utilisation (alone)
