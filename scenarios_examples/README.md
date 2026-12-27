@@ -12,7 +12,7 @@ silently stop working.
 | `red_blue_jamming.yaml` | `ScenarioSpec` | The `wsim.red-blue-jamming` preset bundle: two blue terminals with a flow between them and a red pulsed jammer, whose `jam.reactive` controller stands by until a blue reception is adjudicated |
 | `plain_link_sweep.json` | `ExperimentSpec` | The same scenario swept over the path-loss exponent (2.5, 3.0, 3.5) |
 | `measured_link_replay.yaml` | `ScenarioSpec` | A point-to-point link replayed from an ingested measured loss trace (`MEASURED_LOSS_TRACE`): the trace, not a propagation model, is the only loss authority |
-| `leo_single_pass.yaml` | `ScenarioSpec` | The first validation experiment of the satellite line (ADR-0015): one terminal at the park and one pass of a satellite of the Starlink shell at 550 km, under the `starlink-gen1` constellation; no traffic, and the curves of the pass in the run's event trace |
+| `leo_single_pass.yaml` | `ScenarioSpec` | The first validation experiment of the satellite line (ADR-0015): one terminal at the park and one pass of a satellite of the Starlink shell at 550 km, under the `starlink-gen1` constellation, with the terminal's traffic carried to a gateway through the satellite; the curves of the pass in the run's event trace and the curve of throughput against time in the run's delivery curve |
 | `leo_bent_pipe.yaml` | `ScenarioSpec` | A packet judged over a `Transparent Payload`: a terminal and a gateway at the park joined through one satellite of Starlink by its `Service Link` and its `Feeder Link`, under the channel of TR 38.811 (`prop.ntn_38_811.v1`), with the delay of both legs in every record |
 
 Raw exports and Binding Maps that an example needs are kept under `data/`: the loss trace of
@@ -46,8 +46,9 @@ delivers 10 of its 10 packets, and its power loop steps the terminals' transmit 
 each decision instant where a change is still needed;
 `red_blue_jamming.yaml` delivers 3 of its 5 packets: the first ones get through while the red
 jammer stands by, and once a blue reception has been adjudicated the jammer's pulses keep the rest
-from arriving. The same document and the same seed always give the same run id and the same
-results; `--seed <n>` runs another seed.
+from arriving. `leo_single_pass.yaml` delivers 84 of its 10,000 packets, in the seconds around the
+closest approach of the pass (below). The same document and the same seed always give the same run
+id and the same results; `--seed <n>` runs another seed.
 
 ## Replaying measured data
 
@@ -68,22 +69,25 @@ a plugin. The asset is registered once per store; `wsim ingest` of the same file
 
 ## Satellites: one pass over the park
 
-`leo_single_pass.yaml` is the first validation experiment of the satellite line (ADR-0015). It names
-the first generation of Starlink (`starlink-gen1@1.0.0`, one of the four `Constellation` presets in
-`presets_examples/constellations.py`) and declares one of its satellites as a `Satellite Node`: plane
-66, satellite 5 of the first orbital shell (`shell-550-53`, 550 km, 53°). One terminal stands at the
-assumed place of the park, 30° north and 120° east, said in `ground_origin`; the two are joined by a
-`Service Link` in Ku band. Nothing is transmitted: the experiment is the geometry alone, and the
-run's `Confidence Level` is `model_assumption`. How a packet is judged over a satellite link is
-the next example, `leo_bent_pipe.yaml`.
+`leo_single_pass.yaml` is the first validation experiment of the satellite line (ADR-0015; Q35). It
+names the first generation of Starlink (`starlink-gen1@1.0.0`, one of the four `Constellation`
+presets in `presets_examples/constellations.py`) and declares one of its satellites as a
+`Satellite Node`: plane 20, satellite 19 of the first orbital shell (`shell-550-53`, 550 km, 53°).
+One terminal and one gateway stand at the assumed place of the park, 30° north and 120° east, said
+in `ground_origin`, joined through the satellite by its `Service Link` and its `Feeder Link` under
+the channel of TR 38.811 (`prop.ntn_38_811.v1`). The run's `Confidence Level` is
+`model_assumption`. How a packet is judged over the satellite is the next example,
+`leo_bent_pipe.yaml`, which this one now shares its assumptions with: a VSAT of TR 38.821 at the
+terminal, a dish of 45 dBi at the gateway, and a satellite feeding in Ka band.
 
 With the phases the preset gives its shell at the start of the simulation, that satellite rises over
-the park at about 562 s, passes closest at about 943 s at 88° of elevation, and sets at about 1324 s;
-the scenario runs for 1,400 s to hold the whole pass. The engine traces what the terminal sees of the
-satellite — its elevation, slant range, one-way delay and `Carrier Doppler Shift`, and whether it is
-visible — at every refresh of its coupling, every 0.1 s, as `satellite_geometry` events in the run's
-event trace. The same document and the same seed always write the same curves; the tests hold them
-where 3GPP and the geometry fix them (`tests/test_satellite/test_leo_single_pass.py`).
+the park at about 1151 s, passes closest at about 1398.8 s at 89.6° of elevation, and sets at about
+1647 s; the scenario runs for 1,700 s to hold the whole pass. The engine traces what the terminal
+sees of the satellite — its elevation, slant range, one-way delay and `Carrier Doppler Shift`, and
+whether it is visible — at every refresh of its coupling, every 0.1 s, as `satellite_geometry`
+events in the run's event trace, and traces the gateway's view of the satellite beside them. The
+same document and the same seed always write the same curves; the tests hold them where 3GPP and
+the geometry fix them (`tests/test_satellite/test_leo_single_pass.py`).
 
 A gateway serves the curves of a run as one series per terminal and satellite, in time order:
 
@@ -104,16 +108,80 @@ with SqliteArtifactStore(store_root) as store:
     samples = [
         {"sim_time_s": event.sim_time_s, **event.payload}
         for event in read_event_trace_parquet(path)
-        if event.event_kind == "satellite_geometry"
+        if event.event_kind == "satellite_geometry" and event.target_id == "node:ue"
     ]
 ```
 
+### The curve of throughput against time
+
+Two flows run from 1,150 s to 1,650 s, over the whole pass and a little beyond: the terminal sends
+the gateway 10 packets a second and the gateway sends the terminal 10 packets a second, 128 bytes
+each at MCS 0. What became of them, second by second, is the run's **delivery curve**: a row for
+every second of the run with the packets offered, delivered and lost in that second, the share
+lost, the bytes delivered and the throughput they make, and the mean delay of the delivered packets
+from their generation to their arrival. A packet counts in the second in which it was generated. The
+runner computes the curve from the run's packet records and its `packet_generated` events and
+archives it beside the traces of every run over a `Constellation`, as the `delivery_curve` entry of
+the `RunManifest`'s `artifact_checksums` (`wsim.runtime.delivery_curve`). The rows add up to the
+run's own summary: 10,000 packets offered, 84 delivered, 9,916 lost.
+
+The pass delivers in five seconds and in no other:
+
+| Second | Packets offered | Delivered | Lost | Share lost | Throughput | Mean delay |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1396 | 20 | 4 | 16 | 0.80 | 4,096 bit/s | 7.386 ms |
+| 1397 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.386 ms |
+| 1398 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.385 ms |
+| 1399 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.385 ms |
+| 1400 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.386 ms |
+
+In every other second from 1,150 s to 1,649 s all 20 packets offered are lost, with the share lost
+at 1.00, and no packet is offered before or after. The delivered packets arrive between 1,396.80 s
+and 1,400.91 s, around the closest approach of the pass; their mean SINR is 21.3 dB, from 10.9 dB
+to 30.5 dB. Their mean delay of 7.386 ms is the two legs
+of the path over the satellite — 550 km each way at the closest approach, 3.67 ms — plus the
+airtime of the packet and, for the gateway's packets, the wait for the gateway's slot in the frame
+of 10 ms. Every packet that goes on the air is delivered; the 39,664 records of `LINK_OUTAGE` are
+the attempts refused before the air, four to a lost packet.
+
+**Why the curve is five seconds long.** A satellite serves a node on the ground while the node
+stands inside the pattern of its nineteen beams, which lie about the nadir and move with the
+satellite (Q51). In Ku band at 550 km the pattern is some 35 km across and crosses the park at
+7 km a second, so the park is served for about four seconds around the closest approach and for no
+other instant of the pass, however high the satellite stands. Of the satellites of the shell that
+pass over the park in the first hour, the one the experiment follows passes nearest the zenith, 4 km
+beside it; the satellite it followed before this one passed 20 km beside the zenith, outside the
+pattern, and would have delivered nothing. How a satellite steers its pattern over a terminal is a
+decision for the work on beams (`docs/design/ntn-link-tier.md`, "What is assumed, and what is
+left"), and the second experiment will show what it changes.
+
+The table of the run is kept with the example as a document a person can read,
+`results/leo_single_pass_delivery_curve.csv`: one row for each of the 500 seconds in which a packet
+was offered, with the columns of the delivery curve. It is the archived curve of the run laid out by
+`delivery_curve_csv`, and `tests/test_satellite/test_leo_single_pass.py` holds the document to what
+the command makes. To write it again from a run:
+
+```python
+from wsim.runtime import delivery_curve_csv, delivery_curve_uri, read_delivery_curve_parquet
+from wsim.store import SqliteArtifactStore
+
+with SqliteArtifactStore(store_root) as store:
+    manifest = store.get_run_manifest(run_id)
+    digest = manifest.artifact_checksums["delivery_curve"]
+    path = store.verify_file_sha256(delivery_curve_uri(digest), digest)
+    curve = read_delivery_curve_parquet(path)
+text = delivery_curve_csv(curve, every_second=False)
+```
+
 **Budget and what was measured.** Every satellite experiment is given a budget of running time and
-memory before it is built (Round 5). This one was given 60 s of wall time and 1 GB of memory for
-`uv run wsim run scenarios_examples/leo_single_pass.yaml` on the machine it was written on (an
-Apple M4 Max with 128 GB). Measured there with `/usr/bin/time -l`, three times: 2.4 to 2.5 s of
-wall time and a peak resident set of 238 to 242 MB. The run holds 14,001 samples of the geometry and as many refreshes of the coupling; nothing
-else is computed, as no satellite other than the one the terminal is linked to is simulated.
+memory before it is built (Round 5). With its traffic, this one was given 60 s of wall time and
+1 GB of memory for `uv run wsim run scenarios_examples/leo_single_pass.yaml` on the machine it was
+written on (an Apple M4 Max with 128 GB). Measured there with `/usr/bin/time -l`, three times:
+9.7 to 9.9 s of wall time and a peak resident set of 529 to 553 MB. The run holds 17,001 refreshes
+of the coupling, 34,002 samples of the geometry (the terminal's and the gateway's), 10,000 packets
+and 39,748 packet records. Before it carried traffic the same budget covered it in 2.5 s and 240 MB;
+a run offering 20 packets a second each way took 12.5 s and 727 MB, and the rate was halved to keep
+the memory well inside the budget.
 
 ## Satellites: a packet over a Transparent Payload
 
@@ -159,8 +227,10 @@ Without `--json` a command prints a one-line summary: the run id, its state, how
 delivered, and the mean SINR. With `--json` it prints the platform's own model — for a run the
 `RunManifest`.
 
-The packet trace itself is archived in the store as Parquet. The command line has no command that
-reads it back; this is the Python for it:
+The packet trace itself is archived in the store as Parquet, and so are the engine event trace,
+the control log and — for a run over a `Constellation` — the delivery curve; each is addressed by
+its category in the manifest's `artifact_checksums`. The command line has no command that reads them
+back; this is the Python for the packet trace:
 
 ```python
 from wsim.runtime import packet_trace_uri, read_packet_trace_parquet
@@ -190,5 +260,8 @@ with SqliteArtifactStore(store_root) as store:
 1. Put the document in this directory.
 2. Say what it must produce — its `Confidence Level`, the packets sent and the packets delivered —
    in `EXPECTED` of `tests/test_gateway_and_cli/test_examples.py`.
-3. If it binds a Collected Data Asset, ship the raw export and its Binding Map under `data/` and add
+3. If it is an experiment whose result a person should be able to read without running it, keep
+   that result under `results/` as a document written from the run (as `leo_single_pass.yaml` keeps
+   its delivery curve), and hold the document to the run with a test.
+4. If it binds a Collected Data Asset, ship the raw export and its Binding Map under `data/` and add
    the asset to `INGESTS` in the same file.

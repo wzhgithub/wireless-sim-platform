@@ -3,7 +3,9 @@
 One terminal at the assumed place of the park, and one pass of a satellite of the shell at 550 km,
 run through the ``wsim`` command line the way its README tells a newcomer to. The run writes the
 curves of elevation, slant range, one-way delay and ``Carrier Doppler Shift`` against time into its
-event trace, and the gateway serves them as the curves of the run.
+event trace, and the gateway serves them as the curves of the run. The terminal sends traffic to a
+gateway at the park through the satellite, and the run archives what became of it second by second
+as its delivery curve: the curve of throughput against time over the pass (Q35).
 
 The curves are checked where the figures of 3GPP and the geometry fix them (ADR-0015, "What
 counts as checked"; Q35, Q49):
@@ -16,8 +18,18 @@ counts as checked"; Q35, Q49):
   magnitude among the visible samples at the lowest elevation;
 * the elevation is greatest at the closest approach.
 
-A run made twice with one seed writes the same curves. Nothing here reads a clock: the budget of
-running time and memory the experiment was given is measured by hand and reported, not asserted.
+The curve of the pass is checked against what the model says of it
+(``docs/design/ntn-link-tier.md``, "What is assumed, and what is left"): the satellite's pattern
+of beams in Ku band is some 35 km
+across and moves with the satellite, so the park is served for a few seconds around the closest
+approach and for no other second of the pass. The packets are delivered in those seconds and
+nowhere else, the share lost is one everywhere else, and the rows add up to the run's own summary.
+The CSV under ``scenarios_examples/results`` is the curve of the run, written by the same code, so
+the document a person reads cannot drift from what the command makes.
+
+A run made twice with one seed writes the same curves and the same table. Nothing here reads a
+clock: the budget of running time and memory the experiment was given is measured by hand and
+reported, not asserted.
 """
 
 from __future__ import annotations
@@ -37,14 +49,27 @@ from wsim.contracts import RunManifest, sha256_canonical
 from wsim.contracts.constellation import OrbitalShell
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.engine_ref.orbits import slant_range_m_at_elevation
+from wsim.runtime import (
+    DELIVERY_CURVE_CATEGORY,
+    DeliverySecond,
+    delivery_curve_csv,
+    delivery_curve_uri,
+    read_delivery_curve_parquet,
+)
 from wsim.runtime.trace import read_event_trace_parquet, trace_uri
 from wsim.store import SqliteArtifactStore
 
 ROOT = Path(__file__).resolve().parents[2]
 SCENARIO = ROOT / "scenarios_examples" / "leo_single_pass.yaml"
+CURVE_DOCUMENT = ROOT / "scenarios_examples" / "results" / "leo_single_pass_delivery_curve.csv"
 SPEED_OF_LIGHT_MPS = 299_792_458.0
 ALTITUDE_M = 550_000.0
 GEOMETRY_EVENT = "satellite_geometry"
+TERMINAL = "node:ue"
+GATEWAY = "node:gw"
+#: The second in which the flows start and the one after the one in which they stop.
+FIRST_SECOND_WITH_TRAFFIC = 1150
+LAST_SECOND_WITH_TRAFFIC = 1649
 
 
 # ---------------------------------------------------------------------------
@@ -72,17 +97,35 @@ def runs(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, Any]]:
     yield {"store_root": store_root, "manifests": manifests}
 
 
-def curves_of(store_root: Path, manifest: RunManifest) -> list[dict[str, Any]]:
-    """The geometry samples of the run, as the store holds them, in time order."""
+def traced_by(store_root: Path, manifest: RunManifest, node_id: str) -> list[dict[str, Any]]:
+    """The geometry samples of the run that ``node_id`` on the ground traced of its satellite, as
+    the store holds them, in time order."""
     with SqliteArtifactStore(store_root) as store:
         digest = manifest.artifact_checksums["event_trace"]
         path = store.verify_file_sha256(trace_uri("event_trace", digest), digest)
         events = read_event_trace_parquet(path)
-    traced = [event for event in events if event.event_kind == GEOMETRY_EVENT]
+    traced = [
+        event
+        for event in events
+        if event.event_kind == GEOMETRY_EVENT and event.target_id == node_id
+    ]
     return [
         {"sim_time_s": event.sim_time_s, **event.payload}
         for event in sorted(traced, key=lambda event: event.sim_time_s)
     ]
+
+
+def curves_of(store_root: Path, manifest: RunManifest) -> list[dict[str, Any]]:
+    """The geometry samples of the terminal's service link, in time order."""
+    return traced_by(store_root, manifest, TERMINAL)
+
+
+def curve_of(store_root: Path, manifest: RunManifest) -> tuple[DeliverySecond, ...]:
+    """The delivery curve the run archived, as the store holds it."""
+    with SqliteArtifactStore(store_root) as store:
+        digest = manifest.artifact_checksums[DELIVERY_CURVE_CATEGORY]
+        path = store.verify_file_sha256(delivery_curve_uri(digest), digest)
+        return read_delivery_curve_parquet(path)
 
 
 def column(samples: list[dict[str, Any]], name: str) -> list[float]:
@@ -104,11 +147,22 @@ def test_the_experiment_is_a_scenario_of_the_park_and_the_shell_at_550_km() -> N
     assert spec.constellation_ref == "starlink-gen1@1.0.0"
     assert spec.ground_origin is not None
     assert (spec.ground_origin.latitude_deg, spec.ground_origin.longitude_deg) == (30.0, 120.0)
-    assert spec.traffic_flows == {}
-    assert {node.profile_id for node in spec.nodes.values()} == {"terminal", "satellite"}
+    assert spec.environment.propagation.type == "prop.ntn_38_811.v1"
+    assert {node.profile_id for node in spec.nodes.values()} == {"terminal", "gateway", "satellite"}
     orbit = spec.nodes["sat-1"].orbit
     assert orbit is not None and orbit.shell_id == "shell-550-53"
-    assert {link.link_role.value for link in spec.logical_links.values()} == {"service"}
+    assert {link.link_role.value for link in spec.logical_links.values()} == {"service", "feeder"}
+    # Two flows, one each way, offered over the whole pass and nowhere else.
+    assert {
+        flow_id: (flow.src_node_id, flow.dst_node_id)
+        for flow_id, flow in spec.traffic_flows.items()
+    } == {
+        "uplink": ("ue", "gw"),
+        "downlink": ("gw", "ue"),
+    }
+    for flow in spec.traffic_flows.values():
+        assert flow.start_s == 1150.0 and flow.stop_s == 1650.0
+        assert flow.model.params["rate_pps"] == 10.0
 
 
 def test_the_experiment_runs_from_the_command_line_and_names_its_constellation(runs: Any) -> None:
@@ -117,9 +171,11 @@ def test_the_experiment_runs_from_the_command_line_and_names_its_constellation(r
     assert first.runner_state.value == "succeeded"
     assert first.constellation_ref == "starlink-gen1@1.0.0"
     assert first.scenario_id == "leo-single-pass"
-    assert first.metrics_summary.total_e2e_packets_sent == 0
+    # Twenty packets a second for 500 s: ten each way.
+    assert first.metrics_summary.total_e2e_packets_sent == 10_000
     assert again.run_id == first.run_id
     assert again.artifact_checksums == first.artifact_checksums
+    assert DELIVERY_CURVE_CATEGORY in first.artifact_checksums
 
 
 def test_a_run_made_twice_with_one_seed_writes_the_same_curves(runs: Any) -> None:
@@ -137,7 +193,7 @@ def test_the_curves_run_from_before_the_rise_to_after_the_setting_at_a_tenth_of_
     samples = curves_of(runs["store_root"], runs["manifests"][0])
 
     assert samples[0]["sim_time_s"] == 0.0
-    assert samples[-1]["sim_time_s"] == pytest.approx(1399.9, abs=0.2)
+    assert samples[-1]["sim_time_s"] == pytest.approx(1699.9, abs=0.2)
     steps = {
         round(later["sim_time_s"] - earlier["sim_time_s"], 6)
         for earlier, later in zip(samples, samples[1:], strict=False)
@@ -164,14 +220,16 @@ def test_the_elevation_is_greatest_at_the_closest_approach(samples: list[dict[st
 
     closest = slant_range.index(min(slant_range))
     assert elevation.index(max(elevation)) == closest
-    assert max(elevation) == pytest.approx(87.9, abs=0.1)
+    # The pass the experiment follows crosses 7 km beside the zenith, at about 1398.8 s.
+    assert max(elevation) == pytest.approx(89.57, abs=0.05)
+    assert samples[closest]["sim_time_s"] == pytest.approx(1398.8, abs=0.1)
 
 
 def test_the_delay_is_least_at_the_zenith_and_within_one_percent_of_the_altitude_over_c(
     samples: list[dict[str, Any]],
 ) -> None:
-    """Over the park the pass reaches 88 degrees, not the zenith itself; the least delay is at that
-    greatest elevation, and within one percent of what the altitude alone gives."""
+    """Over the park the pass reaches 89.6 degrees, not the zenith itself; the least delay is at
+    that greatest elevation, and within one percent of what the altitude alone gives."""
     delay = column(samples, "one_way_delay_s")
     elevation = column(samples, "elevation_deg")
 
@@ -311,9 +369,111 @@ def test_the_curves_agree_with_the_mathematics_of_orbits_sample_by_sample(
             120.0,
         )
         assert sample["elevation_deg"] == pytest.approx(geometry.elevation_deg, abs=1e-3)
-        # The engine measures from the terminal, a metre and a half above the place.
-        assert sample["slant_range_m"] == pytest.approx(geometry.slant_range_m, abs=2.0)
+        # The engine measures from the terminal, three metres above the place.
+        assert sample["slant_range_m"] == pytest.approx(geometry.slant_range_m, abs=4.0)
         assert sample["one_way_delay_s"] == pytest.approx(
             sample["slant_range_m"] / SPEED_OF_LIGHT_MPS, rel=1e-12
         )
         assert math.isfinite(sample["carrier_doppler_shift_hz"])
+
+
+# ---------------------------------------------------------------------------
+# The curve of throughput against time over the pass
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def curve(runs: Any) -> tuple[DeliverySecond, ...]:
+    return curve_of(runs["store_root"], runs["manifests"][0])
+
+
+def test_the_gateway_is_traced_as_the_terminal_is(runs: Any) -> None:
+    """The gateway stands at the park too and is linked to the satellite: the run traces what it
+    sees of the satellite beside what the terminal sees, at the same instants."""
+    gateway = traced_by(runs["store_root"], runs["manifests"][0], GATEWAY)
+    terminal = curves_of(runs["store_root"], runs["manifests"][0])
+
+    assert [sample["sim_time_s"] for sample in gateway] == [
+        sample["sim_time_s"] for sample in terminal
+    ]
+    assert {sample["satellite_node_id"] for sample in gateway} == {"sat-1"}
+
+
+def test_the_curve_runs_over_every_second_of_the_run_and_the_traffic_over_the_pass(
+    curve: Any,
+) -> None:
+    """A row to every second of the run; packets offered in every second from the rise of the
+    satellite to its setting — from 1150 s to 1649 s, twenty a second, ten each way — and in no
+    other second."""
+    assert [row.second for row in curve] == list(range(1700))
+    offered = [row.second for row in curve if row.packets_offered]
+    assert (offered[0], offered[-1]) == (FIRST_SECOND_WITH_TRAFFIC, LAST_SECOND_WITH_TRAFFIC)
+    assert offered == list(range(FIRST_SECOND_WITH_TRAFFIC, LAST_SECOND_WITH_TRAFFIC + 1))
+    assert {row.packets_offered for row in curve if row.packets_offered} == {20}
+
+
+def test_the_park_is_served_for_seconds_around_the_closest_approach_and_for_no_other_second(
+    runs: Any, curve: Any
+) -> None:
+    """What the model says of the pass (``docs/design/ntn-link-tier.md``, "What is assumed, and
+    what is left"): the satellite's pattern of beams in Ku band is some 35 km across and moves
+    with the satellite at 7 km a second, so the park is served for a few seconds around the
+    closest approach. The packets are delivered in the seconds around 1398.8 s and nowhere else;
+    in every other second the share lost is one."""
+    terminal = curves_of(runs["store_root"], runs["manifests"][0])
+    closest = min(terminal, key=lambda sample: sample["slant_range_m"])["sim_time_s"]
+    served = [row.second for row in curve if row.packets_delivered]
+
+    assert 0 < len(served) <= 6
+    assert min(served) <= closest <= max(served) + 1.0
+    assert served == list(range(min(served), max(served) + 1))
+    for row in curve:
+        if row.packets_offered and row.second not in served:
+            assert (row.packets_delivered, row.loss_share) == (0, 1.0)
+            assert row.mean_delay_ms is None
+    assert all(0.0 <= row.loss_share <= 1.0 for row in curve if row.packets_offered)
+
+
+def test_the_rows_add_up_to_the_run_s_own_summary(runs: Any, curve: Any) -> None:
+    """The packets the rows count as offered and as delivered are the run's own figures, and the
+    bytes delivered are those of the delivered packets."""
+    metrics = runs["manifests"][0].metrics_summary
+
+    assert sum(row.packets_offered for row in curve) == metrics.total_e2e_packets_sent
+    assert sum(row.packets_delivered for row in curve) == metrics.total_e2e_packets_delivered
+    assert sum(row.packets_lost for row in curve) == (
+        metrics.total_e2e_packets_sent - metrics.total_e2e_packets_delivered
+    )
+    assert sum(row.delivered_bytes for row in curve) == 128 * metrics.total_e2e_packets_delivered
+    assert metrics.total_e2e_packets_delivered > 80
+
+
+def test_the_delay_of_a_delivered_packet_is_the_path_over_the_satellite_and_the_wait_for_a_slot(
+    samples: list[dict[str, Any]], curve: Any
+) -> None:
+    """The delay of the delivered packets is measured from their generation to their arrival: the
+    two legs of the path over the satellite — twice the slant range at the closest approach over
+    the speed of light — and the airtime of the packet and its wait for a slot besides, which are
+    less than a frame of 10 ms. In the seconds served the throughput is what the delivered
+    packets make."""
+    delivered = [row for row in curve if row.packets_delivered]
+    legs_ms = 1000.0 * 2.0 * min(sample["slant_range_m"] for sample in samples) / SPEED_OF_LIGHT_MPS
+
+    assert legs_ms == pytest.approx(3.67, abs=0.01)
+    for row in delivered:
+        assert row.mean_delay_ms is not None
+        assert legs_ms < row.mean_delay_ms < legs_ms + 10.0
+        assert row.throughput_bps == pytest.approx(row.delivered_bytes * 8.0)
+    full = [row for row in delivered if row.packets_delivered == row.packets_offered]
+    assert full
+    assert all(row.throughput_bps == pytest.approx(20 * 128 * 8.0) for row in full)
+
+
+def test_the_csv_under_the_examples_is_the_curve_of_the_run(curve: Any) -> None:
+    """The document a person reads is what the run archived, laid out by the same code: every
+    second in which a packet was offered, and nothing else."""
+    text = CURVE_DOCUMENT.read_text(encoding="utf-8")
+
+    assert text == delivery_curve_csv(curve, every_second=False)
+    lines = text.splitlines()
+    assert len(lines) == 1 + LAST_SECOND_WITH_TRAFFIC - FIRST_SECOND_WITH_TRAFFIC + 1

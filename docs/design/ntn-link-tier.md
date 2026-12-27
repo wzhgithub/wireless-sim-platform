@@ -1,13 +1,14 @@
 # The tier of links: the channel, the antenna, the link budget and the adjudication of a packet
 
-This note records what the tier of links holds (N3a and N3b; Q17, Q18, Q28, Q30, Q31, Q49 and
-Q51 of `redesign-deploy-ntn-grill.md`; ADR-0015), where each figure comes from, and how the model
-stands against the figures 3GPP prints. The first half is `wsim/engine_ref/ntn_channel.py`, a
+This note records what the tier of links holds (N3a, N3b and N3c-b1; Q17, Q18, Q28, Q30, Q31, Q35,
+Q49 and Q51 of `redesign-deploy-ntn-grill.md`; ADR-0015), where each figure comes from, and how the
+model stands against the figures 3GPP prints. The first half is `wsim/engine_ref/ntn_channel.py`, a
 module of pure functions beside `wsim/engine_ref/orbits.py`; nothing in it judges a packet. The
 second half — the delay and the Doppler in the adjudication of a packet, the transparent payload as
 one path, the channel of the report read by the engine — is `wsim/engine_ref/ntn_link.py` with the
 changes it makes in `mac.py`, `channel.py`, `interference.py` and `world.py`, and is described in the
-last section. The policy of handover is built after it.
+last section, which ends with the first experiment as it runs with its traffic. The policy of
+handover is built after it.
 
 ## What the module holds
 
@@ -386,6 +387,51 @@ The wanted channel of the path (`NtnLinks.path_channel`) is read once, at the gr
 So the path is only as clean as its first link, and a terminal that closes the uplink over a
 narrow band is heard at the gateway: the handheld of TR 38.821 is budgeted over 360 kHz, and over
 20 MHz its uplink does not close. The two examples of the line say what they assume.
+
+### The first experiment, as run: the curve of throughput against time
+
+`scenarios_examples/leo_single_pass.yaml` is the first of the four experiments (ADR-0015; Q35): one
+terminal at the park and one pass of a satellite of the Starlink shell at 550 km, from its rise to
+its setting. Since N3c-b1 the terminal also sends traffic to a gateway at the park through the
+satellite — 10 packets a second each way, 128 bytes each, over the whole pass — and the run archives
+what became of it second by second as its delivery curve (`wsim.runtime.delivery_curve.py`: the
+packets offered, delivered and lost in each second, the share lost, the bytes delivered and the
+throughput they make, and the mean delay of the delivered packets from generation to arrival; a
+packet counts in the second in which it was generated). The rows add up to the run's own summary,
+and `scenarios_examples/results/leo_single_pass_delivery_curve.csv` is the curve of the run as a
+document.
+
+The satellite the experiment follows is plane 20, satellite 19 of the first shell, which rises over
+the park at about 1,151 s, passes closest at about 1,398.8 s — 89.6° of elevation, 4 km beside the
+zenith — and sets at about 1,647 s. The curves of elevation, slant range, one-way delay and `Carrier
+Doppler Shift` are where the geometry puts them, as before. The curve of throughput is this:
+
+| Second | Packets offered | Delivered | Lost | Share lost | Throughput | Mean delay |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1396 | 20 | 4 | 16 | 0.80 | 4,096 bit/s | 7.386 ms |
+| 1397 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.386 ms |
+| 1398 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.385 ms |
+| 1399 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.385 ms |
+| 1400 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.386 ms |
+
+In every other second from 1,150 s to 1,649 s all 20 packets offered are refused with
+`LINK_OUTAGE` before the air. Over the run, 84 of 10,000 packets are delivered (0.84 percent); the
+mean delay of those, 7.386 ms, is the two legs over the satellite — 3.67 ms at the closest approach
+— with the airtime of the packet and, for the gateway's packets, the wait for its slot besides;
+their mean SINR is 21.3 dB. The run was given a budget of 60 s of wall time and 1 GB of memory and
+took, three times, 9.7 to 9.9 s and 529 to 553 MB.
+
+What the curve shows is the assumption recorded below, made visible: the pattern of the satellite's
+nineteen beams lies about the nadir and moves with the satellite, and in Ku band at 550 km it is some
+35 km across, crossing the park at 7 km a second. The park is therefore served for about four seconds
+around the closest approach of the pass and at no other instant of it, however high the satellite
+stands, and the curve of throughput against elevation is a spike of five seconds in a pass of eight
+minutes. The satellite the experiment followed until N3c-b1 — plane 66, satellite 5, which reaches
+88° at about 943 s — passes 20 km beside the zenith, outside the pattern, and would have delivered
+nothing; the experiment was moved to the pass that crosses nearest the zenith so that the curve
+shows the seconds of service at all. The model was not changed to produce the curve. What would
+change it is the steering of the pattern over a terminal, which is the work on beams, and the
+second experiment will show what that changes.
 
 ### What is assumed, and what is left
 
