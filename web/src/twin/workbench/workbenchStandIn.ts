@@ -26,9 +26,10 @@
 import { FakeGateway } from "../../testing/fakeGateway"
 import type { FakeAnswer, FakeRequest } from "../../testing/fakeGateway"
 import type {
-  BiasRegressionResponseJson,
+  CoverageCalibrationJson,
   CoverageFieldResponseJson,
   LiveEditPatchJson,
+  PrecomputedFieldRefJson,
   TwinSceneBundleJson,
   TwinVenueJson,
   TwinVenueRefJson,
@@ -39,6 +40,8 @@ import type { EstimateJson, TwinRecomputeJson } from "./workbenchApi"
 import { sceneBundleProblem, venueDocumentProblem } from "./workbenchApi"
 import {
   BASE_RUN_ID,
+  biasFitFixture,
+  calibrationFixture,
   comparisonFixture,
   coverageFieldFixture,
   estimateFixture,
@@ -75,10 +78,16 @@ export interface StandInOptions {
   /** The scene the library holds; the laboratory's small workbench scene unless a test says otherwise. */
   readonly bundle?: TwinSceneBundleJson
   readonly venue?: TwinVenueJson
-  /** The venue ships the laboratory's eleven ray fields and three measured walks. */
+  /** The venue ships the laboratory's eleven ray fields and three walks, made as synthetic reference data. */
   readonly labFields?: boolean
+  /** With `labFields`: the walks were recorded by a campaign, as a measured venue's are — a walk's `method` is empty, and a Calibration says its readings are `recorded`. */
+  readonly recordedWalks?: boolean
+  /** The host has Sionna RT, so a field asked of it is traced by it; without this, asking for it is answered by the built-in caster. */
+  readonly sionnaInstalled?: boolean
   /** Other scenes the library holds besides the first. */
   readonly otherScenes?: readonly TwinSceneBundleJson[]
+  /** Other versions of the venue the gateway stores, as a store seeded before a place changed keeps its earlier version beside the newest. */
+  readonly otherVenues?: readonly TwinVenueJson[]
   /** What the gateway answers when a venue version is read; a status other than 200 is a refusal. */
   readonly venueStatus?: number
   /** What the gateway answers every request for the session's exact run with; the default queues a job. */
@@ -133,6 +142,14 @@ interface FieldRecord {
   readonly venueId: string
 }
 
+/** The scene a coverage field is asked of: its venue by version, and the scene as it stands. */
+interface SceneStand {
+  readonly venueId: string
+  readonly venueVersion: string
+  /** What makes the scene the one it is: a session's as it stands — one that has taken an edit is another — or a scene of the library by its id. */
+  readonly stands: string
+}
+
 interface StoredVenue {
   readonly venue: TwinVenueJson
   readonly sha256: string
@@ -169,6 +186,10 @@ const lockedRefusal = (venue: TwinVenueJson, violation: string): FakeAnswer =>
     reason: "live_site_changed",
     violations: [violation],
   })
+
+/** A walk a campaign recorded, where the laboratory's fixture ships one made as synthetic reference data: nobody computed a recorded walk, so its `method` is empty. */
+const recordedWalk = (field: PrecomputedFieldRefJson): PrecomputedFieldRefJson =>
+  field.kind === "measured_walk" ? { ...field, method: "", source_note: "实测步行：外场采集记录的一次步行读数。" } : field
 
 /** A digest-shaped word for bytes the stand-in stores: the stand-in computes no digest, and a test reads only its shape. */
 function digestOf(bytes: Uint8Array): string {
@@ -247,6 +268,8 @@ export class WorkbenchStandIn {
   private readonly sessions = new Map<string, SessionRecord>()
   private readonly jobs = new Map<string, JobRecord>()
   private readonly fields = new Map<string, FieldRecord>()
+  /** The id of the field kept for each ask — its scene as it stands and its grid — so that an ask made again is the same field. */
+  private readonly fieldOfAsk = new Map<string, string>()
   /** Every run the stand-in made, and the session that made it. */
   private readonly runs = new Map<string, string>()
   private readonly forced: { match: RequestMatch; refusal: Refusal; seen: number }[] = []
@@ -263,11 +286,15 @@ export class WorkbenchStandIn {
     this.options = options
     this.library = options.bundle ?? workbenchBundleFixture()
     const shipped = options.venue ?? workbenchVenueFixture()
+    const labFields = options.recordedWalks === true ? labFieldRefsFixture().map(recordedWalk) : labFieldRefsFixture()
     const venue =
       options.labFields === true
-        ? { ...shipped, precomputed_fields: labFieldRefsFixture(), routes: [...shipped.routes, ...walkRoutesFixture()] }
+        ? { ...shipped, precomputed_fields: labFields, routes: [...shipped.routes, ...walkRoutesFixture()] }
         : shipped
     this.storedVenues.set(`${venue.venue_id}@${venue.version}`, { venue, sha256: "d".repeat(64), platform: true })
+    for (const other of options.otherVenues ?? []) {
+      this.storedVenues.set(`${other.venue_id}@${other.version}`, { venue: other, sha256: "d".repeat(64), platform: true })
+    }
     this.libraryScenes.set(this.library.bundle_id, this.library)
     this.knownScenes.set(this.library.bundle_id, this.library)
     for (const scene of options.otherScenes ?? []) {
@@ -438,17 +465,34 @@ export class WorkbenchStandIn {
     this.route("GET", SESSIONS, () => answer(200, []))
     this.route("GET", "/api/v1/runs", () => answer(200, [...this.runs.keys()].reverse().map((runId) => runSummaryFixture(runId))))
     this.route("POST", "/api/v1/twin/coverage", (request) => this.coverage(request))
+    this.route("POST", "/api/v1/twin/coverage/calibration", (request) => this.calibration(request))
     this.route("POST", "/api/v1/twin/coverage/delta", (request) => this.delta(request))
     this.route("POST", "/api/v1/twin/coverage/bias-regression", (request) => this.fit(request))
     this.route("POST", "/api/v1/twin/compare", (request) => this.compare(request))
     this.route("POST", "/api/v1/twin/recommend-stations", (request) => this.recommend(request))
-    this.route("GET", `/api/v1/twin/venues/${this.library.venue.venue_id}/versions/${this.library.venue.version}`, () => {
-      if (this.options.venueStatus !== undefined && this.options.venueStatus !== 200) {
-        return notFound("venue")
-      }
-      const stored = this.venueStored(this.library.venue.venue_id, this.library.venue.version)
-      return stored === undefined ? notFound("venue") : answer(200, { venue: stored.venue, sha256: stored.sha256, owner_user_id: null, created_at: NOW })
-    })
+    for (const key of this.storedVenues.keys()) {
+      const [venueId, version] = key.split("@")
+      this.route("GET", `/api/v1/twin/venues/${venueId}/versions/${version}`, () => {
+        if (this.options.venueStatus !== undefined && this.options.venueStatus !== 200) {
+          return notFound("venue")
+        }
+        const stored = this.venueStored(venueId ?? "", version ?? "")
+        return stored === undefined ? notFound("venue") : answer(200, { venue: stored.venue, sha256: stored.sha256, owner_user_id: null, created_at: NOW })
+      })
+    }
+    this.route("GET", "/api/v1/twin/venues", () =>
+      answer(200, {
+        venues: [...this.storedVenues.values()].map((stored) => ({
+          venue_id: stored.venue.venue_id,
+          version: stored.venue.version,
+          name: stored.venue.name,
+          kind: stored.venue.kind,
+          sha256: stored.sha256,
+          owner_user_id: null,
+          created_at: NOW,
+        })),
+      }),
+    )
     this.route("POST", `/api/v1/twin/venues/${this.library.venue.venue_id}/gltf`, (request) => this.upload(request))
     for (let opened = 1; opened <= SESSION_POOL; opened += 1) {
       const id = SESSION_ID_OF(opened)
@@ -997,7 +1041,7 @@ export class WorkbenchStandIn {
   // -- coverage, comparison, recommendation and files -------------------------------------------------
 
   /** Which scene a coverage field is computed for: a session's by `?session_id=`, else a scene by `?bundle_id=` or the library's first. */
-  private sceneFor(request: FakeRequest): { venueId: string } | FakeAnswer {
+  private sceneFor(request: FakeRequest): SceneStand | FakeAnswer {
     const query = queryOf(request)
     const sessionId = query.get("session_id")
     if (sessionId !== null) {
@@ -1008,11 +1052,13 @@ export class WorkbenchStandIn {
       if (bodyOf(request)["venue_id"] !== session.venue.venue_id) {
         return notFound("twin session in this venue")
       }
-      return { venueId: session.venue.venue_id }
+      // The venue is the version of the scene the request names, and the scene is the session's as it
+      // stands: one that has taken an edit is another scene, as it is on the gateway.
+      return { venueId: session.venue.venue_id, venueVersion: session.venue.version, stands: `session ${String(session.latestEditSeq)}` }
     }
     const bundleId = query.get("bundle_id")
     const scene = bundleId === null ? this.library : this.knownScenes.get(bundleId)
-    return scene === undefined ? notFound("scene") : { venueId: scene.venue.venue_id }
+    return scene === undefined ? notFound("scene") : { venueId: scene.venue.venue_id, venueVersion: scene.venue.version, stands: `scene ${bundleId ?? "first"}` }
   }
 
   private coverage(request: FakeRequest): FakeAnswer {
@@ -1020,6 +1066,21 @@ export class WorkbenchStandIn {
     if ("status" in scene) {
       return scene
     }
+    if (queryOf(request).get("calibrated") === "true") {
+      return this.calibratedCoverage(request, scene)
+    }
+    const field = this.computedField(request, scene)
+    return "status" in field ? field : answer(200, field)
+  }
+
+  /**
+   * The field as the gateway computes it for one ask, and keeps under its id. The gateway's id
+   * for a field is the digest of its values and of its grid, so an ask made again — a retrace, a
+   * turn of the calibration's switch — is answered with the same field. The stand-in takes an
+   * ask's identity from what the gateway's values stand on: the scene it is asked of, as that
+   * stands, and the grid.
+   */
+  private computedField(request: FakeRequest, scene: SceneStand): CoverageFieldResponseJson | FakeAnswer {
     const grid = bodyOf(request)["grid"]
     const step = isRecord(grid) ? grid["step_m"] : undefined
     if (!isNumber(step) || step <= 0) {
@@ -1029,20 +1090,96 @@ export class WorkbenchStandIn {
     if (points > MAX_GRID_POINTS) {
       return invalid("the grid holds more points than a coverage field holds", "grid_too_large", { points, max_points: MAX_GRID_POINTS })
     }
-    const method = isRecord(grid) && grid["method"] === "sionna_rt" ? "sionna_rt" : "builtin_ray_caster"
+    const ask = JSON.stringify({ scene: [scene.venueId, scene.venueVersion, scene.stands], grid })
+    const kept = this.fieldOfAsk.get(ask)
+    const field = kept === undefined ? undefined : this.fields.get(kept)
+    if (field !== undefined) {
+      return field.field
+    }
+    // A grid that names no tracer is traced by the best one the host has; one that names Sionna RT
+    // is answered by it where it is installed, and by the built-in caster elsewhere.
+    const asked: "sionna_rt" | "builtin_ray_caster" = isRecord(grid) && grid["method"] === "sionna_rt" ? "sionna_rt" : "builtin_ray_caster"
+    const method = this.options.sionnaInstalled === true ? asked : "builtin_ray_caster"
     // The first field is `coverage-1`, however many the gateway has forgotten since.
     const index = this.fields.size + 1 + this.forgotten
-    const field = coverageFieldFixture(`coverage-${index}`, 0, method)
-    this.fields.set(field.field_id, { field, venueId: scene.venueId })
+    const computed = coverageFieldFixture(`coverage-${index}`, 0, method)
+    const fresh: CoverageFieldResponseJson = { ...computed, venue_id: scene.venueId, venue_version: scene.venueVersion, grid: { ...computed.grid, method: asked } }
+    this.keepField(fresh, scene.venueId)
+    this.fieldOfAsk.set(ask, fresh.field_id)
+    return fresh
+  }
+
+  /** Keeps a field under its id as the gateway does, forgetting the oldest beyond the bound, with the asks that named it. */
+  private keepField(field: CoverageFieldResponseJson, venueId: string): void {
+    this.fields.set(field.field_id, { field, venueId })
     while (this.fields.size > KEPT_FIELDS) {
       const oldest = this.fields.keys().next().value
       if (oldest === undefined) {
         break
       }
       this.fields.delete(oldest)
+      for (const [ask, id] of this.fieldOfAsk) {
+        if (id === oldest) {
+          this.fieldOfAsk.delete(ask)
+        }
+      }
       this.forgotten += 1
     }
+  }
+
+  /**
+   * A field asked for calibrated: the field as computed with the Calibration against the venue's
+   * walks applied, kept under the computed field's id as the gateway names it. A venue with no
+   * walk is refused.
+   */
+  private calibratedCoverage(request: FakeRequest, scene: SceneStand): FakeAnswer {
+    const { venueId } = scene
+    const stored = this.venueStored(venueId, scene.venueVersion)
+    if (stored === undefined || !stored.venue.precomputed_fields.some((field) => field.kind === "measured_walk")) {
+      return invalid("the venue is not calibrated: it ships no measured walk", "venue_not_calibrated", { venue_id: venueId, cause: "no_measurement" })
+    }
+    const plain = this.computedField(request, scene)
+    if ("status" in plain) {
+      return plain
+    }
+    const computed = coverageFieldFixture(`${plain.field_id}-calibrated`, 3.2, "builtin_ray_caster")
+    const field: CoverageFieldResponseJson = { ...computed, venue_id: venueId, venue_version: scene.venueVersion, source: "measured_calibrated", confidence_level: "hybrid_calibrated" }
+    this.keepField(field, venueId)
     return answer(200, field)
+  }
+
+  /** The Calibration of a field against every walk its venue ships; a venue that ships no walk is answered as not calibrated. */
+  private calibration(request: FakeRequest): FakeAnswer {
+    const body = bodyOf(request)
+    const venueId = typeof body["venue_id"] === "string" ? body["venue_id"] : ""
+    const stored = typeof body["venue_version"] === "string" ? this.venueStored(venueId, body["venue_version"]) : undefined
+    if (stored === undefined) {
+      return notFound("venue")
+    }
+    const fieldId = String(body["field_id"])
+    const walks = stored.venue.precomputed_fields.filter((field) => field.kind === "measured_walk")
+    if (walks.length === 0) {
+      return answer(200, {
+        venue_id: venueId,
+        venue_version: stored.venue.version,
+        field_id: fieldId,
+        calibrated: false,
+        reason: "no_measurement",
+        walk_count: 0,
+        measurement_kind: null,
+        field_origin: { kind: "geometry", computed_by: "builtin_ray_caster", asked_of: null, is_estimate: true, note: "" },
+        measurement_origin: null,
+        fit: null,
+      } satisfies CoverageCalibrationJson)
+    }
+    // As the gateway does: the readings are recorded only when every walk was, and otherwise are synthetic reference data.
+    const of = { venue_id: venueId, venue_version: stored.venue.version }
+    return answer(
+      200,
+      walks.every((walk) => walk.method === "")
+        ? calibrationFixture(fieldId, { ...of, measurement_kind: "recorded", measurement_origin: { kind: "collected_data", computed_by: "measurement", asked_of: null, is_estimate: false, note: "" } })
+        : calibrationFixture(fieldId, { ...of, measurement_kind: "synthetic_reference" }),
+    )
   }
 
   private kept(fieldId: unknown): FieldRecord | FakeAnswer {
@@ -1086,18 +1223,7 @@ export class WorkbenchStandIn {
     if (!fields.some((field) => field.field_id === body["asset_id"] && field.kind === "measured_walk")) {
       return notFound("measured walk")
     }
-    const fit: BiasRegressionResponseJson = {
-      field_id: String(body["field_id"]),
-      sample_count: 47,
-      intercept_db: -3.2,
-      slope: 1.02,
-      r_squared: 0.94,
-      mae_db: 1.1,
-      rmse_db: 1.6,
-      corrected_field_id: `${String(body["asset_id"])}-calibrated`,
-      confidence_level: "hybrid_calibrated",
-    }
-    return answer(200, fit)
+    return answer(200, biasFitFixture(String(body["field_id"]), String(body["asset_id"])))
   }
 
   private compare(request: FakeRequest): FakeAnswer {

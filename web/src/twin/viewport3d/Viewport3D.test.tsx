@@ -451,7 +451,7 @@ describe("a coverage field over the ground", () => {
     expect(within(legend).getByRole("group", { name: "RSRP 色标（dBm）" })).toBeDefined()
     expect(legend.textContent).toContain("-110")
     // In the words the plan and the dock name the same source by.
-    expect(legend.textContent).toContain("来源：内置射线追踪")
+    expect(legend.textContent).toContain("来源：内置射线投射器")
     expect(screen.queryByRole("application", { name: "场所平面图" })).toBeNull()
   })
 

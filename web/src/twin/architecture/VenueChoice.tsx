@@ -12,6 +12,7 @@ import type { ReactElement } from "react"
 import { Link } from "react-router-dom"
 import { cn } from "../../lib/utils"
 import type { TwinVenueSummaryJson } from "../api/types"
+import { newestOf } from "../../lib/version"
 import { SHIPPED_VENUES, venueKindLabel } from "./shippedVenues"
 import { TWIN_WORKBENCH_PATH, withQuery } from "./twinRoutes"
 import type { ShippedVenue } from "./shippedVenues"
@@ -33,13 +34,15 @@ export interface VenueChoice {
 /**
  * The places offered: the platform's own first, in their own order, and then the venues of the
  * signed-in user's. A stored version of a shipped place gives it the name and the version it is
- * stored under.
+ * stored under; where the gateway stores more than one version of a place — a store seeded before
+ * the place changed keeps the earlier one beside the newest — the place is offered at its newest
+ * version, whatever order the gateway lists them in.
  */
 export function venueChoices(stored: readonly TwinVenueSummaryJson[]): readonly VenueChoice[] {
   const mine = stored.filter((venue) => venue.owner_user_id !== null)
   const shipped: readonly VenueChoice[] = SHIPPED_VENUES.map((venue) => {
     const versions = stored.filter((entry) => entry.venue_id === venue.venueId)
-    const latest = versions.at(-1) ?? null
+    const latest = newestOf(versions, (entry) => entry.version)
     return {
       venueId: venue.venueId,
       name: latest?.name ?? venue.name,

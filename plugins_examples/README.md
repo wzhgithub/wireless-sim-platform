@@ -154,6 +154,30 @@ from nothing else: the environment's propagation model must be `prop.passthrough
 `Confidence Level` is `hybrid_calibrated`. `scenarios_examples/measured_link_replay.yaml` is a
 complete example, from the raw export to the run.
 
+**The two channel tracers of the Digital Twin.** `GeometryPropagationMaterializer`
+(`plugins_examples.geometry_propagation`) is the built-in ray caster. For every link of
+`params["links"]` it casts a ray at every time of `params["sample_times_s"]` over the venue's
+obstacles, from where each end stands at that instant — an end may name a mobility
+(`src_mobility`, `dst_mobility`, as `mob.waypoints.v1` names a route and a speed) and walk its
+route while it is traced — and writes the path loss at each sample, with what each blocked sample
+met recorded in the file's metadata. `SionnaRtMaterializer` (`plugins_examples.sionna_rt_channel`)
+shares that schema and delegates to Sionna RT where it is installed, falling back on the ray
+caster where it is not. A scenario binds either by its id and version; the two campus walk
+examples bind the ray caster.
+
+*Why the two are at version `1.1.0`.* Their manifests changed when a traced link learned to follow
+an end that walks: the links of `config_schema` gained `src_mobility` and `dst_mobility`. A store
+keeps one manifest to a `(plugin_id, version)` and refuses to overwrite it, and every compile
+registers the official manifests in the store — so had the two stayed at `1.0.0`, a store seeded
+by the earlier build would have refused every compile of this one with `ARTIFACT_INTEGRITY_ERROR`.
+A plugin whose manifest changes therefore takes a version of its own, as these two did: `1.0.0`
+traced a link whose ends stood still, `1.1.0` follows one that walks, and every other official
+plugin keeps the shared `PLUGIN_VERSION`. The registry serves `1.1.0` of them alone. A scenario
+written before may bind a tracer by a range — `plugin_version: ^1.0.0` resolves to the newest
+version the registry offers inside it — and one that names `1.0.0` exactly is answered as a version
+the host no longer serves, with the version it does serve. What a store seeded by the earlier build
+holds under `1.0.0` stays there and is never resolved to.
+
 ## Scenario generator
 
 `MeshScenarioGenerator` lays out 64 heterogeneous nodes by default — 4 dual-interface relays, 32
@@ -361,6 +385,12 @@ assert report["totals"]["packets_delivered"] <= report["totals"]["packets_sent"]
 
 ## Rules for plugin authors
 
+- **Versions.** A manifest is immutable at its version: a change to `config_schema`, the
+  entrypoint or any other field is a new version, since a store refuses the same version with
+  another manifest. The registry decides what is served — a binding naming a version it does not
+  offer is unresolved, whatever a store holds under that version — and a binding may name a range
+  (`^1.0.0`, `>=1.0.0,<2.0.0`), which the compiler resolves to the newest version the registry
+  offers inside it.
 - **Determinism.** Never read a clock or an unseeded generator. Take every random number from the
   injected `DeterministicRng`.
 - **State.** Return all state a policy needs later in `updated_states_by_target`; the platform

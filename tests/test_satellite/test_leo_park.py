@@ -1,12 +1,13 @@
 """The second validation experiment of the satellite line (ADR-0015, "Three milestones and four
 experiments"; Q35): the park's terminals under the first shell of Starlink, by satellite alone and
-by the park's own stations.
+by the park's own stations, on the park as it was rebuilt — its terminals walking and driving on
+their routes, its stations granting its uplink and handing what they receive on to a core gateway.
 
 The two documents are under ``scenarios_examples/leo_park/``, written by the module beside them.
 Each runs for minutes, so the quality gate does not run them whole: these tests compile both and
-check what the main case binds, run a short cut of each through the command line as the README
-tells a newcomer to and read the six measures back, hold the command of the measures to the run's
-own record, and hold the design of the experiment — which satellites, and how long a run — to the
+check what each binds, run a short cut of each through the command line as the README tells a
+newcomer to and read the six measures back, hold the command of the measures to the run's own
+record, and hold the design of the experiment — which satellites, and how long a run — to the
 mathematics of orbits. The figures of the two full runs are in ``scenarios_examples/results/
 leo_park_measures.csv`` and are tied here to the runs the documents make.
 """
@@ -28,6 +29,7 @@ import yaml
 from typer.testing import CliRunner
 
 from presets_examples.constellations import build_starlink_gen1_constellation
+from presets_examples.venues import campus_binjiang as park_builder
 from scenarios_examples.leo_park import build, measures
 from wsim.cli.main import app
 from wsim.compiler import compile_scenario
@@ -56,7 +58,7 @@ DESIGN_NOTE = Path(__file__).resolve().parents[2] / "docs" / "design" / "ntn-lin
 
 #: The terminals a short cut of a case keeps: four pedestrians, a vehicle and a camera, the first
 #: of each kind the document keeps.
-SHORT_CUT_TERMINALS = ("cam-00", "ped-000", "ped-008", "ped-016", "ped-024", "veh-00")
+SHORT_CUT_TERMINALS = ("cam-00", "ped-000", "ped-010", "ped-020", "ped-030", "veh-00")
 SHORT_CUT_DURATION_S = 6.0
 
 
@@ -131,30 +133,44 @@ def test_the_documents_are_what_the_builder_writes_and_read_as_one_family_with_t
     assert {path.name.split("_")[0] for path in (SATELLITE_ONLY, STATIONS_ON)} == {"leo"}
 
 
-def test_both_cases_keep_the_parks_terminals_and_its_traffic_and_differ_in_the_access_alone() -> (
-    None
-):
-    """Both keep the same terminals — one in eight of each kind of the park's, standing where the
-    page starts them — and the same traffic; both declare the two satellites and the Feeder
-    Station under the first shell. The main case has no station and sends every terminal to the
-    Feeder Station over a Service Link to each satellite; the control keeps the park's five
-    stations, sends every terminal to its station over the park's own access radio, and links no
-    terminal to a satellite."""
+def terminals_of(spec: ScenarioSpec) -> dict[str, Any]:
+    """The terminals of a case, by node id."""
+    return {
+        node_id: node
+        for node_id, node in spec.nodes.items()
+        if spec.node_profiles[node.profile_id].role is NodeRole.TERMINAL
+    }
+
+
+def test_both_cases_keep_the_parks_terminals_moving_and_differ_in_the_access_alone() -> None:
+    """Both keep the same terminals — one in ten of each kind of the park's — where the page
+    starts them and with the ``Node Profile`` the park gives each: nothing is held still, so every
+    pedestrian and every vehicle goes round its closed loop in both cases, and a camera stands
+    still. Both carry the same traffic to the same end, the park's core gateway, which stays in
+    both; both declare the two satellites and the Feeder Station under the first shell. The main
+    case has no station, sends every terminal over a Service Link to each satellite with the first
+    experiment's VSAT, and joins the Feeder Station to the core; the control keeps the park's five
+    stations, which grant its uplink, and links no terminal to a satellite."""
     by_satellite = build.satellite_only_case()
     by_stations = build.stations_case()
+    shipped = park_builder.build_campus_binjiang_scenario()
 
-    def terminals(spec: ScenarioSpec) -> dict[str, Any]:
-        return {
-            node_id: node
-            for node_id, node in spec.nodes.items()
-            if spec.node_profiles[node.profile_id].role is NodeRole.TERMINAL
-        }
+    assert set(terminals_of(by_satellite)) == set(terminals_of(by_stations))
+    assert len(terminals_of(by_satellite)) == 22
+    assert terminals_of(by_satellite) == terminals_of(by_stations)
+    kinds = [node_id.split("-")[0] for node_id in terminals_of(by_satellite)]
+    assert (kinds.count("ped"), kinds.count("veh"), kinds.count("cam")) == (15, 4, 3)
+    for node_id, node in terminals_of(by_satellite).items():
+        assert node == shipped.nodes[node_id]
+        mover = node.metadata["terminal_type"] in ("pedestrian", "vehicle")
+        for case in (by_satellite, by_stations):
+            mobility = case.node_profiles[node.profile_id].mobility
+            assert mobility == shipped.node_profiles[node.profile_id].mobility
+            assert (mobility.type == "mob.waypoints.v1") == mover
+            if mover:
+                assert mobility.params["closed_loop"] is True
+                assert mobility.params["speed_mps"] == float(node.metadata["speed_mps"])
 
-    assert set(terminals(by_satellite)) == set(terminals(by_stations))
-    assert len(terminals(by_satellite)) == 25
-    assert terminals(by_satellite) == terminals(by_stations)
-    kinds = [node_id.split("-")[0] for node_id in terminals(by_satellite)]
-    assert (kinds.count("ped"), kinds.count("veh"), kinds.count("cam")) == (18, 4, 3)
     traffic = [
         {
             flow_id: flow.model_dump(mode="json", exclude={"dst_node_id"})
@@ -163,14 +179,17 @@ def test_both_cases_keep_the_parks_terminals_and_its_traffic_and_differ_in_the_a
         for case in (by_satellite, by_stations)
     ]
     assert traffic[0] == traffic[1]
-    assert {flow.stop_s for flow in by_satellite.traffic_flows.values()} == {build.DURATION_S}
-    assert {flow.dst_node_id for flow in by_satellite.traffic_flows.values()} == {
-        build.FEEDER_STATION_ID
-    }
-    assert {flow.dst_node_id for flow in by_stations.traffic_flows.values()} == {
-        f"bs-{index}" for index in range(5)
-    }
     for case in (by_satellite, by_stations):
+        flows = case.traffic_flows.values()
+        assert {flow.stop_s for flow in flows} == {build.DURATION_S}
+        assert {flow.dst_node_id for flow in flows} == {park_builder.CORE_ID}
+        # The park's traffic within capacity: twice a packet a second for a pedestrian, six for a
+        # vehicle and eight for a camera.
+        rates = {
+            case.nodes[flow.src_node_id].metadata["terminal_type"]: flow.model.params["rate_pps"]
+            for flow in flows
+        }
+        assert rates == {"pedestrian": 2.0, "vehicle": 6.0, "fixed_camera": 8.0}
         assert case.constellation_ref == "starlink-gen1@1.0.0"
         assert case.ground_origin is not None
         assert (case.ground_origin.latitude_deg, case.ground_origin.longitude_deg) == (30.0, 120.0)
@@ -184,47 +203,61 @@ def test_both_cases_keep_the_parks_terminals_and_its_traffic_and_differ_in_the_a
             ("sat-1", build.FEEDER_STATION_ID),
             ("sat-2", build.FEEDER_STATION_ID),
         }
+        assert park_builder.CORE_ID in case.nodes
     stations = {node_id for node_id in by_stations.nodes if node_id.startswith("bs-")}
     assert stations == {f"bs-{index}" for index in range(5)}
     assert not [node_id for node_id in by_satellite.nodes if node_id.startswith("bs-")]
+    backbone = [
+        [link for link in case.logical_links.values() if link.link_role is LinkRole.BACKBONE]
+        for case in (by_satellite, by_stations)
+    ]
+    assert {(link.src_node_id, link.dst_node_id) for link in backbone[0]} == {
+        (build.FEEDER_STATION_ID, park_builder.CORE_ID)
+    }
+    assert {(link.src_node_id, link.dst_node_id) for link in backbone[1]} == {
+        (f"bs-{index}", park_builder.CORE_ID) for index in range(5)
+    }
     service = [
         link for link in by_satellite.logical_links.values() if link.link_role is LinkRole.SERVICE
     ]
     assert {(link.src_node_id, link.dst_node_id) for link in service} == {
         (node_id, satellite)
-        for node_id in terminals(by_satellite)
+        for node_id in terminals_of(by_satellite)
         for satellite in ("sat-1", "sat-2")
     }
     assert not [
         link for link in by_stations.logical_links.values() if link.link_role is LinkRole.SERVICE
     ]
-    # A terminal that speaks to a satellite speaks in its band, with the first experiment's VSAT;
-    # the control's terminals keep the park's access radio.
+    # The park's granted uplink stays in the control, on the park's access radio in band n78; a
+    # terminal that speaks to a satellite speaks in its band, with the first experiment's VSAT,
+    # which sends in a transmit slot of its own.
+    for profile_id, profile in by_stations.node_profiles.items():
+        if profile.role is NodeRole.TERMINAL:
+            assert profile.interfaces[0].band_center_hz == 3.5e9
+            assert profile.interfaces[0].protocol_stack.type == park_builder.GRANTED_UPLINK
+        if profile_id.startswith("bj-base-station"):
+            assert profile.interfaces[0].protocol_stack.type == park_builder.GRANTED_UPLINK
     for profile in by_satellite.node_profiles.values():
         if profile.role is NodeRole.TERMINAL:
             assert profile.interfaces[0].band_center_hz == 12e9
-    for profile in by_stations.node_profiles.values():
-        if profile.role is NodeRole.TERMINAL:
-            assert profile.interfaces[0].band_center_hz == 3.5e9
+            assert profile.interfaces[0].protocol_stack.type == "mac.tdma.v1"
 
 
-def test_both_cases_compile_and_the_main_case_binds_the_handover_over_every_terminal() -> None:
+def test_both_cases_compile_and_each_binds_its_own_policy_of_handover() -> None:
     """Both documents compile against the platform's default catalogue. In the main case the
     policy of handover between satellites owns the next hop of every terminal, in its own stage,
-    and is polled every 100 ms; the control binds no policy, for it links no terminal to a
-    satellite and the policy would have nothing to decide."""
+    and is polled every 100 ms; the park's own policy of handover between stations is not bound
+    there, for it has no station left. In the control the park's policy owns the next hop of every
+    terminal, as the park ships, and the policy of the satellites is bound nowhere: it links no
+    terminal to a satellite and would have nothing to decide."""
     by_satellite = compiled(build.satellite_only_case())
     by_stations = compiled(build.stations_case())
 
     binding = by_satellite.expanded_scenario.plugin_bindings[build.HANDOVER_INSTANCE_ID]
     assert binding.plugin_id == build.HANDOVER_PLUGIN_ID
     assert binding.trigger is not None and binding.trigger.interval_ms == build.DECISION_MS
-    terminals = [
-        node_id
-        for node_id, node in by_satellite.expanded_scenario.nodes.items()
-        if by_satellite.expanded_scenario.node_profiles[node.profile_id].role is NodeRole.TERMINAL
-    ]
-    assert len(terminals) == 25
+    terminals = list(terminals_of(by_satellite.expanded_scenario))
+    assert len(terminals) == 22
     for node_id in terminals:
         assert by_satellite.scoped_knob_owners[f"node:{node_id}::routing.next_hop"] == (
             build.HANDOVER_INSTANCE_ID
@@ -232,8 +265,15 @@ def test_both_cases_compile_and_the_main_case_binds_the_handover_over_every_term
     assert "satellite_handover" in [slot.stage_name for slot in by_satellite.control_dag]
     assert by_satellite.constellation is not None
     assert by_satellite.constellation.ref == "starlink-gen1@1.0.0"
-    assert not by_stations.expanded_scenario.plugin_bindings
-    assert not by_stations.scoped_knob_owners
+    assert set(by_satellite.expanded_scenario.plugin_bindings) == {build.HANDOVER_INSTANCE_ID}
+
+    assert set(by_stations.expanded_scenario.plugin_bindings) == {park_builder.HANDOVER_INSTANCE_ID}
+    ground = by_stations.expanded_scenario.plugin_bindings[park_builder.HANDOVER_INSTANCE_ID]
+    assert ground.plugin_id == park_builder.HANDOVER_PLUGIN_ID
+    for node_id in terminals:
+        assert by_stations.scoped_knob_owners[f"node:{node_id}::routing.next_hop"] == (
+            park_builder.HANDOVER_INSTANCE_ID
+        )
     assert by_stations.constellation is not None and by_stations.constellation.ref == (
         "starlink-gen1@1.0.0"
     )
@@ -304,9 +344,11 @@ def test_a_short_run_of_the_main_case_ends_and_measures_every_terminal(tmp_path:
 def test_a_short_run_of_the_control_ends_and_measures_every_terminal(tmp_path: Path) -> None:
     """The control's terminals are linked to no satellite, so the engine measures no service of
     theirs and the manifest carries no record of them; the command reads their six measures from
-    the run's traces. The stations refuse none of their packets before the air, so each has
-    service over the whole run; nearly everything offered is delivered, with the delay of the
-    park's access frame; the figures agree with the run's own summary."""
+    the run's traces. The stations grant every packet an uplink and refuse none before the air, so
+    each terminal has service over the whole run; nearly everything offered is delivered to the
+    core, with the delay of the park's granted uplink — a slot of 5 ms — and of its backhaul, and
+    not the 200 ms of the access frame the park had before it was rebuilt; the figures agree with
+    the run's own summary."""
     manifest, park = measured(tmp_path, build.stations_case(), "stations")
 
     assert manifest.runner_state.value == "succeeded"
@@ -324,11 +366,15 @@ def test_a_short_run_of_the_control_ends_and_measures_every_terminal(tmp_path: P
     assert park.loss_share == pytest.approx(1.0 - summary.e2e_delivery_ratio)
     assert park.mean_delay_ms == pytest.approx(summary.mean_e2e_delay_ms)
     assert park.mean_delay_ms is not None
-    assert 0.0 < park.mean_delay_ms < 1000.0 * 2 * 0.2  # within two access frames
+    # Within two slots of the access and two of the backhaul: the park's stations grant the uplink.
+    assert (
+        0.0
+        < park.mean_delay_ms
+        < 1000.0 * 2 * (park_builder.ACCESS_SLOT_S + park_builder.BACKHAUL_SLOT_S)
+    )
     assert park.throughput_bps == pytest.approx(
         sum(terminal.throughput_bps for terminal in park.per_terminal)
     )
-    assert all(terminal.cell_handovers == 0 for terminal in park.per_terminal)
 
 
 def test_the_command_of_the_measures_gives_the_same_figures_twice_on_one_run(
@@ -522,7 +568,7 @@ def test_the_figures_recorded_are_those_of_the_runs_the_documents_make() -> None
         assert row["run_id"] == run_ids[scenario_id]
         assert int(row["base_seed"]) == spec.base_seed
         assert float(row["duration_s"]) == build.DURATION_S
-        assert int(row["terminals"]) == 25
+        assert int(row["terminals"]) == 22
         assert row["constellation_ref"] == build.CONSTELLATION_REF
 
     text = README.read_text(encoding="utf-8") + DESIGN_NOTE.read_text(encoding="utf-8")

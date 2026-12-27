@@ -35,7 +35,7 @@ JOB_TIMEOUT_S = 300.0
 
 #: The scenes the platform ships that the flows open, by bundle id.
 CAMPUS_SCENE = "campus-binjiang-uplink-grant"
-LAB_SCENE = "lab-studio-patrol"
+LAB_SCENE = "lab-studio-patrol-marked-walks"
 HIGH_SPEED_SCENE = "high-speed-hetero"
 
 #: How many seconds of virtual time the flows run a scene for.

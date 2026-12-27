@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from test_engine_ref_twin.test_geometry_propagation import FakeSionnaRt, install
 
 from presets_examples.venues import build_builtin_catalog
+from presets_examples.venues.lab_studio import BUNDLE_ID as LAB_SCENE
 from presets_examples.venues.lab_studio import VENUE_VERSION as LAB_VERSION
 from test_twin_services.support import envelope, open_small_session
 from test_twin_services.test_estimator_and_coverage import (
@@ -342,7 +343,7 @@ def test_a_field_of_the_laboratory_IS_CALIBRATED_ON_ITS_WALKS_AND_SAYS_THEY_ARE_
     field = service.field(
         lab,
         CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0),
-        SCENES["lab-studio-patrol"].scenario,
+        SCENES[LAB_SCENE].scenario,
     )
 
     calibration = service.calibrate(field, lab, read)
@@ -386,7 +387,7 @@ def test_a_field_calibrated_against_synthetic_walks_IS_NOT_SAID_TO_BE_CALIBRATED
     field = service.field(
         lab,
         CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0),
-        SCENES["lab-studio-patrol"].scenario,
+        SCENES[LAB_SCENE].scenario,
     )
 
     calibrated = service.calibrated_field(field, lab, read)
@@ -407,7 +408,7 @@ def test_a_field_asked_for_calibrated_IS_ANSWERED_WITH_THE_CALIBRATION_AND_NOT_F
     field = service.field(
         lab,
         CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0),
-        SCENES["lab-studio-patrol"].scenario,
+        SCENES[LAB_SCENE].scenario,
     )
 
     calibrated = service.calibrated_field(field, lab, read)
@@ -433,7 +434,7 @@ def test_a_field_fitted_to_one_walk_IS_ANSWERED_CALIBRATED_AGAINST_EVERY_WALK(
     field = service.field(
         lab,
         CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0),
-        SCENES["lab-studio-patrol"].scenario,
+        SCENES[LAB_SCENE].scenario,
     )
     second = service.measured_walk_of(lab, "walk-test-2", read)
     assert second is not None
@@ -466,7 +467,7 @@ def test_a_field_asked_for_calibrated_again_ON_A_NEW_VERSION_OF_ITS_VENUE_IS_CAL
     read = lambda uri, digest: store.verify_file_sha256(uri, digest).read_bytes()  # noqa: E731
     service = CoverageService()
     grid = CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0)
-    scene = SCENES["lab-studio-patrol"].scenario
+    scene = SCENES[LAB_SCENE].scenario
     earlier = service.field(lab, grid, scene)
     service.calibrated_field(earlier, lab, read)
 
@@ -536,7 +537,7 @@ def test_a_venue_whose_READINGS_LIE_OFF_THE_FIELD_S_GRID_IS_NOT_CALIBRATED(
     read = lambda uri, digest: store.verify_file_sha256(uri, digest).read_bytes()  # noqa: E731
     service = CoverageService()
     beside = CoverageGridSpec(bounds_m=(100.0, 120.0, 100.0, 120.0), step_m=10.0)
-    field = service.field(lab, beside, SCENES["lab-studio-patrol"].scenario)
+    field = service.field(lab, beside, SCENES[LAB_SCENE].scenario)
 
     calibration = service.calibrate(field, lab, read)
 
@@ -568,14 +569,19 @@ def test_a_field_asked_for_without_calibration_CARRIES_NONE() -> None:
     assert "calibrat" not in origin_of_field(field).note
 
 
+#: The name the build before the walks were marked shipped the laboratory's scene under. That
+#: scene named the laboratory's earlier version, and a store seeded then keeps it under that name.
+EARLIER_LAB_SCENE = "lab-studio-patrol"
+
+
 def stored_as_the_earlier_build_did(store: SqliteArtifactStore) -> TwinSceneBundle:
     """Put into ``store`` what a build before the walks were marked put there, and return the
     scene as stored: the laboratory under version ``1.0.0``, its three walks saying nothing of
     what made them — an empty ``method``, as a recorded walk's is — and its scene under the name
-    the platform ships it under, naming that version."""
+    that build shipped it under, naming that version."""
     catalog = build_builtin_catalog()
     shipped_venue = next(venue for venue in catalog.venues if venue.venue_id == "lab-studio")
-    shipped_scene = next(b for b in catalog.bundles if b.bundle_id == "lab-studio-patrol")
+    shipped_scene = next(b for b in catalog.bundles if b.bundle_id == LAB_SCENE)
     earlier_venue = shipped_venue.model_copy(
         update={
             "version": "1.0.0",
@@ -587,9 +593,10 @@ def stored_as_the_earlier_build_did(store: SqliteArtifactStore) -> TwinSceneBund
     )
     earlier_scene = shipped_scene.model_copy(
         update={
+            "bundle_id": EARLIER_LAB_SCENE,
             "venue": TwinVenueRef(
                 venue_id="lab-studio", version="1.0.0", sha256=sha256_canonical(earlier_venue)
-            )
+            ),
         }
     )
     with TwinStore(store) as twin:
@@ -602,9 +609,10 @@ def test_the_gateway_starts_on_a_store_seeded_BEFORE_THE_WALKS_WERE_MARKED(
     store: SqliteArtifactStore, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A store seeded before this work holds the laboratory under its earlier version and the
-    scene that names it. The gateway starts on it all the same: the laboratory whose walks are
-    marked is seeded beside the earlier version, the earlier scene is kept under the shipped name,
-    and one warning says so."""
+    scene that names it, under the name that build shipped. The gateway starts on it all the
+    same: the laboratory whose walks are marked is seeded beside the earlier version, and the
+    scene this build ships — under a name of its own, since it names that version — beside the
+    earlier scene, which is kept as it is. Nothing is refused, so nothing is warned of."""
     earlier_scene = stored_as_the_earlier_build_did(store)
 
     with caplog.at_level(logging.WARNING, logger="wsim.gateway.service"):
@@ -616,7 +624,12 @@ def test_the_gateway_starts_on_a_store_seeded_BEFORE_THE_WALKS_WERE_MARKED(
             LAB_VERSION,
         ]
         assert len(listed) == len(build_builtin_catalog().venues) + 1
-        assert service.twin_store.get_scene_bundle("lab-studio-patrol") == earlier_scene
+        # The earlier scene is kept under its name, and the shipped one stands beside it.
+        assert service.twin_store.get_scene_bundle(EARLIER_LAB_SCENE) == earlier_scene
+        shipped = service.twin_store.get_scene_bundle(LAB_SCENE)
+        assert shipped == next(
+            b for b in build_builtin_catalog().bundles if b.bundle_id == LAB_SCENE
+        )
         marked = service.twin_store.get_venue("lab-studio", LAB_VERSION)
         assert {
             measurement_kind_of(ref)
@@ -626,39 +639,36 @@ def test_the_gateway_starts_on_a_store_seeded_BEFORE_THE_WALKS_WERE_MARKED(
     finally:
         service.close()
 
-    [said] = [
+    assert not [
         record.getMessage()
         for record in caplog.records
         if record.levelno == logging.WARNING and record.name == "wsim.gateway.service"
     ]
-    assert "lab-studio-patrol" in said
 
 
-def test_on_a_store_seeded_before_THE_KEPT_SCENE_OPENS_THE_LABORATORY_AT_ITS_EARLIER_VERSION(
+def test_on_a_store_seeded_before_A_FIELD_OF_NO_SCENE_OPENS_THE_LATEST_VERSION(
     store: SqliteArtifactStore, accounts: Accounts
 ) -> None:
-    """The limitation the README names, written down as it is so that it is seen to give way.
+    """A coverage field asked of no scene in particular is computed for the scene of the venue
+    that names its newest version.
 
-    The scene kept under the shipped name names the laboratory's earlier version, and a coverage
-    field is computed for the venue of the scene it is asked of: the earlier one. A calibration of
-    that field, asked of the version the field names, is fitted to the earlier version's walks,
-    which say nothing of what made them, and so is answered as recorded — though no campaign
-    measured them, which is what marking the walks was for (Q36). The marked walks are had by
-    naming the version this build ships."""
+    The scene kept under the name the earlier build shipped names the laboratory's version
+    ``1.0.0``, whose walks say nothing of what made them. The scene this build ships has a name of
+    its own and names ``1.1.0``, so a store seeded before holds both; of the two, the one that
+    names the newest version is the one a field is computed from, and its calibration is answered
+    as made on synthetic reference data, as the marking of the walks was for (Q36). The earlier
+    scene, named in a request, still opens the earlier version: a scene of the library is never
+    replaced."""
     stored_as_the_earlier_build_did(store)
     service = open_service(store)
     try:
         alice = TestClient(
             create_gateway_app(service=service), headers=bearer(store, accounts.alice)
         )
-        plain = alice.post(
-            f"{TWIN}/coverage",
-            params={"bundle_id": "lab-studio-patrol"},
-            json={"venue_id": "lab-studio", "grid": lab_grid()},
-        )
+        plain = alice.post(f"{TWIN}/coverage", json={"venue_id": "lab-studio", "grid": lab_grid()})
         assert plain.status_code == 200, plain.text
         field = plain.json()
-        assert field["venue_version"] == "1.0.0"
+        assert field["venue_version"] == LAB_VERSION
 
         def calibration_of(version: str) -> Any:
             answer = alice.post(
@@ -672,15 +682,25 @@ def test_on_a_store_seeded_before_THE_KEPT_SCENE_OPENS_THE_LABORATORY_AT_ITS_EAR
             assert answer.status_code == 200, answer.text
             return answer.json()
 
-        of_the_kept_scene = calibration_of("1.0.0")
-        of_the_shipped_version = calibration_of(LAB_VERSION)
+        of_the_newest_version = calibration_of(LAB_VERSION)
+        of_the_earlier_version = calibration_of("1.0.0")
+
+        kept = alice.post(
+            f"{TWIN}/coverage",
+            params={"bundle_id": EARLIER_LAB_SCENE},
+            json={"venue_id": "lab-studio", "grid": lab_grid()},
+        )
+        assert kept.status_code == 200, kept.text
+        assert kept.json()["venue_version"] == "1.0.0"
     finally:
         service.close()
 
-    assert of_the_kept_scene["calibrated"] is True
-    assert of_the_kept_scene["measurement_kind"] == "recorded"
-    assert of_the_kept_scene["measurement_origin"]["computed_by"] == "measurement"
-    assert of_the_shipped_version["measurement_kind"] == "synthetic_reference"
+    assert of_the_newest_version["calibrated"] is True
+    assert of_the_newest_version["measurement_kind"] == "synthetic_reference"
+    assert of_the_newest_version["measurement_origin"]["computed_by"] != "measurement"
+    # The earlier version's walks are as unmarked as they were, and a calibration asked of that
+    # version is answered as recorded — which is why a field is no longer computed for it.
+    assert of_the_earlier_version["measurement_kind"] == "recorded"
 
 
 # --------------------------------------------------------------------------
@@ -763,12 +783,12 @@ def lab_grid() -> dict[str, Any]:
 def test_over_http_a_field_is_asked_FOR_CALIBRATED_OR_NOT(as_alice: TestClient) -> None:
     plain = as_alice.post(
         f"{TWIN}/coverage",
-        params={"bundle_id": "lab-studio-patrol"},
+        params={"bundle_id": LAB_SCENE},
         json={"venue_id": "lab-studio", "grid": lab_grid()},
     )
     calibrated = as_alice.post(
         f"{TWIN}/coverage",
-        params={"bundle_id": "lab-studio-patrol", "calibrated": "true"},
+        params={"bundle_id": LAB_SCENE, "calibrated": "true"},
         json={"venue_id": "lab-studio", "grid": lab_grid()},
     )
 
@@ -783,7 +803,7 @@ def test_over_http_a_field_is_asked_FOR_CALIBRATED_OR_NOT(as_alice: TestClient) 
     # Asked for without calibration a second time, the field is the same field.
     again = as_alice.post(
         f"{TWIN}/coverage",
-        params={"bundle_id": "lab-studio-patrol"},
+        params={"bundle_id": LAB_SCENE},
         json={"venue_id": "lab-studio", "grid": lab_grid()},
     )
     assert again.json() == plain.json()
@@ -794,7 +814,7 @@ def test_over_http_the_calibration_of_a_field_SAYS_WHAT_IT_WAS_MADE_AGAINST(
 ) -> None:
     field = as_alice.post(
         f"{TWIN}/coverage",
-        params={"bundle_id": "lab-studio-patrol"},
+        params={"bundle_id": LAB_SCENE},
         json={"venue_id": "lab-studio", "grid": lab_grid()},
     ).json()
 
@@ -857,7 +877,7 @@ def test_over_http_a_walk_the_venue_does_not_ship_IS_NOT_FOUND(as_alice: TestCli
     """The fit of one named walk keeps its refusal of a walk the venue does not ship."""
     field = as_alice.post(
         f"{TWIN}/coverage",
-        params={"bundle_id": "lab-studio-patrol"},
+        params={"bundle_id": LAB_SCENE},
         json={"venue_id": "lab-studio", "grid": lab_grid()},
     ).json()
 
@@ -883,7 +903,7 @@ def test_over_http_a_fit_on_no_reading_of_the_field_NAMES_NO_CORRECTED_FIELD(
     beside = {"bounds_m": [100.0, 120.0, 100.0, 120.0], "step_m": 10.0}
     field = as_alice.post(
         f"{TWIN}/coverage",
-        params={"bundle_id": "lab-studio-patrol"},
+        params={"bundle_id": LAB_SCENE},
         json={"venue_id": "lab-studio", "grid": beside},
     ).json()
 

@@ -16,17 +16,17 @@ import { BufferAttribute, BufferGeometry, Color, Group, Points, PointsMaterial, 
 import type { PerspectiveCamera, Texture } from "three"
 import type { NodeGlyphShape } from "../shared/nodeGlyphs"
 
-/** The marks a terminal, a monitor or a jammer takes; a station's is its mast and its tag. */
+/** The marks a terminal, a monitor, a jammer or a core gateway takes; a station's is its mast and its tag. */
 export type ShapeGlyph = Exclude<NodeGlyphShape, "mast">
 
-export const SHAPE_GLYPHS: readonly ShapeGlyph[] = ["dot", "square", "diamond", "lens", "ring", "burst"]
+export const SHAPE_GLYPHS: readonly ShapeGlyph[] = ["dot", "square", "diamond", "lens", "ring", "burst", "cabinet"]
 
 /**
  * How wide a mark is, in pixels of the page, whatever the camera's distance and whatever the
  * screen's device pixels to a pixel: the renderer scales a point's size by the screen's ratio
  * itself, so the size is given here in the page's pixels and nowhere else.
  */
-export const MARK_PX: Readonly<Record<ShapeGlyph, number>> = { dot: 9, square: 10, diamond: 11, lens: 11, ring: 11, burst: 12 }
+export const MARK_PX: Readonly<Record<ShapeGlyph, number>> = { dot: 9, square: 10, diamond: 11, lens: 11, ring: 11, burst: 12, cabinet: 12 }
 
 /** How wide the white outline around a mark is, in pixels of the page. */
 export const MARK_OUTLINE_PX = 1.5
@@ -60,6 +60,9 @@ function traceShape(drawing: MarkDrawing, glyph: ShapeGlyph, middle: number, rad
   drawing.beginPath()
   if (glyph === "square" || glyph === "lens") {
     drawing.rect(middle - radius, middle - radius, 2 * radius, 2 * radius)
+  } else if (glyph === "cabinet") {
+    // A core gateway's mark: a cabinet, wider than it is tall, with a door.
+    drawing.roundRect(middle - radius, middle - radius * 0.75, 2 * radius, 1.5 * radius, radius * 0.2)
   } else if (glyph === "diamond") {
     drawing.moveTo(middle, middle - radius)
     drawing.lineTo(middle + radius, middle)
@@ -100,6 +103,8 @@ export function paintMarkFill(drawing: MarkDrawing, glyph: ShapeGlyph, pixels = 
   drawing.fill()
   if (glyph === "ring") {
     drawing.clearRect(middle - radius * 0.5, middle - radius * 0.5, radius, radius)
+  } else if (glyph === "cabinet") {
+    // The door, left white: multiplied by the node's colour it reads as a lighter panel.
   } else if (glyph === "lens") {
     // Multiplied by the node's colour with the rest, the eye stays the darkest of it.
     drawing.fillStyle = "#1a2430"

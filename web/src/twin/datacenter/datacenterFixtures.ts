@@ -5,7 +5,7 @@
  */
 
 import { metricsSummaryFixture } from "../../testing/jobFixtures"
-import type { CorrelationAnalysisResponseJson, TwinSnapshotListResponseJson, TwinSnapshotResponseJson } from "../api/types"
+import type { CorrelationAnalysisResponseJson, DataOriginJson, TwinSnapshotListResponseJson, TwinSnapshotResponseJson } from "../api/types"
 import { twinRunManifestFixture } from "../api/twinFixtures"
 import type { AssetSummaryJson, DataDictionaryJson, DataRunManifestJson, RunSummaryJson } from "./datacenterApi"
 
@@ -13,26 +13,41 @@ export const DICTIONARY_PATH = "/api/v1/twin/data-dictionary"
 export const RUN_ID = "run-1"
 export const SESSION_ID = "session-1"
 
+/** A value the scenario set, as the gateway answers the origin of a field of the engine's manifest or of a window's bounds. */
+const CONFIGURED: DataOriginJson = { kind: "configuration", computed_by: "", asked_of: null, is_estimate: false, note: "" }
+/** A quantity the engine counted in a run: a hop's power or its failure, or a terminal's reading over a window. */
+const ENGINE_STATISTIC: DataOriginJson = { kind: "engine_statistic", computed_by: "simulation_engine", asked_of: null, is_estimate: false, note: "" }
+
 /** The dictionary of a host whose engine declares a few knobs, beside the traces, a window and a realtime event. */
 export function dictionaryFixture(): DataDictionaryJson {
   return {
     engine_capability_api: "1.0.0",
     sources: [
       { source_id: "engine_manifest", title: "Engine Capability Manifest", model: "EngineCapabilityManifest", schema_sha256: "1".repeat(64), field_count: 2 },
-      { source_id: "packet_trace", title: "Packet trace", model: "PacketEventRecord", schema_sha256: "2".repeat(64), field_count: 3 },
+      { source_id: "packet_trace", title: "Packet trace", model: "PacketEventRecord", schema_sha256: "2".repeat(64), field_count: 4 },
       { source_id: "playback_frame", title: "Playback window", model: "PlaybackFrame", schema_sha256: "3".repeat(64), field_count: 2 },
       { source_id: "realtime_event", title: "Realtime event (IDL v1)", model: "RealtimeEventBatch", schema_sha256: "4".repeat(64), field_count: 1 },
     ],
     fields: [
-      { source_id: "engine_manifest", path: "engine_capability_api", type: "string", unit: null, description: "The capability API of the engine.", sample: "1.0.0" },
-      { source_id: "engine_manifest", path: "knobs.node.enabled.value", type: "boolean", unit: null, description: "Whether a node is on the air.", sample: true },
+      { source_id: "engine_manifest", path: "engine_capability_api", type: "string", unit: null, description: "The capability API of the engine.", sample: "1.0.0", origin: CONFIGURED },
+      { source_id: "engine_manifest", path: "knobs.node.enabled.value", type: "boolean", unit: null, description: "Whether a node is on the air.", sample: true, origin: CONFIGURED },
+      // An identifier is not a quantity: nothing stands behind it, and its origin is null.
+      { source_id: "packet_trace", path: "flow_id", type: "string", unit: null, description: "The flow a packet belongs to.", sample: "flow-1", origin: null },
       // A description and a sample a person collected may begin the way a spreadsheet formula does.
-      { source_id: "packet_trace", path: "rx_power_dbm", type: "number", unit: "dBm", description: "=HYPERLINK(\"http://x\")", sample: -88.5 },
-      { source_id: "packet_trace", path: "failure_reason", type: "string", unit: null, description: "Why a hop failed, as LOW_SINR or CRC_FAILED.", sample: "+SUM(A1:A9)" },
-      { source_id: "packet_trace", path: "effective_sinr_db", type: "number", unit: "dB", description: "The effective SINR of a hop.", sample: 9.9 },
-      { source_id: "playback_frame", path: "terminals[].rsrp_dbm", type: "number", unit: "dBm", description: "A terminal's reference signal power over a window.", sample: -95 },
-      { source_id: "playback_frame", path: "terminals[].serving_node_id", type: "string", unit: null, description: "The station serving a terminal.", sample: null },
-      { source_id: "realtime_event", path: "events[].payload", type: "object", unit: null, description: "", sample: { position_m: [1, 2, 0] } },
+      { source_id: "packet_trace", path: "rx_power_dbm", type: "number", unit: "dBm", description: "=HYPERLINK(\"http://x\")", sample: -88.5, origin: ENGINE_STATISTIC },
+      { source_id: "packet_trace", path: "failure_reason", type: "string", unit: null, description: "Why a hop failed, as LOW_SINR or CRC_FAILED.", sample: "+SUM(A1:A9)", origin: ENGINE_STATISTIC },
+      { source_id: "packet_trace", path: "effective_sinr_db", type: "number", unit: "dB", description: "The effective SINR of a hop.", sample: 9.9, origin: ENGINE_STATISTIC },
+      { source_id: "playback_frame", path: "terminals[].rsrp_dbm", type: "number", unit: "dBm", description: "A terminal's reference signal power over a window.", sample: -95, origin: ENGINE_STATISTIC },
+      { source_id: "playback_frame", path: "terminals[].serving_node_id", type: "string", unit: null, description: "The station serving a terminal.", sample: null, origin: ENGINE_STATISTIC },
+      {
+        source_id: "realtime_event",
+        path: "events[].payload",
+        type: "object",
+        unit: null,
+        description: "",
+        sample: { position_m: [1, 2, 0] },
+        origin: { kind: "network_event", computed_by: "", asked_of: null, is_estimate: false, note: "a collector's report from the Live Site, as the stream gave it" },
+      },
     ],
   }
 }

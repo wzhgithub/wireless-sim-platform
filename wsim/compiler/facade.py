@@ -31,6 +31,9 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
+
 from wsim.compiler._topology import ScenarioTopology
 from wsim.compiler.capability import EngineCapability, validate_against_schema
 from wsim.compiler.constellations import resolve_constellation
@@ -129,6 +132,20 @@ class _ResourceLookup[V]:
     def fetched_from_store(self, resource_id: str, version: str) -> bool:
         return (resource_id, version) in self._from_store
 
+    def offered(self, resource_id: str) -> tuple[str, ...] | None:
+        """The versions of ``resource_id`` the injected mapping offers, newest first.
+
+        ``None`` when no mapping was injected: a store answers for one ``(id, version)`` at a time
+        and cannot say what it holds, so nothing can be listed or resolved against it.
+        """
+        if self._mapping is None:
+            return None
+        return tuple(
+            _newest_first(
+                version for offered_id, version in self._mapping if offered_id == resource_id
+            )
+        )
+
     def _fetch_one(self, resource_id: str, version: str) -> V:
         key = (resource_id, version)
         details = {f"{self._kind}_id": resource_id, "version": version}
@@ -141,8 +158,13 @@ class _ResourceLookup[V]:
             else:
                 raise KeyError(key)
         except (KeyError, ResourceNotFoundError) as exc:
+            # What the registry does offer is said with the refusal: a version a host no longer
+            # serves is told apart from a plugin it never had.
+            offered = self.offered(resource_id) or ()
+            served = f"; {_served(offered)}" if offered else ""
             raise ResourceNotFoundError(
-                f"unresolved {self._kind} '{resource_id}@{version}'", details=details
+                f"unresolved {self._kind} '{resource_id}@{version}'{served}",
+                details={**details, **({"offered_versions": list(offered)} if offered else {})},
             ) from exc
         if self._key_of(resolved) != key:
             found_id, found_version = self._key_of(resolved)
@@ -280,8 +302,19 @@ def compile_scenario(
     ``constellations`` holds the ``Constellation`` documents a scenario may name by its
     ``constellation_ref``, beside the four the platform ships; the one a scenario names is checked
     against its ``Satellite Node`` s and written on the plan (ADR-0015).
+
+    A plugin binding names its plugin by a version or by a range (``^1.0.0``); ``plugins`` is the
+    registry a range is resolved against and the judge of whether a version is served at all — see
+    :func:`_pin_binding_versions`.
     """
     expanded = expand_presets(spec, presets, store=store)
+    plugin_lookup = _ResourceLookup(
+        "plugin",
+        plugins,
+        None if store is None else store.get_plugin,
+        key_of=lambda manifest: (manifest.plugin_id, manifest.version),
+    )
+    expanded = _pin_binding_versions(expanded, plugin_lookup)
     check_host_requirements(expanded, sionna_rt_available=sionna_rt_available)
     topology = ScenarioTopology(expanded)
     engine = EngineCapability(capability)
@@ -298,12 +331,6 @@ def compile_scenario(
     for fault_id, fault in expanded.faults.items():
         expand_scope_over(fault.target_scope, topology, what=f"fault '{fault_id}' target_scope")
 
-    plugin_lookup = _ResourceLookup(
-        "plugin",
-        plugins,
-        None if store is None else store.get_plugin,
-        key_of=lambda manifest: (manifest.plugin_id, manifest.version),
-    )
     asset_lookup = _ResourceLookup(
         "asset",
         assets,
@@ -407,6 +434,133 @@ def build_plan_digest_payload(plan: BuildPlan) -> dict[str, Any]:
         for ir in payload["materialized_irs"]
     ]
     return payload
+
+
+def _pin_binding_versions(
+    spec: ScenarioSpec, lookup: _ResourceLookup[PluginManifest]
+) -> ScenarioSpec:
+    """Write into every binding that names a version range the exact version it resolves to.
+
+    A binding names its plugin by a version, ``1.1.0``, or by a range: ``^1.0.0``, or a range in the
+    engine's own spelling, ``>=1.0.0,<2.0.0``. A range resolves to the newest version the registry
+    offers inside it, and the plan then carries that version everywhere a run reads it — in the
+    expanded scenario and in the plugins locked — so that what is locked is what runs.
+
+    The registry is the ``plugins`` mapping of the compilation, the host's catalog where
+    ``RunExecutor.compile`` passes it. It decides what is served: a store holds what earlier
+    registries registered — a tracer at ``1.0.0`` whose manifest has since changed, say — and a
+    binding naming that version is answered as one naming a version the host never had, not found
+    and with the versions it does serve. A plugin that changed takes a version of its own for that
+    reason, and a scenario written before the change names it by a range to keep compiling.
+    """
+    pinned: dict[str, PluginBinding] = {}
+    for instance_id, binding in sorted(spec.plugin_bindings.items()):
+        named = _range_named_by(
+            binding.plugin_version, instance_id=instance_id, plugin_id=binding.plugin_id
+        )
+        if named is None:
+            continue
+        unresolved = f"unresolved plugin '{binding.plugin_id}@{binding.plugin_version}'"
+        by = f" (plugin binding '{instance_id}' names it)"
+        details: dict[str, Any] = {
+            "instance_id": instance_id,
+            "plugin_id": binding.plugin_id,
+            "plugin_version": binding.plugin_version,
+        }
+        offered = lookup.offered(binding.plugin_id)
+        if offered is None:
+            raise ResourceNotFoundError(
+                f"{unresolved}: a version range is resolved against the registry of plugins the"
+                " host offers, and this compilation was given none to resolve it against{by}",
+                details=details,
+            )
+        inside = [version for version in offered if _inside(named, version)]
+        details["offered_versions"] = list(offered)
+        if not inside:
+            said = _served(tuple(offered)) or "the registry offers none of it"
+            raise ResourceNotFoundError(
+                f"{unresolved}: {said}, none inside the range{by}", details=details
+            )
+        pinned[instance_id] = binding.model_copy(update={"plugin_version": inside[0]})
+    if not pinned:
+        return spec
+    return spec.model_copy(update={"plugin_bindings": {**spec.plugin_bindings, **pinned}})
+
+
+def _inside(named: SpecifierSet, version: str) -> bool:
+    """Whether the range ``named`` holds ``version``.
+
+    A string that is not a version lies outside every range: it can be named exactly, never found
+    by a range.
+    """
+    try:
+        return named.contains(Version(version))
+    except InvalidVersion:
+        return False
+
+
+def _range_named_by(version: str, *, instance_id: str, plugin_id: str) -> SpecifierSet | None:
+    """The range ``version`` names, or ``None`` when it names one exact version.
+
+    A caret is read as the package managers read it: ``^1.2.3`` is every 1.x from 1.2.3, ``^0.2.3``
+    every 0.2.x from 0.2.3 and ``^0.0.3`` up to 0.0.4 — the range holds within the first part of the
+    version that is not zero. Anything else that is not one version is read as a range in the
+    engine's spelling (``>=1.0.0,<2.0.0``, ``~=1.0``); what is neither could never name a plugin and
+    is refused here.
+    """
+    refused = SchemaValidationError(
+        f"plugin binding '{instance_id}' names version '{version}' of plugin '{plugin_id}', which"
+        " is neither a version nor a range of versions: write a version (1.1.0), a caret (^1.0.0)"
+        " or a range (>=1.0.0,<2.0.0)",
+        details={
+            "instance_id": instance_id,
+            "plugin_id": plugin_id,
+            "plugin_version": version,
+            "reason": "malformed_plugin_version",
+        },
+    )
+    if version.startswith("^"):
+        try:
+            base = Version(version[1:])
+        except InvalidVersion as exc:
+            raise refused from exc
+        if base.major > 0:
+            bound = f"{base.major + 1}.0.0"
+        elif base.minor > 0:
+            bound = f"0.{base.minor + 1}.0"
+        else:
+            bound = f"0.0.{base.micro + 1}"
+        return SpecifierSet(f">={base},<{bound}")
+    try:
+        Version(version)
+    except InvalidVersion:
+        pass
+    else:
+        return None
+    try:
+        return SpecifierSet(version)
+    except InvalidSpecifier as exc:
+        raise refused from exc
+
+
+def _newest_first(versions: Iterable[str]) -> list[str]:
+    """``versions`` newest first.
+
+    One that is not a version stands after those that are, in their own order.
+    """
+
+    def key(version: str) -> tuple[int, Version | str]:
+        try:
+            return (0, Version(version))
+        except InvalidVersion:
+            return (1, version)
+
+    return sorted(versions, key=key, reverse=True)
+
+
+def _served(offered: tuple[str, ...]) -> str:
+    """What the registry offers, as a clause: ``this host serves 1.1.0, 1.0.0 of it``."""
+    return f"this host serves {', '.join(offered)} of it" if offered else ""
 
 
 def _resolve_bound_plugins(

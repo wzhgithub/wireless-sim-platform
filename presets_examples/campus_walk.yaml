@@ -1,0 +1,165 @@
+# Official Scenario Preset bundle: wsim.campus-walk@1.0.0
+#
+# The network of the reference page 课题四 (the record's Q25): one base station, a pedestrian who
+# walks and a terminal that stands still, each sending uplink to the station, which answers them.
+# The venue is 步行园区 (`presets_examples/venues/campus_walk.py`); the scenario that references
+# this bundle supplies the environment, the nodes, the links and the traffic — a preset never
+# carries them — and `scenarios_examples/campus_walk.yaml` is the page's scene in full.
+#
+# The page schedules its uplink slot by slot and hands each group of its 50 Physical Resource
+# Blocks to Pedestrian A or to Terminal B in turn: alike ("等权轮询"), or with the pedestrian
+# first ("行人优先"). The engine's `mac.prb_ofdma.v1` schedules the queue of the interface that
+# mounts it, so it cannot divide one uplink slot among terminals; the bundle therefore shares the
+# uplink by turns of a TDMA frame instead. The frame is twenty slots of one millisecond: the even
+# slots are uplink slots and the odd ones the station's downlink, as the page alternates its slots.
+# Two turns of the uplink slots are held here, as two pairs of terminal profiles:
+#
+#   cw-pedestrian, cw-fixed-terminal           alike: five uplink slots each, alternating
+#   cw-pedestrian-first, cw-fixed-second       pedestrian first: six slots to A, four to B
+#
+# The loss of a link is the page's own law of distance, 43 + 30·log10(d) dB, given to the engine's
+# propagation model by the scenario. The 16 dB the page charges a path behind the central building
+# is not in the engine's own propagation: it reaches the engine only as a channel trace made from
+# the venue's geometry before the run. The two examples under `scenarios_examples/` bind the
+# built-in ray caster to cast that trace along the walk, and give these profiles there under
+# `measured_loss_trace` in place of the bundle's `physical_model`. The README under
+# `presets_examples/` says which of the page's numbers the engine approaches and which it cannot.
+#
+# Engine primitives referenced (must exist in the target EngineCapabilityManifest):
+#   mob.static.v1, mob.waypoints.v1, ant.isotropic.v1, ant.directional.v1, mac.tdma.v1
+# Plugins referenced (must be registered under the same id and version):
+#   analyzer.delivery_stats@1.0.0
+preset_id: wsim.campus-walk
+version: 1.0.0
+
+node_profiles:
+  cw-base-station:
+    profile_id: cw-base-station
+    role: gateway
+    mobility: {type: mob.static.v1, version: 1.0.0}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 3500000000.0 # band n78, as one 20 MHz block of it
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 23.0
+        # The platform's base-station antenna, 15 dBi at its peak and 120 degrees wide, pointed
+        # straight down from the mast: a terminal is heard wherever it stands in the cell.
+        antenna:
+          type: ant.directional.v1
+          version: 1.0.0
+          params:
+            pointing_el_deg: -90.0
+            max_gain_db: 15.0
+            beamwidth_3db_deg: 120.0
+            front_to_back_db: 20.0
+        protocol_stack:
+          type: mac.tdma.v1
+          version: 1.0.0
+          params:
+            frame_duration_s: 0.02
+            slots_per_frame: 20
+            tx_slots: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19] # the downlink slots
+        channel_mode: physical_model
+
+  # The turn that treats the two terminals alike.
+  cw-pedestrian:
+    profile_id: cw-pedestrian
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m: [[0.0, 0.0, 0.0], [80.0, 0.0, 0.0]] # the page's 80 m walk, from where A stands
+        speed_mps: 1.6
+        closed_loop: false
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 3500000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 23.0
+        antenna: {type: ant.isotropic.v1, version: 1.0.0}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: 1.0.0
+          params:
+            frame_duration_s: 0.02
+            slots_per_frame: 20
+            tx_slots: [0, 4, 8, 12, 16]
+        channel_mode: physical_model
+
+  cw-fixed-terminal:
+    profile_id: cw-fixed-terminal
+    role: terminal
+    mobility: {type: mob.static.v1, version: 1.0.0}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 3500000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 23.0
+        antenna: {type: ant.isotropic.v1, version: 1.0.0}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: 1.0.0
+          params:
+            frame_duration_s: 0.02
+            slots_per_frame: 20
+            tx_slots: [2, 6, 10, 14, 18]
+        channel_mode: physical_model
+
+  # The turn that favours the pedestrian: three uplink slots of every five go to A.
+  cw-pedestrian-first:
+    profile_id: cw-pedestrian-first
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m: [[0.0, 0.0, 0.0], [80.0, 0.0, 0.0]]
+        speed_mps: 1.6
+        closed_loop: false
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 3500000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 23.0
+        antenna: {type: ant.isotropic.v1, version: 1.0.0}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: 1.0.0
+          params:
+            frame_duration_s: 0.02
+            slots_per_frame: 20
+            tx_slots: [0, 2, 6, 8, 12, 14]
+        channel_mode: physical_model
+
+  cw-fixed-second:
+    profile_id: cw-fixed-second
+    role: terminal
+    mobility: {type: mob.static.v1, version: 1.0.0}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 3500000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 23.0
+        antenna: {type: ant.isotropic.v1, version: 1.0.0}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: 1.0.0
+          params:
+            frame_duration_s: 0.02
+            slots_per_frame: 20
+            tx_slots: [4, 10, 16, 18]
+        channel_mode: physical_model
+
+# The bundle names no control policy: its turns are fixed in the slot tables above. Its default
+# analyzer reports each flow's packets sent and delivered, which is what the page shows.
+default_analyzers:
+  delivery-report:
+    instance_id: delivery-report
+    plugin_id: analyzer.delivery_stats
+    plugin_version: 1.0.0
+    scope: {}
+    trigger: null
+    params: {}
+
+remove_ids: {}

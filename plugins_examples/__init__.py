@@ -69,7 +69,9 @@ from plugins_examples.twin_window_analyzer import (
 from plugins_examples.twin_window_analyzer import twin_window_analyzer_manifest
 from wsim.contracts import PluginManifest
 
-#: Version of every official reference plugin.
+#: Version of every official reference plugin but the two channel tracers, which say their own in
+#: their modules: their manifests changed when a traced link learned to follow an end that walks,
+#: and a plugin whose manifest changes takes a version of its own.
 PLUGIN_VERSION = "1.0.0"
 
 

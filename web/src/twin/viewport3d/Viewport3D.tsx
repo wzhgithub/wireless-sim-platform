@@ -22,7 +22,7 @@ import { cn } from "../../lib/utils"
 import type { CameraRequest } from "../shared/cameraPresets"
 import { readoutText } from "../shared/sceneReadout"
 import type { HoverReadout } from "../shared/sceneReadout"
-import { COVERAGE_SOURCE_WORD } from "../shared/coverageSource"
+import { coverageOriginWords } from "../shared/coverageSource"
 import { LegendColorbar } from "../shared/LegendColorbar"
 import type { LegendScale } from "../shared/LegendColorbar"
 import type { TwinScene } from "../shared/twinScene"
@@ -76,7 +76,11 @@ function CoverageLegend({ coverage }: { readonly coverage: CoverageOverlaySpec }
   return (
     <div aria-label="覆盖场图例" className="pointer-events-none absolute bottom-12 left-3 w-60 rounded-lg border border-border bg-card/90 p-2 shadow-card">
       <LegendColorbar scale={LEGEND_OF[coverage.scale]} maxMbps={coverage.mostMbps} />
-      {coverage.source !== undefined && coverage.source !== "" && <p className="mt-1 text-xs leading-5 text-muted-foreground">来源：{COVERAGE_SOURCE_WORD[coverage.source] ?? coverage.source}</p>}
+      {coverage.source !== undefined && coverage.source !== "" && (
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          来源：{coverageOriginWords(coverage.source, coverage.method ?? coverage.source).computedBy}
+        </p>
+      )}
     </div>
   )
 }

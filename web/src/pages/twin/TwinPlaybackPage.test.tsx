@@ -8,6 +8,7 @@ import {
   playbackDetailFixture,
   playbackFramesPageFixture,
   playbackMetaFixture,
+  stationId,
   twinRunManifestFixture,
   venueFixture,
 } from "../../twin/api/twinFixtures"
@@ -63,6 +64,8 @@ const VENUE_DOCUMENT = "/api/v1/twin/venues/lab-studio/versions/1.0.0"
 interface Answers {
   /** A smaller cast, for a test that plays the run on for a while. */
   readonly shape?: Shape
+  /** The station of the cast that its scenario types as the core gateway, as the park's scenario does its core. */
+  readonly core?: string
   readonly manifest?: ReturnType<typeof twinRunManifestFixture>
   readonly playbackStatus?: number
   readonly playbackCode?: string
@@ -74,6 +77,12 @@ interface Answers {
 function serveRun(gateway: FakeGateway, answers: Answers = {}): void {
   const cast: Shape = answers.shape ?? shape
   const refused = new Set(answers.refusedPages ?? [])
+  // A run's cast names each node's type as its scenario does: the park's core gateway is typed so.
+  const metaOfRun = (): ReturnType<typeof playbackMetaFixture> => {
+    const meta = metaOf(cast)
+    const core = answers.core
+    return core === undefined ? meta : { ...meta, nodes: meta.nodes.map((node) => (node.node_id === core ? { ...node, terminal_type: "core_gateway" } : node)) }
+  }
   gateway.answer("GET", "/api/v1/runs/run-1", () => ({ status: 200, body: { manifest: answers.manifest ?? twinRunManifestFixture() } }))
   gateway.answer("GET", VENUE_DOCUMENT, () =>
     answers.venueStatus === undefined
@@ -88,7 +97,7 @@ function serveRun(gateway: FakeGateway, answers: Answers = {}): void {
     if (answers.playbackStatus !== undefined) {
       return refuse()
     }
-    return { status: 200, body: metaOf(cast) }
+    return { status: 200, body: metaOfRun() }
   })
   gateway.answer("GET", "/api/v1/twin/runs/run-1/playback/frames", (request) => {
     if (answers.playbackStatus !== undefined) {
@@ -467,6 +476,37 @@ describe("the playback of a run", () => {
     expect(clock()).toContain("00:10.0")
     openPage("终端")
     expect(screen.getByRole("region", { name: "终端详情" }).textContent).toContain("ue-001")
+  })
+})
+
+describe("the core gateway of a run", () => {
+  it("is drawn and named apart from the stations: by the type its cast gives it, since the playback knows no links", async () => {
+    const gateway = new FakeGateway()
+    // A run shaped like the park: five stations and the core they hand on to, which its scenario types as the core gateway.
+    const core = stationId(6)
+    serveRun(gateway, { shape: { stationCount: 6, terminalCount: 20 }, core })
+    renderPlayback(gateway)
+
+    // On the plan, the stations are named by their own names and the core as what it is.
+    const plan = await screen.findByRole("application", { name: "场所平面图" })
+    await waitFor(() => expect(plan.querySelector(`[data-node-label="${core}"]`)?.textContent).toBe("核心网关"))
+    expect(plan.querySelector(`[data-node-label="${stationId(1)}"]`)?.textContent).toBe(stationId(1))
+
+    // The core is a cabinet and not a mast with antenna panels, and it takes none of the stations' colours.
+    const glyphOf = (nodeId: string): HTMLElement => {
+      const glyph = plan.querySelector<HTMLElement>(`[data-layer="nodes"] [data-node-id="${nodeId}"]`)
+      if (glyph === null) {
+        throw new Error(`no node ${nodeId} is drawn`)
+      }
+      return glyph
+    }
+    expect(glyphOf(core).getAttribute("data-kind")).toBe("core")
+    expect(glyphOf(core).querySelector("path")).toBeNull()
+    expect(glyphOf(core).querySelector("rect")).not.toBeNull()
+    expect(glyphOf(stationId(1)).querySelector("path")).not.toBeNull()
+    const stationsColour = [1, 2, 3, 4, 5].map((index) => glyphOf(stationId(index)).firstElementChild?.getAttribute("fill") ?? "")
+    expect(new Set(stationsColour).size).toBe(5)
+    expect(stationsColour).not.toContain(glyphOf(core).firstElementChild?.getAttribute("fill"))
   })
 })
 

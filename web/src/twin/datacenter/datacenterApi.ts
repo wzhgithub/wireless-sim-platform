@@ -16,6 +16,7 @@ import type { SimulationMetricsSummaryJson } from "../../results/runData"
 import { fetchPlaybackDetail, fetchPlaybackFrames, fetchPlaybackMeta, fetchTwinRunManifest } from "../api/twinClient"
 import type {
   CorrelationAnalysisResponseJson,
+  DataOriginJson,
   PlaybackDetailResponseJson,
   PlaybackFramesPageJson,
   PlaybackMetaJson,
@@ -71,6 +72,8 @@ export interface DataDictionaryFieldJson {
   readonly unit: string | null
   readonly description: string
   readonly sample: unknown
+  /** What stands behind the field, as the gateway answers it; null for a field that is not a quantity — an identifier, a digest, a unit or a statement of confidence. */
+  readonly origin: DataOriginJson | null
 }
 
 /** Every kind of data a run leaves, field by field (`DataDictionary`). */

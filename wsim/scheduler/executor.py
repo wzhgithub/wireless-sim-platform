@@ -468,6 +468,10 @@ class RunExecutor:
         scheduler passes its single-flight one so concurrent runs share one computation. With
         ``stages``, the compilation is recorded as the ``compile_validate`` stage of a job's
         pipeline, and what it materialized as the ``materialize`` stage inside it.
+
+        The catalog is the registry the compilation resolves plugins against: a binding's version
+        range takes the newest version the catalog offers inside it, and a version the catalog does
+        not offer is unresolved, whatever the store still holds under it from an earlier build.
         """
         self.register_plugins(store)
         capability = self.capability_for(engine_backend)
@@ -479,10 +483,12 @@ class RunExecutor:
             "traffic_flows": len(scenario.traffic_flows),
             "engine_backend": engine_backend.value,
         }
+        plugins = dict(self._plugins.manifests)
         if stages is None:
             return compile_scenario(
                 scenario,
                 capability,
+                plugins=plugins,
                 store=store,
                 materialized_plugins=dict(self._plugins.materialized_plugins),
                 materializer=inner,
@@ -492,6 +498,7 @@ class RunExecutor:
             plan = compile_scenario(
                 scenario,
                 capability,
+                plugins=plugins,
                 store=store,
                 materialized_plugins=dict(self._plugins.materialized_plugins),
                 materializer=timed,

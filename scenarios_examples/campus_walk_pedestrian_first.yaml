@@ -1,0 +1,378 @@
+# The scene of the reference page 课题四 under the turn that favours the pedestrian: the same
+# network, the same place, the same traffic and the same traced channel as `campus_walk.yaml`,
+# built on the same official `wsim.campus-walk` preset bundle, with Pedestrian A and Terminal B
+# taking the bundle's other pair of profiles. Three of every five uplink slots go to A and two to
+# B, where the alike turn gives them five each in ten.
+#
+# The page offers the two turns side by side ("等权轮询" and "行人优先") and so does the platform.
+# The channel does not depend on the turn, so the trace is the same as in `campus_walk.yaml`,
+# which says how it is made. What the turn changes is how much of A's uplink gets through the
+# blockage: A's uplink delivers 300 packets a second before the building (0 to 15 s), 146 a
+# second behind it (15 to 35 s) and 300 a second again past it (35 to 60 s), against 250, 122 and
+# 250 under the alike turn; Terminal B's uplink delivers 200 a second throughout, against 250.
+# The run sends 42,000 packets and delivers 35,844, where the same scene without the blockage
+# delivers 38,999. Under this turn it is Terminal B that asks for more than its smaller turn
+# carries, so 3,000 of B's 15,000 uplink packets wait in its queue when the run ends, as they do
+# without the blockage. Of A's 18,000 uplink packets 14,912 are delivered: 78 are lost behind the
+# building after their last attempt, and 3,010 are waiting in A's queue when the run ends, because
+# a packet that fails behind the building is sent again, every attempt takes one of A's slots, and
+# past the building A's turn carries exactly its load, so a backlog made behind the building is
+# never worked off.
+#
+# Run it from the repository root (the store is where runs are archived):
+#   uv run wsim run scenarios_examples/campus_walk_pedestrian_first.yaml \
+#       --preset presets_examples/campus_walk.yaml --store-root <a directory outside the repo>
+#
+# Field reference: schemas/scenario_spec.schema.json
+scenario_id: campus-walk-pedestrian-first
+version: 1.0.0
+duration_s: 60.0
+preset_refs:
+  - preset_id: wsim.campus-walk
+    version: 1.0.0
+environment:
+  # Passthrough: every link's loss is the trace's. The coupling below is the page's law,
+  # kept for the pair of terminals no trace covers.
+  propagation:
+    type: prop.passthrough.v1
+    version: "1.0.0"
+    params:
+      interference_coupling_exponent: 3.0
+      interference_coupling_reference_distance_m: 1.0
+      interference_coupling_reference_loss_db: 43.0
+# The bundle's profiles of this scene's three nodes, with every Radio Interface taking its
+# loss from the channel trace; the rest of each profile is the bundle's.
+node_profiles:
+  cw-base-station:
+    profile_id: cw-base-station
+    role: gateway
+    mobility:
+      type: mob.static.v1
+      version: "1.0.0"
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 3500000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 23.0
+        antenna:
+          type: ant.directional.v1
+          version: "1.0.0"
+          params:
+            pointing_el_deg: -90.0
+            max_gain_db: 15.0
+            beamwidth_3db_deg: 120.0
+            front_to_back_db: 20.0
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.02
+            slots_per_frame: 20
+            tx_slots: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19]
+        channel_mode: measured_loss_trace
+  cw-pedestrian-first:
+    profile_id: cw-pedestrian-first
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: "1.0.0"
+      params:
+        waypoints_m: [[0.0, 0.0, 0.0], [80.0, 0.0, 0.0]]
+        speed_mps: 1.6
+        closed_loop: false
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 3500000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 23.0
+        antenna:
+          type: ant.isotropic.v1
+          version: "1.0.0"
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.02
+            slots_per_frame: 20
+            tx_slots: [0, 2, 6, 8, 12, 14]
+        channel_mode: measured_loss_trace
+  cw-fixed-second:
+    profile_id: cw-fixed-second
+    role: terminal
+    mobility:
+      type: mob.static.v1
+      version: "1.0.0"
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 3500000000.0
+        bandwidth_hz: 20000000.0
+        tx_power_dbm: 23.0
+        antenna:
+          type: ant.isotropic.v1
+          version: "1.0.0"
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.02
+            slots_per_frame: 20
+            tx_slots: [4, 10, 16, 18]
+        channel_mode: measured_loss_trace
+nodes:
+  gnb-01:
+    node_id: gnb-01
+    profile_id: cw-base-station
+    subnet_ids: [cw-air]
+    position_m: [0.0, 0.0, 15.0] # the page's tower: the antenna 15 m up the mast at the origin
+    metadata: {terminal_type: base_station}
+  pedestrian-a:
+    node_id: pedestrian-a
+    profile_id: cw-pedestrian-first
+    subnet_ids: [cw-air]
+    position_m: [-40.0, -80.0, 1.5] # the west end of the walk; the profile walks it east
+    metadata: {terminal_type: pedestrian, route_id: pedestrian-a-walk, speed_mps: "1.6"}
+  terminal-b:
+    node_id: terminal-b
+    profile_id: cw-fixed-second
+    subnet_ids: [cw-air]
+    position_m: [-48.0, -45.0, 1.5] # the page's still terminal
+    metadata: {terminal_type: fixed}
+logical_links:
+  pedestrian-a-gnb-01-up:
+    link_id: pedestrian-a-gnb-01-up
+    src_node_id: pedestrian-a
+    src_interface_id: rf0
+    dst_node_id: gnb-01
+    dst_interface_id: rf0
+    link_role: access
+  gnb-01-pedestrian-a-down:
+    link_id: gnb-01-pedestrian-a-down
+    src_node_id: gnb-01
+    src_interface_id: rf0
+    dst_node_id: pedestrian-a
+    dst_interface_id: rf0
+    link_role: access
+  terminal-b-gnb-01-up:
+    link_id: terminal-b-gnb-01-up
+    src_node_id: terminal-b
+    src_interface_id: rf0
+    dst_node_id: gnb-01
+    dst_interface_id: rf0
+    link_role: access
+  gnb-01-terminal-b-down:
+    link_id: gnb-01-terminal-b-down
+    src_node_id: gnb-01
+    src_interface_id: rf0
+    dst_node_id: terminal-b
+    dst_interface_id: rf0
+    link_role: access
+traffic_flows:
+  a-up:
+    flow_id: a-up
+    src_node_id: pedestrian-a
+    dst_node_id: gnb-01
+    model: {type: traffic.cbr.v1, version: "1.0.0", params: {rate_pps: 300.0}}
+    start_s: 0.0
+    stop_s: 60.0
+    packet_size_bytes: 100
+    mcs: 2
+  b-up:
+    flow_id: b-up
+    src_node_id: terminal-b
+    dst_node_id: gnb-01
+    model: {type: traffic.cbr.v1, version: "1.0.0", params: {rate_pps: 250.0}}
+    start_s: 0.0
+    stop_s: 60.0
+    packet_size_bytes: 100
+    mcs: 2
+  a-down:
+    flow_id: a-down
+    src_node_id: gnb-01
+    dst_node_id: pedestrian-a
+    model: {type: traffic.cbr.v1, version: "1.0.0", params: {rate_pps: 50.0}}
+    start_s: 0.0
+    stop_s: 60.0
+    packet_size_bytes: 100
+    mcs: 2
+  b-down:
+    flow_id: b-down
+    src_node_id: gnb-01
+    dst_node_id: terminal-b
+    model: {type: traffic.cbr.v1, version: "1.0.0", params: {rate_pps: 100.0}}
+    start_s: 0.0
+    stop_s: 60.0
+    packet_size_bytes: 100
+    mcs: 2
+plugin_bindings:
+  geometry:
+    instance_id: geometry
+    plugin_id: plugins_examples.geometry_propagation
+    # The version whose links follow an end that walks; a range such as ^1.0.0 resolves to it too.
+    plugin_version: 1.1.0
+    params:
+      # The carrier the rays are cast at: the centre of the scene's band.
+      frequency_hz: 3500000000.0
+      # One ray for each link at every sample time of the run, every 100 ms from its first
+      # instant to its last; the engine holds each sample until the next.
+      sample_times_s: [
+        0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9,
+        1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9,
+        2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9,
+        3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9,
+        4.0, 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9,
+        5.0, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 5.9,
+        6.0, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9,
+        7.0, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9,
+        8.0, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9,
+        9.0, 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 9.9,
+        10.0, 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9,
+        11.0, 11.1, 11.2, 11.3, 11.4, 11.5, 11.6, 11.7, 11.8, 11.9,
+        12.0, 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.7, 12.8, 12.9,
+        13.0, 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7, 13.8, 13.9,
+        14.0, 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8, 14.9,
+        15.0, 15.1, 15.2, 15.3, 15.4, 15.5, 15.6, 15.7, 15.8, 15.9,
+        16.0, 16.1, 16.2, 16.3, 16.4, 16.5, 16.6, 16.7, 16.8, 16.9,
+        17.0, 17.1, 17.2, 17.3, 17.4, 17.5, 17.6, 17.7, 17.8, 17.9,
+        18.0, 18.1, 18.2, 18.3, 18.4, 18.5, 18.6, 18.7, 18.8, 18.9,
+        19.0, 19.1, 19.2, 19.3, 19.4, 19.5, 19.6, 19.7, 19.8, 19.9,
+        20.0, 20.1, 20.2, 20.3, 20.4, 20.5, 20.6, 20.7, 20.8, 20.9,
+        21.0, 21.1, 21.2, 21.3, 21.4, 21.5, 21.6, 21.7, 21.8, 21.9,
+        22.0, 22.1, 22.2, 22.3, 22.4, 22.5, 22.6, 22.7, 22.8, 22.9,
+        23.0, 23.1, 23.2, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9,
+        24.0, 24.1, 24.2, 24.3, 24.4, 24.5, 24.6, 24.7, 24.8, 24.9,
+        25.0, 25.1, 25.2, 25.3, 25.4, 25.5, 25.6, 25.7, 25.8, 25.9,
+        26.0, 26.1, 26.2, 26.3, 26.4, 26.5, 26.6, 26.7, 26.8, 26.9,
+        27.0, 27.1, 27.2, 27.3, 27.4, 27.5, 27.6, 27.7, 27.8, 27.9,
+        28.0, 28.1, 28.2, 28.3, 28.4, 28.5, 28.6, 28.7, 28.8, 28.9,
+        29.0, 29.1, 29.2, 29.3, 29.4, 29.5, 29.6, 29.7, 29.8, 29.9,
+        30.0, 30.1, 30.2, 30.3, 30.4, 30.5, 30.6, 30.7, 30.8, 30.9,
+        31.0, 31.1, 31.2, 31.3, 31.4, 31.5, 31.6, 31.7, 31.8, 31.9,
+        32.0, 32.1, 32.2, 32.3, 32.4, 32.5, 32.6, 32.7, 32.8, 32.9,
+        33.0, 33.1, 33.2, 33.3, 33.4, 33.5, 33.6, 33.7, 33.8, 33.9,
+        34.0, 34.1, 34.2, 34.3, 34.4, 34.5, 34.6, 34.7, 34.8, 34.9,
+        35.0, 35.1, 35.2, 35.3, 35.4, 35.5, 35.6, 35.7, 35.8, 35.9,
+        36.0, 36.1, 36.2, 36.3, 36.4, 36.5, 36.6, 36.7, 36.8, 36.9,
+        37.0, 37.1, 37.2, 37.3, 37.4, 37.5, 37.6, 37.7, 37.8, 37.9,
+        38.0, 38.1, 38.2, 38.3, 38.4, 38.5, 38.6, 38.7, 38.8, 38.9,
+        39.0, 39.1, 39.2, 39.3, 39.4, 39.5, 39.6, 39.7, 39.8, 39.9,
+        40.0, 40.1, 40.2, 40.3, 40.4, 40.5, 40.6, 40.7, 40.8, 40.9,
+        41.0, 41.1, 41.2, 41.3, 41.4, 41.5, 41.6, 41.7, 41.8, 41.9,
+        42.0, 42.1, 42.2, 42.3, 42.4, 42.5, 42.6, 42.7, 42.8, 42.9,
+        43.0, 43.1, 43.2, 43.3, 43.4, 43.5, 43.6, 43.7, 43.8, 43.9,
+        44.0, 44.1, 44.2, 44.3, 44.4, 44.5, 44.6, 44.7, 44.8, 44.9,
+        45.0, 45.1, 45.2, 45.3, 45.4, 45.5, 45.6, 45.7, 45.8, 45.9,
+        46.0, 46.1, 46.2, 46.3, 46.4, 46.5, 46.6, 46.7, 46.8, 46.9,
+        47.0, 47.1, 47.2, 47.3, 47.4, 47.5, 47.6, 47.7, 47.8, 47.9,
+        48.0, 48.1, 48.2, 48.3, 48.4, 48.5, 48.6, 48.7, 48.8, 48.9,
+        49.0, 49.1, 49.2, 49.3, 49.4, 49.5, 49.6, 49.7, 49.8, 49.9,
+        50.0, 50.1, 50.2, 50.3, 50.4, 50.5, 50.6, 50.7, 50.8, 50.9,
+        51.0, 51.1, 51.2, 51.3, 51.4, 51.5, 51.6, 51.7, 51.8, 51.9,
+        52.0, 52.1, 52.2, 52.3, 52.4, 52.5, 52.6, 52.7, 52.8, 52.9,
+        53.0, 53.1, 53.2, 53.3, 53.4, 53.5, 53.6, 53.7, 53.8, 53.9,
+        54.0, 54.1, 54.2, 54.3, 54.4, 54.5, 54.6, 54.7, 54.8, 54.9,
+        55.0, 55.1, 55.2, 55.3, 55.4, 55.5, 55.6, 55.7, 55.8, 55.9,
+        56.0, 56.1, 56.2, 56.3, 56.4, 56.5, 56.6, 56.7, 56.8, 56.9,
+        57.0, 57.1, 57.2, 57.3, 57.4, 57.5, 57.6, 57.7, 57.8, 57.9,
+        58.0, 58.1, 58.2, 58.3, 58.4, 58.5, 58.6, 58.7, 58.8, 58.9,
+        59.0, 59.1, 59.2, 59.3, 59.4, 59.5, 59.6, 59.7, 59.8, 59.9,
+        60.0,
+        ]
+      # The four directed links of the scene, each between the places its ends start from.
+      # The pedestrian's ends name the route and the speed of the bundle's profile, as
+      # `mob.waypoints.v1` names them: the corners are offsets from the place the link gives,
+      # which is where the route starts. Each link's places and the pedestrian's route are a copy
+      # of the nodes' — their `position_m` and the profile's mobility — and the compiler refuses a
+      # link whose copy differs from them, so a node moved or re-routed here is moved or
+      # re-routed in its links too.
+      links:
+        - src_node_id: gnb-01
+          src_interface_id: rf0
+          dst_node_id: pedestrian-a
+          dst_interface_id: rf0
+          src_position_m: [0.0, 0.0, 15.0]
+          dst_position_m: [-40.0, -80.0, 1.5]
+          dst_mobility:
+            type: mob.waypoints.v1
+            version: "1.0.0"
+            params:
+              waypoints_m: [[0.0, 0.0, 0.0], [80.0, 0.0, 0.0]]
+              speed_mps: 1.6
+              closed_loop: false
+        - src_node_id: gnb-01
+          src_interface_id: rf0
+          dst_node_id: terminal-b
+          dst_interface_id: rf0
+          src_position_m: [0.0, 0.0, 15.0]
+          dst_position_m: [-48.0, -45.0, 1.5]
+        - src_node_id: pedestrian-a
+          src_interface_id: rf0
+          dst_node_id: gnb-01
+          dst_interface_id: rf0
+          src_position_m: [-40.0, -80.0, 1.5]
+          dst_position_m: [0.0, 0.0, 15.0]
+          src_mobility:
+            type: mob.waypoints.v1
+            version: "1.0.0"
+            params:
+              waypoints_m: [[0.0, 0.0, 0.0], [80.0, 0.0, 0.0]]
+              speed_mps: 1.6
+              closed_loop: false
+        - src_node_id: terminal-b
+          src_interface_id: rf0
+          dst_node_id: gnb-01
+          dst_interface_id: rf0
+          src_position_m: [-48.0, -45.0, 1.5]
+          dst_position_m: [0.0, 0.0, 15.0]
+      # The venue's buildings, as `presets_examples/venues/campus_walk.py` builds them: the
+      # thirteen of the campus, the central building that costs a wave 16 dB, and the thirty
+      # of the ring around them. Each is a box centred on its position, of its size; the
+      # station's mast is left out, as it costs a wave nothing.
+      obstacles:
+        - {obstacle_id: campus-01, name: 园区楼, position_m: [-36.0, -17.0, 5.5], size_m: [20.0, 12.0, 11.0], attenuation_db: 10.9}
+        - {obstacle_id: campus-02, name: 园区楼, position_m: [-77.0, -20.0, 13.0], size_m: [16.0, 26.0, 26.0], attenuation_db: 10.1}
+        - {obstacle_id: campus-03, name: 园区楼, position_m: [35.0, -16.0, 8.0], size_m: [23.0, 13.0, 16.0], attenuation_db: 11.5}
+        - {obstacle_id: campus-04, name: 园区楼, position_m: [77.0, -36.0, 10.5], size_m: [22.0, 30.0, 21.0], attenuation_db: 17.2}
+        - {obstacle_id: campus-05, name: 园区楼, position_m: [83.0, 17.0, 15.0], size_m: [26.0, 18.0, 30.0], attenuation_db: 11.2}
+        - {obstacle_id: campus-06, name: 园区楼, position_m: [-46.0, 38.0, 7.5], size_m: [27.0, 21.0, 15.0], attenuation_db: 15.3}
+        - {obstacle_id: campus-07, name: 园区楼, position_m: [6.0, 42.0, 12.5], size_m: [32.0, 18.0, 25.0], attenuation_db: 16.0}
+        - {obstacle_id: campus-08, name: 园区楼, position_m: [42.0, 46.0, 9.5], size_m: [19.0, 33.0, 19.0], attenuation_db: 12.5}
+        - {obstacle_id: campus-09, name: 园区楼, position_m: [-92.0, -77.0, 7.0], size_m: [20.0, 24.0, 14.0], attenuation_db: 14.6}
+        - {obstacle_id: campus-10, name: 园区楼, position_m: [92.0, -88.0, 7.5], size_m: [26.0, 24.0, 15.0], attenuation_db: 11.5}
+        - {obstacle_id: campus-11, name: 园区楼, position_m: [-83.0, 38.0, 13.5], size_m: [15.0, 15.0, 27.0], attenuation_db: 12.3}
+        - {obstacle_id: campus-12, name: 园区楼, position_m: [19.0, -111.0, 4.5], size_m: [28.0, 12.0, 9.0], attenuation_db: 17.5}
+        - {obstacle_id: campus-13, name: 园区楼, position_m: [-23.0, -112.0, 5.0], size_m: [31.0, 14.0, 10.0], attenuation_db: 17.3}
+        - {obstacle_id: centre-building, name: 中心楼, position_m: [0.0, -39.0, 6.0], size_m: [12.0, 18.0, 12.0], attenuation_db: 16.0}
+        - {obstacle_id: ring-01, name: 外围楼, position_m: [0.0, -192.689, 12.035], size_m: [26.889, 15.125, 24.07], attenuation_db: 11.6}
+        - {obstacle_id: ring-02, name: 外围楼, position_m: [31.883, -179.997, 6.635], size_m: [24.415, 20.386, 13.27], attenuation_db: 12.9}
+        - {obstacle_id: ring-03, name: 外围楼, position_m: [56.667, -157.276, 20.51], size_m: [36.437, 11.629, 41.02], attenuation_db: 14.5}
+        - {obstacle_id: ring-04, name: 外围楼, position_m: [95.928, -162.034, 21.025], size_m: [35.364, 27.836, 42.05], attenuation_db: 16.0}
+        - {obstacle_id: ring-05, name: 外围楼, position_m: [117.155, -135.487, 13.735], size_m: [25.3, 28.836, 27.47], attenuation_db: 12.1}
+        - {obstacle_id: ring-06, name: 外围楼, position_m: [126.787, -103.2, 10.99], size_m: [29.358, 14.281, 21.98], attenuation_db: 16.7}
+        - {obstacle_id: ring-07, name: 外围楼, position_m: [128.586, -71.78, 13.715], size_m: [16.353, 22.271, 27.43], attenuation_db: 12.1}
+        - {obstacle_id: ring-08, name: 外围楼, position_m: [144.917, -45.231, 11.25], size_m: [22.113, 23.649, 22.5], attenuation_db: 10.7}
+        - {obstacle_id: ring-09, name: 外围楼, position_m: [134.824, -15.829, 8.855], size_m: [25.389, 20.498, 17.71], attenuation_db: 14.4}
+        - {obstacle_id: ring-10, name: 外围楼, position_m: [149.947, 18.721, 22.955], size_m: [36.103, 13.88, 45.91], attenuation_db: 11.4}
+        - {obstacle_id: ring-11, name: 外围楼, position_m: [140.193, 50.941, 7.49], size_m: [23.41, 14.339, 14.98], attenuation_db: 16.8}
+        - {obstacle_id: ring-12, name: 外围楼, position_m: [98.294, 58.504, 12.26], size_m: [19.822, 21.206, 24.52], attenuation_db: 16.8}
+        - {obstacle_id: ring-13, name: 外围楼, position_m: [83.976, 85.584, 9.285], size_m: [15.361, 27.227, 18.57], attenuation_db: 17.0}
+        - {obstacle_id: ring-14, name: 外围楼, position_m: [50.975, 84.492, 11.85], size_m: [18.49, 19.564, 23.7], attenuation_db: 15.6}
+        - {obstacle_id: ring-15, name: 外围楼, position_m: [31.467, 118.038, 5.565], size_m: [19.299, 24.676, 11.13], attenuation_db: 16.9}
+        - {obstacle_id: ring-16, name: 外围楼, position_m: [0.0, 133.178, 10.805], size_m: [29.185, 15.132, 21.61], attenuation_db: 10.3}
+        - {obstacle_id: ring-17, name: 外围楼, position_m: [-28.117, 102.282, 8.565], size_m: [27.002, 22.878, 17.13], attenuation_db: 17.5}
+        - {obstacle_id: ring-18, name: 外围楼, position_m: [-56.929, 97.865, 21.45], size_m: [26.426, 15.985, 42.9], attenuation_db: 13.9}
+        - {obstacle_id: ring-19, name: 外围楼, position_m: [-94.689, 100.328, 17.04], size_m: [27.013, 18.426, 34.08], attenuation_db: 10.9}
+        - {obstacle_id: ring-20, name: 外围楼, position_m: [-109.541, 68.631, 8.545], size_m: [23.183, 20.885, 17.09], attenuation_db: 11.1}
+        - {obstacle_id: ring-21, name: 外围楼, position_m: [-112.678, 35.055, 10.82], size_m: [36.122, 27.163, 21.64], attenuation_db: 14.6}
+        - {obstacle_id: ring-22, name: 外围楼, position_m: [-149.351, 18.527, 13.9], size_m: [32.328, 27.185, 27.8], attenuation_db: 15.2}
+        - {obstacle_id: ring-23, name: 外围楼, position_m: [-125.939, -16.763, 11.275], size_m: [31.288, 16.154, 22.55], attenuation_db: 17.1}
+        - {obstacle_id: ring-24, name: 外围楼, position_m: [-134.284, -44.114, 13.935], size_m: [36.525, 21.873, 27.87], attenuation_db: 12.5}
+        - {obstacle_id: ring-25, name: 外围楼, position_m: [-151.394, -79.191, 22.645], size_m: [24.993, 16.783, 45.29], attenuation_db: 15.7}
+        - {obstacle_id: ring-26, name: 外围楼, position_m: [-129.367, -104.69, 9.595], size_m: [20.555, 27.725, 19.19], attenuation_db: 11.9}
+        - {obstacle_id: ring-27, name: 外围楼, position_m: [-99.563, -119.647, 20.815], size_m: [14.039, 22.977, 41.63], attenuation_db: 10.3}
+        - {obstacle_id: ring-28, name: 外围楼, position_m: [-88.028, -151.16, 15.675], size_m: [12.082, 24.59, 31.35], attenuation_db: 16.3}
+        - {obstacle_id: ring-29, name: 外围楼, position_m: [-57.316, -158.735, 8.0], size_m: [17.78, 16.55, 16.0], attenuation_db: 16.1}
+        - {obstacle_id: ring-30, name: 外围楼, position_m: [-29.049, -166.666, 5.1], size_m: [22.849, 15.806, 10.2], attenuation_db: 16.0}
+      # The page's law of distance over each path, with what the buildings cost it.
+      path_loss_model: log_distance
+      exponent: 3.0
+      reference_distance_m: 1.0
