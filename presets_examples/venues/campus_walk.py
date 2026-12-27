@@ -129,6 +129,19 @@ FIXED_TERMINAL_POSITION: Position = (-48.0, -45.0, TERMINAL_HEIGHT_M)
 #: Where Pedestrian A sets out: the west end of the walk.
 WALK_START: Position = (-40.0, -80.0, TERMINAL_HEIGHT_M)
 
+#: Where of the walk the page has A behind the central building: from 16 m west of the mast to
+#: 16 m east of it. By the page's own ``clipBox``, the ray from the antenna to A meets the
+#: building's near face — 30 m of the 80 m along — at three eighths of A's x, and that point is
+#: within the building's half-width of 6 m while A is within 16 m of the mast. The page counts
+#: the two instants at which the ray only grazes the building's edge; a ray caster that wants a
+#: crossing does not, and a walking terminal passes each of them.
+BEHIND_FROM_X = -16.0
+BEHIND_TO_X = 16.0
+#: The same stretch by the clock of the walk: A sets out from x = -40 at 1.6 m/s, so it is from
+#: 15 s to 35 s of the walk.
+BEHIND_FROM_S = (BEHIND_FROM_X - WALK_START[0]) / WALK_SPEED_MPS
+BEHIND_TO_S = (BEHIND_TO_X - WALK_START[0]) / WALK_SPEED_MPS
+
 #: What the page charges a path that crosses the building between the station and a terminal.
 BLOCKAGE_LOSS_DB = 16.0
 
@@ -147,8 +160,8 @@ FRAME: Mapping[str, object] = {"frame_duration_s": 0.02, "slots_per_frame": 20}
 PEDESTRIAN_SLOTS: tuple[int, ...] = (0, 4, 8, 12, 16)
 FIXED_TERMINAL_SLOTS: tuple[int, ...] = (2, 6, 10, 14, 18)
 STATION_SLOTS: tuple[int, ...] = tuple(range(1, 20, 2))
-#: The uplink slots under the turn that favours the pedestrian: three of A to two of B, as the
-#: page's weighted policy takes its groups.
+#: The uplink slots under the turn that favours the pedestrian: three of A to two of B, where the
+#: page's weighted policy takes two groups of A to one of B.
 PEDESTRIAN_FIRST_SLOTS: tuple[int, ...] = (0, 2, 6, 8, 12, 14)
 FIXED_SECOND_SLOTS: tuple[int, ...] = (4, 10, 16, 18)
 
@@ -718,7 +731,8 @@ def build_campus_walk_bundle(venue: TwinVenue | None = None) -> TwinSceneBundle:
     """The page's scene: Pedestrian A's walk, with a reading taken of each terminal as A passes
     behind the building and of A again once it has passed it.
 
-    A is behind the building from 18.75 s to 35 s of its walk, by the page's own geometry.
+    A is behind the building from :data:`BEHIND_FROM_S` s to :data:`BEHIND_TO_S` s of its walk, by
+    the page's own geometry; the first readings are taken in the middle of that stretch.
     """
     venue = venue if venue is not None else build_campus_walk_venue()
     readings: Sequence[TimelineAction] = (

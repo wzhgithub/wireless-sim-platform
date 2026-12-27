@@ -125,6 +125,47 @@ def test_the_building_that_occludes_is_the_pages_by_its_size_its_place_and_its_l
     assert len({obstacle.attenuation_db for obstacle in others}) > 1
 
 
+def page_has_a_behind_the_building(x: float) -> bool:
+    """The page's own answer for A at ``x`` of its walk: its ``clipBox`` over the segment from its
+    tower to its terminal and the box from ``bMin`` to ``[6, height, 48]``, in its frame. The
+    segment meets the box or it does not, and an edge counts as a meeting."""
+    lower, upper = (-6.0, 0.0, 30.0), (6.0, 12.0, 48.0)
+    start, end = (0.0, 15.0, 0.0), (x, 1.5, 80.0)
+    enter, leave = 0.0, 1.0
+    for axis in range(3):
+        span = end[axis] - start[axis]
+        if abs(span) < 1e-9:  # the segment runs along the slab, or not at all
+            if not lower[axis] <= start[axis] <= upper[axis]:
+                return False
+            continue
+        near, far = (lower[axis] - start[axis]) / span, (upper[axis] - start[axis]) / span
+        enter, leave = max(enter, min(near, far)), min(leave, max(near, far))
+    return enter <= leave
+
+
+def test_the_page_has_a_behind_the_building_16_m_either_side_of_the_mast() -> None:
+    """Where the page's own rule puts A behind the building on its walk, the venue says the same:
+    from x = -16 to x = 16, which at 1.6 m/s from x = -40 is from 15 s to 35 s of the walk. The
+    scene's readings are taken in the middle of that stretch and after it."""
+    assert "clipBox(tower,pos,bMin,[6,config.height,48])" in PAGE_TEXT
+    assert "return i?still:[-40+80*f,1.5,80]" in PAGE_TEXT
+    assert "duration:50,height:12" in PAGE_TEXT
+    every_half_metre = [-40.0 + step * 0.5 for step in range(161)]
+    behind = [x for x in every_half_metre if page_has_a_behind_the_building(x)]
+
+    # The ray from the antenna meets the building's near face at three eighths of A's x: inside
+    # its half-width of 6 m down to 16 m from the mast either side, the edges included.
+    assert (behind[0], behind[-1]) == (-16.0, 16.0)
+    assert not page_has_a_behind_the_building(-16.5) and not page_has_a_behind_the_building(16.5)
+    assert (behind[0], behind[-1]) == (walk.BEHIND_FROM_X, walk.BEHIND_TO_X)
+    assert walk.WALK_LENGTH_M / walk.WALK_SPEED_MPS == 50.0  # the page's duration
+    assert (walk.BEHIND_FROM_S, walk.BEHIND_TO_S) == (15.0, 35.0)
+
+    readings = [action.at_s for action in build_campus_walk_bundle().timeline_actions]
+    assert walk.BEHIND_FROM_S < readings[0] < walk.BEHIND_TO_S
+    assert walk.BEHIND_TO_S < readings[-1] < walk.DURATION_S
+
+
 def test_the_ring_holds_30_buildings_around_the_campus_as_the_page_drew_them(
     venue: TwinVenue,
 ) -> None:

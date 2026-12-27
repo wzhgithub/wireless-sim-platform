@@ -34,6 +34,7 @@ from test_engine_and_golden_phy.support import interface_target
 from plugins_examples.geometry_propagation import (
     GeometryPropagationMaterializer,
     geometry_propagation_manifest,
+    trace_ray_occlusion,
 )
 from presets_examples.venues import campus_walk as walk
 from wsim.compiler import compile_scenario
@@ -55,11 +56,11 @@ from wsim.store import SqliteArtifactStore
 
 from .support import drive
 
-#: Where A is behind the building on the page's walk, in the venue's frame: from x = -10 to x = 16
+#: Where A is behind the building on the page's walk, in the venue's frame: from x = -16 to x = 16
 #: of its walk from x = -40 to x = 40, by the page's own ``clipBox`` over the segment from its
 #: tower to its terminal. The three stations stand before it, in the middle of it and past it.
-BEHIND_FROM_X = -10.0
-BEHIND_TO_X = 16.0
+BEHIND_FROM_X = walk.BEHIND_FROM_X
+BEHIND_TO_X = walk.BEHIND_TO_X
 STATIONS: Mapping[str, float] = {"before": -20.0, "behind": 3.0, "after": 30.0}
 
 #: How long each station is run, and the instant the run is read at: half a millisecond after the
@@ -292,6 +293,31 @@ def test_the_trace_is_the_pages_law_with_the_buildings_16_db_behind_it(
         runs["behind", "alike"].trace["pedestrian-a", "gnb-01"]
         - runs["behind", "alike"].trace["gnb-01", "pedestrian-a"]
     ) == 0.0
+
+
+def test_the_ray_caster_blocks_the_walk_where_the_page_does() -> None:
+    """Along the whole walk the platform's ray caster charges the central building's 16 dB, and
+    nothing else, exactly where the page finds the building between its station and A. The ray
+    from the antenna reaches the building's near face three eighths of its way, at three eighths
+    of A's x, and that is within the building's half-width of 6 m while A is within 16 m of the
+    mast. At exactly x = ±16 the ray only grazes the building's edge, which the page counts and
+    the caster does not: a walking terminal passes each of those two instants. No other building
+    of the campus meets the ray."""
+    venue = walk.build_campus_walk_venue()
+    campus = [obstacle for obstacle in venue.obstacles if obstacle.obstacle_id != "station-mast"]
+
+    for step in range(161):
+        x_m = -40.0 + step * 0.5
+        if abs(abs(x_m) - 16.0) < 1e-9:
+            continue
+        result = trace_ray_occlusion(
+            walk.STATION_POSITION, (x_m, *walk.WALK_START[1:]), campus, frequency_hz=FREQUENCY_HZ
+        )
+        behind = BEHIND_FROM_X <= x_m <= BEHIND_TO_X
+
+        assert result.occluded is behind, x_m
+        assert result.occluding_obstacle_ids == (("centre-building",) if behind else ()), x_m
+        assert result.total_attenuation_db == (walk.BLOCKAGE_LOSS_DB if behind else 0.0), x_m
 
 
 # -- the four conclusions ---------------------------------------------------------------
