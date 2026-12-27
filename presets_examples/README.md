@@ -324,6 +324,21 @@ that holds the earlier park's scene `campus-binjiang` that is the one it opens; 
 workbench follows the `venue` parameter the overview sends, the park whose stations grant the
 uplink is chosen by name in the workbench's scene picker, among its three levels.
 
+### The park under a satellite
+
+The park's stations keep granting its uplink when a satellite is added to its scenario (ADR-0015).
+Nothing of the park is changed to make room for one: a scenario takes the park as it ships and adds
+beside it a terminal, a satellite and a `Feeder Station`. The scenario then names a `Constellation`,
+and every link carries its delay of propagation, the park's included, so that a grant a terminal
+sends is judged at its station when it arrives. At the scale of the park that delay is a few
+microseconds against a slot of 5 ms: over the same two seconds the park delivers the same packets to
+the core, flow for flow, and each station grants the same blocks as on the ground. What changes is
+the time on every record, which is the arrival of its signal. A run takes longer, since every
+transmission now has an arrival of its own: on the machine the two lines were joined on, two seconds
+of the park took 2.6 s of wall time on the ground and 13 s under a satellite, and six seconds 7.5 s
+and 34 s, the three `Cell Handover`s of the six falling where they fall on the ground. This is held
+by `tests/test_satellite/test_the_park_under_a_satellite.py`.
+
 ### The laboratory's walks (Q36)
 
 The laboratory ships three walks, Test 1, Test 2 and Test 3, in the layout of measured walks. No
