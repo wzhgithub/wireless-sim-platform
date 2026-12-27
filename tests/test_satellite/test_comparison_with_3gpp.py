@@ -46,7 +46,7 @@ here and held by a test so that no one takes it for a defect of the model:
   to 0.1 km — while clause 6.6.2 of the same report, TR 38.821 and the model take 6,371 km, which
   makes the model's distance, and so its delay, smaller by up to 0.04 percent;
 * TR 38.821 prints, for the orbit at 1,200 km, a greatest round trip of 41.77 ms where four times
-  the distance it prints in the same table over the speed of light it names gives 41.79 ms, and
+  the distance it prints in the same table over the speed of light it names gives 41.78 ms, and
   prints the least round trip at 600 km as the round figure 8 ms, where four legs of 600 km give
   8.005 ms.
 

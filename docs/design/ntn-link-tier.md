@@ -239,7 +239,7 @@ reports assumed, held by a test so that the cause is checked and not merely asse
   which sets against the first cause and leaves +0.05 percent at 10° and +0.03 percent at 5°.
 * **The rounding of TR 38.821.** For the orbit at 1,200 km it prints a greatest round trip of
   41.77 ms, where four times the distance it prints in the same table (3,131 km) over the speed of
-  light it names gives 41.79 ms: the report's figure lies 0.06 percent below its own distance, and
+  light it names gives 41.78 ms: the report's figure lies 0.01 percent below its own distance, and
   the model's lies 0.01 percent above the figure. The least round trip at 600 km is printed as the
   round figure 8 ms, where four legs of 600 km give 8.005 ms.
 
