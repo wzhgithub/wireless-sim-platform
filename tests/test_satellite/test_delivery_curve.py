@@ -208,16 +208,18 @@ def test_the_same_records_in_another_order_give_the_same_curve() -> None:
     run.step_until(spec.duration_s)
     records = list(run.collect_results().packet_records)
     events = list(run.collect_trace_events())
-    shuffled_records: Sequence[object] = list(records)
-    shuffled_events: Sequence[object] = list(events)
-    random.Random(7).shuffle(list(shuffled_records))
-    random.Random(11).shuffle(list(shuffled_events))
+    shuffled_records = list(records)
+    shuffled_events = list(events)
+    random.Random(7).shuffle(shuffled_records)
+    random.Random(11).shuffle(shuffled_events)
 
-    def curve(of_records: Sequence[object], of_events: Sequence[object]) -> list[DeliverySecond]:
+    def curve(
+        of_records: Sequence[PacketEventRecord], of_events: Sequence[TraceEvent]
+    ) -> list[DeliverySecond]:
         return list(
             delivery_curve(
-                of_records,  # type: ignore[arg-type]
-                of_events,  # type: ignore[arg-type]
+                of_records,
+                of_events,
                 packet_bytes={
                     flow_id: flow.packet_size_bytes for flow_id, flow in spec.traffic_flows.items()
                 },
@@ -225,6 +227,9 @@ def test_the_same_records_in_another_order_give_the_same_curve() -> None:
             )
         )
 
+    # The order really changed: a shuffle that left it as it was would compare a curve with itself.
+    assert shuffled_records != records
+    assert shuffled_events != events
     assert curve(records, events) == curve(shuffled_records, shuffled_events)
 
 
