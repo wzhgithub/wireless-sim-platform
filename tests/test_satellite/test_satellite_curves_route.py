@@ -2,7 +2,7 @@
 
 The route reads the run's event trace — verified against the checksum the manifest records, as
 every result of a run is — and gives the ``satellite_geometry`` events back as one series for each
-pair of a node on the ground and a satellite, in time order. The run is the first validation
+pair of a terminal on the ground and a satellite, in time order. The run is the first validation
 experiment, submitted to the gateway as a job the way the console submits one. A run on the ground
 has no such events and is a 404, like a run without a control log; another user's run is not found,
 as an unknown one is not.
@@ -26,7 +26,7 @@ from wsim.store import SqliteArtifactStore
 
 API = "/api/v1"
 EXAMPLE = Path(__file__).resolve().parents[2] / "scenarios_examples" / "leo_single_pass.yaml"
-SAMPLES = 14_001  # 1400 s at a tenth of a second, the instant of the start included
+SAMPLES = 17_001  # 1700 s at a tenth of a second, the instant of the start included
 
 
 @pytest.fixture(scope="module")
@@ -75,6 +75,9 @@ def test_the_route_gives_the_curves_of_a_run_as_one_series_per_pair(
     served = response.json()
     assert served["run_id"] == gateway["pass"]
     assert served["constellation_ref"] == "starlink-gen1@1.0.0"
+    # The terminal and the gateway both stand at the park, but only the terminal is joined to the
+    # satellite by a Service Link: a Feeder Station is not observed (ADR-0015), so there is one
+    # series, the terminal's.
     assert len(served["series"]) == 1
     [series] = served["series"]
     assert (series["node_id"], series["satellite_node_id"]) == ("ue", "sat-1")
@@ -84,16 +87,17 @@ def test_the_route_gives_the_curves_of_a_run_as_one_series_per_pair(
         if name not in ("node_id", "satellite_node_id")
     )
     assert series["sim_time_s"][0] == 0.0
-    assert series["sim_time_s"][-1] == pytest.approx(1399.9, abs=0.2)
-    # Below the horizon at the start, 88 degrees at the closest approach, below it again at the end.
-    assert series["elevation_deg"][0] == pytest.approx(-24.07, abs=0.01)
-    assert max(series["elevation_deg"]) == pytest.approx(87.89, abs=0.01)
+    assert series["sim_time_s"][-1] == pytest.approx(1700.0, abs=0.2)
     assert series["visible"][0] is False
     assert sum(series["visible"]) > 0
     for index in range(SAMPLES):
         assert series["one_way_delay_s"][index] == pytest.approx(
             series["slant_range_m"][index] / 299_792_458.0, rel=1e-12
         )
+    # Below the horizon at the start, 89.6 degrees at the closest approach, above it still at the
+    # end: the scenario ends two-thirds of a minute after the satellite has set, at 10 degrees.
+    assert series["elevation_deg"][0] == pytest.approx(-39.62, abs=0.01)
+    assert max(series["elevation_deg"]) == pytest.approx(89.57, abs=0.01)
     assert set(series) == {
         "node_id",
         "satellite_node_id",

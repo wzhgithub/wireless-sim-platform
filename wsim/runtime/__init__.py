@@ -16,6 +16,9 @@ Public seams
   engine event trace.
 * :func:`write_control_replay_parquet` / :func:`read_control_replay_parquet` — the
   canonical Parquet log of the control decisions of a run.
+* :func:`delivery_curve` / :func:`write_delivery_curve_parquet` /
+  :func:`read_delivery_curve_parquet` — what became of a run's traffic, second by second,
+  archived beside the traces of a run over a ``Constellation``.
 
 Control and reproduction
 ------------------------
@@ -43,6 +46,16 @@ from wsim.runtime.control_bridge import (
     WindowedEventDetector,
     invoke_tick_batch,
     load_entrypoint,
+)
+from wsim.runtime.delivery_curve import (
+    DELIVERY_CURVE_CATEGORY,
+    DeliverySecond,
+    delivery_curve,
+    delivery_curve_csv,
+    delivery_curve_markdown,
+    delivery_curve_uri,
+    read_delivery_curve_parquet,
+    write_delivery_curve_parquet,
 )
 from wsim.runtime.lineage import PacketLineageTracker
 from wsim.runtime.replay import ActionLogReplayHook, locked_manifests, reproduce_run
@@ -89,4 +102,12 @@ __all__ = [
     "write_control_replay_parquet",
     "write_event_trace_parquet",
     "write_packet_trace_parquet",
+    "DELIVERY_CURVE_CATEGORY",
+    "DeliverySecond",
+    "delivery_curve",
+    "delivery_curve_csv",
+    "delivery_curve_markdown",
+    "delivery_curve_uri",
+    "read_delivery_curve_parquet",
+    "write_delivery_curve_parquet",
 ]

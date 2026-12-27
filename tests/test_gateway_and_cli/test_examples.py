@@ -35,8 +35,10 @@ EXPECTED: dict[str, tuple[ConfidenceLevel, int, int]] = {
     # A measured trace reaches the engine through a plugin, so the run is graded hybrid.
     "measured_link_replay.yaml": (ConfidenceLevel.HYBRID_CALIBRATED, 5, 5),
     # The first validation experiment of the satellite line (ADR-0015): one terminal, one pass of
-    # a satellite, and no traffic — it writes the curves of the pass, and sends nothing.
-    "leo_single_pass.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 0, 0),
+    # a satellite, and its traffic to a gateway through the satellite. The two flows send 10,000
+    # packets over the pass; the satellite's beams sweep over the park in seconds, and the
+    # eighty-odd sent while it serves the park are delivered.
+    "leo_single_pass.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 10_000, 84),
     # The second scenario of the satellite line: a terminal's traffic to a gateway through one
     # Transparent Payload. The two flows send 3,400 packets; the satellite's beams sweep over the
     # park in seconds, and the thousand-odd sent while it serves the park are delivered.

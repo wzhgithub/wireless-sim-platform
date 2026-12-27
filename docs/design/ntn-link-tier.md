@@ -1,13 +1,14 @@
 # The tier of links: the channel, the antenna, the link budget and the adjudication of a packet
 
-This note records what the tier of links holds (N3a and N3b; Q17, Q18, Q28, Q30, Q31, Q49 and
-Q51 of `redesign-deploy-ntn-grill.md`; ADR-0015), where each figure comes from, and how the model
-stands against the figures 3GPP prints. The first half is `wsim/engine_ref/ntn_channel.py`, a
+This note records what the tier of links holds (N3a, N3b and N3c-b1; Q17, Q18, Q28, Q30, Q31, Q35,
+Q49 and Q51 of `redesign-deploy-ntn-grill.md`; ADR-0015), where each figure comes from, and how the
+model stands against the figures 3GPP prints. The first half is `wsim/engine_ref/ntn_channel.py`, a
 module of pure functions beside `wsim/engine_ref/orbits.py`; nothing in it judges a packet. The
 second half — the delay and the Doppler in the adjudication of a packet, the transparent payload as
 one path, the channel of the report read by the engine — is `wsim/engine_ref/ntn_link.py` with the
 changes it makes in `mac.py`, `channel.py`, `interference.py` and `world.py`, and is described in the
-last section. The policy of handover is built after it.
+last section, which ends with the first experiment as it runs with its traffic. The policy of
+handover is built after it.
 
 ## What the module holds
 
@@ -63,6 +64,18 @@ of the channel model — the environment, the rain rate, the scintillations — 
   the smaller loss.
 
 ## The model against the figures of 3GPP
+
+The whole comparison is held in one place, `tests/test_satellite/test_comparison_with_3gpp.py`,
+which anyone can run with one command and which names, in whatever fails, the table, the orbit,
+the quantity, the model's figure, the report's and the gap between them:
+
+```sh
+uv run pytest tests/test_satellite/test_comparison_with_3gpp.py -q
+```
+
+It covers both halves of the pass of ADR-0015: the delay and the round trips (below) and the median
+of the coupling loss (next). Every figure stands within 0.07 percent of the report's, where the
+tolerance is 1 percent, and every median within 0.52 dB, where the tolerance is 2 dB.
 
 ### What counts as checked
 
@@ -152,6 +165,94 @@ to SC28) do reach below 85°, and the report's wider spread for them is reproduc
   G/T, the free space loss, the losses and the CNR within 0.3 dB.
 * The shadowing and clutter of Tables 6.6.2-1 to 6.6.2-3 and the probability of line of sight of
   Table 6.6.1-1: every printed figure.
+
+### The delay and the round trips
+
+The delay is not read off the mathematics of orbits but from runs of the engine. For each of the
+five orbits the reports tabulate, the comparison places two terminals, three gateways and one
+satellite on the sphere where the reports put them — a terminal at 10° and at 90° of elevation,
+a gateway at 5° (TR 38.811, clause 5.3) and at 10° (TR 38.821) — sends one packet each way over the
+`Transparent Payload` on three paths, and reads what the run traced: the `satellite_geometry` of
+each terminal on the ground (its slant range and the one-way delay of its link) and the
+`signal_arrived` event of each packet, whose delay is the sum of the two legs of its path as the
+engine judged it. A gateway is a `Feeder Station`, joined to the satellite by its `Feeder Link`, and
+the engine observes none: beside each gateway stands a terminal at its place, which traces the
+geometry of the gateway's link, and a test holds that the gateway's own leg in a packet's path is
+that geometry.
+
+TR 38.811, clause 5.3: Table 5.3.2.1-1 for the geostationary orbit and Table
+5.3.4.1-1 for the low orbits at 600 km and 1,500 km and the medium orbit at 10,000 km.
+A bent-pipe satellite's one-way delay is over the path gateway–satellite–terminal with the gateway
+at 5° and the terminal at 10°, and its round trip is twice that; a regenerative satellite's is the
+service link alone.
+
+| Orbit | Path | Distance, report (km) | Distance, model (km) | Delay, report (ms) | Delay, model (ms) | Gap in delay |
+| --- | --- | --- | --- | --- | --- | --- |
+| GEO, 35,786 km | satellite – terminal at 10° | 40,586 | 40,581.2 | 135.286 | 135.364 | +0.058 % |
+| GEO, 35,786 km | satellite – gateway at 5° | 41,126.6 | 41,121.2 | 137.088 | 137.166 | +0.057 % |
+| GEO, 35,786 km | satellite – terminal at the zenith | 35,786 | 35,786.0 | 119.286 | 119.369 | +0.070 % |
+| GEO, 35,786 km | bent pipe, one way | 81,712.6 | — | 272.375 | 272.530 | +0.057 % |
+| GEO, 35,786 km | bent pipe, round trip | 163,425.3 | — | 544.751 | 545.060 | +0.057 % |
+| GEO, 35,786 km | regenerative, one way | 40,586 | — | 135.286 | 135.364 | +0.058 % |
+| GEO, 35,786 km | regenerative, round trip | 81,172.0 | — | 270.572 | 270.728 | +0.058 % |
+| LEO, 600 km | satellite – terminal at 10° | 1,932.24 | 1,931.6 | 6.440 | 6.443 | +0.050 % |
+| LEO, 600 km | satellite – gateway at 5° | 2,329.01 | 2,328.0 | 7.763 | 7.766 | +0.033 % |
+| LEO, 600 km | satellite – terminal at the zenith | 600 | 600.0 | 2.000 | 2.001 | +0.069 % |
+| LEO, 600 km | bent pipe, one way | 4,261.2 | — | 14.204 | 14.209 | +0.034 % |
+| LEO, 600 km | bent pipe, round trip | 8,522.5 | — | 28.408 | 28.418 | +0.034 % |
+| LEO, 600 km | regenerative, one way | 1,932.24 | — | 6.44 | 6.443 | +0.050 % |
+| LEO, 600 km | regenerative, round trip | 3,864.48 | — | 12.88 | 12.886 | +0.050 % |
+| LEO, 1,500 km | satellite – terminal at 10° | 3,647.5 | 3,646.3 | 12.158 | 12.163 | +0.038 % |
+| LEO, 1,500 km | satellite – gateway at 5° | 4,101.6 | 4,100.0 | 13.672 | 13.676 | +0.030 % |
+| LEO, 1,500 km | satellite – terminal at the zenith | 1,500 | 1,500.0 | 5.000 | 5.003 | +0.069 % |
+| LEO, 1,500 km | bent pipe, one way | 7,749.2 | — | 25.83 | 25.839 | +0.034 % |
+| LEO, 1,500 km | bent pipe, round trip | 15,498.4 | — | 51.661 | 51.677 | +0.032 % |
+| LEO, 1,500 km | regenerative, one way | 3,647.5 | — | 12.16 | 12.163 | +0.021 % |
+| LEO, 1,500 km | regenerative, round trip | 7,295.0 | — | 24.32 | 24.325 | +0.021 % |
+| MEO, 10,000 km | satellite – terminal at 10° | 14,018.16 | 14,014.7 | 46.727 | 46.748 | +0.045 % |
+| MEO, 10,000 km | satellite – gateway at 5° | 14,539.4 | 14,535.4 | 48.464 | 48.485 | +0.043 % |
+| MEO, 10,000 km | satellite – terminal at the zenith | 10,000 | 10,000.0 | 33.333 | 33.356 | +0.070 % |
+| MEO, 10,000 km | bent pipe, one way | 28,557.6 | — | 95.192 | 95.233 | +0.043 % |
+| MEO, 10,000 km | bent pipe, round trip | 57,115.2 | — | 190.38 | 190.466 | +0.045 % |
+| MEO, 10,000 km | regenerative, one way | 14,018.16 | — | 46.73 | 46.748 | +0.038 % |
+| MEO, 10,000 km | regenerative, round trip | 28,036.32 | — | 93.45 | 93.496 | +0.049 % |
+
+TR 38.821, Table 4.2-2 and Table 7.1-1: both links at the minimum elevation of 10°, then both at
+the zenith. These are the round trips of the pass.
+
+| Orbit | Quantity | Report | Model | Gap |
+| --- | --- | --- | --- | --- |
+| GEO, 35,786 km | greatest distance to a terminal | 40,581 km | 40,581.2 km | +0.000 % |
+| GEO, 35,786 km | transparent payload, greatest round trip | 541.46 ms | 541.457 ms | −0.001 % |
+| GEO, 35,786 km | transparent payload, least round trip | 477.48 ms | 477.477 ms | −0.001 % |
+| LEO, 600 km | greatest distance to a terminal | 1,932 km | 1,931.6 km | −0.019 % |
+| LEO, 600 km | transparent payload, greatest round trip | 25.77 ms | 25.773 ms | +0.012 % |
+| LEO, 600 km | transparent payload, least round trip | 8 ms | 8.005 ms | +0.067 % |
+| LEO, 1,200 km | greatest distance to a terminal | 3,131 km | 3,130.9 km | −0.002 % |
+| LEO, 1,200 km | transparent payload, greatest round trip | 41.77 ms | 41.775 ms | +0.011 % |
+
+What is reproduced and what is not: every figure above is reproduced within the tolerance, and
+none needs a caveat on the model's side. The gaps are not zero, and each has its cause in what the
+reports assumed, held by a test so that the cause is checked and not merely asserted:
+
+* **The speed of light of TR 38.811.** Every delay the tables of its clause 5.3 print is the
+  distance printed beside it over a speed of light rounded to 300,000 km a second — 119.286 ms for
+  35,786 km, 2 ms for 600 km — where TR 38.821 names 299,792,458 m/s (Note 4 of Table 4.2-2) and
+  the model uses that value. At the same distance the model's delay is therefore 0.069 percent the
+  longer, which is the whole of the gap at the zenith.
+* **The Earth of TR 38.811's tables.** The same tables were computed on a sphere of 6,378 km: their
+  distances agree with that radius to 0.1 km. Clause 6.6.2 of the report, TR 38.821 and the model
+  take 6,371 km, so the model's distance to a place at 10° or 5° is up to 0.04 percent the shorter,
+  which sets against the first cause and leaves +0.05 percent at 10° and +0.03 percent at 5°.
+* **The rounding of TR 38.821.** For the orbit at 1,200 km it prints a greatest round trip of
+  41.77 ms, where four times the distance it prints in the same table (3,131 km) over the speed of
+  light it names gives 41.78 ms: the report's figure lies 0.01 percent below its own distance, and
+  the model's lies 0.01 percent above the figure. The least round trip at 600 km is printed as the
+  round figure 8 ms, where four legs of 600 km give 8.005 ms.
+
+The regenerative figures are set beside the delay of the service link, which is what they are by
+the report's definition. The engine builds no `Regenerative Payload` yet (N5), so nothing of a
+payload is checked by them, and they are not part of the pass.
 
 ## Assumptions the presets make
 
@@ -293,6 +394,57 @@ The wanted channel of the path (`NtnLinks.path_channel`) is read once, at the gr
 So the path is only as clean as its first link, and a terminal that closes the uplink over a
 narrow band is heard at the gateway: the handheld of TR 38.821 is budgeted over 360 kHz, and over
 20 MHz its uplink does not close. The two examples of the line say what they assume.
+
+### The first experiment, as run: the curve of throughput against time
+
+`scenarios_examples/leo_single_pass.yaml` is the first of the four experiments (ADR-0015; Q35): one
+terminal at the park and one pass of a satellite of the Starlink shell at 550 km, from its rise to
+its setting. Since N3c-b1 the terminal also sends traffic to a gateway at the park through the
+satellite — 10 packets a second each way, 128 bytes each, over the whole pass — and the run archives
+what became of it second by second as its delivery curve (`wsim.runtime.delivery_curve.py`: the
+packets offered, delivered and lost in each second, the share lost, the bytes delivered and the
+throughput they make, and the mean delay of the delivered packets from generation to arrival; a
+packet counts in the second in which it was generated). The rows add up to the run's own summary,
+and `scenarios_examples/results/leo_single_pass_delivery_curve.csv` is the curve of the run as a
+document.
+
+The satellite the experiment follows is plane 20, satellite 19 of the first shell, which rises over
+the park at about 1,151 s, passes closest at about 1,398.8 s — 89.6° of elevation, 4 km beside the
+zenith — and sets at about 1,647 s. The curves of elevation, slant range, one-way delay and `Carrier
+Doppler Shift` are where the geometry puts them, as before. The curve of throughput is this:
+
+| Second | Packets offered | Delivered | Lost | Share lost | Throughput | Mean delay |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1396 | 20 | 4 | 16 | 0.80 | 4,096 bit/s | 7.386 ms |
+| 1397 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.386 ms |
+| 1398 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.385 ms |
+| 1399 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.385 ms |
+| 1400 | 20 | 20 | 0 | 0.00 | 20,480 bit/s | 7.386 ms |
+
+In every other second from 1,150 s to 1,649 s all 20 packets offered are refused with
+`LINK_OUTAGE` before the air. Over the run, 84 of 10,000 packets are delivered (0.84 percent); the
+mean delay of those, 7.386 ms, is the two legs over the satellite — 3.67 ms at the closest approach
+— with the airtime of the packet and, for the gateway's packets, the wait for its slot besides;
+their mean SINR is 21.3 dB. The run was given a budget of 60 s of wall time and 1 GB of memory and
+takes, on the engine as it stands after the two parts of the satellite line were reconciled, three
+times 10.4 to 10.6 s and 636 to 647 MB. Its curve is what it was before the reconciliation, digest
+for digest. Of the growth against the 9.7 to 9.9 s and 529 to 553 MB measured before it, the most is
+the runner's import of PyTorch, which names the host's GPU in the manifest (ADR-0016): about 170 MB
+and 0.4 s before the run starts. The reconciliation itself takes about 70 MB back, the gateway being
+no longer observed, and adds about 0.4 s to the run; `scenarios_examples/README.md` says what was
+measured.
+
+What the curve shows is the assumption recorded below, made visible: the pattern of the satellite's
+nineteen beams lies about the nadir and moves with the satellite, and in Ku band at 550 km it is some
+35 km across, crossing the park at 7 km a second. The park is therefore served for about four seconds
+around the closest approach of the pass and at no other instant of it, however high the satellite
+stands, and the curve of throughput against elevation is a spike of five seconds in a pass of eight
+minutes. The satellite the experiment followed until N3c-b1 — plane 66, satellite 5, which reaches
+88° at about 943 s — passes 20 km beside the zenith, outside the pattern, and would have delivered
+nothing; the experiment was moved to the pass that crosses nearest the zenith so that the curve
+shows the seconds of service at all. The model was not changed to produce the curve. What would
+change it is the steering of the pattern over a terminal, which is the work on beams, and the
+second experiment will show what that changes.
 
 ### What is assumed, and what is left
 
