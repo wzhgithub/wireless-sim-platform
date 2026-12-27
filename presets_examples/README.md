@@ -256,3 +256,30 @@ The workbench opens the first scene of its library when its address names none, 
 that holds the earlier park's scene `campus-binjiang` that is the one it opens; until the
 workbench follows the `venue` parameter the overview sends, the park whose stations grant the
 uplink is chosen by name in the workbench's scene picker, among its three levels.
+
+### The laboratory's walks (Q36)
+
+The laboratory ships three walks, Test 1, Test 2 and Test 3, in the layout of measured walks. No
+measurement campaign has been connected yet, so they are **synthetic reference data**, made by
+`venues/lab_studio.py` from the venue's own geometry in the place of a campaign's export. Each says
+so three ways: in its `name` (合成参考数据), in its `method`, which names what made it where a
+recorded walk's is left empty, and in its `source_note`. A calibration reads the `method` and says
+that what it was fitted to is not a measurement. A venue that ships no walk at all has no
+calibration, and says so when asked for one.
+
+A field is calibrated against every walk its venue ships — all but the last fitted on, the last
+held out — by `POST /api/v1/twin/coverage/calibration`. Its answer gives the error before any
+calibration and the error after it, both on the readings held out, as the `Hold-out Error`, beside
+the error on the readings the line was fitted on. The same field is had with the calibration
+applied, or without it, from `POST /api/v1/twin/coverage?calibrated=true` or without the
+parameter; once the calibration has been made, switching it on and off fits nothing again. The
+fit of one named walk, `POST /api/v1/twin/coverage/bias-regression`, holds out the last third of
+that walk by the order its readings were taken. The origin of every field of every answer, in the
+words of the glossary's `Data Origin`, is in the field dictionary,
+`GET /api/v1/twin/data-dictionary`.
+
+Because a venue is stored under a version for the content it was first stored with, the
+laboratory with its walks marked is version `1.1.0`. A store seeded before keeps `1.0.0`, whose
+walks are named as measured walks were, and keeps the scene `lab-studio-patrol` as it was first
+stored, which names that version; the gateway starts on such a store and seeds `1.1.0` beside the
+earlier version.

@@ -10,14 +10,18 @@ and its Hold-out Error is taken on the rest; a Data Origin says what stands behi
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from typing import Any
 
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 from test_engine_ref_twin.test_geometry_propagation import FakeSionnaRt, install
 
+from presets_examples.venues import build_builtin_catalog
 from presets_examples.venues.lab_studio import VENUE_VERSION as LAB_VERSION
+from test_twin_services.support import envelope, open_small_session
 from test_twin_services.test_estimator_and_coverage import (
     GRID,
     ONE_STATION,
@@ -26,7 +30,7 @@ from test_twin_services.test_estimator_and_coverage import (
     empty_venue,
     scene_of,
 )
-from wsim.contracts import PrecomputedFieldRef
+from wsim.contracts import PrecomputedFieldRef, TwinVenueRef, sha256_canonical
 from wsim.contracts.enums import ConfidenceLevel
 from wsim.contracts.errors import SchemaValidationError
 from wsim.contracts.twin import BiasRegressionResponse, CoverageFieldResponse, CoverageGridSpec
@@ -38,12 +42,13 @@ from wsim.twin.coverage import (
     MeasuredWalk,
     measurement_kind_of,
 )
-from wsim.twin.estimator import LiveEstimator  # noqa: F401  (the catalog's scenes are valid for it)
 from wsim.twin.origin import DataOrigin, origin_of_field
 from wsim.twin.pipeline import DataDictionaryService
 
+from .conftest import open_service
+
 TWIN = "/api/v1/twin"
-#: The readings of one walk: one at every column of the grid's middle line, y = 0.
+#: Where a walk of the test reads: at every column of one row of the grid.
 COLUMNS = range(31)
 
 
@@ -390,6 +395,55 @@ def test_a_field_asked_for_without_calibration_CARRIES_NONE() -> None:
     assert "calibrat" not in origin_of_field(field).note
 
 
+def test_the_gateway_starts_on_a_store_seeded_BEFORE_THE_WALKS_WERE_MARKED(
+    store: SqliteArtifactStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A store seeded before this work holds the laboratory under its earlier version and the
+    scene that names it. The gateway starts on it all the same: the laboratory whose walks are
+    marked is seeded beside the earlier version, the earlier scene is kept under the shipped name,
+    and one warning says so."""
+    catalog = build_builtin_catalog()
+    shipped_venue = next(venue for venue in catalog.venues if venue.venue_id == "lab-studio")
+    shipped_scene = next(b for b in catalog.bundles if b.bundle_id == "lab-studio-patrol")
+    earlier_venue = shipped_venue.model_copy(update={"version": "1.0.0"})
+    earlier_scene = shipped_scene.model_copy(
+        update={
+            "venue": TwinVenueRef(
+                venue_id="lab-studio", version="1.0.0", sha256=sha256_canonical(earlier_venue)
+            )
+        }
+    )
+    with TwinStore(store) as twin:
+        twin.save_venue(earlier_venue)
+        twin.save_scene_bundle(earlier_scene)
+
+    with caplog.at_level(logging.WARNING, logger="wsim.gateway.service"):
+        service = open_service(store)
+    try:
+        listed = service.twin_store.list_venues()
+        assert sorted(item.version for item in listed if item.venue_id == "lab-studio") == [
+            "1.0.0",
+            LAB_VERSION,
+        ]
+        assert len(listed) == len(catalog.venues) + 1
+        assert service.twin_store.get_scene_bundle("lab-studio-patrol") == earlier_scene
+        marked = service.twin_store.get_venue("lab-studio", LAB_VERSION)
+        assert {
+            measurement_kind_of(ref)
+            for ref in marked.precomputed_fields
+            if ref.kind == "measured_walk"
+        } == {"synthetic_reference"}
+    finally:
+        service.close()
+
+    [said] = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING and record.name == "wsim.gateway.service"
+    ]
+    assert "lab-studio-patrol" in said
+
+
 # --------------------------------------------------------------------------
 # The Data Origin of every quantity the gateway gives
 # --------------------------------------------------------------------------
@@ -453,3 +507,161 @@ def test_every_field_of_the_dictionary_SAYS_WHAT_STANDS_BEHIND_IT_IN_THE_GLOSSAR
     # An identifier is not a quantity: nothing stands behind it.
     assert origins["coverage_field", "field_id"] is None
     assert origins["run_resources", "run_id"] is None
+
+
+# --------------------------------------------------------------------------
+# Over the gateway
+# --------------------------------------------------------------------------
+
+
+def lab_grid() -> dict[str, Any]:
+    return {"bounds_m": list(VENUES["lab-studio"].bounds_m[:4]), "step_m": 1.0}
+
+
+def test_over_http_a_field_is_asked_FOR_CALIBRATED_OR_NOT(as_alice: TestClient) -> None:
+    plain = as_alice.post(
+        f"{TWIN}/coverage",
+        params={"bundle_id": "lab-studio-patrol"},
+        json={"venue_id": "lab-studio", "grid": lab_grid()},
+    )
+    calibrated = as_alice.post(
+        f"{TWIN}/coverage",
+        params={"bundle_id": "lab-studio-patrol", "calibrated": "true"},
+        json={"venue_id": "lab-studio", "grid": lab_grid()},
+    )
+
+    assert plain.status_code == 200, plain.text
+    assert calibrated.status_code == 200, calibrated.text
+    assert plain.json()["source"] == "builtin_ray_caster"
+    assert calibrated.json()["source"] == "measured_calibrated"
+    assert calibrated.json()["confidence_level"] == "hybrid_calibrated"
+    assert calibrated.json()["grid"]["method"] == "builtin_ray_caster"
+    assert calibrated.json()["field_id"] == f"{plain.json()['field_id']}-calibrated"
+    assert calibrated.json()["values"] != plain.json()["values"]
+    # Asked for without calibration a second time, the field is the same field.
+    again = as_alice.post(
+        f"{TWIN}/coverage",
+        params={"bundle_id": "lab-studio-patrol"},
+        json={"venue_id": "lab-studio", "grid": lab_grid()},
+    )
+    assert again.json() == plain.json()
+
+
+def test_over_http_the_calibration_of_a_field_SAYS_WHAT_IT_WAS_MADE_AGAINST(
+    as_alice: TestClient,
+) -> None:
+    field = as_alice.post(
+        f"{TWIN}/coverage",
+        params={"bundle_id": "lab-studio-patrol"},
+        json={"venue_id": "lab-studio", "grid": lab_grid()},
+    ).json()
+
+    answer = as_alice.post(
+        f"{TWIN}/coverage/calibration",
+        json={
+            "venue_id": "lab-studio",
+            "venue_version": LAB_VERSION,
+            "field_id": field["field_id"],
+        },
+    )
+
+    assert answer.status_code == 200, answer.text
+    calibration = answer.json()
+    assert calibration["calibrated"] is True
+    assert calibration["measurement_kind"] == "synthetic_reference"
+    assert calibration["field_origin"]["computed_by"] == "builtin_ray_caster"
+    fit = calibration["fit"]
+    assert fit["held_out_by"] == "walk" and fit["held_out_count"] == 36
+    assert fit["uncalibrated_mae_db"] > fit["held_out_mae_db"] > fit["mae_db"]
+    assert set(fit) >= set(WRITTEN_BEFORE)  # the answer of the fit keeps the fields it always had
+
+
+def test_over_http_a_venue_without_a_measurement_IS_SAID_TO_BE_NOT_CALIBRATED(
+    as_alice: TestClient,
+) -> None:
+    open_small_session(as_alice, live_site=False)  # stores the small venue and its scene
+    grid = {"bounds_m": [0.0, 200.0, 0.0, 100.0], "step_m": 20.0}
+    computed = as_alice.post(
+        f"{TWIN}/coverage",
+        params={"bundle_id": "small-scene"},
+        json={"venue_id": "small-venue", "grid": grid},
+    )
+    assert computed.status_code == 200, computed.text
+    field = computed.json()
+
+    calibration = as_alice.post(
+        f"{TWIN}/coverage/calibration",
+        json={
+            "venue_id": "small-venue",
+            "venue_version": "1.0.0",
+            "field_id": field["field_id"],
+        },
+    )
+    asked_calibrated = as_alice.post(
+        f"{TWIN}/coverage",
+        params={"bundle_id": "small-scene", "calibrated": "true"},
+        json={"venue_id": "small-venue", "grid": grid},
+    )
+
+    assert calibration.status_code == 200, calibration.text
+    assert calibration.json()["calibrated"] is False
+    assert calibration.json()["reason"] == "no_measurement"
+    assert calibration.json()["fit"] is None
+    refused = envelope(asked_calibrated, 400, "SCHEMA_VALIDATION_ERROR")
+    assert refused["details"]["reason"] == "venue_not_calibrated"
+
+
+def test_over_http_a_walk_the_venue_does_not_ship_IS_NOT_FOUND(as_alice: TestClient) -> None:
+    """The fit of one named walk keeps its refusal of a walk the venue does not ship."""
+    field = as_alice.post(
+        f"{TWIN}/coverage",
+        params={"bundle_id": "lab-studio-patrol"},
+        json={"venue_id": "lab-studio", "grid": lab_grid()},
+    ).json()
+
+    answer = as_alice.post(
+        f"{TWIN}/coverage/bias-regression",
+        json={
+            "venue_id": "lab-studio",
+            "field_id": field["field_id"],
+            "asset_id": "walk-test-9",
+            "asset_version": LAB_VERSION,
+            "binding_map": {},
+        },
+    )
+
+    envelope(answer, 404, "RESOURCE_NOT_FOUND")
+
+
+def test_over_http_another_users_venue_HAS_NO_CALIBRATION_TO_READ(
+    as_alice: TestClient, as_bob: TestClient
+) -> None:
+    """A venue of another user is not found for a calibration, as it is not found anywhere else."""
+    open_small_session(as_alice, live_site=False)
+    version = next(
+        item["version"]
+        for item in as_alice.get(f"{TWIN}/venues").json()["venues"]
+        if item["venue_id"] == "small-venue"
+    )
+
+    answer = as_bob.post(
+        f"{TWIN}/coverage/calibration",
+        json={"venue_id": "small-venue", "venue_version": version, "field_id": "any"},
+    )
+
+    envelope(answer, 404, "RESOURCE_NOT_FOUND")
+
+
+def test_over_http_the_dictionary_GIVES_EVERY_FIELD_ITS_ORIGIN(as_alice: TestClient) -> None:
+    """What the engine declares is a configuration; and a fit's hold-out error, which this work
+    added to the contract, is in the dictionary with the origin of a fit."""
+    dictionary = as_alice.get(f"{TWIN}/data-dictionary").json()
+
+    origins = {
+        (field["source_id"], field["path"]): field["origin"] for field in dictionary["fields"]
+    }
+    assert origins["engine_manifest", "engine_capability_api"]["kind"] == "configuration"
+    assert origins["bias_regression", "held_out_mae_db"]["kind"] == "collected_data"
+    assert origins["run_resources", "stations[].node_id"] is None
+    sources = {source["source_id"] for source in dictionary["sources"]}
+    assert {"coverage_field", "bias_regression", "run_resources", "correlation"} <= sources

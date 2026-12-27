@@ -616,6 +616,22 @@ class CoverageService:
             )
         return self._fields[f"{field.field_id}-calibrated"]
 
+    def shipped_field_of(
+        self, venue: TwinVenue, field_id: str, read: Callable[[str, str], bytes]
+    ) -> CoverageFieldResponse | None:
+        """A ray field ``venue`` ships under ``field_id``, read from the document it names, or
+        ``None`` when the venue ships no ray field of that id.
+
+        ``read`` returns the bytes of a stored document at an address, once they have been found
+        to hash to the digest the venue records for it.
+        """
+        for reference in venue.precomputed_fields:
+            if reference.field_id == field_id and reference.kind == "ray_field":
+                return CoverageFieldResponse.model_validate_json(
+                    read(reference.uri, reference.artifact_sha256)
+                )
+        return None
+
     def walks_of(
         self, venue: TwinVenue, read: Callable[[str, str], bytes]
     ) -> tuple[MeasuredWalk, ...]:
