@@ -178,7 +178,7 @@ describe("the Digital Twin overview", () => {
 })
 
 describe("the places a person can open", () => {
-  it("are offered in the bar above the scene — the four built-in venues and the high-speed heterogeneous preset — the park first and the laboratory second", async () => {
+  it("are offered in the bar above the scene — the five built-in venues and the high-speed heterogeneous preset — the park first and the laboratory second", async () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
@@ -192,6 +192,7 @@ describe("the places a person can open", () => {
       "滨江科创园",
       "实验室",
       "小园区",
+      "步行园区",
       "厂房",
       "高速异构走廊",
     ])

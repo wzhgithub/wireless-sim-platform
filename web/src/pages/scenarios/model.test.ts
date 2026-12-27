@@ -38,6 +38,7 @@ import {
   setNodePositionZ,
   setNodeProfile,
   setNodeSubnets,
+  toPlainObject,
   updateBasics,
   updateEnvironment,
   updateFlow,
@@ -591,8 +592,14 @@ describe("Scenario Preset bundles", () => {
 })
 
 describe("the shipped examples", () => {
-  it("offers the repository's three example scenarios", () => {
-    expect(EXAMPLE_SCENARIOS.map((example) => example.label)).toEqual(["点对点链路", "单中继骨干网", "红蓝对抗"])
+  it("offers the repository's five example scenarios", () => {
+    expect(EXAMPLE_SCENARIOS.map((example) => example.label)).toEqual([
+      "点对点链路",
+      "单中继骨干网",
+      "红蓝对抗",
+      "步行园区：行人被楼遮挡",
+      "步行园区：行人优先",
+    ])
     const backbone = exampleDocument("单中继骨干网")
     expect(backbone.common.scenario_id).toBe("tdma-backbone")
     expect(backbone.common.preset_refs).toEqual([{ preset_id: "wsim.tdma-backbone", version: "1.0.0" }])
@@ -601,13 +608,35 @@ describe("the shipped examples", () => {
     expect(jamming.common.preset_refs).toEqual([{ preset_id: "wsim.red-blue-jamming", version: "1.0.0" }])
   })
 
-  it("ships the three official preset bundles", () => {
+  it("ships the four official preset bundles", () => {
     const parsed = SHIPPED_BUNDLES.map((bundle) => parseBundleDocument(bundle.text, bundle.label))
     expect(parsed.every((result) => result.ok)).toBe(true)
     const ids = SHIPPED_BUNDLES.map((bundle) => bundle.label)
     expect(ids.some((label) => label.includes("tdma-backbone"))).toBe(true)
     expect(ids.some((label) => label.includes("red-blue-jamming"))).toBe(true)
     expect(ids.some((label) => label.includes("measured-link-replay"))).toBe(true)
+    expect(ids.some((label) => label.includes("campus-walk"))).toBe(true)
+  })
+
+  it("carries the walking campus's two turns on the same bundle, each with the ray caster bound and every interface traced", () => {
+    for (const label of ["步行园区：行人被楼遮挡", "步行园区：行人优先"]) {
+      const document = exampleDocument(label)
+      expect(document.common.preset_refs).toEqual([{ preset_id: "wsim.campus-walk", version: "1.0.0" }])
+      expect(document.common.environment?.propagation?.type).toBe("prop.passthrough.v1")
+      // The binding of the ray caster is not a field the editor draws: it passes through untouched.
+      const bindings = document.rest.plugin_bindings as Record<string, { plugin_id: string; params: { links: unknown[]; obstacles: unknown[] } }>
+      expect(Object.keys(bindings)).toEqual(["geometry"])
+      expect(bindings.geometry?.plugin_id).toBe("plugins_examples.geometry_propagation")
+      expect(bindings.geometry?.params.links).toHaveLength(4)
+      expect(bindings.geometry?.params.obstacles).toHaveLength(44)
+      for (const profile of Object.values(document.common.node_profiles ?? {})) {
+        for (const iface of profile?.interfaces ?? []) {
+          expect(iface.channel_mode).toBe("measured_loss_trace")
+        }
+      }
+    }
+    const again = toPlainObject(exampleDocument("步行园区：行人被楼遮挡"))
+    expect(again.plugin_bindings).toEqual(exampleDocument("步行园区：行人被楼遮挡").rest.plugin_bindings)
   })
 })
 

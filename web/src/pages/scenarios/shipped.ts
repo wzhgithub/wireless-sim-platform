@@ -11,9 +11,12 @@
  * module to go away.
  */
 
+import campusWalkBundle from "../../../../presets_examples/campus_walk.yaml?raw"
 import measuredBundle from "../../../../presets_examples/measured_link_replay.yaml?raw"
 import redBlueBundle from "../../../../presets_examples/red_blue_jamming.json?raw"
 import tdmaBundle from "../../../../presets_examples/tdma_backbone.yaml?raw"
+import campusWalk from "../../../../scenarios_examples/campus_walk.yaml?raw"
+import campusWalkFirst from "../../../../scenarios_examples/campus_walk_pedestrian_first.yaml?raw"
 import plainLink from "../../../../scenarios_examples/plain_link.yaml?raw"
 import redBlueJamming from "../../../../scenarios_examples/red_blue_jamming.yaml?raw"
 import tdmaBackbone from "../../../../scenarios_examples/tdma_backbone.yaml?raw"
@@ -29,7 +32,7 @@ export interface ExampleScenario {
   readonly text: string
 }
 
-/** The repository's three example scenarios, one of the three ways to start. */
+/** The repository's five example scenarios, one of the three ways to start. */
 export const EXAMPLE_SCENARIOS: readonly ExampleScenario[] = [
   {
     id: "plain-link",
@@ -49,6 +52,20 @@ export const EXAMPLE_SCENARIOS: readonly ExampleScenario[] = [
     description: "蓝方两个终端与红方脉冲干扰机，使用 wsim.red-blue-jamming 预设包（scenarios_examples/red_blue_jamming.yaml）",
     text: redBlueJamming,
   },
+  {
+    id: "campus-walk",
+    label: "步行园区：行人被楼遮挡",
+    description:
+      "参考页面「课题四」的场景：一座基站、步行 80 m 的行人 A 与固定终端 B，中心楼 16 dB 的遮挡由内置射线投射器沿步行路线计算（scenarios_examples/campus_walk.yaml）",
+    text: campusWalk,
+  },
+  {
+    id: "campus-walk-pedestrian-first",
+    label: "步行园区：行人优先",
+    description:
+      "同一场景在行人优先轮次下：十个上行时隙中六个给行人 A、四个给终端 B，遮挡同样由内置射线投射器计算（scenarios_examples/campus_walk_pedestrian_first.yaml）",
+    text: campusWalkFirst,
+  },
 ]
 
 export interface ShippedBundle {
@@ -59,7 +76,7 @@ export interface ShippedBundle {
 }
 
 /**
- * The repository's three official Scenario Preset bundles. The preset panel
+ * The repository's four official Scenario Preset bundles. The preset panel
  * lists them so the user can register one for the submission and reference it
  * from the scenario; its node profiles then appear in the editor's palette.
  */
@@ -67,4 +84,5 @@ export const SHIPPED_BUNDLES: readonly ShippedBundle[] = [
   { label: "TDMA 骨干网预设包（wsim.tdma-backbone）", text: tdmaBundle },
   { label: "红蓝对抗预设包（wsim.red-blue-jamming）", text: redBlueBundle },
   { label: "实测链路回放预设包（wsim.measured-link-replay）", text: measuredBundle },
+  { label: "步行园区预设包（wsim.campus-walk）", text: campusWalkBundle },
 ]
