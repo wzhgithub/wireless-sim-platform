@@ -1,11 +1,13 @@
-# The tier of links: the channel, the antenna and the link budget
+# The tier of links: the channel, the antenna, the link budget and the adjudication of a packet
 
-This note records what the first half of the tier of links holds (N3a; Q17, Q18, Q33, Q49 and
+This note records what the tier of links holds (N3a and N3b; Q17, Q18, Q28, Q30, Q31, Q49 and
 Q51 of `redesign-deploy-ntn-grill.md`; ADR-0015), where each figure comes from, and how the model
-stands against the figures 3GPP prints. The code is `wsim/engine_ref/ntn_channel.py`, a module of
-pure functions beside `wsim/engine_ref/orbits.py`; nothing in it judges a packet. The second half
-of the tier — the delay and the Doppler in the adjudication of a packet, the transparent payload as
-one path, the policy of handover — is built after it, once the satellite nodes are in the engine.
+stands against the figures 3GPP prints. The first half is `wsim/engine_ref/ntn_channel.py`, a
+module of pure functions beside `wsim/engine_ref/orbits.py`; nothing in it judges a packet. The
+second half — the delay and the Doppler in the adjudication of a packet, the transparent payload as
+one path, the channel of the report read by the engine — is `wsim/engine_ref/ntn_link.py` with the
+changes it makes in `mac.py`, `channel.py`, `interference.py` and `world.py`, and is described in the
+last section. The policy of handover is built after it.
 
 ## What the module holds
 
@@ -29,9 +31,10 @@ TR 38.811 sends the reader on, ITU-R P.676, P.838 and P.618.
 The presets name the parameters their service links use in each band: `service_link_parameters`
 in `presets_examples/constellations.py` returns, for a constellation and a band, the frequencies,
 the antenna, the terminal and the count of beams, with the source of every figure and every
-assumption marked so. No contract was changed: the `Constellation` holds no field for a beam count,
-an antenna set or the switches of the channel model yet, and these stay with the presets until the
-engine's nodes work names them.
+assumption marked so. The `Constellation` holds no field for a beam count or an antenna set: the
+engine reads the set of TR 38.821 Set 1 for the orbit nearest the satellite's altitude and 19
+beams, which is what the four presets name, and the switches of the channel model — the
+environment, the rain rate, the scintillations — are the parameters of `prop.ntn_38_811.v1`.
 
 ## Conventions
 
@@ -159,3 +162,147 @@ to SC28) do reach below 85°, and the report's wider spread for them is reproduc
   of S band are carried over.
 * The terminal in L band is the handheld and in Ku band the VSAT, the report naming a terminal for
   S band and Ka band only.
+
+## The second half: how a packet is judged in a scenario with satellites
+
+Everything below is in the engine only when a scenario names a `Constellation` (`constellation_ref`
+resolved to a document on the `BuildPlan`). A scenario that names none keeps the engine's present
+behaviour byte for byte: `tests/test_satellite/test_a_terrestrial_scenario_is_unchanged.py` holds
+six terrestrial runs — TDMA, CSMA, the heterogeneous network of GC-1, the co-channel victim with a
+jammer, a two-cell handover, a link under Control Knob commits of every boundary — to the canonical
+digest of their metrics, records and events.
+
+### The delay of propagation
+
+A transmission `tx` carries a delay `delay_s`: the range between its two ends at the departure over
+the speed of light, summed over the legs of a `Transparent Payload`. Its reception begins at
+`arrival_s = start_s + delay_s` and ends at `arrival_end_s = end_s + delay_s`. Three events of the
+heap carry it: `tx_end` at the end of the airtime (as before), `rx_begin` at the arrival and
+`rx_end` at the end of the reception. Priorities inside one instant are: state changes (0),
+completions (1), the arrival of a signal (2), starts (3), traffic (4) — the arrival is judged after
+every completion of its instant and before every start, so a transmitter that stops at the instant
+of arrival does not block it, and a reception that ends at an instant releases its interface before
+the next transmission begins there.
+
+* `rx_begin` decides the rule of half duplex at that instant — an interface transmitting now
+  receives nothing (`HALF_DUPLEX_BLOCKED`), one free now receives — unless its node has left
+  service while the signal travelled, which has already failed the reception with `NODE_FAILED`. A
+  `signal_arrived` event is traced, with the delay.
+* `rx_end` runs the Unified Per-Packet Adjudication Chain with the wanted channel read at the
+  departure and kept on the reception, so that a Control Knob committed while the signal travelled
+  — at the end of the airtime, when the sender became idle — changes nothing the packet was sent
+  with. The record is dated by the arrival; the ARQ retransmission is queued then, and a Control
+  Knob waiting for the receiver's next transmission takes effect when the reception ends.
+* The interferers are dated by their own arrivals: an interferer's interval at a receiver begins
+  when what it radiates has travelled the range between the two and ends a delay after it stops,
+  and it is registered only if it arrives while the reception lasts. An interferer whose radiation
+  is over before the wanted signal arrives is not heard; one that starts after the signal has left
+  the sender and arrives before it has passed is.
+* A transmission cut short — its node leaving service — is recorded where it is cut, as before;
+  its arrival, if it had not happened, judges nothing.
+
+### The channel of TR 38.811 as the engine reads it
+
+`prop.ntn_38_811.v1` is the environment's propagation model (`channel.py` reads it through
+`ntn_link.NtnLinks`). Its parameters are `environment` (one of the four scenarios of TR 38.811
+Table 6.6.1-1; suburban by default), `rain_rate_mm_h` (0: clear sky), `scintillation` (off), and
+the three `terrestrial_*` parameters of the log-distance model that a link between two nodes on
+the ground keeps. A link with a satellite at one end takes, at each instant:
+
+* **The loss** (`loss_db`): `basic_path_loss_db` at the slant range and the transmitter's
+  frequency, with the clutter loss when the link is out of line of sight and one value of the
+  shadow fading; the gases (`atmospheric_gas_attenuation_db`); the rain when the rain rate is set,
+  above 6 GHz and from 5 degrees of elevation; the ionospheric scintillation below 6 GHz or the
+  tropospheric one above, when switched on. The state of line of sight and the shadow fading are
+  drawn per link — keyed by the pair of nodes, in whichever direction the link is asked for — from
+  two streams of the run's seed: one uniform draw, compared with the probability of Table 6.6.1-1
+  at the elevation of the instant, so that a link turns to line of sight as its satellite rises;
+  and one unit-normal draw, scaled by the deviation the report gives for the elevation and the
+  state. The coupling of interference reads the same link without its shadowing
+  (`coupling_loss_db`): the free space loss and the gases.
+* **The gain of the satellite** (`satellite_gain_db`): the beam of the satellite whose boresight
+  is nearest to the ground node, at the node's angle off that boresight, by `beam_gain_db` — the
+  greatest gain of the set on transmit (`tx_max_gain_db`) or on receive (`rx_max_gain_db`) and the
+  set's 3 dB beamwidth. The boresights are `beam_boresights` for the satellite's altitude and the
+  band the constellation names on that link — the service band on a `Service Link`, the feeder
+  band on a `Feeder Link` — laid out about the nadir in the frame whose axis is the satellite's
+  velocity and whose plane is perpendicular to its radius. The ground node's own antenna stays the
+  one the scenario mounts.
+* **Service**: a satellite serves a node on the ground while the node sees it at or above the
+  constellation's `min_elevation_deg`, with the Earth not between them, and while it stands inside
+  the half-power contour of one of the beams. Outside the pattern the loss is infinite and the pair
+  is no more a candidate of the coupling than two nodes with no band in common.
+
+A traced loss is still the authority where there is one — it is written over the model's in the
+coupling snapshot — and a receiver under `MEASURED_LOSS_TRACE` or `MEASURED_SINR_TRACE` is given
+nothing of the model, as for any link. The `wanted_power_matrix` of the neighbour measurements
+still reads the scenario's antennas: a transparent satellite is not a base station and nothing
+measures it.
+
+### The Transparent Payload as one path
+
+A `Satellite Node` of a constellation whose `payload` is `transparent` forwards a packet without
+judging it (`mac.departure_of`). When a packet's `Logical Link` leads into one, the engine resolves
+the second link at the departure — the route from the satellite to the packet's destination, which
+may pass through the satellite because a route is allowed to — and the packet goes on the air once,
+received at the ground node at the end of the second link. The record names that node as its
+destination, the `packet_adjudicated` event is traced there, and the delay is the sum of the two
+legs'. The attempt is refused before the air, with the code a record may carry for it, when:
+
+* the satellite has no route to the destination (`NO_ROUTE`, `LINK_OUTAGE`, `NODE_FAILED`,
+  `UNREGISTERED`, as the route says), or the second link leads into another satellite
+  (`NO_ROUTE`: a chain through two satellites is not one radio path);
+* the satellite has no `Feeder Station` of the constellation in its sight (`LINK_OUTAGE`) — a
+  satellite stands at or above the minimum elevation as the station sees it;
+* the satellite does not serve the ground node at either end of the path (`LINK_OUTAGE`).
+
+A flow that ends at a transparent satellite is `NO_ROUTE`: the satellite carries no `Base Station`.
+
+The wanted channel of the path (`NtnLinks.path_channel`) is read once, at the ground end:
+
+* **The signal** is the satellite's transmission on the second link as the receiver gets it: the
+  power of the satellite's Radio Interface on that link, at the gain of its beam towards the
+  receiver, less the loss of that link at the interface's frequency, at the gain of the receiver's
+  antenna. This is the transponder's output, and the scenario sets it with that interface's
+  `tx_power_dbm`; the transponder's own gain is not a figure of the model.
+* **The noise** is the receiver's thermal noise added to the noise the first link carried into the
+  satellite, forwarded with the signal. The first link's carrier-to-noise ratio at the satellite is
+  the budget of TR 38.821 with the satellite named by its G/T: the transmitter's power and antenna
+  gain, the share of its band the satellite accepts, the loss of the link, and the satellite's
+  G/T on that link over the transmitter's bandwidth. The forwarded noise is the signal less that
+  ratio.
+
+So the path is only as clean as its first link, and a terminal that closes the uplink over a
+narrow band is heard at the gateway: the handheld of TR 38.821 is budgeted over 360 kHz, and over
+20 MHz its uplink does not close. The two examples of the line say what they assume.
+
+### What is assumed, and what is left
+
+* **The pattern of the beams is fixed about the nadir** for a low orbit, as TR 38.821 lays it out
+  for its calibration; it moves with the satellite, as the owner chose (Q51). In Ku band the
+  nineteen beams are a few tens of kilometres across and a terminal on the ground is served for
+  seconds around the closest approach of a pass. In S band the pattern spans some 400 km at
+  1,200 km, but the satellites of the preset at 1,200 km pass the park at no more than 76 degrees
+  of elevation, with the park 300 km from the point beneath them, so the preset serves the park
+  not at all; the geostationary preset points its central beam at the target of 45 degrees of
+  elevation the report names, which is not the park either. How a satellite steers its pattern over a terminal — towards the
+  place the scenario is about, or in a wider field of view — is a decision for the work on beams,
+  and the second experiment will show what it changes.
+* **The feeder segment of a transparent path radiates nothing into other receivers.** The
+  transmission the engine puts on the air for a transparent path is the ground sender's; the
+  satellite's retransmission on the feeder link is read for the wanted channel only, and a
+  co-channel gateway elsewhere does not hear it as interference.
+* **Interference on the uplink at the satellite is not forwarded**: the interferers of a
+  transparent path are those that reach the ground receiver directly.
+* **One carrier to a Radio Interface.** The engine gives an interface one `band_center_hz`; the
+  uplink and the downlink of a real link use two. The loss of a link is read at the frequency of
+  the interface that transmits on it, and the antenna of a satellite at the band's representative
+  frequencies as the preset derives them.
+* **Carrier sense is not delayed.** A CSMA Radio Interface still senses the transmitters on the
+  air where it stands; the random access of a satellite link is the timing of the radio interface,
+  a later milestone.
+* **A `Regenerative Payload` is not built.** A satellite of a constellation whose payload is
+  `regenerative` is a node that receives and does not forward: a packet sent to it is judged there,
+  and nothing passes on. The regenerative payload and the inter-satellite links are later work.
+* **The twin's instant estimate** (`wsim/twin/coverage.py`) reads a propagation model that is not
+  `prop.log_distance.v1` as free space; it does not take the channel of TR 38.811 yet.

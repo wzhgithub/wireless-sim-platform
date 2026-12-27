@@ -1,0 +1,223 @@
+# The second scenario of the satellite line (ADR-0015, "Delay and Doppler" and "Two payloads,
+# the transparent one first"): a packet judged over a Transparent Payload, with the channel of
+# TR 38.811 and the delay of propagation.
+#
+# What it shows:
+#   - one radio path from a terminal at the park to a gateway at the park, through a satellite
+#     of the Starlink constellation: the terminal's Service Link and the satellite's Feeder Link
+#     are one path, judged once at the gateway, from the two links, with the delays of the two
+#     legs summed (about 3.8 ms for a satellite at 570 km overhead);
+#   - the channel of TR 38.811 on both links (prop.ntn_38_811.v1): the free space loss at the
+#     slant range, the shadow fading, the gases of the atmosphere, and the gain of the beam that
+#     serves the node on the ground — for the bands the preset names, Ku on the service link and
+#     Ka on the feeder link, and the antenna the preset takes from TR 38.821;
+#   - when the satellite does not serve the park, the attempts fail with LINK_OUTAGE before they
+#     go on the air. A satellite serves a node on the ground while the node stands inside the
+#     pattern of its nineteen beams, which lie about the nadir and move with the satellite: in Ku
+#     band the pattern is a few tens of kilometres across, so the park is served for a few seconds
+#     around the closest approach of the pass.
+#
+# What is assumed, and used:
+#   - the park stands at 30 degrees north and 120 degrees east (ground_origin);
+#   - the constellation is the first generation of Starlink as authorised (starlink-gen1@1.0.0):
+#     it serves in Ku band, feeds in Ka band, and its one Feeder Station stands in the park's city,
+#     where the gateway of this scenario stands;
+#   - the satellite is plane 11, satellite 0 of the third orbital shell (shell-570-70: 570 km,
+#     70 degrees). With the phases the preset gives the shell at the start of the simulation, it
+#     passes closest at about 513 s at 89 degrees of elevation;
+#   - the gateway hears and speaks the feeder link on a dish of 45 dBi pointed at the zenith, and
+#     the terminal is a VSAT of TR 38.821: a 60 cm antenna of about 35 dBi pointed at the zenith,
+#     transmitting at 33 dBm over 250 MHz; the satellite's feeder interface transmits at 40 dBm.
+#     The uplink closes at the satellite over this bandwidth and the downlink at the gateway.
+#
+# The run writes a signal_arrived event at the arrival of every packet, with its delay, and a
+# packet_adjudicated event where each is judged; the packet records are dated by their arrival.
+#
+# Run it from the repository root (the store is where runs are archived):
+#   uv run wsim run scenarios_examples/leo_bent_pipe.yaml --store-root <a directory outside the repo>
+#
+# Field reference: schemas/scenario_spec.schema.json
+scenario_id: leo-bent-pipe
+version: 1.0.0
+duration_s: 530.0
+constellation_ref: starlink-gen1@1.0.0
+ground_origin:
+  latitude_deg: 30.0
+  longitude_deg: 120.0
+environment:
+  propagation:
+    type: prop.ntn_38_811.v1
+    version: "1.0.0"
+    params:
+      environment: suburban
+      scintillation: true
+node_profiles:
+  terminal:
+    profile_id: terminal
+    role: terminal
+    mobility:
+      type: mob.static.v1
+      version: "1.0.0"
+      params: {}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 12000000000.0
+        bandwidth_hz: 250000000.0
+        tx_power_dbm: 33.0
+        antenna:
+          type: ant.directional.v1
+          version: "1.0.0"
+          params:
+            max_gain_db: 35.0
+            beamwidth_3db_deg: 3.0
+            front_to_back_db: 30.0
+            pointing_el_deg: 90.0
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.01
+            slots_per_frame: 10
+            tx_slots: [0]
+        channel_mode: physical_model
+  gateway:
+    profile_id: gateway
+    role: gateway
+    mobility:
+      type: mob.static.v1
+      version: "1.0.0"
+      params: {}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 20000000000.0
+        bandwidth_hz: 100000000.0
+        tx_power_dbm: 30.0
+        antenna:
+          type: ant.directional.v1
+          version: "1.0.0"
+          params:
+            max_gain_db: 45.0
+            beamwidth_3db_deg: 10.0
+            front_to_back_db: 30.0
+            pointing_el_deg: 90.0
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.01
+            slots_per_frame: 10
+            tx_slots: [5]
+        channel_mode: physical_model
+  satellite:
+    profile_id: satellite
+    role: satellite
+    mobility:
+      type: mob.orbit.v1
+      version: "1.0.0"
+      params: {}
+    interfaces:
+      - interface_id: service
+        band_center_hz: 12000000000.0
+        bandwidth_hz: 250000000.0
+        tx_power_dbm: 40.0
+        antenna:
+          type: ant.isotropic.v1
+          version: "1.0.0"
+          params: {}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.01
+            slots_per_frame: 10
+            tx_slots: []
+        channel_mode: physical_model
+      - interface_id: feeder
+        band_center_hz: 20000000000.0
+        bandwidth_hz: 100000000.0
+        tx_power_dbm: 40.0
+        antenna:
+          type: ant.isotropic.v1
+          version: "1.0.0"
+          params: {}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.01
+            slots_per_frame: 10
+            tx_slots: []
+        channel_mode: physical_model
+nodes:
+  ue:
+    node_id: ue
+    profile_id: terminal
+    position_m: [0.0, 0.0, 3.0]
+  gw:
+    node_id: gw
+    profile_id: gateway
+    position_m: [500.0, 500.0, 20.0]
+  sat-1:
+    node_id: sat-1
+    profile_id: satellite
+    orbit:
+      shell_id: shell-570-70
+      plane_index: 11
+      satellite_index: 0
+logical_links:
+  service-up:
+    link_id: service-up
+    src_node_id: ue
+    src_interface_id: rf0
+    dst_node_id: sat-1
+    dst_interface_id: service
+    link_role: service
+  service-down:
+    link_id: service-down
+    src_node_id: sat-1
+    src_interface_id: service
+    dst_node_id: ue
+    dst_interface_id: rf0
+    link_role: service
+  feeder-down:
+    link_id: feeder-down
+    src_node_id: gw
+    src_interface_id: rf0
+    dst_node_id: sat-1
+    dst_interface_id: feeder
+    link_role: feeder
+  feeder-up:
+    link_id: feeder-up
+    src_node_id: sat-1
+    src_interface_id: feeder
+    dst_node_id: gw
+    dst_interface_id: rf0
+    link_role: feeder
+traffic_flows:
+  uplink:
+    flow_id: uplink
+    src_node_id: ue
+    dst_node_id: gw
+    model:
+      type: traffic.cbr.v1
+      version: "1.0.0"
+      params:
+        rate_pps: 100.0
+    start_s: 505.0
+    stop_s: 522.0
+    packet_size_bytes: 128
+    mcs: 0
+  downlink:
+    flow_id: downlink
+    src_node_id: gw
+    dst_node_id: ue
+    model:
+      type: traffic.cbr.v1
+      version: "1.0.0"
+      params:
+        rate_pps: 100.0
+    start_s: 505.0
+    stop_s: 522.0
+    packet_size_bytes: 128
+    mcs: 0
+base_seed: 42

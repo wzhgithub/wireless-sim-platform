@@ -134,8 +134,8 @@ def feeder_station_in_sight(
     world: SimulationWorld, satellite: InterfaceRuntime, at_s: float
 ) -> bool:
     """Whether the satellite has a ``Feeder Station`` of the constellation in its sight at
-    ``at_s``: one stands at or above the constellation's minimum elevation as the satellite
-    sees it, with the Earth not between them. A ``Transparent Payload`` with none carries
+    ``at_s``: the satellite stands at or above the constellation's minimum elevation as the
+    station sees it, with the Earth not between them. A ``Transparent Payload`` with none carries
     nothing (ADR-0015, "The ground")."""
     constellation = world.plan.constellation
     if constellation is None:

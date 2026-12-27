@@ -186,7 +186,11 @@ def test_the_new_observables_refuse_values_of_the_wrong_shape() -> None:
         ("satellite_slant_range_m", {"sat-1": 1_815_078.8}, {"sat-1": -1.0}),
         ("satellite_one_way_delay_s", {"sat-1": 0.006054}, {"sat-1": "late"}),
         ("satellite_carrier_doppler_shift_hz", {"sat-1": -43210.5}, {"sat-1": "fast"}),
-        ("satellite_carrier_doppler_residual_hz", {"sat-1": 0.0, "sat-2": -120.5}, {"sat-1": "left"}),
+        (
+            "satellite_carrier_doppler_residual_hz",
+            {"sat-1": 0.0, "sat-2": -120.5},
+            {"sat-1": "left"},
+        ),
         ("satellite_visible", {"sat-1": True, "sat-2": False}, {"sat-1": "yes"}),
     ):
         validate_against_schema(good, observables[name], subject=f"a {name} of the right shape")

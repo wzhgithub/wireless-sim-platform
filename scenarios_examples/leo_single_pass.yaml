@@ -17,8 +17,9 @@
 #     rises over the park at about 562 s, passes closest at about 943 s at 88 degrees of elevation,
 #     and sets at about 1324 s.
 #
-# Nothing is transmitted: how a packet is judged over a satellite link is the next task of the
-# tier, and the link budget (the 3GPP channel, the satellite's antenna) the one after. The service
+# Nothing is transmitted: the experiment is the geometry alone. How a packet is judged over a
+# satellite link — the channel of TR 38.811, the satellite's antenna, the delay of propagation and
+# the Transparent Payload — is the second scenario of the line, leo_bent_pipe.yaml. The service
 # link is in Ku band, the band the preset serves in, so the Carrier Doppler Shift is that of a
 # 12 GHz carrier.
 #

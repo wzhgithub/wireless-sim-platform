@@ -13,6 +13,7 @@ silently stop working.
 | `plain_link_sweep.json` | `ExperimentSpec` | The same scenario swept over the path-loss exponent (2.5, 3.0, 3.5) |
 | `measured_link_replay.yaml` | `ScenarioSpec` | A point-to-point link replayed from an ingested measured loss trace (`MEASURED_LOSS_TRACE`): the trace, not a propagation model, is the only loss authority |
 | `leo_single_pass.yaml` | `ScenarioSpec` | The first validation experiment of the satellite line (ADR-0015): one terminal at the park and one pass of a satellite of the Starlink shell at 550 km, under the `starlink-gen1` constellation; no traffic, and the curves of the pass in the run's event trace |
+| `leo_bent_pipe.yaml` | `ScenarioSpec` | A packet judged over a `Transparent Payload`: a terminal and a gateway at the park joined through one satellite of Starlink by its `Service Link` and its `Feeder Link`, under the channel of TR 38.811 (`prop.ntn_38_811.v1`), with the delay of both legs in every record |
 
 Raw exports and Binding Maps that an example needs are kept under `data/`: the loss trace of
 `measured_link_replay.yaml` and its Binding Map are `data/measured_loss_trace.csv` and
@@ -72,8 +73,9 @@ the first generation of Starlink (`starlink-gen1@1.0.0`, one of the four `Conste
 `presets_examples/constellations.py`) and declares one of its satellites as a `Satellite Node`: plane
 66, satellite 5 of the first orbital shell (`shell-550-53`, 550 km, 53°). One terminal stands at the
 assumed place of the park, 30° north and 120° east, said in `ground_origin`; the two are joined by a
-`Service Link` in Ku band. Nothing is transmitted — how a packet is judged over a satellite link is
-the next task of the line — and the run's `Confidence Level` is `model_assumption`.
+`Service Link` in Ku band. Nothing is transmitted: the experiment is the geometry alone, and the
+run's `Confidence Level` is `model_assumption`. How a packet is judged over a satellite link is
+the next example, `leo_bent_pipe.yaml`.
 
 With the phases the preset gives its shell at the start of the simulation, that satellite rises over
 the park at about 562 s, passes closest at about 943 s at 88° of elevation, and sets at about 1324 s;
@@ -112,6 +114,44 @@ memory before it is built (Round 5). This one was given 60 s of wall time and 1 
 Apple M4 Max with 128 GB). Measured there with `/usr/bin/time -l`, three times: 2.4 to 2.5 s of
 wall time and a peak resident set of 238 to 242 MB. The run holds 14,001 samples of the geometry and as many refreshes of the coupling; nothing
 else is computed, as no satellite other than the one the terminal is linked to is simulated.
+
+## Satellites: a packet over a Transparent Payload
+
+`leo_bent_pipe.yaml` is the second scenario of the satellite line (ADR-0015, "Delay and Doppler"
+and "Two payloads, the transparent one first"). A terminal and a gateway stand at the park and are
+joined through one satellite of `starlink-gen1@1.0.0` — plane 11, satellite 0 of the shell at
+570 km — by four `Logical Link` s: the terminal's `Service Link` up and down, and the satellite's
+`Feeder Link` up and down. The constellation's payload is transparent, so each pair of links is one
+radio path: a packet the terminal sends is judged once, at the gateway, from the two links, and
+its delay is that of the two legs summed — about 3.8 ms for a satellite at 570 km overhead. A
+`signal_arrived` event is traced at the arrival of every packet, with its delay, and each packet
+record is dated by its arrival.
+
+The environment names `prop.ntn_38_811.v1`, the channel of TR 38.811. A link between a satellite and
+the ground takes the loss of the report — the free space loss at the slant range, the shadow fading
+and the clutter of a state of line of sight drawn for the link from the run's seed, the gases of the
+atmosphere, and here the scintillations, which the scenario switches on — and the satellite's
+antenna gives the gain of the beam that serves the node on the ground, for the band the preset names
+(Ku on the service link, Ka on the feeder link) and the antenna the preset takes from TR 38.821.
+The satellite serves a node on the ground while the node stands inside the pattern of its nineteen
+beams, which lie about the nadir and move with the satellite; outside it, a packet sent through the
+satellite is refused with `LINK_OUTAGE` before it goes on the air. In Ku band the pattern is a few
+tens of kilometres across, so the park is served for a few seconds around the closest approach of
+the pass, at about 513 s: the two flows run from 505 s to 522 s, and 1,027 of their 3,400 packets
+are delivered while the rest are refused. How a satellite steers its beams over a terminal
+is left to the work on beams (`docs/design/ntn-link-tier.md`, "What is assumed, and what is
+left").
+
+The gateway hears the feeder link on a dish of 45 dBi pointed at the zenith, and the terminal is a
+VSAT of TR 38.821 — a 60 cm antenna of about 35 dBi pointed at the zenith, transmitting at 33 dBm
+over 250 MHz — so that the uplink closes at the satellite and the downlink at the gateway. The
+ground antennas do not track the satellite in this scenario: their pointing is fixed, and the
+budget is at its best at the closest approach.
+
+**Budget and what was measured.** This scenario was given 60 s of wall time and 1 GB of memory for
+`uv run wsim run scenarios_examples/leo_bent_pipe.yaml`. Measured with `/usr/bin/time -l` on the
+same machine as above, three times: 4.35 to 4.50 s of wall time and a peak resident set of 267
+to 268 MB; the run holds 5,300 refreshes of the coupling and 10,523 packet records.
 
 ## Reading the result of a run
 

@@ -411,9 +411,10 @@ def test_an_engine_backend_is_one_of_the_two_the_platform_runs(
 def test_a_scenario_spec_is_what_it_was() -> None:
     """A venue is described by a document of its own: nothing of it was added to a scenario.
 
-    The satellite line added two fields by addition (ADR-0015), each left out of what a scenario
+    The satellite line added three fields by addition (ADR-0015), each left out of what a scenario
     writes while it is unset — which the first assertion holds — so that a scenario written before
-    reads as it did: the constellation a scenario names, and where its frame stands on Earth.
+    reads as it did: the constellation a scenario names, where its frame stands on Earth, and what
+    remains of the Carrier Doppler Shift after the terminal's compensation.
     """
     restored = ScenarioSpec.model_validate(SCENARIO_BEFORE_THE_TWIN)
 
@@ -439,6 +440,7 @@ def test_a_scenario_spec_is_what_it_was() -> None:
         # Non-Terrestrial Networks (ADR-0015), by addition.
         "constellation_ref",
         "ground_origin",
+        "doppler_residual_hz",
     ]
 
 

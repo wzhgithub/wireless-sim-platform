@@ -486,10 +486,11 @@ class ChannelAuthority:
         highs = centers + bandwidths / 2.0
         loss_db = self._synthetic_loss_matrix(distance_m, centers)
         rx_gain_db = gain_db.T
+        unreachable = np.zeros((size, size), dtype=np.bool_)
         if self._ntn is not None:
             # The links between the satellites and the ground take the loss of TR 38.811 and the
             # gain of the satellite's beam, in place of the scenario's antenna for the satellite.
-            rx_gain_db = self._overlay_ntn(loss_db, gain_db, interfaces)
+            rx_gain_db, unreachable = self._overlay_ntn(loss_db, gain_db, interfaces)
         # A traced loss is the authority where there is one: it is written over the model's.
         self._apply_traced_losses(loss_db, ids)
         low_hz = np.maximum(lows[:, None], lows[None, :])
@@ -517,6 +518,10 @@ class ChannelAuthority:
             & can_receive[None, :]
             & (owners[:, None] != owners[None, :])
             & overlapping
+            # A satellite with a node below its horizon, or outside the pattern of its beams,
+            # has no link to it: the pair couples no more than two nodes with no band in common,
+            # and it is not a pair without a loss authority.
+            & ~unreachable
         )
         return CouplingSnapshot(
             ids=ids,
@@ -539,18 +544,20 @@ class ChannelAuthority:
         loss_db: NDArrayF,
         gain_db: NDArrayF,
         interfaces: Sequence[InterfaceRuntime],
-    ) -> NDArrayF:
+    ) -> tuple[NDArrayF, npt.NDArray[np.bool_]]:
         """Write the channel of TR 38.811 over the pairs between a satellite and the ground.
 
         ``loss_db[src, dst]`` takes the large-scale loss of the link at the source's frequency,
         ``gain_db[satellite, ground]`` the gain of the satellite's beam on transmit towards the
         ground node, and the returned receive gains those of its beams on receive. A satellite
-        with the ground node below its horizon or outside its pattern gives an infinite loss.
+        with the ground node below its horizon or outside its pattern has no link to it: the
+        loss is infinite and the pair is returned as unreachable.
         """
         assert self._ntn is not None
         now = self._world.now
         satellites = [index for index, item in enumerate(interfaces) if is_satellite(item.node)]
         grounds = [index for index, item in enumerate(interfaces) if not is_satellite(item.node)]
+        unreachable = np.zeros(loss_db.shape, dtype=np.bool_)
         for row_s in satellites:
             satellite = interfaces[row_s]
             for column_g in grounds:
@@ -561,7 +568,9 @@ class ChannelAuthority:
                 loss_db[column_g, row_s] = self._ntn.coupling_loss_db(
                     ground, satellite, now, frequency_hz=ground.center_freq_hz
                 )
-                if np.isfinite(loss_db[row_s, column_g]):
+                unreachable[row_s, column_g] = not np.isfinite(loss_db[row_s, column_g])
+                unreachable[column_g, row_s] = not np.isfinite(loss_db[column_g, row_s])
+                if not unreachable[row_s, column_g]:
                     gain_db[row_s, column_g] = self._ntn.satellite_gain_db(
                         ground, satellite, now, receiving=False
                     )
@@ -569,11 +578,11 @@ class ChannelAuthority:
         for row_s in satellites:
             satellite = interfaces[row_s]
             for column_g in grounds:
-                if np.isfinite(loss_db[column_g, row_s]):
+                if not unreachable[column_g, row_s]:
                     rx_gain_db[column_g, row_s] = self._ntn.satellite_gain_db(
                         interfaces[column_g], satellite, now, receiving=True
                     )
-        return np.ascontiguousarray(rx_gain_db)
+        return np.ascontiguousarray(rx_gain_db), unreachable
 
     def pairs_without_loss_authority(
         self, snapshot: CouplingSnapshot
