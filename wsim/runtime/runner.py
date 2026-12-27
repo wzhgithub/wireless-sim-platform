@@ -23,7 +23,10 @@ RUNNING
 FINALIZING
     The packet trace (and the engine event trace, when the adapter exposes one) and the control
     replay log are written as canonical Parquet, stored, read back and compared with what the
-    engine produced; only then is the immutable ``RunManifest`` saved.
+    engine produced; only then is the immutable ``RunManifest`` saved. A run over a
+    ``Constellation`` archives beside them its delivery curve — what became of its traffic,
+    second by second, computed from the two traces (:mod:`wsim.runtime.delivery_curve`) — and a
+    run on the ground does not.
 
 Determinism: nothing recorded in a ``RunManifest`` depends on wall-clock time. The ``run_id`` is
 derived from the run's inputs, so repeating a run with the same plan, seed, engine and replay
@@ -51,6 +54,7 @@ from wsim.contracts import (
     ControlReplayEntry,
     EngineBackendKind,
     ModelSpecRef,
+    PacketEventRecord,
     PluginKind,
     ReplayMode,
     RunManifest,
@@ -67,6 +71,13 @@ from wsim.contracts.protocols import (
     ControlStepHook,
     RunSimulator,
     SimulationEngineAdapter,
+)
+from wsim.runtime.delivery_curve import (
+    DELIVERY_CURVE_CATEGORY,
+    delivery_curve,
+    delivery_curve_uri,
+    read_delivery_curve_parquet,
+    write_delivery_curve_parquet,
 )
 from wsim.runtime.trace import (
     CONTROL_LOG_CATEGORY,
@@ -496,6 +507,12 @@ class SimulationRunner(RunSimulator):
             checksums[EVENT_TRACE_CATEGORY] = event_sha
         else:
             events = None
+        if build_plan.constellation is not None and events is not None:
+            # A run over a Constellation reports also what became of its traffic, second by second
+            # (ADR-0015, "Consequences"): a derived table, computed from the two traces above.
+            checksums[DELIVERY_CURVE_CATEGORY] = _archive_delivery_curve(
+                store, build_plan, records, events
+            )
         if stages is not None:
             stages.analysis_finished(output, events)
         if stages is not None:
@@ -869,6 +886,38 @@ def _failure_state(state: RunnerState, *, archiving: bool) -> RunnerState:
 # ---------------------------------------------------------------------------
 # Artifacts and teardown
 # ---------------------------------------------------------------------------
+
+
+def _archive_delivery_curve(
+    store: ArtifactStore,
+    build_plan: BuildPlan,
+    records: Sequence[PacketEventRecord],
+    events: Sequence[TraceEvent],
+) -> str:
+    """Compute the run's delivery curve from its records and events, archive it, and read it back
+    to confirm it is the table that was written; return its ``sha256``."""
+    scenario = build_plan.expanded_scenario
+    curve = delivery_curve(
+        records,
+        events,
+        packet_bytes={
+            flow_id: flow.packet_size_bytes for flow_id, flow in scenario.traffic_flows.items()
+        },
+        duration_s=scenario.duration_s,
+    )
+    sha256 = _store_trace(
+        store,
+        DELIVERY_CURVE_CATEGORY,
+        lambda path: write_delivery_curve_parquet(curve, path),
+    )
+    _verify_artifact(
+        store,
+        delivery_curve_uri(sha256),
+        sha256,
+        lambda path: read_delivery_curve_parquet(path) == curve,
+        DELIVERY_CURVE_CATEGORY,
+    )
+    return sha256
 
 
 def _store_trace(store: ArtifactStore, category: str, write: Callable[[Path], str]) -> str:
