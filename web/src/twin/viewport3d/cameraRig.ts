@@ -77,34 +77,6 @@ export function clampTarget(bounds: SceneBounds, point: Vec3): Vec3 {
   ]
 }
 
-/** The ratio of a room's width to its height that the views of the whole place were posed for: a window of 1440 by 900. */
-export const POSED_ASPECT = 16 / 10
-/** The field of view, in degrees, the views were posed with: the scene's camera keeps it across its height. */
-export const POSED_FOV_DEG = 50
-
-/**
- * How much wider the lens of a view of the whole place is in a room narrower than the one the view
- * was posed for, so that the place spans the same share of the room's width there and its stations
- * are not cut off at the room's edges: 1 in a room as wide or wider. The camera does not step back
- * instead — from further away the place is small and the empty ground beyond it fills the view.
- * The Twin Workspace leaves its scene a narrower room than a page's own window, beside the panel
- * docked at its right.
- */
-export function narrowRoomFactor(aspect: number): number {
-  return Number.isFinite(aspect) && aspect > 0 ? Math.max(1, POSED_ASPECT / aspect) : 1
-}
-
-/** The field of view, in degrees, of a view in a room of a given ratio of width to height: `posed` where the room is as wide as the view was posed for, and wider by the narrow room's factor. */
-export function lensForView(view: CameraView, aspect: number, posed = POSED_FOV_DEG): number {
-  const factor = showsWholePlace(view) ? narrowRoomFactor(aspect) : 1
-  return (2 * Math.atan(Math.tan(((posed / 2) * Math.PI) / 180) * factor) * 180) / Math.PI
-}
-
-/** Whether a view shows the whole place, which a narrower room shows from further away; the other views look at one landmark or node. */
-export function showsWholePlace(view: CameraView): boolean {
-  return view === "overview" || view === "top-down" || view === "corner"
-}
-
 /**
  * How far the camera stands from the middle of the place to show the whole of it. A room is
  * shown whole from a little further than its longer side. A great park is shown from much

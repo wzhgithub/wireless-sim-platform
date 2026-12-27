@@ -37,8 +37,6 @@ import { SceneCanvas } from "./SceneCanvas"
 import type { TwinScene3D } from "./TwinScene3D"
 import type { SceneCanvasHandle } from "./SceneCanvas"
 import { sceneColoursOf } from "./TwinScene3D"
-import { WHOLE_ROOM } from "./TwinScene3D"
-import type { RoomInsets } from "./TwinScene3D"
 import { ViewportHUD } from "./ViewportHUD"
 import { knowsWebGL } from "./webgl"
 
@@ -62,13 +60,6 @@ export interface Viewport3DProps {
   /** Told the three-dimensional scene each time one is made for the viewport, for a page that wants to ask it things while it is drawn. */
   readonly onScene?: (scene: TwinScene3D) => void
   /**
-   * What the page's own controls cover of the viewport's room, in pixels from each of its edges —
-   * a playback bar over its foot, a column of controls over its right. The scene keeps the point
-   * it looks at inside the room that is left, and the legend and the notes the viewport lays at
-   * the foot stand above what covers it.
-   */
-  readonly insets?: RoomInsets
-  /**
    * Whether the legend of the coverage field is drawn over the scene; a page that shows the legend
    * elsewhere on its screen — the workbench's dock, say — says so here. The legend is then the
    * page's to draw, from the same field.
@@ -81,9 +72,9 @@ export interface Viewport3DProps {
 const LEGEND_OF: Readonly<Record<CoverageOverlaySpec["scale"], LegendScale>> = { rsrp: "rsrp", throughput: "throughput", delta: "delta" }
 
 /** The legend of the coverage field laid over the ground: its scale, and who computed it where the page said. */
-function CoverageLegend({ coverage, bottomPx }: { readonly coverage: CoverageOverlaySpec; readonly bottomPx: number }): ReactElement {
+function CoverageLegend({ coverage }: { readonly coverage: CoverageOverlaySpec }): ReactElement {
   return (
-    <div aria-label="覆盖场图例" style={{ bottom: bottomPx }} className="pointer-events-none absolute left-3 w-60 rounded-lg border border-border bg-card/90 p-2 shadow-card">
+    <div aria-label="覆盖场图例" className="pointer-events-none absolute bottom-12 left-3 w-60 rounded-lg border border-border bg-card/90 p-2 shadow-card">
       <LegendColorbar scale={LEGEND_OF[coverage.scale]} maxMbps={coverage.mostMbps} />
       {coverage.source !== undefined && coverage.source !== "" && <p className="mt-1 text-xs leading-5 text-muted-foreground">来源：{COVERAGE_SOURCE_WORD[coverage.source] ?? coverage.source}</p>}
     </div>
@@ -111,30 +102,13 @@ function CoverageOverPlan({ coverage }: { readonly coverage: CoverageOverlaySpec
   )
 }
 
-/**
- * What the viewport's own controls cover of its room: the compass and the readout over its top
- * left, and the column of named views, zoom and views-in-views over its top right. The scene keeps
- * the point it looks at clear of these as of what a page's own controls cover.
- */
-const OWN_INSETS: RoomInsets = { top: 72, right: 104, bottom: 0, left: 0 }
-
-/** The room the scene has, from what the page says its controls cover and what the viewport's own do. */
-function roomOf(page: RoomInsets): RoomInsets {
-  return {
-    top: Math.max(page.top, OWN_INSETS.top),
-    right: Math.max(page.right, OWN_INSETS.right),
-    bottom: Math.max(page.bottom, OWN_INSETS.bottom),
-    left: Math.max(page.left, OWN_INSETS.left),
-  }
-}
-
 /** The second view, when one is shown, always looks at the whole place until it is swapped with the main one. */
 const SECONDARY_ORDER: CameraRequest = { preset: "overview", serial: 0 }
 
 type ViewportSlot = "main" | "inset"
 
 /** The place in three dimensions, or as a plan; with the controls that work it. */
-export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri = null, coverage = null, trafficFlowing = true, onScene, insets = WHOLE_ROOM, coverageLegend = true, className }: Viewport3DProps): ReactElement {
+export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri = null, coverage = null, trafficFlowing = true, onScene, coverageLegend = true, className }: Viewport3DProps): ReactElement {
   const theme = useChartTheme()
   const colours = useMemo(() => sceneColoursOf(theme), [theme])
   // The scene is drawn in three dimensions wherever the browser knows WebGL, and the plan is
@@ -168,15 +142,6 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
     return () => document.removeEventListener("fullscreenchange", onFullscreenChange)
   }, [])
 
-  // What the viewport lays at the foot of the scene stands above whatever the page floats there.
-  const foot = Math.max(8, insets.bottom + 8)
-  // The scene is drawn for the room that is left; the same room again draws nothing new.
-  const top = insets.top
-  const right = insets.right
-  const bottom = insets.bottom
-  const left = insets.left
-  const freeRoom = useMemo(() => roomOf({ top, right, bottom, left }), [top, right, bottom, left])
-  const legendFoot = Math.max(foot, insets.bottom > 0 ? insets.bottom + 8 : 48)
   const whole = fitView(scene.bounds, room.width, room.height)
   const zoom = (factor: number): void => {
     if (webgl) {
@@ -221,7 +186,6 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
       trafficFlowing={trafficFlowing}
       coverage={coverage}
       onScene={onScene}
-      insets={freeRoom}
     />
   )
 
@@ -286,18 +250,16 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
       <p
         role="status"
         aria-label="视图状态"
-        style={{ bottom: foot }}
-        className="pointer-events-none absolute left-3 max-w-[60%] rounded-md bg-card/85 px-2 py-1 text-xs leading-5 text-muted-foreground"
+        className="pointer-events-none absolute bottom-2 left-3 max-w-[60%] rounded-md bg-card/85 px-2 py-1 text-xs leading-5 text-muted-foreground"
       >
         {webgl ? "拖动旋转视角，右键拖动平移，滚轮缩放；点击节点查看详情。" : "此环境没有 WebGL，已切换到二维兼容视图：拖动平移，滚轮缩放，点击节点查看详情。"}
       </p>
-      {coverage !== null && coverageLegend && <CoverageLegend coverage={coverage} bottomPx={legendFoot} />}
+      {coverage !== null && coverageLegend && <CoverageLegend coverage={coverage} />}
       {webgl && dotsFlow && (
         <p
           role="status"
           aria-label="连线说明"
-          style={{ bottom: foot }}
-          className="pointer-events-none absolute right-3 max-w-[46%] rounded-md bg-card/85 px-2 py-1 text-xs leading-5 text-muted-foreground"
+          className="pointer-events-none absolute right-3 bottom-2 max-w-[46%] rounded-md bg-card/85 px-2 py-1 text-xs leading-5 text-muted-foreground"
         >
           连线上的光点为业务示意：方向随上行或下行，数量随速率变化。
         </p>

@@ -276,13 +276,6 @@ What a page passes the viewport (`Viewport3D`, which keeps every property it had
   playing, so the dots stand still whenever it is paused.
 - `onScene`: told the scene each time one is made for the viewport, for a page that wants to ask
   it things while it is drawn.
-- `insets`: what the page's own controls cover of the viewport's room, in pixels from each of its
-  edges. The scene keeps the point it looks at inside the room that is left — clear as well of the
-  viewport's own controls, the compass and the readout at the top left and the column of named
-  views at the top right — draws a view of the whole place through a wider lens in a room narrower
-  than the one it was posed for, and stands its legend and its notes above what covers the foot.
-  The workspace's frame measures what its playback bar takes of the stage and hands it down
-  (`WorkspaceRoomContext`); a page that floats nothing over the scene says nothing.
 
 A page that knows a scenario's Traffic Flows tells the scene which way each terminal's traffic ran
 by passing `linkTraffic` to `buildTwinScene`; where it does not, a line is taken to carry what the

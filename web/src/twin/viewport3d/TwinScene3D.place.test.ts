@@ -10,12 +10,11 @@ import { coverageCellsOf, coverageOfDelta, coverageOfField } from "./coverageOve
 import { DRONE_FLIGHT_M } from "./bodies"
 import { coverageColour } from "../shared/coverageColours"
 import { MARK_PX, TRAFFIC_DOT_PX } from "./marks"
-import type { TagRect } from "./marks"
 import { PLACE_COLOURS } from "./placeColours"
 import { SkyAndLight } from "./sky"
 import { poseForPreset } from "./cameraRig"
 import { sceneColoursOf } from "./TwinScene3D"
-import { HANDOVER_RING_SECONDS, TwinScene3D, worldOf } from "./TwinScene3D"
+import { HANDOVER_RING_SECONDS, TwinScene3D } from "./TwinScene3D"
 
 const theme = chartThemeFor("light")
 
@@ -178,94 +177,6 @@ const browserGetContext = HTMLCanvasElement.prototype.getContext
 afterEach(() => {
   HTMLCanvasElement.prototype.getContext = browserGetContext
   vi.restoreAllMocks()
-})
-
-describe("the room the controls leave", () => {
-  /** Where a point of the place is drawn, in pixels of a canvas 1440 by 900. */
-  const pixelOf = (rig: TwinScene3D, at: readonly [number, number, number]): readonly [number, number] => {
-    const projected = worldOf(at).project(rig.camera)
-    return [((projected.x + 1) / 2) * 1440, ((1 - projected.y) / 2) * 900]
-  }
-
-  it("keeps the point the camera looks at at the centre of the room its controls leave, so that it stands under no control at a corner", () => {
-    const whole = parkRig()
-    const target = whole.pose().target
-    const [x0, y0] = pixelOf(whole, target)
-    expect(x0).toBeCloseTo(720, 5)
-    expect(y0).toBeCloseTo(450, 5)
-
-    // A playback bar takes the last 300 pixels of the foot of the room, and the column of named
-    // views the last 200 of its right: what the camera looks at moves to the middle of what is left.
-    const taken = parkRig()
-    taken.resize(1440, 900, { top: 0, right: 200, bottom: 300, left: 0 })
-    const [x1, y1] = pixelOf(taken, target)
-    expect(x1).toBeCloseTo((1440 - 200) / 2, 5)
-    expect(y1).toBeCloseTo((900 - 300) / 2, 5)
-  })
-
-  it("keeps the tag of every station of the park inside the room the Twin Workspace leaves its scene, in each view of the whole place", () => {
-    // The scene's room in the workspace, in a window of 1440 by 900: 824 by 636, with the viewport's
-    // own controls over its top and right.
-    const rig = parkRig()
-    rig.resize(824, 636, { top: 72, right: 104, bottom: 0, left: 0 })
-    const inside = (name: string): string[] => {
-      // The tags stand where the camera sees them once a frame has laid them out, as before each frame drawn.
-      rig.syncOverlay(824, 636)
-      const rect = rig.tagRectOf(name, 824, 636)
-      if (rect === null) {
-        return [`${name}: no tag`]
-      }
-      const outside: string[] = []
-      if (rect.left < 0) outside.push(`${name} starts at ${rect.left.toFixed(0)}`)
-      if (rect.left + rect.width > 824 - 104) outside.push(`${name} ends at ${(rect.left + rect.width).toFixed(0)}`)
-      if (rect.top < 72) outside.push(`${name} stands at ${rect.top.toFixed(0)}`)
-      if (rect.top + rect.height > 636) outside.push(`${name} reaches ${(rect.top + rect.height).toFixed(0)}`)
-      return outside
-    }
-    const stations = ["gnb-01", "gnb-02", "gnb-03", "gnb-04", "gnb-05"]
-    expect(stations.flatMap(inside)).toEqual([])
-
-    // A flight asked for before the room is known ends where the room asks, as a canvas that is
-    // resized after a view is asked of it shows.
-    const flying = parkRig()
-    flying.flyToPreset("overview", parkScene(), null)
-    flying.resize(824, 636, { top: 72, right: 104, bottom: 0, left: 0 })
-    flying.advance(5)
-    const landed = (name: string): TagRect | null => {
-      flying.syncOverlay(824, 636)
-      return flying.tagRectOf(name, 824, 636)
-    }
-    for (const name of stations) {
-      const rect = landed(name)
-      expect(rect, name).not.toBeNull()
-      expect(rect!.left, name).toBeGreaterThanOrEqual(0)
-      expect(rect!.left + rect!.width, name).toBeLessThanOrEqual(824 - 104)
-    }
-
-    rig.flyToPreset("top-down", parkScene(), null)
-    rig.advance(5)
-    expect(stations.flatMap(inside)).toEqual([])
-  })
-
-  it("shows in the room its controls leave what it showed in the whole room, and no less", () => {
-    const whole = parkRig()
-    const taken = parkRig()
-    taken.resize(1440, 900, { top: 0, right: 0, bottom: 300, left: 0 })
-    const near = (rig: TwinScene3D, x: number, y: number): readonly number[] | null => rig.groundPointAt(x, y, 1440, 900)
-
-    // The top of the room is the same ray as before, and the line the playback bar stands along
-    // shows what the foot of the whole room showed: the place is drawn no smaller for the bar.
-    const top = near(whole, 720, 0)?.[1] ?? NaN
-    expect(Number.isFinite(top)).toBe(true)
-    expect(near(taken, 720, 0)?.[1]).toBeCloseTo(top, 5)
-    const foot = near(whole, 720, 900)?.[1] ?? NaN
-    expect(Number.isFinite(foot)).toBe(true)
-    expect(near(taken, 720, 600)?.[1]).toBeCloseTo(foot, 5)
-    // Under the bar lies what a room without it never showed.
-    const under = near(taken, 720, 890)?.[1] ?? NaN
-    expect(Number.isFinite(under)).toBe(true)
-    expect(Math.abs(under - foot)).toBeGreaterThan(1)
-  })
 })
 
 describe("the ground of the place", () => {
