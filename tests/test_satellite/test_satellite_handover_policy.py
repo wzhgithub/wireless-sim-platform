@@ -32,6 +32,7 @@ from wsim.contracts import (
     ControlAction,
     ControlExecutionMode,
     DeterministicRng,
+    ExecutionIsolation,
     LinkRole,
     NodeRole,
     PluginKind,
@@ -50,6 +51,7 @@ from wsim.contracts.protocols import ReadOnlyBlackboard
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.engine_ref.adapter import DEFAULT_COUPLING_REFRESH_INTERVAL_S as REFRESH_S
 from wsim.runtime import CENTRALIZED_STATE_KEY, TickBatchedControlBridge, load_entrypoint
+from wsim.scheduler import official_plugins
 
 NEXT_HOP = "routing.next_hop"
 UE = "node:ue"
@@ -745,3 +747,78 @@ def test_two_runs_with_one_seed_give_the_same_handover() -> None:
     assert again_results == first_results
     assert again_events == first_events
     assert first_results.terminal_service[0].satellite_handover_count == 1
+
+
+# ---------------------------------------------------------------------------
+# The platform's default catalogue of plugins
+# ---------------------------------------------------------------------------
+
+#: Marked expected to fail, strictly, until the coordinator registers the policy's implementation
+#: in ``wsim/scheduler/official.py`` — a file outside the whitelist of the task that built the
+#: policy. The strict mark turns the test red the moment that is done, so that the mark is then
+#: removed and the test stands as the guard it is meant to be.
+BLOCKED_ON_DEFAULT_CATALOGUE = pytest.mark.xfail(
+    strict=True,
+    reason="wsim/scheduler/official.py, the platform's default catalogue, is outside the whitelist"
+    " of the task: it serves the policy's manifest and not yet its implementation",
+)
+
+
+@BLOCKED_ON_DEFAULT_CATALOGUE
+def test_the_default_catalogue_serves_an_implementation_of_every_control_policy_it_declares() -> (
+    None
+):
+    """``official_plugins()`` is the registry the command line, the gateway and an experiment serve
+    by default. A scenario compiles against the manifests the registry serves and then runs the
+    implementations it serves: a policy it declares and does not implement passes validation and
+    stops its run with a typed refusal. Every control policy it declares to run in process has an
+    implementation, the satellite handover policy among them."""
+    catalog = official_plugins()
+
+    declared = {
+        key
+        for key, manifest in catalog.manifests.items()
+        if manifest.kind is PluginKind.CONTROL_POLICY
+        and manifest.isolation is ExecutionIsolation.IN_PROCESS
+    }
+    assert declared
+    assert declared <= set(catalog.control_plugins)
+    assert catalog.control_plugins[KEY] is SatelliteHandoverPolicy
+
+
+@BLOCKED_ON_DEFAULT_CATALOGUE
+def test_a_scenario_binding_the_policy_runs_under_the_platforms_default_catalogue(
+    tmp_path: Any,
+) -> None:
+    """The bridge that drives a run's policies is built by the platform from its default catalogue,
+    as the command line, the gateway and an experiment build it. Under that bridge a scenario that
+    binds the policy runs to its end, and its terminal is handed over: the run does not stop with
+    the refusal raised for a policy declared but not implemented."""
+    from test_engine_and_golden_phy.support import store_plan
+
+    from wsim.scheduler import RunExecutor
+    from wsim.store import SqliteArtifactStore
+
+    spec = crossing_scenario()
+    plan = compiled(spec)
+    executor = RunExecutor(plugins=official_plugins())
+    with SqliteArtifactStore(tmp_path / "authority") as store:
+        executor.register_plugins(store)
+        store_plan(plan, store)
+        bridge = executor.control_hook(plan, store)
+    assert bridge is not None
+    adapter = ReferenceDiscreteEventAdapter()
+    adapter.prepare(plan, {}, spec.base_seed)
+    cursor = 0.0
+    try:
+        while (decision := bridge.next_decision_time(cursor, spec.duration_s)) is not None:
+            adapter.step_until(decision)
+            for commit in bridge.execute_decision_point(decision, adapter):
+                adapter.apply_knob_commit(commit)
+            cursor = decision
+        adapter.step_until(spec.duration_s)
+    finally:
+        bridge.close()
+
+    (event,) = handover_events(adapter)
+    assert event.payload["target_satellite_node_id"] == S2

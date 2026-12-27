@@ -74,10 +74,9 @@ from wsim.contracts import (
     CapabilityMismatchError,
     FrozenModel,
     SchemaValidationError,
-    TerminalServiceRecord,
 )
 from wsim.contracts.constellation import PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG, Constellation
-from wsim.contracts.models import GroundOrigin, HeterogeneousNodeSpec
+from wsim.contracts.models import GroundOrigin, HeterogeneousNodeSpec, TerminalServiceRecord
 from wsim.engine_ref.beams import (
     BeamLayout,
     BeamPosition,
