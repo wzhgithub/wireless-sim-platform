@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ReactElement } from "react"
 import { MemoryRouter, Route, Routes, useParams } from "react-router-dom"
 import { SessionProvider } from "../../session/SessionContext"
+import { Card } from "../../ui/kit"
 import { FakeGateway, fakeUser } from "../../testing/fakeGateway"
 import {
   answerJobSubmission,
@@ -645,6 +646,21 @@ describe("the 场景 page's layout", () => {
     renderScenarioPage(new FakeGateway(fakeUser()))
 
     expect(classesOfStartScreen().filter((name) => TOOL_PALETTE.test(name))).toEqual([])
+  })
+
+  it("draws each way to begin as the console's own card, the one the kit gives a page", () => {
+    renderScenarioPage(new FakeGateway(fakeUser()))
+
+    // A page takes its parts from the kit, so the console keeps one card — one edge, one corner,
+    // one shadow — everywhere: everything the kit's Card gives a card, a way to begin carries.
+    const card = screen.getByRole("region", { name: "空白场景" })
+    const kitCard = render(<Card />)
+    const given = Array.from(kitCard.container.firstElementChild!.classList)
+    kitCard.unmount()
+    expect(given.length).toBeGreaterThan(0)
+    for (const name of given) {
+      expect(card.classList.contains(name), name).toBe(true)
+    }
   })
 
   it("sets each way to begin's main action at its foot, on the right", () => {

@@ -53,6 +53,13 @@ export interface PlaybackBarProps {
   readonly estimating?: boolean
   /** Opens the panel of the chosen node's slots and packets; offered when the page gives it. */
   readonly onOpenDetail?: () => void
+  /**
+   * Drawn as the bar that floats over a scene: its first line and its timeline alone, on the
+   * frosted ground the Twin Workspace gives it; what the bar says below them — the length of a
+   * window, the stepping through a node's detail, the keys — is then drawn by {@link PlaybackDetails}
+   * wherever the page keeps them.
+   */
+  readonly compact?: boolean
   readonly className?: string
 }
 
@@ -63,47 +70,81 @@ const speedLabel = (speed: PlaybackSpeed): string => `${speed}×`
 export const PLAYBACK_KEYS_HINT = "空格 播放 / 暂停 · ← → 单步一个窗口（100 ms）· 1–4 切换视角 · Esc 回到总览并取消选择"
 
 /** The bar that works the playback of a run. */
-export function PlaybackBar({ controls, onOpenDetail, className }: PlaybackBarProps): ReactElement {
-  const { playing, speed, loop, simTimeS, durationS, windowS, meta, detail, slotTimeS } = controls
-  const slotStepping = detail !== null
+export function PlaybackBar({ controls, onOpenDetail, compact = false, className }: PlaybackBarProps): ReactElement {
+  const { playing, speed, loop, simTimeS, durationS, windowS, meta } = controls
   return (
-    <div className={cn("flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-card", className)}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-3">
-        <Button variant="outline" size="icon" aria-label="上一窗口" title="上一个窗口（100 ms）" onClick={() => controls.stepWindow(-1)}>
+    <div
+      className={cn(
+        "flex min-w-0 flex-col",
+        compact ? "gap-2" : "gap-3 rounded-xl border border-border bg-card p-4 shadow-card",
+        className,
+      )}
+    >
+      <div className={cn("flex flex-wrap items-center gap-y-2", compact ? "gap-x-2" : "gap-x-3")}>
+        <Button variant="outline" size="icon-sm" aria-label="上一窗口" title="上一个窗口（100 ms）" onClick={() => controls.stepWindow(-1)}>
           <StepBack />
         </Button>
         <Button
           variant="default"
+          size={compact ? "sm" : "default"}
           aria-label={playing ? "暂停" : "播放"}
           icon={playing ? <Pause /> : <Play />}
           onClick={() => (playing ? controls.pause() : controls.play())}
         >
           {playing ? "暂停" : "播放"}
         </Button>
-        <Button variant="outline" size="icon" aria-label="下一窗口" title="下一个窗口（100 ms）" onClick={() => controls.stepWindow(1)}>
+        <Button variant="outline" size="icon-sm" aria-label="下一窗口" title="下一个窗口（100 ms）" onClick={() => controls.stepWindow(1)}>
           <StepForward />
         </Button>
 
-        <SimClock simTimeS={simTimeS} durationS={durationS} />
+        <SimClock simTimeS={simTimeS} durationS={durationS} className={compact ? "border-0 bg-transparent px-1 shadow-none" : undefined} />
 
-        <LabeledField label="仿真速度" className="w-28">
-          <SelectBox value={String(speed)} onChange={(event) => controls.setSpeed(Number(event.target.value) as PlaybackSpeed)}>
+        {compact ? (
+          // Floating over a scene, the speed is named by its own value; the bar keeps one line.
+          <SelectBox aria-label="仿真速度" className="w-20" value={String(speed)} onChange={(event) => controls.setSpeed(Number(event.target.value) as PlaybackSpeed)}>
             {PLAYBACK_SPEEDS.map((choice) => (
               <option key={choice} value={String(choice)}>
                 {speedLabel(choice)}
               </option>
             ))}
           </SelectBox>
-        </LabeledField>
+        ) : (
+          <LabeledField label="仿真速度" className="w-28">
+            <SelectBox value={String(speed)} onChange={(event) => controls.setSpeed(Number(event.target.value) as PlaybackSpeed)}>
+              {PLAYBACK_SPEEDS.map((choice) => (
+                <option key={choice} value={String(choice)}>
+                  {speedLabel(choice)}
+                </option>
+              ))}
+            </SelectBox>
+          </LabeledField>
+        )}
 
-        <Button variant="ghost" icon={<SkipBack />} onClick={() => controls.restart()}>
-          回到开头
-        </Button>
+        {compact ? (
+          <Button variant="ghost" size="icon-sm" aria-label="回到开头" title="回到开头" onClick={() => controls.restart()}>
+            <SkipBack />
+          </Button>
+        ) : (
+          <Button variant="ghost" icon={<SkipBack />} onClick={() => controls.restart()}>
+            回到开头
+          </Button>
+        )}
         <CheckField label="循环播放" checked={loop} onChange={(checked) => controls.setLoop(checked)} />
       </div>
 
       <TimelineScrubber simTimeS={simTimeS} durationS={durationS} windowS={windowS} events={meta?.events ?? []} onSeek={(timeS) => controls.seek(timeS)} />
 
+      {compact ? null : <PlaybackDetails controls={controls} onOpenDetail={onOpenDetail} />}
+    </div>
+  )
+}
+
+/** What the bar says below its timeline: the length of a window, the way into a node's detail and the stepping through it, and the keys. */
+export function PlaybackDetails({ controls, onOpenDetail }: Pick<PlaybackBarProps, "controls" | "onOpenDetail">): ReactElement {
+  const { windowS, meta, detail, slotTimeS } = controls
+  const slotStepping = detail !== null
+  return (
+    <>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <span className="text-xs leading-5 text-muted-foreground">
           {windowS > 0 ? `每个窗口 ${Math.round(windowS * 1000)} ms` : ""}
@@ -144,6 +185,6 @@ export function PlaybackBar({ controls, onOpenDetail, className }: PlaybackBarPr
       </div>
 
       <HintBar label="操作提示">{PLAYBACK_KEYS_HINT}</HintBar>
-    </div>
+    </>
   )
 }

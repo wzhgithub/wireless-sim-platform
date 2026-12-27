@@ -51,7 +51,9 @@ this README (which names utilities only to speak of them).
 - **The pages and their routes are one list.** `src/pages/registry.tsx` names every page, its
   route and its element; the navigation and the routes both follow it, and `adminOnly` keeps a
   page out of an ordinary user's navigation and behind a plain notice. A new page is added by
-  adding one entry there.
+  adding one entry there. The Digital Twin is the first page, which the console opens on after
+  signing in; the side panel has two groups, 仿真 and 平台, and one entry for the twin, whose
+  other addresses are reached by links and bookmarks and are not listed (`inNavigation: false`).
 - **The design system.** The console's look follows the three reference pages kept under
   `docs/reference/twin-console/` (`docs/adr/0014-*.md`): a pale blue-grey ground, deep navy ink,
   white panels set off by a hairline and a soft shadow, and a few colours that each mean one thing.
@@ -106,9 +108,13 @@ this README (which names utilities only to speak of them).
   the page's heading (`PageHeader`), a card and a named panel (`Card`, `Panel`), the numbers a page
   leads with (`StatGrid`, `StatCard`, on the tint of what each number says; drawn `inline`, a number
   stands at the end of its name's line — a tally a listing counts, which does not push the list
-  down), a table of records and the fields of one record (`DataTable`, `DescriptionList`, which
-  `stacked` reads as a strip: each value under its name), what a form offers at its foot
-  (`FormActions`), the state of a thing in a word and the
+  down — and where the name alone is wider than the card, the number takes a line of its own and
+  the name is cut with an ellipsis, by a run of its own inside its line: a flex container has no
+  inline content for the browser to cut), a table of records and the fields of one record
+  (`DataTable`, `DescriptionList`, which
+  `stacked` reads as a strip: each value under its name, as many to a line as the window has room
+  for, the fields sharing the whole line they make), what a form offers at its foot (`FormActions`,
+  by which every form of the console places its main action), the state of a thing in a word and the
   word that sorts a thing (`StatusTag`, `Badge`), the button and the fields (`Button`, `Input`,
   `PasswordInput`, `TextArea`, `SelectBox`, `LabeledField`, `CheckField`, `RadioChoice`,
   `FileField`), a choice among a few set side by side (`SegmentedControl`), a dialog over the page
@@ -123,16 +129,69 @@ this README (which names utilities only to speak of them).
   across (1600px); a page that draws a scene — the scenario editor, a twin page — is as wide as the
   window.
 - **Tables fit their panel, and a list keeps room beside a form.** A table of records is never
-  wider than the panel it sits in for the sake of one long value. The columns that hold one short
-  value are only as wide as it — `w-px` on the header, the value kept on one line — so the room the
-  panel has beyond them goes to the column of names; a name a machine gave (`cell-code`) breaks
-  wherever it must (`overflow-wrap: anywhere`), and no row's action is pushed out of view. A list
-  shares its row with a form only where it keeps room beside it. From a window of 1440px, where the
-  form is a short one — the 用户 page's form (300px) and the 访问令牌 page's offer (24rem) — and from
-  1536px, where the form is the 实测数据 page's upload form (26rem) and its six columns have 800px
-  beside it. Below those widths the list has the whole width of the page and the form follows it,
-  no wider than a form reads well across (the 实测数据 form 48rem, the offer the 24rem it has
-  beside the list).
+  wider than the panel it sits in for the sake of one long value, on every page that lists records
+  — 作业, 试验, the comparison of an experiment's runs, 用户, 访问令牌, 实测数据. The columns that
+  hold one short value are only as wide as it — `w-px` on the header, the value kept on one line —
+  so the room the panel has beyond them goes to the column of names (the scenario on 作业, the
+  number on 试验, the swept values of each run on 试验详情); a name a machine gave breaks wherever it
+  must (`cell-code`, and on 作业 `cell-name`: `overflow-wrap: anywhere`), and no row's action is
+  pushed out of view. Below a window of 48rem a time breaks after its date and the actions of a
+  row of the 用户 page fold onto a second line, for the same reason. The one table that may still
+  scroll inside its panel is the comparison of an experiment's runs, below a window of about
+  800px: its eight columns have no column that can give further way. A list shares its row with a
+  form only where it keeps room beside it. From a window of 1440px, where the form is a short one —
+  the 用户 page's form (300px) and the 访问令牌 page's offer (24rem) — and from 1536px, where the
+  form is the 实测数据 page's upload form (26rem) and its six columns have 800px beside it. Below
+  those widths the list has the whole width of the page and the form follows it, no wider than a
+  form reads well across (the 实测数据 form 48rem, the offer the 24rem it has beside the list).
+- **The Twin Workspace is one screen** (`src/twin/workspace/`, ADR-0014 "one place, one
+  screen"). What were nine pages of the navigation are parts of one workspace, each still at the
+  address it had (`twin/workspace/workspaceRoutes.ts`): `/twin` opens a place — the Binjiang park
+  first, the laboratory second — as its venue and its scene's script set it out, with no run on
+  screen; `/twin/workbench` opens it on the scene library and the edits (the workbench, as
+  `WorkbenchMode`); `/twin/playback?run_id=…` plays that run (`PlaybackMode`); `/twin/high-speed`
+  opens the workspace on the high-speed corridor (`CorridorMode`: the corridor drawn in the
+  workspace's own scene, the way to run it on either engine and the inspection of the run in the
+  panel, the thousand terminals in a list, the breakdown of the nodes and — as a drawer — the
+  comparison of two runs, and live data bound to the nodes); and the addresses of the algorithm
+  engines, the job pipeline, the run data centre, the live data and the demonstrations open the
+  sheet that holds what each page held. The frame
+  (`TwinWorkspaceFrame`) lays the screen out: the scene fills the room; the controls of the view,
+  the layers and the playback float over it on frosted grounds; a panel is docked at the right
+  with five pages as tabs — 概览, 基站, 终端, 实验, 数据 — the numbers of the scene always in reach
+  above them; the experiment's timeline is docked under the scene; and the laboratory's workflow
+  (the scene library, the action director, the recommendation of stations, the scheduling
+  strategies, the origin of the data, the curves of a run) opens from the scene as drawers
+  (`WorkspaceDrawer`), which leave the scene worked beside them. A drawer is named once: the
+  panel it holds that carries the drawer's own name draws no heading of its own (`Panel`'s
+  `unheaded`), and the Escape key is the drawer's alone while it is open — it is marked as
+  handled, so the playback's own Escape stands down. Below 760 pixels of width the scene stands
+  above and the panels below, and the stack is taller than the window: there the document itself
+  scrolls to the tabs and the pages of the panel, by the wheel, by a key or by a touch, because the
+  console's root holds the workspace to the window's height and hides what goes past it from 760
+  pixels up alone (`min-[760px]:has-[.twin-workspace]:h-svh` and `…:overflow-hidden` in
+  `src/layout/ConsoleLayout.tsx`; the stylesheet's own condition for the narrow stack,
+  `width < 760px`, is its exact complement, so that at every width one of the two lays the screen
+  out). From 760 pixels up the document itself never scrolls: the workspace is one screen and its
+  own parts scroll. The page of the dock and the timeline, which scroll what they hold, are also
+  the containing block of what they hold (`position: relative` in `workspace.css`) — an absolutely
+  positioned element in them that has no positioned ancestor, as the visually hidden caption of
+  every table, would otherwise take the page itself as its containing block, escape their clipping
+  and stand far below the window, which made the document scrollable: a wheel over the console's
+  bar pushed the whole workspace up and left the window blank below it. The bar above the scene is
+  the console's own bar: the
+  workspace claims the place of the way to the page in it (`src/layout/consoleBar.ts`) and draws
+  there the place, the run, the simulation time, the engine, the load of the host and one line on
+  what the scene simplifies — taken from how the scene's numbers stand (`EditStatus`) and how far
+  they may be trusted (`ConfidenceBadge`), never a sentence written into the page; in the opening
+  view it names the place and the scene that are drawn and what is left out (no run, no engine
+  result). The state word follows the engine before the run: while a session's exact
+  recomputation or a job is going it reads 计算中, whatever run is on screen. The place is chosen
+  once, in that bar's select; the dock's panel shows the chosen place's card (`VenueCard`) at the
+  panel's width, and never a second select. The choice of words stands once, in that bar. A page's panels keep the names and roles their tests address: a
+  panel that is not the page chosen is hidden by the `hidden` attribute, so what is folded for a
+  person is folded for a test. The viewports are used as they are: a viewport is mounted only once
+  its place is read, as its camera is posed when it is drawn.
 - **Never an empty page.** While the session is being determined, the console says so; while the
   gateway cannot be reached, the layout replaces the page with its notice and a 重试 button, and a
   page renders nothing of its own for that case (its `src/results/RequestStates.tsx` notices render
@@ -241,6 +300,27 @@ it was handed over, so a test can read its parts back.
 
 ## The pages built so far
 
+- **数字孪生工作区** (`/twin`, any signed-in user): the console's first page. The scene fills the
+  window, drawn in three dimensions where the browser can or as a plan; the bar above it names
+  the place (chosen there), the run on screen, the simulation time, the engine, the load of the
+  host and what the scene simplifies. The panel at the right reads, from the gateway, the place's
+  scenes with the way to open one in a session and compute it exactly, the runs the user has made
+  with the way to play each, the engines this host can run, the architecture of the twin and the
+  way to import a vocabulary of one's own. Opening a scene computes it exactly in a session, and
+  from then on every change is an estimate at once and the engine's exact result after: the
+  stations' switches and parameters, the terminals and their disturbances, the experiment's
+  parameters, the obstacles and routes (edited on the plan), the coverage field and the measured
+  walks, the scene's script on the timeline docked under the scene, and the drawers of the
+  laboratory's workflow. A run played shows, in the window at the playhead, every station with its
+  load, every terminal, the handovers as they happen, the curves of the run and its exports. Every
+  number says where it comes from and how far it may be trusted. `/twin/high-speed` opens the
+  high-speed corridor in the same screen: its preset drawn in the scene before any run, a run
+  launched on either engine from the panel and followed, as a job, to the run it makes, which is
+  then played in that scene; the comparison of two runs is a drawer over it. The five sheets the
+  workspace gathers — the comparison of the algorithm engines, the job pipeline's orchestration,
+  the run data centre, the live data of a Live Site and the factory's demonstrations — hold what
+  their pages held.
+
 - **计算主机** (`/host`, any signed-in user): the host's architecture and GPU model, the jobs
   pending and running, the jobs the host executes at once, and the GPU inference slots in use
   and in total, refreshed every couple of seconds. The four numbers stand on their tint under the
@@ -308,7 +388,9 @@ it was handed over, so a test can read its parts back.
   the comparison of its runs — one row per variant with the swept values it got, its seed, its
   status, its main metrics in the shared formatting and the way to the run's page — and a line
   chart of one chosen metric against one chosen sweep parameter (both chosen by the user), drawn
-  with the shared chart figure and readable as a table of the same values beside it. An experiment
+  with the shared chart figure and readable as a table of the same values beside it; the axis of a
+  share, the delivery ratio, runs from none of it to the whole of it, where another metric's starts
+  where its numbers are. An experiment
   whose variants the gateway does not know (one archived without a gateway job) is said to have no
   comparison instead of showing an empty table. Another user's experiment is shown as not found,
   like an unknown one.

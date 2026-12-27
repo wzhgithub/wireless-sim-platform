@@ -1,7 +1,9 @@
 /**
  * The coverage of the place as numbers and as a choice (features 23–27): how much of the ground is
  * covered, the field's median, who traced the field, and the controls that trace it again, keep it
- * as the one to compare with, and fit it to what was measured.
+ * as the one to compare with, and fit it to what was measured. Which layer of the field is drawn
+ * over the plan is chosen apart (`CoverageLayerChoice`), where the Twin Workspace floats the
+ * layers over the scene.
  *
  * A coverage field is an estimate — a link budget, not a run of the engine — and the panel says so
  * beside every number. It also says which of the gateway's two ways traced the field: one asked of
@@ -21,7 +23,7 @@ import { formatDb, formatRate, formatRatio, kpisOfField } from "./workbenchMetri
 import { confidenceLevelLabel } from "../../results/runData"
 import type { BiasRegressionResponseJson, TwinVenueJson } from "../api/types"
 import { COVERAGE_SOURCE_WORD, rayFieldIdsOf } from "./useCoverageField"
-import type { CoverageController, RayMethod } from "./useCoverageField"
+import type { CoverageController, CoverageLayer, RayMethod } from "./useCoverageField"
 
 export interface CoveragePanelProps {
   readonly coverage: CoverageController
@@ -134,26 +136,6 @@ export function CoveragePanel({ coverage, venue, kpis, hoveredDbm, hoveredDeltaD
           </p>
         )}
 
-        <div role="radiogroup" aria-label="显示的图层" className="flex flex-wrap items-center gap-3 text-sm">
-          {(["field", "delta", "calibrated"] as const).map((layer) => {
-            const word = layer === "field" ? "场强" : layer === "delta" ? "差值" : "实测校准"
-            const ready = layer === "field" || (layer === "delta" && delta !== null) || (layer === "calibrated" && coverage.fits.size > 0)
-            return (
-              <label key={layer} className="inline-flex cursor-pointer items-center gap-1.5 has-disabled:cursor-not-allowed">
-                <input
-                  type="radio"
-                  name="workbench-coverage-layer"
-                  value={layer}
-                  checked={coverage.layer === layer}
-                  disabled={!ready}
-                  onChange={() => coverage.setLayer(layer)}
-                />
-                {word}
-              </label>
-            )
-          })}
-        </div>
-
         {rayFields.length > 0 && (
           <LabeledField label="预计算射线场" hint="场所随附的射线场。网关不回传它们的网格数值：这里列出它们的来源，并用它们对实测步行做偏置回归。">
             <SelectBox value={coverage.precomputedId ?? ""} onChange={(event) => coverage.setPrecomputed(event.target.value === "" ? null : event.target.value)}>
@@ -188,6 +170,32 @@ export function CoveragePanel({ coverage, venue, kpis, hoveredDbm, hoveredDeltaD
         <FitsWord fits={coverage.fits} />
       </div>
     </Panel>
+  )
+}
+
+/** Which coverage layer is drawn over the plan: the field itself, its difference from the baseline, or the calibrated field. */
+export function CoverageLayerChoice({ coverage }: { readonly coverage: Pick<CoverageController, "layer" | "setLayer" | "delta" | "fits"> }): ReactElement {
+  const ready = (layer: CoverageLayer): boolean =>
+    layer === "field" || (layer === "delta" && coverage.delta !== null) || (layer === "calibrated" && coverage.fits.size > 0)
+  return (
+    <div role="radiogroup" aria-label="显示的图层" className="flex flex-wrap items-center gap-3 text-field">
+      {(["field", "delta", "calibrated"] as const).map((layer) => {
+        const word = layer === "field" ? "场强" : layer === "delta" ? "差值" : "实测校准"
+        return (
+          <label key={layer} className="inline-flex cursor-pointer items-center gap-1.5 has-disabled:cursor-not-allowed">
+            <input
+              type="radio"
+              name="workbench-coverage-layer"
+              value={layer}
+              checked={coverage.layer === layer}
+              disabled={!ready(layer)}
+              onChange={() => coverage.setLayer(layer)}
+            />
+            {word}
+          </label>
+        )
+      })}
+    </div>
   )
 }
 

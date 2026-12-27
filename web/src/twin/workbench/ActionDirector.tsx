@@ -48,6 +48,8 @@ export interface ActionDirectorProps {
   /** Where the playhead stands: an action's moment starts there. */
   readonly simTimeS: number
   readonly onSchedule: (request: ActionRequest) => void
+  /** Drawn inside a drawer that already names it: no heading of its own, under the drawer's. */
+  readonly unheaded?: boolean
 }
 
 /** The measures a reading can take, by the names the playback knows them. */
@@ -77,7 +79,7 @@ function targetsOf(draft: WorkbenchDraft, kind: TimelineActionJson["kind"]): rea
 }
 
 /** The way to add a timed action to the scene's script. */
-export function ActionDirector({ draft, disabled, durationS, simTimeS, onSchedule }: ActionDirectorProps): ReactElement {
+export function ActionDirector({ draft, disabled, durationS, simTimeS, onSchedule, unheaded = false }: ActionDirectorProps): ReactElement {
   const [kind, setKind] = useState<TimelineActionJson["kind"]>("station_switch")
   const [chosen, setChosen] = useState<string | null>(null)
   const [on, setOn] = useState(true)
@@ -93,7 +95,7 @@ export function ActionDirector({ draft, disabled, durationS, simTimeS, onSchedul
   const switches = kind === "station_switch" || kind === "interference"
 
   return (
-    <Panel label="动作导演" description="为场景的脚本加入一个定时动作：选类型、目标和时刻，加入后立即生效。">
+    <Panel label="动作导演" unheaded={unheaded} description={unheaded ? undefined : "为场景的脚本加入一个定时动作：选类型、目标和时刻，加入后立即生效。"}>
       <div className="flex min-w-0 flex-col gap-3">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <LabeledField label="动作类型">

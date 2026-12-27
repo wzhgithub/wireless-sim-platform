@@ -7,6 +7,7 @@ import type { SignedInUser } from "../../api/gatewayClient"
 import { FakeGateway, fakeAdmin, fakeUser } from "../../testing/fakeGateway"
 import { FakeIdentityGateway } from "../../testing/fakeIdentityGateway"
 import type { FakeTokenRecord } from "../../testing/fakeIdentityGateway"
+import { stylesheetRule } from "../../testing/stylesheet"
 import { SessionProvider } from "../../session/SessionContext"
 import { ConsoleLayout } from "../../layout/ConsoleLayout"
 import { SignInPage } from "../SignInPage"
@@ -91,6 +92,27 @@ describe("the users page", () => {
 
     const submit = screen.getByRole("button", { name: "创建用户" })
     expect(submit.parentElement?.className.split(" ")).toEqual(expect.arrayContaining(["justify-end"]))
+  })
+
+  it("lets a row's actions fold onto a second line where the row has no room for them on one, so none is pushed out of view", async () => {
+    renderUsers(identityWith().identity)
+    await waitFor(() => expect(rowOf("admin")).toBeDefined())
+
+    // The four quiet actions sit in one row of their cell, and that row folds when the cell is
+    // narrower than they are together — on a window of 720px it kept them on one line, and the
+    // table grew wider than its panel with the last of them out of view.
+    const cell = rowOf("admin").cells[4]!
+    expect(cell.className.split(" ")).toContain("user-actions")
+    const rule = await stylesheetRule("src/pages/users/users.css", ".user-actions")
+    expect(rule).toMatch(/flex-wrap:\s*wrap/)
+    expect(rule).not.toMatch(/nowrap/)
+    // The three short columns beside the name are only as wide as the value they hold, and below a
+    // wide window a creation time breaks after its date: together they leave the actions most of
+    // the room a row has.
+    for (const label of ["管理员", "状态", "创建时间"]) {
+      expect(screen.getByRole("columnheader", { name: label }).className.split(" "), label).toContain("w-px")
+    }
+    expect(await stylesheetRule("src/pages/users/users.css", ".user-created", "(max-width: 47.99rem)")).toMatch(/white-space:\s*normal/)
   })
 
   it("creates a user and shows them in the table", async () => {

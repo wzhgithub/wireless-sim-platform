@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
+import { TWIN_ALGORITHMS_PATH, TWIN_DATACENTER_PATH, TWIN_PIPELINE_PATH, TWIN_REALTIME_PATH } from "../../twin/architecture/twinRoutes"
 import type { ReactElement } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SessionProvider } from "../../session/SessionContext"
@@ -35,6 +36,15 @@ async function stylesheetText(): Promise<string> {
   const fs = (await import(specifier)) as { readFileSync(path: string, encoding: string): string }
   // The runner's working directory is the console's own, where the test command is run from.
   return fs.readFileSync("src/pages/twin/subpages.css", "utf8")
+}
+
+/** The address of each page the workspace gathered, which opens its sheet. */
+const SHEET_PATHS: Readonly<Record<string, string>> = {
+  算法引擎对比: TWIN_ALGORITHMS_PATH,
+  作业链路编排: TWIN_PIPELINE_PATH,
+  运行数据中心: TWIN_DATACENTER_PATH,
+  实时数据接入: TWIN_REALTIME_PATH,
+  演示实验库: "/twin/demos",
 }
 
 /** The answers every subpage needs to open without a refusal. */
@@ -139,11 +149,16 @@ describe("the twin subpages", () => {
     ["TwinPipelinePage", TwinPipelinePage, "作业链路编排"],
     ["TwinDataCenterPage", TwinDataCenterPage, "运行数据中心"],
     ["TwinRealtimePage", TwinRealtimePage, "实时数据接入"],
-  ] as const)("%s opens under its own heading and shows what it is for", async (_name, Page, title) => {
+  ] as const)("%s opens over the workspace under its own heading and shows what it is for", async (_name, Page, title) => {
     serveQuietly(gateway)
-    renderInside(<Page />, "/twin/subpage")
+    // The address each page had still opens the workspace on the sheet that holds it.
+    renderInside(<Page />, SHEET_PATHS[title] ?? "/twin/algorithms")
 
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(title)
+    // Each page the workspace gathered opens as a sheet over the scene, named by its own heading of
+    // the second level; the page's one heading of the first level is the workspace's.
+    const sheet = screen.getByRole("dialog", { name: title })
+    expect(within(sheet).getAllByRole("heading", { level: 2 })[0]?.textContent).toBe(title)
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("数字孪生工作区")
   })
 })
 
@@ -182,7 +197,12 @@ describe("the library of the factory's demonstrations", () => {
     for (const name of names) {
       expect(name).toContain("60 s")
     }
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("演示实验库")
+    // The sheet names itself once: the library it holds draws no second heading of that name, and
+    // keeps its carousel's controls in a row above the demonstrations.
+    const sheet = screen.getByRole("dialog", { name: "演示实验库" })
+    expect(within(sheet).getAllByRole("heading", { name: "演示实验库" })).toHaveLength(1)
+    expect(within(sheet).getByRole("button", { name: "下一个" })).toBeDefined()
+    expect(within(sheet).getByRole("checkbox", { name: "自动轮播" })).toBeDefined()
   })
 
   it("shows the chosen demonstration's story and its script, and offers to run it", async () => {
@@ -259,7 +279,7 @@ describe("the library of the factory's demonstrations", () => {
 
     const first = await screen.findByRole("button", { name: "选择「AGV 移动巡检」" })
     await waitFor(() => expect(first.getAttribute("aria-current")).toBe("true"))
-    expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("AGV 移动巡检")
+    expect(within(screen.getByRole("dialog", { name: "演示实验库" })).getByRole("heading", { level: 3 }).textContent).toContain("AGV 移动巡检")
   })
 
   it("says when a demonstration cannot be read, instead of waiting for it forever, and lets no refusal go unhandled", async () => {

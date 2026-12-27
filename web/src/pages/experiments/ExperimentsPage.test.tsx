@@ -8,6 +8,7 @@ import type { ExperimentSummaryJson } from "./experimentsApi"
 import { EXPERIMENTS_PAGE_SIZE } from "./ExperimentsPage"
 import { renderPageAt } from "./testRoutes"
 import { localTextOf } from "../../testing/timeZone"
+import { stylesheetRule } from "../../testing/stylesheet"
 
 /** The listing's requests, with the way a test changes what the route answers next. */
 interface ExperimentsRequests extends Array<FakeRequest> {
@@ -182,9 +183,9 @@ describe("the 试验 page's layout", () => {
     renderPageAt(gateway, "/experiments")
 
     const table = await screen.findByRole("table", { name: "试验" })
-    // The row of numbers is found by the one name nothing else on the page has; its cards are its
-    // own children, each with the number's name first.
-    const row = screen.getByText("运行中").parentElement!.parentElement!
+    // The row of numbers is found by the one name nothing else on the page has: the name's run, its
+    // line, then the card; its cards are the row's own children, each with the number's name first.
+    const row = screen.getByText("运行中").parentElement!.parentElement!.parentElement!
     const cards = Array.from(row.children) as HTMLElement[]
     expect(cards.map((card) => card.firstElementChild?.textContent)).toEqual(["运行中", "已完成", "失败"])
     // Each number stands at the end of its name's line: a tally, not a tall card.
@@ -193,5 +194,48 @@ describe("the 试验 page's layout", () => {
     }
     expect(row.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(row.parentElement!.nextElementSibling?.contains(table) ?? false).toBe(true)
+  })
+
+  it("sets each of its two forms' main action at its foot, on the right, by the console's own part", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveExperiments(gateway).answerWith([experimentSummaryFixture({ experiment_id: "exp-a", status: "succeeded" })])
+    renderPageAt(gateway, "/experiments")
+    await screen.findByRole("table", { name: "试验" })
+
+    // A page takes its parts from the kit and not from elsewhere: both submission panels place
+    // their action the way every form of the console does.
+    for (const name of ["提交试验文档", "提交试验"]) {
+      const actions = screen.getByRole("button", { name }).parentElement!
+      expect(actions.className.split(" "), name).toEqual(expect.arrayContaining(["justify-end"]))
+    }
+  })
+
+  it("keeps its list as wide as its panel: a long experiment's number breaks inside its column, and every other column is only as wide as its value", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveExperiments(gateway).answerWith([
+      experimentSummaryFixture({ experiment_id: "binjiang-park-evening-rush-hour-exponent-and-seed-sweep-2026", status: "succeeded" }),
+    ])
+    renderPageAt(gateway, "/experiments")
+
+    const table = await screen.findByRole("table", { name: "试验" })
+    const number = within(table).getByText("binjiang-park-evening-rush-hour-exponent-and-seed-sweep-2026")
+    // The number is a name a machine gave: its cell breaks where it must instead of making the table
+    // wider than the panel — wider, the row's way to the experiment was pushed out of view.
+    expect(number.closest("td")!.className.split(" ")).toContain("cell-code")
+    const sheet = await stylesheetRule("src/pages/experiments/experiments.css", ".experiments-page .experiments-table td:first-child")
+    expect(sheet).toMatch(/white-space:\s*normal/)
+    expect(sheet).toMatch(/overflow-wrap:\s*anywhere/)
+    // The other six columns hold one value each, kept on one line, and take no more room than it.
+    const headers = within(table).getAllByRole("columnheader")
+    expect(headers.map((header) => header.textContent)).toEqual(["编号", "状态", "运行数", "成功数", "创建时间", "结束时间", "操作"])
+    for (const header of headers.slice(1)) {
+      expect(header.className.split(" "), header.textContent ?? "").toContain("w-px")
+    }
+    // Below a wide window each of the two times breaks after its date: the six columns then leave
+    // the number's column the room a number needs, and the row's way to the experiment stays in
+    // view beside them.
+    expect(
+      await stylesheetRule("src/pages/experiments/experiments.css", ".experiments-page .experiments-table .cell-time", "(max-width: 47.99rem)"),
+    ).toMatch(/white-space:\s*normal/)
   })
 })

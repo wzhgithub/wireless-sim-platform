@@ -93,11 +93,21 @@
   white-space: nowrap;
 }
 
+/* Below a wide window a time breaks after its date, on two lines, and keeps the width of its date,
+ * so a row's actions keep more room beside the three short columns on a window of 720px. */
+@media (max-width: 47.99rem) {
+  .user-created {
+    min-width: 7.5rem;
+    white-space: normal;
+  }
+}
+
 .user-actions {
   display: flex;
-  /* One row of quiet actions: the nowrap buttons size their column, and they do
-   * not fold into a second row at any width the console is looked at. */
-  flex-wrap: nowrap;
+  /* One row of quiet actions where the row has room for them on one line. Where it has not — a
+   * window of 720px, with the four together wider than the cell — they fold onto a second line
+   * rather than making the table wider than its panel, which left the last of them out of view. */
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }

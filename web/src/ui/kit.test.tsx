@@ -110,10 +110,23 @@ describe("the console's parts", () => {
 
   it("a number a listing counts stands at the end of its name's line, so the list is not pushed down", () => {
     render(<StatCard label="运行中" value="0" inline />)
-    const card = screen.getByText("运行中").parentElement
+    const card = screen.getByText("0").parentElement
     // One line: the name, then the number at the far end — on the tint the number's meaning has.
     expect(card?.className.split(" ")).toEqual(expect.arrayContaining(["items-center", "justify-between"]))
     expect(card?.textContent).toBe("运行中0")
+  })
+
+  it("a name wider than its card is cut with an ellipsis, not hard at the card's edge: the name's text is a run of its own", () => {
+    render(<StatCard label="Terminal Node (终端节点)" value="200" inline />)
+    // A browser draws an ellipsis only for the inline content of a box that hides its overflow. The
+    // name's line is a flex container (it may carry an icon beside the name), and a flex container
+    // has no inline content of its own: with the text directly inside it, a name wider than the
+    // card is cut hard where the card ends — as the Twin Workspace's dock showed for the canonical
+    // "Terminal Node (终端节点)". So the text sits in a run of its own that can be cut.
+    const name = screen.getByText("Terminal Node (终端节点)")
+    expect(name.tagName).toBe("SPAN")
+    expect(name.className.split(" ")).toEqual(expect.arrayContaining(["min-w-0", "truncate"]))
+    expect(name.parentElement?.textContent).toBe("Terminal Node (终端节点)")
   })
 
   it("a record's fields read as a strip set each value under its name, not in a two-column list", () => {
@@ -125,6 +138,15 @@ describe("the console's parts", () => {
     expect(term.tagName).toBe("DT")
     expect(term.nextElementSibling?.tagName).toBe("DD")
     expect(term.nextElementSibling?.textContent).toBe("已完成")
+  })
+
+  it("a strip's fields share its whole width: no empty column is left standing at its end", () => {
+    render(<DescriptionList stacked items={[{ label: "状态", content: "已完成" }, { label: "场景", content: "a" }]} />)
+    const columns = screen.getByText("状态").closest("dl")!.className.split(" ").filter((name) => name.startsWith("grid-cols-"))
+    // However many fields there are, they fill the line they make: a track with no field in it
+    // collapses (auto-fit) instead of keeping a field's width and leaving the row's end empty.
+    expect(columns.some((name) => name.includes("auto-fit"))).toBe(true)
+    expect(columns.some((name) => name.includes("auto-fill"))).toBe(false)
   })
 
   it("a form's actions stand at its foot, on the right", () => {

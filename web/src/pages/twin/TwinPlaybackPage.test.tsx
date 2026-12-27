@@ -144,8 +144,17 @@ async function passes(ms: number): Promise<void> {
   })
 }
 
-async function opened(): Promise<void> {
-  await screen.findByRole("table", { name: "基站列表" }, { timeout: 20000 })
+/** A page of the panel docked at the right of the workspace; its pages are tabs. */
+type Page = "概览" | "基站" | "终端" | "实验" | "数据"
+
+function openPage(page: Page): void {
+  fireEvent.click(screen.getByRole("tab", { name: new RegExp(`^${page}`) }))
+}
+
+/** The run is open once its length is known to the bar above the scene; what is read beside it is in the pages of the dock. */
+async function opened(page: Page = "基站"): Promise<void> {
+  await waitFor(() => expect(document.querySelector(".twin-workspace-status time")?.textContent ?? "").toMatch(/\d/), { timeout: 20000 })
+  openPage(page)
 }
 
 beforeEach(() => {
@@ -250,7 +259,7 @@ describe("the playback of a run", () => {
     const gateway = new FakeGateway()
     serveRun(gateway)
     renderPlayback(gateway)
-    await opened()
+    await opened("终端")
 
     const search = screen.getByRole("searchbox", { name: "搜索终端" })
     fireEvent.change(search, { target: { value: "ue-11" } })
@@ -267,7 +276,7 @@ describe("the playback of a run", () => {
     const gateway = new FakeGateway()
     serveRun(gateway)
     renderPlayback(gateway)
-    await opened()
+    await opened("终端")
 
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索终端" }), { target: { value: "ue-060" } })
     fireEvent.click(screen.getByRole("button", { name: "选择 ue-060" }))
@@ -286,6 +295,30 @@ describe("the playback of a run", () => {
     fireEvent.keyDown(document.body, { key: "Escape" })
     await waitFor(() => expect(mainView()).toBe(whole))
     expect(screen.queryByRole("region", { name: "终端详情" })).toBeNull()
+  })
+
+  it("gives the Escape key to a drawer that is open alone: the drawer closes, and the node chosen and the view stay", async () => {
+    const gateway = new FakeGateway()
+    serveRun(gateway)
+    renderPlayback(gateway)
+    await opened("终端")
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索终端" }), { target: { value: "ue-060" } })
+    fireEvent.click(screen.getByRole("button", { name: "选择 ue-060" }))
+    expect(screen.getByRole("region", { name: "终端详情" })).toBeDefined()
+    openPage("数据")
+    fireEvent.click(screen.getByRole("button", { name: "随时间的曲线" }))
+    const drawer = screen.getByRole("dialog", { name: "随时间的曲线" })
+
+    // One press: the drawer's alone. The terminal chosen is still chosen, and the view is not sent back to the whole place.
+    fireEvent.keyDown(drawer, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "随时间的曲线" })).toBeNull())
+    openPage("终端")
+    expect(screen.getByRole("region", { name: "终端详情" })).toBeDefined()
+
+    // With no drawer open, the key is the playback's again: it lets the chosen node go.
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByRole("region", { name: "终端详情" })).toBeNull())
   })
 
   it("goes back to the first window, plays in a loop when asked, and scrubs to any moment", async () => {
@@ -311,7 +344,7 @@ describe("the playback of a run", () => {
     const gateway = new FakeGateway()
     serveRun(gateway)
     renderPlayback(gateway)
-    await opened()
+    await opened("终端")
 
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索终端" }), { target: { value: "ue-004" } })
     fireEvent.click(screen.getByRole("button", { name: "选择 ue-004" }))
@@ -331,7 +364,7 @@ describe("the playback of a run", () => {
     const gateway = new FakeGateway()
     serveRun(gateway, { shape: LARGE_RUN })
     renderPlayback(gateway)
-    await opened()
+    await opened("终端")
 
     const list = screen.getByRole("list", { name: "终端" })
     expect(within(list).getAllByRole("listitem").length).toBeLessThan(60)
@@ -345,6 +378,7 @@ describe("the playback of a run", () => {
     const gateway = new FakeGateway()
     serveRun(gateway)
     renderPlayback(gateway)
+    await opened()
     const table = await screen.findByRole("table", { name: "基站列表" }, { timeout: 20000 })
 
     expect(within(table).getAllByRole("meter", { name: /的 PRB 负载/ })).toHaveLength(3)
@@ -359,14 +393,17 @@ describe("the playback of a run", () => {
     const gateway = new FakeGateway()
     serveRun(gateway)
     renderPlayback(gateway)
-    await opened()
+    await opened("终端")
 
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索终端" }), { target: { value: "ue-002" } })
     fireEvent.click(screen.getByRole("button", { name: "选择 ue-002" }))
     // Put at 23.3 s, the run is read from 20 s to 25 s, so the charts span 0 s to 25 s.
     fireEvent.change(screen.getByRole("slider", { name: "时间轴" }), { target: { value: "23.3" } })
-    await waitFor(() => expect(document.querySelector("[data-playhead]")).not.toBeNull())
 
+    // The curves are a drawer over the scene, opened from the data page of the dock.
+    openPage("数据")
+    fireEvent.click(screen.getByRole("button", { name: "随时间的曲线" }))
+    await waitFor(() => expect(document.querySelector("[data-playhead]")).not.toBeNull())
     const curves = screen.getByRole("region", { name: "随时间的曲线" })
     const charts = within(curves).getAllByRole("img")
     expect(charts.map((chart) => chart.getAttribute("aria-label"))).toEqual(["全网平均 SINR", "RSRP", "SINR", "有效吞吐", "队列深度"])
@@ -405,11 +442,12 @@ describe("the playback of a run", () => {
     const gateway = new FakeGateway()
     serveRun(gateway)
     renderPlayback(gateway)
-    await opened()
+    await opened("数据")
 
     fireEvent.click(screen.getByRole("button", { name: /跳到 00:10\.0/ }))
 
     expect(clock()).toContain("00:10.0")
+    openPage("终端")
     expect(screen.getByRole("region", { name: "终端详情" }).textContent).toContain("ue-001")
   })
 })
@@ -440,7 +478,7 @@ describe("taking a page's numbers away", () => {
     const gateway = new FakeGateway()
     serveRun(gateway, { shape: LARGE_RUN })
     renderPlayback(gateway)
-    await opened()
+    await opened("概览")
 
     fireEvent.click(screen.getByRole("button", { name: "导出本窗口 CSV" }))
     await waitFor(() => expect(handed[0]?.text).not.toBe(""), { timeout: 10000 })
@@ -459,7 +497,7 @@ describe("taking a page's numbers away", () => {
     const gateway = new FakeGateway()
     serveRun(gateway)
     renderPlayback(gateway)
-    await opened()
+    await opened("概览")
 
     fireEvent.click(screen.getByRole("button", { name: "导出本窗口 JSON" }))
     await waitFor(() => expect(handed[0]?.text).not.toBe(""), { timeout: 10000 })
@@ -484,7 +522,7 @@ describe("a run the gateway will not give", () => {
 
     const notice = await screen.findByText(new RegExp(words), {}, { timeout: 10000 })
     expect(notice).toBeDefined()
-    expect(screen.getByRole("heading", { level: 1, name: "孪生回放" })).toBeDefined()
+    expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" })).toBeDefined()
     expect(screen.getByRole("button", { name: "重试" })).toBeDefined()
     // The page says the same of it whoever reads it, and does not throw.
     expect(screen.queryByRole("table", { name: "基站列表" })).toBeNull()
@@ -503,7 +541,7 @@ describe("a run the gateway will not give", () => {
     // The first page is served; the one after it is refused the first time it is asked for.
     serveRun(gateway, { refusedPages: [50] })
     renderPlayback(gateway)
-    await opened()
+    await opened("概览")
 
     fireEvent.change(screen.getByRole("slider", { name: "时间轴" }), { target: { value: "7.3" } })
 
@@ -526,7 +564,7 @@ describe("a run the gateway will not give", () => {
     const gateway = new FakeGateway()
     serveRun(gateway)
     renderPlayback(gateway)
-    await opened()
+    await opened("终端")
 
     fireEvent.change(screen.getByRole("slider", { name: "时间轴" }), { target: { value: "12" } })
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索终端" }), { target: { value: "ue-004" } })

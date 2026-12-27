@@ -50,10 +50,16 @@ function renderLayout(gateway: FakeGateway, initialPath: string): void {
   )
 }
 
-/** The Digital Twin's overview and its pages, in the order the side panel lists them. */
-const TWIN_PAGES = ["数字孪生", "孪生工作台", "运行回放", "高速异构仿真", "算法引擎对比", "作业链路编排", "运行数据中心", "实时数据接入", "演示实验库"]
+const EVERY_PAGE = ["数字孪生工作区", "场景", "试验", "作业", "实测数据", "计算主机", "访问令牌", "审计记录", "用户"]
 
-const EVERY_PAGE = ["场景", "试验", "作业", "实测数据", "计算主机", "审计记录", "用户", ...TWIN_PAGES]
+/** The bar above the page, by the name it gives itself; it holds the way to the page, or a page's own lines. */
+function theBar(): HTMLElement {
+  const bar = document.querySelector<HTMLElement>("header.console-topbar")
+  if (bar === null) {
+    throw new Error("the bar above the page is not there")
+  }
+  return bar
+}
 
 /** The bar above the page: the one that holds the way to the page. */
 function topBar(): HTMLElement {
@@ -101,7 +107,7 @@ describe("the console's layout", () => {
     renderLayout(new FakeGateway(fakeUser()), "/jobs")
     const navigation = await screen.findByRole("navigation", { name: "控制台页面" })
 
-    for (const title of ["场景", "试验", "作业", "实测数据", "计算主机"]) {
+    for (const title of ["数字孪生工作区", "场景", "试验", "作业", "实测数据", "计算主机", "访问令牌"]) {
       expect(new Map(
         Array.from(navigation.querySelectorAll("a")).map((link) => [link.textContent, link]),
       ).get(title)).toBeDefined()
@@ -223,18 +229,17 @@ describe("the console's layout", () => {
 })
 
 describe("the Digital Twin in the console's layout", () => {
-  it("lists the twin and its pages in a group of their own, after the workspace and the platform", async () => {
+  it("lists the twin workspace alone in a group of the simulation, before the platform", async () => {
     renderLayout(new FakeGateway(fakeUser()), "/jobs")
     const navigation = await screen.findByRole("navigation", { name: "控制台页面" })
 
     expect(groupsOf(navigation)).toEqual([
-      { label: "工作区", links: ["场景", "试验", "作业"] },
-      { label: "平台", links: ["实测数据", "计算主机", "访问令牌"] },
-      { label: "数字孪生", links: TWIN_PAGES },
+      { label: "仿真", links: ["数字孪生工作区"] },
+      { label: "平台", links: ["场景", "试验", "作业", "实测数据", "计算主机", "访问令牌"] },
     ])
   })
 
-  it("lists the administrator's group after it", async () => {
+  it("lists the administrator's pages in the group of the platform", async () => {
     renderLayout(new FakeGateway(fakeAdmin()), "/jobs")
     const navigation = await screen.findByRole("navigation", { name: "控制台页面" })
 
@@ -242,41 +247,44 @@ describe("the Digital Twin in the console's layout", () => {
       expect(navigation.textContent).toContain(title)
     }
     const groups = groupsOf(navigation)
-    expect(groups[groups.length - 1]).toEqual({ label: "管理", links: ["用户", "审计记录"] })
+    expect(groups[groups.length - 1]).toEqual({ label: "平台", links: ["场景", "试验", "作业", "实测数据", "计算主机", "访问令牌", "用户", "审计记录"] })
   })
 
-  it("leads each entry of the group to the route the registry mounts its page at", async () => {
+  it("leads the one entry of the twin to the workspace, and offers no way to the addresses it gathered", async () => {
     renderLayout(new FakeGateway(fakeUser()), "/jobs")
     const navigation = await screen.findByRole("navigation", { name: "控制台页面" })
 
+    // The nine pages are gathered into the workspace: the navigation no longer lists them.
     const twin = CONSOLE_PAGES.filter((page) => page.path.startsWith("/twin"))
-    expect(twin.length).toBe(TWIN_PAGES.length)
-    for (const page of twin) {
-      const link = navigation.querySelector(`a[href="${page.path}"]`)
-      expect(link?.textContent).toBe(page.title)
+    expect(twin.length).toBe(9)
+    expect(twin.filter((page) => page.inNavigation).map((page) => page.path)).toEqual(["/twin"])
+    const link = navigation.querySelector('a[href="/twin"]')
+    expect(link?.textContent).toBe("数字孪生工作区")
+    for (const title of ["孪生工作台", "运行回放", "高速异构仿真", "算法引擎对比", "作业链路编排", "运行数据中心", "实时数据接入", "演示实验库"]) {
+      expect(navigation.textContent).not.toContain(title)
     }
   })
 
-  it("marks the twin page the user is on, and the twin itself as the way there", async () => {
+  it("marks the way to the twin as the way there when a gathered address is open, and the workspace itself when it is", async () => {
     renderLayout(new FakeGateway(fakeUser()), "/twin/pipeline")
-    const page = await screen.findByRole("link", { name: "作业链路编排" })
-    expect(page.getAttribute("aria-current")).toBe("page")
-    // The twin's overview is where the way leads through; it is not the page on screen.
-    expect(screen.getByRole("link", { name: "数字孪生" }).getAttribute("aria-current")).toBe("true")
-    expect(screen.getByRole("link", { name: "孪生工作台" }).getAttribute("aria-current")).toBeNull()
+    const way = await screen.findByRole("link", { name: "数字孪生工作区" })
+    expect(way.getAttribute("aria-current")).toBe("true")
   })
 
   it.each([
-    ["/twin", ["数字孪生"]],
-    ["/twin/workbench", ["数字孪生", "孪生工作台"]],
-    ["/twin/playback", ["数字孪生", "运行回放"]],
-    ["/twin/high-speed", ["数字孪生", "高速异构仿真"]],
-    ["/twin/demos", ["数字孪生", "演示实验库"]],
-  ] as const)("the way to %s reads %j", async (path, names) => {
+    ["/twin", []],
+    ["/twin/workbench", ["孪生工作台"]],
+    // A playback address that names no run opens the opening view, which says how to name one.
+    ["/twin/playback", []],
+    ["/twin/high-speed", ["高速异构仿真"]],
+    ["/twin/demos", ["演示实验库"]],
+  ] as const)("the bar above %s names the workspace, and the part of it that is open", async (path, parts) => {
     renderLayout(new FakeGateway(fakeUser()), path)
-    const way = await screen.findByRole("navigation", { name: "所在位置" })
-
-    expect(Array.from(way.children).map((step) => step.lastElementChild?.textContent)).toEqual(names)
+    // The workspace takes the place of the way to the page in the bar: its own name, and the part open.
+    const heading = await screen.findByRole("heading", { level: 1, name: "数字孪生工作区" }, { timeout: 8000 })
+    expect(theBar().contains(heading)).toBe(true)
+    expect(screen.queryByRole("navigation", { name: "所在位置" })).toBeNull()
+    expect(Array.from(theBar().querySelectorAll("[data-console-part]")).map((part) => part.textContent)).toEqual(parts.map((part) => `›${part}`))
   })
 
   it("gives a twin page the whole width of the window, and a management page a readable measure", async () => {
@@ -288,9 +296,33 @@ describe("the Digital Twin in the console's layout", () => {
     // measure wider than a column of text, and no wider; a twin page inside the same area, and the
     // scenario editor with its canvas, are as wide as the window.
     expect(area).toContain("max-w-[1600px]")
-    for (const root of [".twin-page", ".subpage", ".scenario-editor"]) {
+    for (const root of [".twin-workspace", ".scenario-editor"]) {
       expect(area).toContain(`has-[${root}]:max-w-none`)
     }
+  })
+
+  it("the shell's root gives the workspace the window's height and hides what goes past it from 760 pixels up, and below that lets the document scroll", async () => {
+    renderLayout(new FakeGateway(fakeUser()), "/twin")
+    await screen.findByRole("heading", { level: 1, name: "数字孪生工作区" }, { timeout: 8000 })
+    // The shell's root: the one box that holds the side panel and the page.
+    const root = screen.getByRole("complementary", { name: "控制台" }).parentElement
+    if (root === null) {
+      throw new Error("the shell has no root around its panel and its page")
+    }
+    expect(root.contains(screen.getByRole("main"))).toBe(true)
+    const classes = Array.from(root.classList)
+
+    // On a wide window the workspace is one screen the height of the window, and nothing of it
+    // scrolls but its own parts. Under 760 pixels the scene stands above and the panels below, and
+    // the stack is taller than the window: the document must scroll it, so the two rules that
+    // would hold the root to the window and clip the rest hold from 760 pixels up alone. The test
+    // runner lays nothing out, so the names of the root's rules are what it can prove.
+    for (const rule of ["h-svh", "overflow-hidden"]) {
+      expect(classes).toContain(`min-[760px]:has-[.twin-workspace]:${rule}`)
+      expect(classes).not.toContain(`has-[.twin-workspace]:${rule}`)
+    }
+    expect(classes).not.toContain("overflow-hidden")
+    expect(classes).toContain("min-h-svh")
   })
 
   it("on paper, the shell leaves out its panel and its bar and gives the page the whole sheet", async () => {
@@ -335,21 +367,13 @@ describe("the vocabulary in the bar above the page", () => {
     }
   })
 
-  it("is one choice with the one a twin page offers", async () => {
-    const user = userEvent.setup()
+  it("is offered once on the twin workspace: the bar's, and no other on the page", async () => {
     renderLayout(new FakeGateway(fakeUser()), "/twin")
-    await screen.findByRole("navigation", { name: "所在位置" })
-    const bar = topBar()
-    const inBar = within(bar).getByLabelText("术语显示风格") as HTMLSelectElement
-    const onPage = screen
-      .getAllByLabelText("术语显示风格")
-      .filter((field) => !bar.contains(field)) as HTMLSelectElement[]
-    expect(onPage.length).toBe(1)
+    await screen.findByRole("heading", { level: 1, name: "数字孪生工作区" })
+    const bar = theBar()
+    expect(within(bar).getByLabelText("术语显示风格")).toBeDefined()
 
-    await user.selectOptions(onPage[0]!, "lab-workbench")
-    expect(inBar.value).toBe("lab-workbench")
-
-    await user.selectOptions(inBar, "canonical")
-    expect(onPage[0]!.value).toBe("canonical")
+    // The workspace offers no choice of its own beside the bar's: the choice stands once.
+    expect(screen.getAllByLabelText("术语显示风格").filter((field) => !bar.contains(field))).toEqual([])
   })
 })

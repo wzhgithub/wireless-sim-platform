@@ -112,6 +112,16 @@ describe("the page of one run", () => {
     expect(screen.getByRole("link", { name: "查看父运行 run-0" }).getAttribute("href")).toBe("/runs/run-0")
   })
 
+  it("leads from the run's page into the twin workspace, playing that run", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveRun(gateway)
+    renderPageAt(gateway, `/runs/${RUN_ID}`)
+
+    // Every run's page has a way into its playback in the workspace (ADR-0014).
+    const way = await screen.findByRole("link", { name: "在孪生工作区回放" })
+    expect(way.getAttribute("href")).toBe(`/twin/playback?run_id=${RUN_ID}`)
+  })
+
   it("draws the two charts from the gateway's chart data and shows tables of the same values", async () => {
     const gateway = new FakeGateway(fakeUser())
     serveRun(gateway)

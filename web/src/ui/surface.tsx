@@ -38,6 +38,12 @@ export interface PanelProps {
   readonly className?: string
   /** A panel whose content goes to its edge (a table) keeps no space around it. */
   readonly flush?: boolean
+  /**
+   * A panel drawn inside a drawer that already names it: it draws its content alone, under the
+   * drawer's own heading, and keeps its name for a reader only — so that a name is never written
+   * twice on one screen. What it offers (`extra`) stands in a row above its content.
+   */
+  readonly unheaded?: boolean
   readonly children: ReactNode
 }
 
@@ -52,10 +58,19 @@ export function Panel({
   icon,
   className,
   flush = false,
+  unheaded = false,
   children,
 }: PanelProps): ReactElement {
   const Heading = level === 3 ? "h3" : "h2"
   const quiet = level === 3
+  if (unheaded) {
+    return (
+      <section aria-label={label} className={cn("flex min-w-0 flex-col gap-4", className)}>
+        {extra !== undefined && <div className="flex flex-wrap items-center gap-2">{extra}</div>}
+        {children}
+      </section>
+    )
+  }
   return (
     <section
       aria-label={label}
@@ -181,6 +196,8 @@ export interface StatCardProps {
    * with.
    */
   readonly inline?: boolean
+  /** Classes of the card's own, for a place that draws it narrower than a page does. */
+  readonly className?: string
 }
 
 /** A number's tint: a state's, or the downlink's, or none. */
@@ -200,7 +217,9 @@ const tintOf: Record<StatTone, readonly [ground: string, word: string]> = {
  * One number a page leads with, as the reference pages draw one: its name in a small line, and
  * beneath it the number itself, large, both on the tint of what the number says — or, when it says
  * nothing in particular, on white with the ink. Inline, the number stands at the end of its name's
- * line instead, on the same tint.
+ * line instead, on the same tint; where the two do not fit on one line of a narrow card, the number
+ * takes a line of its own under the name, whole, rather than pushing past the card or cutting the
+ * name to nothing.
  */
 export function StatCard({
   label,
@@ -209,23 +228,30 @@ export function StatCard({
   tone = "neutral",
   bare = false,
   inline = false,
+  className,
 }: StatCardProps): ReactElement {
   const [ground, word] = tintOf[tone]
   const plain = tone === "neutral"
   return (
     <div
       className={cn(
-        inline ? "flex min-w-0 items-center justify-between gap-3 rounded-tile px-3.5 py-2" : "flex min-w-0 flex-col gap-1 rounded-panel p-4",
+        inline ? "flex min-w-0 flex-wrap items-center justify-between gap-x-3 rounded-tile px-3.5 py-2" : "flex min-w-0 flex-col gap-1 rounded-panel p-4",
         !plain && ground,
         plain &&
           (bare
             ? "bg-muted/60"
             : "border border-border bg-card text-card-foreground shadow-card"),
+        className,
       )}
     >
+      {/* The name is cut with an ellipsis only where it alone is wider than the card; a name beside its
+          number is never cut: the number wraps below first. On its own line, the name never shrinks.
+          The ellipsis is drawn by the name's own run: this line is a flex container, which may carry
+          an icon beside the name, and a flex container has no inline content of its own to cut. */}
       <p
         className={cn(
-          "flex min-w-0 shrink-0 items-center gap-1.5 truncate text-field font-medium",
+          "flex min-w-0 items-center gap-1.5 text-field font-medium",
+          !inline && "shrink-0",
           plain ? "text-muted-foreground" : word,
         )}
       >
@@ -234,9 +260,9 @@ export function StatCard({
             {icon}
           </span>
         )}
-        {label}
+        <span className="min-w-0 truncate">{label}</span>
       </p>
-      <p className={cn("text-figure font-heading tracking-[-0.6px] whitespace-nowrap", word)}>{value}</p>
+      <p className={cn("text-figure font-heading tracking-[-0.6px] whitespace-nowrap", inline && "ml-auto shrink-0", word)}>{value}</p>
     </div>
   )
 }
@@ -320,7 +346,9 @@ export interface DescriptionListProps {
   /**
    * The fields read as a strip, as the reference page's status bar reads its measures: each value
    * under its name, as many to a line as the window has room for — a record's identity in the
-   * height of a line or two, where a two-column list would take a row per field.
+   * height of a line or two, where a two-column list would take a row per field. The fields share
+   * the whole line they make: a track with no field in it collapses, so the end of a line of five
+   * in a window with room for six is not left empty.
    */
   readonly stacked?: boolean
 }
@@ -332,7 +360,7 @@ export function DescriptionList({ items, className, stacked = false }: Descripti
       className={cn(
         "description-list grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2.5 text-sm",
         stacked &&
-          "is-stacked grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-x-8 gap-y-3 text-field",
+          "is-stacked grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-x-8 gap-y-3 text-field",
         className,
       )}
     >

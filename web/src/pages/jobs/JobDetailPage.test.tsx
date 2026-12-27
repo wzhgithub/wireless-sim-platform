@@ -292,4 +292,28 @@ describe("the page of one job's layout", () => {
     expect(product.parentElement).toBe(reproduce.parentElement)
     expect(product.parentElement!.className).toContain("xl:grid-cols-2")
   })
+
+  it("gives the facts that carry a name a machine gave — the scenario and the target — the room the short facts leave on a wide window", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveJob(
+      gateway,
+      jobFixture({
+        job_kind: "single_run",
+        status: "succeeded",
+        target_ref_id: "run-0123456789abcdef0123456789abcdef",
+        result: runResultFixture({ run_id: "run-0123456789abcdef0123456789abcdef", scenario_id: "binjiang-park-evening-rush-hour" }),
+      }),
+    )
+    renderPageAt(gateway, "/jobs/job-1")
+
+    const summary = await screen.findByRole("region", { name: "作业信息" })
+    const strip = within(summary).getByText("类型").closest("dl")!
+    // Five facts in the order the page lists them; on a wide window the strip names five tracks,
+    // and the two a long name stands in are the ones that stretch — a short fact keeps the width
+    // of its own value, so no name is folded into a narrow column beside them.
+    const template = /(?:^|\s)xl:grid-cols-\[([^\]]+)\]/.exec(strip.className)?.[1] ?? ""
+    const tracks = template.split("_")
+    expect(tracks).toHaveLength(5)
+    expect(tracks.map((track) => track.endsWith("fr)"))).toEqual([false, false, true, false, true])
+  })
 })

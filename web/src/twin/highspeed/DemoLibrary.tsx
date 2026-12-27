@@ -103,7 +103,7 @@ interface DisturbanceDraft {
 }
 
 /** The library of the factory's demonstrations, with its carousel. */
-export function DemoLibrary(): ReactElement {
+export function DemoLibrary({ unheaded = false }: { readonly unheaded?: boolean }): ReactElement {
   const client = useGatewayClient()
   const [demos, setDemos] = useState<readonly Demo[] | null>(null)
   const [failure, setFailure] = useState<Failure>(null)
@@ -242,7 +242,8 @@ export function DemoLibrary(): ReactElement {
     <div className="flex min-w-0 flex-col gap-6">
       <Panel
         label="演示实验库"
-        description="厂房的五组六十秒演示实验：AGV 巡检、无线场重构、多路视频回传、协同控制与基站调控。自动轮播依次演示每一组。"
+        unheaded={unheaded}
+        description={unheaded ? undefined : "厂房的五组六十秒演示实验：AGV 巡检、无线场重构、多路视频回传、协同控制与基站调控。自动轮播依次演示每一组。"}
         extra={
           <>
             <CheckField label="自动轮播" checked={carousel.playing} onChange={carousel.setPlaying} />

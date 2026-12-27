@@ -18,32 +18,24 @@
 import {
   Boxes,
   ChevronRight,
-  CirclePlay,
   ClipboardList,
   Database,
   FlaskConical,
-  GitCompare,
-  HardDrive,
   KeyRound,
-  Library,
   LogOut,
   Monitor,
   Moon,
   PanelLeft,
-  RadioTower,
   Radar,
   ScrollText,
   Server,
-  SlidersHorizontal,
   Sun,
-  TrainFront,
   Users,
-  Waypoints,
   Workflow,
   X,
 } from "lucide-react"
 import type { ReactElement } from "react"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { Link, Navigate, NavLink, Outlet, useLocation } from "react-router-dom"
 import { CONSOLE_PAGES } from "../pages/registry"
 import { useSession } from "../session/SessionContext"
@@ -51,24 +43,14 @@ import type { SignedInUser } from "../api/gatewayClient"
 import { TerminologyProvider } from "../twin/terminology/TerminologyProvider"
 import { TerminologySwitcher } from "../twin/terminology/TerminologySwitcher"
 import { ToastProvider } from "../twin/shared/ToastStack"
-import {
-  TWIN_ALGORITHMS_PATH,
-  TWIN_DATACENTER_PATH,
-  TWIN_HIGH_SPEED_PATH,
-  TWIN_OVERVIEW_PATH,
-  TWIN_PIPELINE_PATH,
-  TWIN_PLAYBACK_PATH,
-  TWIN_REALTIME_PATH,
-  TWIN_WORKBENCH_PATH,
-} from "../twin/architecture/twinRoutes"
+import { TWIN_WORKSPACE_PATH } from "../twin/workspace/workspaceRoutes"
+import { ConsoleBarContext } from "./consoleBar"
+import type { ConsoleBar } from "./consoleBar"
 import { Button, Spinner } from "../ui/kit"
 import { useTheme } from "../ui/theme"
 import type { SchemeChoice } from "../ui/theme"
 import { cn } from "../lib/utils"
 import { GatewayUnreachable } from "./GatewayUnreachable"
-
-/** The route of the library of the twin's demonstrations, as the registry mounts it. */
-const TWIN_DEMOS_PATH = "/twin/demos"
 
 /** The icon beside each page in the navigation, by the page's path. */
 const PAGE_ICONS: Readonly<Record<string, ReactElement>> = {
@@ -80,38 +62,15 @@ const PAGE_ICONS: Readonly<Record<string, ReactElement>> = {
   "/access-tokens": <KeyRound />,
   "/audit": <ScrollText />,
   "/users": <Users />,
-  [TWIN_OVERVIEW_PATH]: <Boxes />,
-  [TWIN_WORKBENCH_PATH]: <SlidersHorizontal />,
-  [TWIN_PLAYBACK_PATH]: <CirclePlay />,
-  [TWIN_HIGH_SPEED_PATH]: <TrainFront />,
-  [TWIN_ALGORITHMS_PATH]: <GitCompare />,
-  [TWIN_PIPELINE_PATH]: <Waypoints />,
-  [TWIN_DATACENTER_PATH]: <HardDrive />,
-  [TWIN_REALTIME_PATH]: <RadioTower />,
-  [TWIN_DEMOS_PATH]: <Library />,
+  [TWIN_WORKSPACE_PATH]: <Boxes />,
 }
 
-/** The pages in the order and the groups the side panel lists them. */
+/** The pages in the order and the groups the side panel lists them: the simulation, and the platform. */
 const GROUPS: readonly { readonly label: string; readonly paths: readonly string[] }[] = [
-  { label: "工作区", paths: ["/scenarios", "/experiments", "/jobs"] },
-  { label: "平台", paths: ["/measured-data", "/host", "/access-tokens"] },
-  // The Digital Twin and the High-Speed Heterogeneous Network Simulation beside it: the overview
-  // first, as the door to every other twin page.
-  {
-    label: "数字孪生",
-    paths: [
-      TWIN_OVERVIEW_PATH,
-      TWIN_WORKBENCH_PATH,
-      TWIN_PLAYBACK_PATH,
-      TWIN_HIGH_SPEED_PATH,
-      TWIN_ALGORITHMS_PATH,
-      TWIN_PIPELINE_PATH,
-      TWIN_DATACENTER_PATH,
-      TWIN_REALTIME_PATH,
-      TWIN_DEMOS_PATH,
-    ],
-  },
-  { label: "管理", paths: ["/users", "/audit"] },
+  // The Digital Twin is one workspace (ADR-0014): the simulation is the first thing the side panel
+  // offers, and the console opens on it.
+  { label: "仿真", paths: [TWIN_WORKSPACE_PATH] },
+  { label: "平台", paths: ["/scenarios", "/experiments", "/jobs", "/measured-data", "/host", "/access-tokens", "/users", "/audit"] },
 ]
 
 /** The page a way leads to, in the order of the bar above the content: its section, then itself.
@@ -210,6 +169,12 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
   const location = useLocation()
   const [folded, setFolded] = useState(false)
   const [drawn, setDrawn] = useState(false)
+  // The place a page may claim in the bar, in the place of the way to the page, for lines of its
+  // own: the Twin Workspace draws its lines there while it is the page on screen. A page that
+  // draws nothing there leaves the way to the page standing.
+  const slot = useRef<HTMLDivElement | null>(null)
+  const [claimed, setClaimed] = useState(false)
+  const bar: ConsoleBar = { present: true, slot, claim: setClaimed }
 
   const open = (path: string): boolean => CONSOLE_PAGES.some(
     (page) => page.path === path && page.inNavigation && (!page.adminOnly || user.is_admin),
@@ -221,7 +186,13 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
   const initial = user.username.trim().charAt(0).toUpperCase() || "?"
 
   return (
-    <div className="flex min-h-svh bg-background">
+    <ConsoleBarContext.Provider value={bar}>
+    {/* A page that draws a scene — the Twin Workspace — is one screen the height of the window, and
+        nothing of it scrolls but its own parts. Under 760 pixels the workspace stacks its scene
+        above its panels and grows taller than the window, so the two rules that would hold the root
+        to the window and clip the rest hold from 760 pixels up alone: below that the document
+        itself scrolls the whole stack to the panels, by the wheel, by a key or by a touch. */}
+    <div className="flex min-h-svh bg-background min-[760px]:has-[.twin-workspace]:h-svh min-[760px]:has-[.twin-workspace]:overflow-hidden">
       {/* A narrow window: the panel draws over the page, and this veil closes it. */}
       {drawn && (
         <div
@@ -340,7 +311,7 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="console-topbar sticky top-0 z-20 flex h-14 shrink-0 items-center gap-1.5 border-b border-border bg-card/85 px-3 backdrop-blur-md sm:px-4">
+        <header className="console-topbar sticky top-0 z-20 flex min-h-14 shrink-0 items-center gap-1.5 border-b border-border bg-card/85 px-3 backdrop-blur-md sm:px-4">
           {/* A wide window: the panel stands beside the page and folds to its icons. A narrow
               one: it is out of the way and draws over the page. Two buttons, each for its
               window, so that the two states never answer for each other. */}
@@ -366,6 +337,10 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
           >
             <PanelLeft />
           </Button>
+          {/* The place a page may draw its lines into, before the way to the page; a page that has
+              drawn there leaves the way hidden, as its lines stand in its place. */}
+          <div ref={slot} hidden={!claimed} className="flex min-w-0 flex-1 flex-col gap-0.5 py-1.5" />
+          {!claimed && (
           <nav aria-label="所在位置" className="flex min-w-0 items-center gap-1.5 text-sm">
             {trail.map((name, index) => (
               <span key={name} className="flex min-w-0 items-center gap-1.5">
@@ -381,6 +356,7 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
               </span>
             ))}
           </nav>
+          )}
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <TerminologySwitcher className={VOCABULARY_IN_THE_BAR} />
             <SchemeSwitch />
@@ -403,10 +379,11 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
             a scene — the scenario editor with its canvas, a twin page with its view of the place, a
             twin subpage — is as wide as the window, which it tells by the class its own root
             carries. */}
-        <main className="console-main mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 has-[.scenario-editor]:max-w-none has-[.twin-page]:max-w-none has-[.subpage]:max-w-none">
+        <main className="console-main mx-auto flex w-full max-w-[1600px] min-h-0 flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 has-[.scenario-editor]:max-w-none has-[.twin-workspace]:max-w-none has-[.twin-workspace]:gap-0 has-[.twin-workspace]:p-0">
           <Outlet />
         </main>
       </div>
     </div>
+    </ConsoleBarContext.Provider>
   )
 }
