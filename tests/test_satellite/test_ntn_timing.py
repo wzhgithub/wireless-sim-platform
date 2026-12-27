@@ -34,6 +34,7 @@ from test_engine_and_golden_phy.support import interface_target, node_target, si
 from test_engine_ref_twin.support import prepared as prepared_on_the_ground
 
 from wsim.contracts import ScenarioSpec
+from wsim.contracts.enums import FailureReasonCode
 from wsim.contracts.errors import (
     CapabilityMismatchError,
     SchemaValidationError,
@@ -551,6 +552,126 @@ def test_a_terminal_does_not_transmit_while_a_signal_is_arriving_with_the_gap() 
             for start in starts:
                 if start >= end - 1e-12:
                     assert start >= end + GUARD_S - 1e-9
+
+
+#: A guard wider than the space the geometry leaves in the scenario of the guard between a
+#: reception of the gateway's signal at the terminal and the terminal's next transmission, which
+#: is 944.7 µs: with it the rule of each side is what keeps a reception and a transmission apart,
+#: and not the spacing alone.
+WIDE_GUARD_S = 950e-6
+
+
+def _half_duplex_run(guard_s: float) -> tuple[list[float], list[tuple[float, bool, str]], Any]:
+    """A run where the gateway sends the terminal a packet in every slot and the terminal has one
+    for every second slot, the terminal declaring a guard of ``guard_s``: the starts of its
+    transmissions, the arrivals of the gateway's signals at it, each with whether it was received
+    and the id of its signal, and the adapter, for the records."""
+    adapter = run(
+        timed_uplink_scenario(
+            terminal_timing={"half_duplex_guard_s": guard_s},
+            gateway_timing={},
+            duration_s=0.05,
+            uplink_pps=500.0,
+            downlink_pps=1000.0,
+        )
+    )
+    arrivals = sorted(
+        (
+            event.payload["arrival_s"],
+            bool(event.payload["received"]),
+            event.payload["transmission_id"],
+        )
+        for event in events_of(adapter, SIGNAL_ARRIVED)
+        if event.target_id == interface_target("ue")
+        and event.payload["transmission_id"].startswith("downlink")
+    )
+    starts = [event.payload["tx_start_s"] for event in transmissions_from(adapter, "ue")]
+    return starts, arrivals, adapter
+
+
+def test_the_guard_declared_is_kept_however_wide_it_is() -> None:
+    """The space the geometry leaves between a reception and a transmission is not the guard. A
+    terminal that declares a guard wider than that space receives no signal of the gateway that
+    reaches it within the guard after it stopped transmitting, and records the packet as
+    ``HALF_DUPLEX_BLOCKED`` (TS 38.211 clause 4.3.2); it begins no transmission within the guard
+    after a reception ended. The same terminal with no guard receives a signal as close behind a
+    transmission and begins a transmission as close behind a reception."""
+    wide_starts, wide_arrivals, wide_adapter = _half_duplex_run(WIDE_GUARD_S)
+    open_starts, open_arrivals, _ = _half_duplex_run(0.0)
+    assert wide_starts and open_starts
+
+    def behind_a_transmission(arrival: float, starts: list[float]) -> bool:
+        """Whether a signal reaches the terminal within the wide guard after it stopped
+        transmitting."""
+        return any(0.0 < arrival - (start + AIRTIME_S) < WIDE_GUARD_S for start in starts)
+
+    # The receiving side.
+    close = [
+        transmission_id
+        for arrival, _, transmission_id in wide_arrivals
+        if behind_a_transmission(arrival, wide_starts)
+    ]
+    assert close, "no signal of the gateway arrived within the guard after a transmission"
+    refused = {
+        record.lineage.transmission_id
+        for record in wide_adapter.collect_results().packet_records
+        if record.src_node_id == "gw"
+        and record.failure_reason is FailureReasonCode.HALF_DUPLEX_BLOCKED
+    }
+    assert set(close) <= refused
+    assert any(
+        received and behind_a_transmission(arrival, open_starts)
+        for arrival, received, _ in open_arrivals
+    )
+
+    # The transmitting side.
+    for starts, arrivals in ((wide_starts, wide_arrivals), (open_starts, open_arrivals)):
+        ends = [arrival + AIRTIME_S for arrival, received, _ in arrivals if received]
+        inside = [
+            start for start in starts if any(end <= start < end + WIDE_GUARD_S for end in ends)
+        ]
+        if starts is wide_starts:
+            assert inside == []
+        else:
+            assert inside
+
+
+def test_a_slot_given_up_because_a_signal_is_arriving_counts_as_time_with_a_block_ready() -> None:
+    """The measures of the timing count a slot in which the terminal had a transport block ready
+    or in flight also when it gave the slot up because a signal was arriving on its interface:
+    it is time with a block, and time waited for a feedback only when no HARQ process could carry
+    the block. One packet, ready in the slot its grant named, is held by the gateway's signals for
+    three slots: its four slots are counted, where the packet sent at once counts one, and none of
+    them is waited."""
+    alone = run(timed_uplink_scenario(terminal_timing={}, duration_s=0.05, uplink_pps=20.0))
+    shared = run(
+        timed_uplink_scenario(
+            terminal_timing={},
+            gateway_timing={},
+            duration_s=0.05,
+            uplink_pps=20.0,
+            downlink_pps=1000.0,
+        )
+    )
+    alone_start = transmissions_from(alone, "ue")[0].payload["tx_start_s"]
+    shared_start = transmissions_from(shared, "ue")[0].payload["tx_start_s"]
+    # A ready packet goes on the air in the first slot where nothing stops it, so every slot
+    # between the two was given up while the packet was ready.
+    given_up = round((shared_start - alone_start) / SLOT_S)
+    assert given_up >= 1
+    assert any(
+        event.target_id == interface_target("ue")
+        and event.payload["received"]
+        and event.payload["arrival_s"] + AIRTIME_S > alone_start
+        and event.payload["arrival_s"] < shared_start
+        for event in events_of(shared, SIGNAL_ARRIVED)
+    ), "no signal of the gateway was received while the packet waited"
+    alone_service = alone.collect_results().terminal_service[0]
+    shared_service = shared.collect_results().terminal_service[0]
+    assert alone_service.uplink_harq_active_s == pytest.approx(SLOT_S)
+    assert shared_service.uplink_harq_active_s == pytest.approx((1 + given_up) * SLOT_S)
+    assert shared_service.uplink_harq_wait_s == 0.0
+    assert shared_service.uplink_harq_wait_share == 0.0
 
 
 # ---------------------------------------------------------------------------

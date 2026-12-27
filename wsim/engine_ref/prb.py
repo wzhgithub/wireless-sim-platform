@@ -260,6 +260,13 @@ def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     from wsim.engine_ref.world import PRIORITY_START
 
     interface.opportunity_pending = False
+    params = interface.mac
+    assert isinstance(params, PrbOfdmaParams)
+    # The slot counts in the measures of the timing before anything gives it up (ADR-0015): a
+    # transport block on the air or ready is time with a block, whether a packet longer than a
+    # slot keeps the interface busy or a signal arriving at it makes the interface give the slot
+    # up. It is waiting only where no HARQ process could carry a ready block.
+    ntn_timing.tick(interface, params.slot_duration_s)
     if interface.busy:
         # A packet longer than a slot is still on the air: nothing is scheduled until it ends.
         traffic.schedule_next(world, interface)
@@ -267,8 +274,6 @@ def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     if ntn_timing.blocks_transmit(world, interface):
         # Under the timing of Release 17 a signal is arriving at an interface that does not
         # transmit and receive at once: this slot is given up and the next one is looked at.
-        params = interface.mac
-        assert isinstance(params, PrbOfdmaParams)
         world.schedule(
             ntn_timing.next_slot_start(world, interface, world.now + params.slot_duration_s / 2.0),
             PRIORITY_START,
@@ -277,9 +282,6 @@ def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
         )
         interface.opportunity_pending = True
         return
-    params = interface.mac
-    assert isinstance(params, PrbOfdmaParams)
-    ntn_timing.tick(interface, params.slot_duration_s)
     plan_slot(world, interface)
     state = interface.prb
     assert state is not None

@@ -512,7 +512,7 @@ TR 38.821 V16.2.0.
 | A retransmission | Of an uplink block sent in slot `k`: uplink slot `k + 1 + K2 + K_offset`. Of a downlink block sent in slot `r`: downlink slot `r + 1 + K1 + K_offset`. The same HARQ process carries it, and nothing else does before | TS 38.214, the clauses on PUSCH and PDSCH timing; the HARQ round trip is ten slots at 550 km, nineteen at 1,200 km and 502 over the geostationary orbit |
 | The HARQ processes | The uplink has sixteen, or thirty-two when declared; the downlink eight unless declared, and a declared count is one of 2, 4, 6, 10, 12, 16, 32. A process is occupied from the slot its block was sent in until its retransmission's slot, whether the verdict was an acknowledgement or not | TS 38.214 clause 6.1 ("For uplink, 16 HARQ processes per cell are supported by the UE, or subject to UE capability, a maximum of 32") and clause 5.1 ("a maximum of 16 … or … 32 …; … a default number of 8 processes"); `nrofHARQ-ProcessesForPDSCH`, `nrofHARQ-ProcessesForPDSCH-v1700`, `nrofHARQ-ProcessesForPUSCH-r17`, TS 38.331 |
 | The feedback switched off | Per process, by number (`feedback_disabled_processes`): the process is free for the next slot as soon as its block has left, and a block the gateway did not receive is asked for again by the radio link control after the round trip, then granted as a new packet | `downlinkHARQ-FeedbackDisabled-r17 BIT STRING (SIZE(32))`, TS 38.331; TR 38.821, the clause on HARQ ("configurable on a per UE and per HARQ process basis") and clause 7.2.2 (`t-Reassembly`) |
-| The measures | For each terminal, the seconds in which it had a block in flight or ready, and the seconds in which one was ready and no process could carry it; their ratio is the share of the time it waited for a feedback | `TerminalServiceRecord.uplink_harq_active_s`, `uplink_harq_wait_s`, `uplink_harq_wait_share`, and the three of the downlink |
+| The measures | For each terminal, the seconds in which it had a block in flight or ready, and the seconds in which one was ready and no process could carry it; their ratio is the share of the time it waited for a feedback. A slot the interface gave up because a signal was arriving on it, or because a packet longer than a slot was still on the air, counts among the seconds with a block when one was ready or in flight, and as waiting only when no HARQ process could carry the block: the guard held the block, not a feedback | `TerminalServiceRecord.uplink_harq_active_s`, `uplink_harq_wait_s`, `uplink_harq_wait_share`, and the three of the downlink; `test_a_slot_given_up_because_a_signal_is_arriving_counts_as_time_with_a_block_ready` |
 
 ### The guard between receiving and transmitting
 
@@ -521,6 +521,12 @@ TR 38.821 V16.2.0.
 | The transition times `N_Rx-Tx` and `N_Tx-Rx` | `25600·T_c` in FR1, 13.02 µs each, unless the interface declares `half_duplex_guard_s` | TS 38.211 Table 4.3.2-3: "Transition time `N_Rx-Tx` and `N_Tx-Rx` … FR1: 25600" |
 | Judged when a signal arrives | A signal that reaches a `Radio Interface` while it transmits, or within `N_Tx-Rx·T_c` after it stopped, is not received: `HALF_DUPLEX_BLOCKED` | TS 38.211 clause 4.3.2: "not expected to receive in the downlink … earlier than `N_Tx-Rx·T_c` after the end of the last transmitted uplink symbol" |
 | Judged when a transmission leaves | A `Radio Interface` begins no transmission while a signal is arriving at it, nor within `N_Rx-Tx·T_c` after one has passed: the slot is given up and the next one is looked at | TS 38.211 clause 4.3.2: "not expected to transmit in the uplink … earlier than `N_Rx-Tx·T_c` after the end of the last received downlink symbol"; TS 38.213 clause 17.2: "A half-duplex UE … is not capable of simultaneous transmissions and receptions" |
+
+The gap is held on both sides by a test that declares a guard wider than the space the geometry
+leaves between a reception and a transmission — 950 µs against 944.7 µs in the scenario of the
+guard (`test_the_guard_declared_is_kept_however_wide_it_is`): with the 13.02 µs of FR1 that space
+alone would keep the two apart, and the rule could be switched off on either side without the
+test seeing it.
 
 ### The third experiment: the price of the timing over a satellite
 
