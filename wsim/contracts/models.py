@@ -654,15 +654,23 @@ class TerminalServiceRecord(FrozenModel):
     mean_delay_ms: float | None = Field(default=None, allow_inf_nan=False)
     # The timing of the radio interface (Release 17; ADR-0015). Every field has a default, so that
     # a record written before the timing was built reads as it did.
+    uplink_harq_active_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    """The seconds of the run in which the terminal had a transport block of its uplink in flight
+    or ready to send — the slot of its grant come — under the timing of Release 17. Zero for a
+    terminal whose Radio Interface declares no timing."""
     uplink_harq_wait_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
-    """The seconds of the run in which the terminal had a transport block to send and could send
-    none: every HARQ process of its uplink held one whose feedback had not come back. Zero for a
+    """The seconds of the run in which the terminal had a transport block of its uplink ready and
+    could send none: every HARQ process held one whose feedback had not come back. Zero for a
     terminal whose Radio Interface declares no timing."""
     uplink_harq_wait_share: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
     """That time as a share of the seconds in which the terminal had a transport block to send."""
+    downlink_harq_active_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    """The seconds of the run in which the gateway had a transport block for the terminal in flight
+    or ready, under the timing of Release 17."""
     downlink_harq_wait_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
-    """The same, for the transport blocks the gateway had for the terminal: every HARQ process of
-    the downlink held one whose acknowledgement had not come back."""
+    """The same as ``uplink_harq_wait_s``, for the transport blocks the gateway had for the
+    terminal: every HARQ process of the downlink held one whose acknowledgement had not come
+    back."""
     downlink_harq_wait_share: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
 
 

@@ -473,3 +473,80 @@ second experiment will show what that changes.
   and nothing passes on. The regenerative payload and the inter-satellite links are later work.
 * **The twin's instant estimate** (`wsim/twin/coverage.py`) reads a propagation model that is not
   `prop.log_distance.v1` as free space; it does not take the channel of TR 38.811 yet.
+
+## The timing of the radio interface, as built (N4)
+
+The third milestone of the satellite line (ADR-0015, "The timing of the radio interface"): the
+timing that Release 17 prescribes for a non-terrestrial network, kept by the engine as timers and
+offsets and never as messages on the air. The module is `wsim/engine_ref/ntn_timing.py`; the state
+machines are wired into `mac.py`, `prb.py`, `traffic.py` and `world.py`, and a checkpoint carries
+them (`wsim.engine_ref.world/4`). Nothing of it exists unless a scenario names a `Constellation`
+and a `Radio Interface` declares the timing under `ntn_timing` of its MAC primitive
+(`mac.tdma.v1`, `mac.prb_ofdma.v1`); the compiler refuses the declaration anywhere else, and a
+scenario that declares nothing runs as it did. Every field of the declaration is optional: one left
+out is taken from the `Constellation` (its `timing`), then from the orbit and the sets of Release 17.
+The specifications are TS 38.211 V17.7.0, TS 38.213 V17.7.0, TS 38.214 V17.7.0, TS 38.331 V17.7.0 and
+TR 38.821 V16.2.0.
+
+### The timing advance
+
+| Quantity | As built | Source |
+| --- | --- | --- |
+| The terminal's own component, `N_TA,adjUE` | Twice the one-way delay of the `Service Link`, computed at each instant from the terminal's position and the satellite's ephemeris | TS 38.213 clause 4.2: "a UE pre-compensates the two-way transmission delay on the service link … based on `N_TA,adjUE` that the UE determines using the serving satellite position … and its own position" |
+| The common component, `N_TA,adjcommon` | Twice the one-way delay between the gateway — the uplink time synchronization reference point, where downlink and uplink frames are aligned — and the satellite: the `Feeder Link`'s round trip | TS 38.213 clause 4.2: "`Delay_common(t)` provides a distance at time `t` between the serving satellite and the uplink time synchronization reference point divided by the speed of light"; `ta-Common`, `ta-CommonDrift` of TS 38.331 (relayed per beam as the common timing advance; TR 38.821 clause 6.3.4) |
+| The constant `N_TA,offset` | `25600·T_c` in FR1, with `T_c = 1/(480 kHz·4096)`: 13.02 µs | TS 38.211 clause 4.3.1; TS 38.213 clause 4.2 |
+| The advance, `T_TA` | `(N_TA,offset + N_TA,adjcommon + N_TA,adjUE)·T_c`, by which uplink frame `k` starts before downlink frame `k` at the terminal | TS 38.211 clause 4.3.1 |
+| What remains, the residual | The scenario's `timing_advance_residual_s`, zero unless set: the part of the round trip the compensation leaves out, so the uplink reaches the gateway that much after its frame | ADR-0015, "The timing of the radio interface" |
+| Where the gateway hears uplink slot `k` | At the start of slot `k` of its own frame, less `N_TA,offset·T_c` — for a terminal beneath the satellite and for one at the rim of the pattern alike: `test_an_uplink_with_its_timing_advance_arrives_in_the_slot_its_grant_named` | TS 38.211 clause 4.3.1; TR 38.821 clause 6.3.4, Option 1 with the full timing advance |
+
+### The timing of the schedule and of HARQ
+
+| Quantity | As built | Source |
+| --- | --- | --- |
+| The scheduling offset `K_offset` | Per beam, the least number of slots that covers the round trip between the gateway and the reference point of the beam — the place where the axis of the beam meets the ground — unless the interface or the constellation declares one; a declared one lies in 1 to 1023. Eight slots at 550 km, seventeen at 1,200 km, five hundred over the geostationary orbit's central beam | `cellSpecificKoffset-r17 INTEGER(1..1023)`, TS 38.331; "single reference point per beam", TR 38.821 clause 6.3.4; "per beam or per-cell", TR 38.821 clause 6.2.1.2 |
+| The PUSCH timing `K2` | The least of the declared set — `j` to `j+3`, and `j` is one slot at 15 kHz for a terminal of processing capability 1 — with which the terminal meets its preparation time: `(K2 + K_offset)·T_slot ≥ 2·(d_service + d_feeder) + N2·T_symbol + N_TA,offset·T_c` | TS 38.214 Table 6.1.2.1.1-2 (`K2 = j, j+1, j+2, j+3`) and Table 6.4-1 (`N2 = 10` symbols at µ = 0); `K2` in 0 to 32 |
+| The slot a grant names | A grant received in downlink slot `n` names uplink slot `n + K2 + K_offset`; a request for a grant reaches the gateway one delay of the path after the packet is queued, and the grant is made in the gateway's next slot | TS 38.214, the clause on PUSCH timing: "`K_s = n·2^(µ_PUSCH−µ_PDCCH) + K2 + K_offset·2^(µ_PUSCH−µ_Koffset)`" |
+| The HARQ-ACK timing `K1` | The least of the declared set with which the terminal meets its decoding time, `(K1 + K_offset)·T_slot ≥ 2·(d_service + d_feeder) + N1·T_symbol + N_TA,offset·T_c`; one slot unless declared; a declared set holds one to eight values in −1 to 127 | `dl-DataToUL-ACK-r17 SEQUENCE (SIZE(1..8)) OF INTEGER(−1..127)`, TS 38.331; TS 38.214 Table 5.3-1 (`N1 = 8` symbols at µ = 0) |
+| The HARQ-ACK on a downlink block | A block received in downlink slot `r` is acknowledged in uplink slot `r + K1 + K_offset`, which reaches the gateway at its start | TS 38.213 clause 9.1.2: "a slot `n + k` for a PUCCH transmission … corresponds to a slot `n + k + 2^(µ−µ_Koffset)·K_offset`"; TR 38.821 clause 6.2.1.2 |
+| The feedback on an uplink block | The gateway judges a block in the slot it arrived in and sends its feedback in the next slot; the acknowledgement of a downlink block is acted on in the slot after the one it arrived in | The specifications leave the gateway's feedback timing to the network; one slot is the engine's assumption |
+| A retransmission | Of an uplink block sent in slot `k`: uplink slot `k + 1 + K2 + K_offset`. Of a downlink block sent in slot `r`: downlink slot `r + 1 + K1 + K_offset`. The same HARQ process carries it, and nothing else does before | TS 38.214, the clauses on PUSCH and PDSCH timing; the HARQ round trip is ten slots at 550 km, nineteen at 1,200 km and 502 over the geostationary orbit |
+| The HARQ processes | The uplink has sixteen, or thirty-two when declared; the downlink eight unless declared, and a declared count is one of 2, 4, 6, 10, 12, 16, 32. A process is occupied from the slot its block was sent in until its retransmission's slot, whether the verdict was an acknowledgement or not | TS 38.214 clause 6.1 ("For uplink, 16 HARQ processes per cell are supported by the UE, or subject to UE capability, a maximum of 32") and clause 5.1 ("a maximum of 16 … or … 32 …; … a default number of 8 processes"); `nrofHARQ-ProcessesForPDSCH`, `nrofHARQ-ProcessesForPDSCH-v1700`, `nrofHARQ-ProcessesForPUSCH-r17`, TS 38.331 |
+| The feedback switched off | Per process, by number (`feedback_disabled_processes`): the process is free for the next slot as soon as its block has left, and a block the gateway did not receive is asked for again by the radio link control after the round trip, then granted as a new packet | `downlinkHARQ-FeedbackDisabled-r17 BIT STRING (SIZE(32))`, TS 38.331; TR 38.821, the clause on HARQ ("configurable on a per UE and per HARQ process basis") and clause 7.2.2 (`t-Reassembly`) |
+| The measures | For each terminal, the seconds in which it had a block in flight or ready, and the seconds in which one was ready and no process could carry it; their ratio is the share of the time it waited for a feedback | `TerminalServiceRecord.uplink_harq_active_s`, `uplink_harq_wait_s`, `uplink_harq_wait_share`, and the three of the downlink |
+
+### The guard between receiving and transmitting
+
+| Quantity | As built | Source |
+| --- | --- | --- |
+| The transition times `N_Rx-Tx` and `N_Tx-Rx` | `25600·T_c` in FR1, 13.02 µs each, unless the interface declares `half_duplex_guard_s` | TS 38.211 Table 4.3.2-3: "Transition time `N_Rx-Tx` and `N_Tx-Rx` … FR1: 25600" |
+| Judged when a signal arrives | A signal that reaches a `Radio Interface` while it transmits, or within `N_Tx-Rx·T_c` after it stopped, is not received: `HALF_DUPLEX_BLOCKED` | TS 38.211 clause 4.3.2: "not expected to receive in the downlink … earlier than `N_Tx-Rx·T_c` after the end of the last transmitted uplink symbol" |
+| Judged when a transmission leaves | A `Radio Interface` begins no transmission while a signal is arriving at it, nor within `N_Rx-Tx·T_c` after one has passed: the slot is given up and the next one is looked at | TS 38.211 clause 4.3.2: "not expected to transmit in the uplink … earlier than `N_Rx-Tx·T_c` after the end of the last received downlink symbol"; TS 38.213 clause 17.2: "A half-duplex UE … is not capable of simultaneous transmissions and receptions" |
+
+### The third experiment: the price of the timing over a satellite
+
+`scenarios_examples/ntn_timing_leo_550.json`, `ntn_timing_leo_1200.json` and `ntn_timing_geo.json`
+run one terminal, one satellite and one gateway over a `Transparent Payload` with the same traffic
+— a 64-byte packet every slot — under three orbits, with the feedback on and off. The figures are
+in `scenarios_examples/README.md`, "Satellites: the price of the timing of the radio interface",
+and in `scenarios_examples/results/ntn_timing_harq.csv`; the budget of each run was 60 s and 1 GB,
+and the three experiments took 17.2 s and 368 MB, 36.9 s and 424 MB, and 13.5 s and 194 MB.
+
+| Orbit | `K_offset` | HARQ round trip | Waiting with the feedback on | Rate kept | Waiting with the feedback off | Rate kept |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| LEO, 550 km | 8 slots | 10 slots | 0.0 % | 100 % | 0.0 % | 100 % |
+| LEO, 1,200 km | 17 slots | 19 slots | 15.8 % | 84 % | 0.0 % | 99 % |
+| GEO, 35,786 km | 500 slots | 502 slots | 96.8 % | 3 % | 0.0 % | 100 % |
+
+The share waited is one less sixteen over the HARQ round trip, and nothing when the round trip fits
+in sixteen slots: at 550 km the timing of Release 17 costs no throughput at all, which is what
+sixteen processes buy; over the geostationary orbit sixteen are a thirtieth of what the round trip
+needs, and the feedback has to be switched off for the link to carry a block a slot.
+
+### One correction on the way
+
+The beams that judge a packet (`ntn_link.py`) were read in a frame mirrored against the one the
+geometry reads them in (`beams.py`): the axis `u` was taken along the satellite's motion where the
+geometry takes `v`. For a pattern laid out about the nadir, as a low orbit's is, the nearest beam
+is the same either way; for the geostationary preset, whose central beam is pointed 45 degrees off
+the nadir, the channel looked where the geometry never puts a terminal, and nothing was served. The
+channel now reads the same axes as the geometry, as ADR-0015 says it should.

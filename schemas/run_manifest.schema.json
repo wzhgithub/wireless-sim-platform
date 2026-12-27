@@ -265,6 +265,12 @@
           "title": "Beam Handover Count",
           "type": "integer"
         },
+        "downlink_harq_active_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Downlink Harq Active S",
+          "type": "number"
+        },
         "downlink_harq_wait_s": {
           "default": 0.0,
           "minimum": 0.0,
@@ -343,6 +349,12 @@
           "default": 0.0,
           "minimum": 0.0,
           "title": "Throughput Bps",
+          "type": "number"
+        },
+        "uplink_harq_active_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Uplink Harq Active S",
           "type": "number"
         },
         "uplink_harq_wait_s": {

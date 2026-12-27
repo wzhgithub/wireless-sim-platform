@@ -1,0 +1,257 @@
+{
+  "experiment_id": "ntn-timing-geo",
+  "scenario": {
+    "scenario_id": "ntn-timing-geo",
+    "version": "1.0.0",
+    "duration_s": 3.7,
+    "constellation_ref": "geo@1.0.0",
+    "ground_origin": {
+      "latitude_deg": -38.9317,
+      "longitude_deg": 120.0
+    },
+    "environment": {
+      "propagation": {
+        "type": "prop.ntn_38_811.v1",
+        "version": "1.0.0",
+        "params": {
+          "environment": "suburban"
+        }
+      }
+    },
+    "node_profiles": {
+      "terminal": {
+        "profile_id": "terminal",
+        "role": "terminal",
+        "mobility": {
+          "type": "mob.static.v1",
+          "version": "1.0.0",
+          "params": {}
+        },
+        "interfaces": [
+          {
+            "interface_id": "rf0",
+            "band_center_hz": 2000000000.0,
+            "bandwidth_hz": 360000.0,
+            "tx_power_dbm": 30.0,
+            "antenna": {
+              "type": "ant.directional.v1",
+              "version": "1.0.0",
+              "params": {
+                "max_gain_db": 30.0,
+                "beamwidth_3db_deg": 60.0,
+                "front_to_back_db": 30.0,
+                "pointing_el_deg": 90.0
+              }
+            },
+            "protocol_stack": {
+              "type": "mac.prb_ofdma.v1",
+              "version": "1.0.0",
+              "params": {
+                "slot_duration_s": 0.001,
+                "total_prbs": 50,
+                "ntn_timing": {}
+              }
+            },
+            "channel_mode": "physical_model"
+          }
+        ]
+      },
+      "gateway": {
+        "profile_id": "gateway",
+        "role": "gateway",
+        "mobility": {
+          "type": "mob.static.v1",
+          "version": "1.0.0",
+          "params": {}
+        },
+        "interfaces": [
+          {
+            "interface_id": "rf0",
+            "band_center_hz": 20000000000.0,
+            "bandwidth_hz": 100000000.0,
+            "tx_power_dbm": 30.0,
+            "antenna": {
+              "type": "ant.directional.v1",
+              "version": "1.0.0",
+              "params": {
+                "max_gain_db": 40.0,
+                "beamwidth_3db_deg": 160.0,
+                "pointing_el_deg": 90.0
+              }
+            },
+            "protocol_stack": {
+              "type": "mac.prb_ofdma.v1",
+              "version": "1.0.0",
+              "params": {
+                "slot_duration_s": 0.001,
+                "total_prbs": 50,
+                "ntn_timing": {}
+              }
+            },
+            "channel_mode": "physical_model"
+          }
+        ]
+      },
+      "satellite": {
+        "profile_id": "satellite",
+        "role": "satellite",
+        "mobility": {
+          "type": "mob.orbit.v1",
+          "version": "1.0.0",
+          "params": {}
+        },
+        "interfaces": [
+          {
+            "interface_id": "service",
+            "band_center_hz": 2000000000.0,
+            "bandwidth_hz": 360000.0,
+            "tx_power_dbm": 40.0,
+            "antenna": {
+              "type": "ant.isotropic.v1",
+              "version": "1.0.0",
+              "params": {}
+            },
+            "protocol_stack": {
+              "type": "mac.tdma.v1",
+              "version": "1.0.0",
+              "params": {
+                "tx_slots": []
+              }
+            },
+            "channel_mode": "physical_model"
+          },
+          {
+            "interface_id": "feeder",
+            "band_center_hz": 20000000000.0,
+            "bandwidth_hz": 100000000.0,
+            "tx_power_dbm": 40.0,
+            "antenna": {
+              "type": "ant.isotropic.v1",
+              "version": "1.0.0",
+              "params": {}
+            },
+            "protocol_stack": {
+              "type": "mac.tdma.v1",
+              "version": "1.0.0",
+              "params": {
+                "tx_slots": []
+              }
+            },
+            "channel_mode": "physical_model"
+          }
+        ]
+      }
+    },
+    "nodes": {
+      "ue": {
+        "node_id": "ue",
+        "profile_id": "terminal",
+        "position_m": [
+          0.0,
+          0.0,
+          1.5
+        ]
+      },
+      "gw": {
+        "node_id": "gw",
+        "profile_id": "gateway",
+        "position_m": [
+          0.0,
+          0.0,
+          20.0
+        ]
+      },
+      "sat-1": {
+        "node_id": "sat-1",
+        "profile_id": "satellite",
+        "orbit": {
+          "shell_id": "equatorial",
+          "plane_index": 0,
+          "satellite_index": 0
+        }
+      }
+    },
+    "logical_links": {
+      "service-up": {
+        "link_id": "service-up",
+        "src_node_id": "ue",
+        "src_interface_id": "rf0",
+        "dst_node_id": "sat-1",
+        "dst_interface_id": "service",
+        "link_role": "service"
+      },
+      "service-down": {
+        "link_id": "service-down",
+        "src_node_id": "sat-1",
+        "src_interface_id": "service",
+        "dst_node_id": "ue",
+        "dst_interface_id": "rf0",
+        "link_role": "service"
+      },
+      "feeder-up": {
+        "link_id": "feeder-up",
+        "src_node_id": "gw",
+        "src_interface_id": "rf0",
+        "dst_node_id": "sat-1",
+        "dst_interface_id": "feeder",
+        "link_role": "feeder"
+      },
+      "feeder-down": {
+        "link_id": "feeder-down",
+        "src_node_id": "sat-1",
+        "src_interface_id": "feeder",
+        "dst_node_id": "gw",
+        "dst_interface_id": "rf0",
+        "link_role": "feeder"
+      }
+    },
+    "traffic_flows": {
+      "uplink": {
+        "flow_id": "uplink",
+        "src_node_id": "ue",
+        "dst_node_id": "gw",
+        "model": {
+          "type": "traffic.cbr.v1",
+          "version": "1.0.0",
+          "params": {
+            "rate_pps": 1000.0
+          }
+        },
+        "start_s": 0.2,
+        "stop_s": 2.6,
+        "packet_size_bytes": 64,
+        "mcs": 0
+      }
+    },
+    "base_seed": 42
+  },
+  "sweep_params": {
+    "node_profiles.terminal.interfaces.0.protocol_stack.params.ntn_timing.feedback_disabled_processes": [
+      [],
+      [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    ]
+  },
+  "seed_list": [
+    42
+  ],
+  "max_cpu_workers": 1,
+  "gpu_worker_slots": 1,
+  "target_host": "local"
+}

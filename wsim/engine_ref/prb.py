@@ -112,6 +112,9 @@ class PrbState:
     #: Blocks allocated over the run so far, and slots in which a plan was made.
     allocated_prb_slots: int = 0
     planned_slots: int = 0
+    #: Under the timing of Release 17, the packets the slot planned last may carry, by link
+    #: (``wsim.engine_ref.ntn_timing``); empty otherwise, and after a resume until the next slot.
+    eligible: dict[str, list[QueuedPacket]] = field(default_factory=dict)
     #: How many cells the interface schedules, each with its own budget of ``total_prbs`` blocks:
     #: one, or one per ``Beam`` of a ``Satellite Node`` (ADR-0015, "Beams") when its beams serve
     #: the links the interface carries; set when the world is built. Which cell a link's blocks
@@ -526,35 +529,48 @@ def utilization(interfaces: list[InterfaceRuntime]) -> tuple[int, int, float]:
 
 
 def _eligible_packets(interface: InterfaceRuntime, slot: int) -> dict[str, list[QueuedPacket]]:
-    """The packets waiting at ``interface`` that the slot ``slot`` of its frame may carry, by link
-    and in the order they queued: those whose slot has come, and as many of each destination as its
-    free HARQ processes can carry in the slot."""
+    """The packets waiting at ``interface`` that the slot ``slot`` of its frame may carry, by link,
+    a transport block waiting to be repeated before a new one: those whose slot has come, as many
+    new ones of each destination as its free HARQ processes can carry in the slot, and the ones its
+    processes hold and wait to repeat.
+
+    The queue is walked only as far as the slot can need: a terminal with a long backlog and no free
+    process costs one look, not one per packet."""
+    timing = interface.timing
+    assert timing is not None
     eligible: dict[str, list[QueuedPacket]] = {}
     free: dict[str, int] = {}
-    # A transport block waiting to be repeated goes before a new one of its link: the feedback on
-    # it has already cost the terminal a round trip.
-    waiting = sorted(
-        interface.queue, key=lambda packet: not ntn_timing.is_repeated(interface, packet)
-    )
-    for packet in waiting:
+    held: dict[str, int] = {}
+    found: dict[str, int] = {}
+    for packet in interface.queue:
         assert packet.link is not None
         destination = packet.dst_node_id
         if destination not in free:
-            timing = interface.timing
-            assert timing is not None
-            free[destination] = sum(
-                1
-                for process in timing.link_of(destination, _uplink(packet)).processes
-                if process.free_in(slot)
-            )
-        process = ntn_timing.process_for(interface, packet)
+            processes = timing.link_of(destination, _uplink(packet)).processes
+            free[destination] = sum(1 for process in processes if process.free_in(slot))
+            held[destination] = sum(1 for process in processes if process.holding is not None)
+            found[destination] = 0
+        process = ntn_timing.process_for(interface, packet, slot)
         if process is None:
             continue
         if process.holding is None:
-            if free[destination] == 0:
+            if free[destination] <= 0:
                 continue
             free[destination] -= 1
+        else:
+            found[destination] += 1
         eligible.setdefault(link_key(packet.link), []).append(packet)
+        if free[destination] == 0 and found[destination] == held[destination]:
+            # Nothing more of this destination can be carried in the slot.
+            free[destination] = -1
+        if all(count < 0 for count in free.values()) and all(
+            found[destination] == held[destination] for destination in held
+        ):
+            break
+    for packets in eligible.values():
+        packets.sort(key=lambda packet: not ntn_timing.is_repeated(interface, packet))
+    if interface.prb is not None:
+        interface.prb.eligible = eligible
     return eligible
 
 
@@ -581,6 +597,14 @@ def _take_sendable(
     interface: InterfaceRuntime, queued: LinkQueues, link: str
 ) -> QueuedPacket | None:
     """Take out of the line of ``link`` its first packet that a HARQ process can carry now."""
+    state = interface.prb
+    assert state is not None
+    planned = state.eligible.get(link)
+    while planned:
+        packet = planned[0]
+        if ntn_timing.process_for(interface, packet) is not None:
+            return queued.take_packet(planned.pop(0))
+        planned.pop(0)  # planned a moment ago, but its process was taken since
     sendable = [
         packet
         for packet in queued

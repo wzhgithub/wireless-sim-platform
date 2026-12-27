@@ -176,12 +176,12 @@ def _ntn_timing_schema() -> dict[str, Any]:
             "feedback_disabled_processes": {
                 "type": "array",
                 "items": _integer(minimum=0, maximum=31),
-                "minItems": 1,
                 "maxItems": 32,
                 "description": "The HARQ processes whose feedback is switched off, by number from"
                 " zero (downlinkHARQ-FeedbackDisabled-r17, TS 38.331): a transport block on one of"
                 " them holds it no longer than its slot, and a lost one is repeated by the radio"
-                " link control after the round trip. None when omitted.",
+                " link control after the round trip. An empty list, as an omitted field, switches"
+                " none off.",
             },
             "half_duplex_guard_s": _number(
                 minimum=0,

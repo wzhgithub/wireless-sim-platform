@@ -344,7 +344,9 @@ def test_a_terminal_under_geostationary_and_under_leo_satellites_get_different_o
     geo_adapter = run(
         timed_uplink_scenario(
             terminal_timing={},
-            duration_s=1.2,
+            # Long enough for a retransmission over the geostationary orbit to be judged: its
+            # feedback takes five hundred slots to come back and as many to be answered.
+            duration_s=1.7,
             uplink_pps=100.0,
             terminal_tx_power_dbm=-100.0,
             ground_origin=ground_point_of_beam(geo, 0),

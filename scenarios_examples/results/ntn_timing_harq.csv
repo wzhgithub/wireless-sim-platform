@@ -1,0 +1,7 @@
+arm,altitude_km,k_offset_slots,feedback,offered,on_the_air,delivered,active_s,wait_share,throughput_kbit_s,mean_delay_ms
+ntn_timing_leo_550,550,8,on,3500,3500,3500,3.500,0.0000,512.0,13.69
+ntn_timing_leo_550,550,8,off,3500,3500,3500,3.500,0.0000,512.0,13.69
+ntn_timing_leo_1200,1200,17,on,10000,10078,10000,11.970,0.1576,427.7,1016.17
+ntn_timing_leo_1200,1200,17,off,10000,10085,10000,10.090,0.0000,507.4,73.01
+ntn_timing_geo,35786,500,on,2400,96,96,2.999,0.9680,16.4,1966.69
+ntn_timing_geo,35786,500,off,2400,2400,2400,2.400,0.0000,512.0,751.69

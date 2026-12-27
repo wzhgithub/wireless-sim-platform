@@ -260,16 +260,21 @@ class NtnLinks:
         """The angle of the ground node off the boresight of every beam of the satellite, and the
         pattern they make."""
         pattern = self._pattern(satellite, band)
+        # The axes of the UV plane are those the geometry reads the beams in
+        # (:func:`wsim.engine_ref.beams.satellite_axes`): ``u`` along ``v × zenith``, ``v`` along
+        # the satellite's motion. The same frame here keeps the beams that judge a packet over the
+        # beams that say where a grant goes; a pattern laid out about a point off the nadir, as the
+        # geostationary orbit's is, would otherwise stand mirrored.
         state = geometry.state
         z_axis = state.position_m / float(np.linalg.norm(state.position_m))
         # The orbit is circular, so the satellite's velocity is at right angles to its radius:
         # the axis along the orbit is the velocity itself, wherever the satellite stands.
-        x_axis = state.velocity_mps / float(np.linalg.norm(state.velocity_mps))
-        y_axis = np.cross(z_axis, x_axis)
+        v_axis = state.velocity_mps / float(np.linalg.norm(state.velocity_mps))
+        u_axis = np.cross(v_axis, z_axis)
         u, v = pattern.boresights[:, 0], pattern.boresights[:, 1]
         towards = (
-            u[:, None] * x_axis[None, :]
-            + v[:, None] * y_axis[None, :]
+            u[:, None] * u_axis[None, :]
+            + v[:, None] * v_axis[None, :]
             + pattern.boresights[:, 2, None] * z_axis[None, :]
         )
         cosine = np.clip(towards @ geometry.direction, -1.0, 1.0)

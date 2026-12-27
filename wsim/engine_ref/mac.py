@@ -226,11 +226,13 @@ def start_data_tx(
             world.now,
         )
         try:
-            ntn_timing.take_process(interface, packet)
+            process = ntn_timing.take_process(interface, packet)
         except AssertionError:
             # No process can carry it after all: it waits, as one whose slot has not come.
             traffic.enqueue(world, interface.node, packet, admitted=False)
             return False
+        if process.index in interface.timing.declaration.feedback_disabled:
+            timing = replace(timing, feedback_off=True)
     tx = Transmission(
         kind="data",
         src=interface,

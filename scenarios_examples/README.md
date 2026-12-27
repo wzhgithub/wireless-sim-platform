@@ -220,8 +220,10 @@ The satellite serves a node on the ground while the node stands inside the patte
 beams, which lie about the nadir and move with the satellite; outside it, a packet sent through the
 satellite is refused with `LINK_OUTAGE` before it goes on the air. In Ku band the pattern is a few
 tens of kilometres across, so the park is served for a few seconds around the closest approach of
-the pass, at about 513 s: the two flows run from 505 s to 522 s, and 1,027 of their 3,400 packets
-are delivered while the rest are refused. How a satellite steers its beams over a terminal
+the pass, at about 513 s: the two flows run from 505 s to 522 s, and 921 of their 3,400 packets
+are delivered while the rest are refused (1,027 until the frame in which the channel reads the
+beams was set to the one the geometry reads them in; `docs/design/ntn-link-tier.md`, "One
+correction on the way"). How a satellite steers its beams over a terminal
 is left to the work on beams (`docs/design/ntn-link-tier.md`, "What is assumed, and what is
 left").
 
@@ -233,8 +235,8 @@ budget is at its best at the closest approach.
 
 **Budget and what was measured.** This scenario was given 60 s of wall time and 1 GB of memory for
 `uv run wsim run scenarios_examples/leo_bent_pipe.yaml`. Measured with `/usr/bin/time -l` on the
-same machine as above, three times: 4.35 to 4.50 s of wall time and a peak resident set of 267
-to 268 MB; the run holds 5,300 refreshes of the coupling and 10,523 packet records.
+same machine as above, three times: 4.1 to 4.4 s of wall time and a peak resident set of 247
+to 250 MB; the run holds 5,300 refreshes of the coupling and 10,839 packet records.
 
 ## Reading the result of a run
 
@@ -280,3 +282,88 @@ with SqliteArtifactStore(store_root) as store:
    its delivery curve), and hold the document to the run with a test.
 4. If it binds a Collected Data Asset, ship the raw export and its Binding Map under `data/` and add
    the asset to `INGESTS` in the same file.
+
+## Satellites: the price of the timing of the radio interface
+
+The third experiment of the satellite line (ADR-0015, "Three milestones and four experiments") is
+three `ExperimentSpec` documents, one for each of three orbits: `ntn_timing_leo_550.json`,
+`ntn_timing_leo_1200.json` and `ntn_timing_geo.json`. Each puts one terminal, one satellite and one
+gateway over a `Transparent Payload` under a `Constellation` the platform ships — the first shell of
+Starlink at 550 km, the nearest preset to the 600 km of TR 38.821; the preset at 1,200 km; and the
+geostationary preset — and gives the terminal the same traffic: a 64-byte packet every slot of 1 ms
+to the gateway, as much as one transport block a slot. The terminal's Radio Interface declares the
+timing of Release 17 under `ntn_timing` of `mac.prb_ofdma.v1`, and the sweep of each experiment is
+the HARQ feedback: one variant keeps it on, the other switches it off on all sixteen processes of
+the uplink, which is what a link of so long a delay asks of a design (TR 38.821, the clause on HARQ).
+The figures of the six runs are kept as a document, `results/ntn_timing_harq.csv`, and held to the
+engine by `tests/test_satellite/test_ntn_timing_experiment.py`.
+
+```sh
+export WSIM_STORE_ROOT="$HOME/wsim-store"
+uv run wsim experiment scenarios_examples/ntn_timing_leo_550.json     # 550 km, feedback on and off
+uv run wsim experiment scenarios_examples/ntn_timing_leo_1200.json    # 1,200 km, feedback on and off
+uv run wsim experiment scenarios_examples/ntn_timing_geo.json         # geostationary, feedback on and off
+```
+
+What is built and where each number comes from is in `docs/design/ntn-link-tier.md`, "The timing of
+the radio interface, as built". In short: a terminal served through a `Transparent Payload` starts
+its uplink slot `k` early by the round trip of its path (TS 38.211 clause 4.3.1), so the gateway
+hears every terminal of a beam in the same slot timing; a grant received in downlink slot `n` names
+uplink slot `n + K2 + K_offset` (TS 38.214), where `K_offset` is the scheduling offset of Release 17,
+taken here from the round trip at the reference point of the beam; and a transport block occupies
+one of the terminal's HARQ processes until the gateway's feedback on it could come back and a
+retransmission be granted — `1 + K2 + K_offset` slots after the slot it was sent in.
+
+| Orbit | `K_offset` (slots) | HARQ round trip (slots) | Feedback | Offered | On the air | Delivered | Active (s) | Waiting for a feedback | Throughput while active | Mean delay |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LEO, 550 km | 8 | 10 | on | 3,500 | 3,500 | 3,500 | 3.500 | 0.0 % | 512.0 kbit/s | 13.7 ms |
+| LEO, 550 km | 8 | 10 | off | 3,500 | 3,500 | 3,500 | 3.500 | 0.0 % | 512.0 kbit/s | 13.7 ms |
+| LEO, 1,200 km | 17 | 19 | on | 10,000 | 10,078 | 10,000 | 11.970 | 15.8 % | 427.7 kbit/s | 1,016 ms |
+| LEO, 1,200 km | 17 | 19 | off | 10,000 | 10,085 | 10,000 | 10.090 | 0.0 % | 507.4 kbit/s | 73.0 ms |
+| GEO, 35,786 km | 500 | 502 | on | 2,400 | 96 | 96 | 2.999 | 96.8 % | 16.4 kbit/s | 1,967 ms |
+| GEO, 35,786 km | 500 | 502 | off | 2,400 | 2,400 | 2,400 | 2.400 | 0.0 % | 512.0 kbit/s | 752 ms |
+
+*Active* is the time in which the terminal had a transport block in flight or ready to send — the
+slot of its grant come; *waiting for a feedback* is the share of that time in which a block was ready
+and no HARQ process could carry it; *throughput while active* is the payload delivered over the
+active time.
+
+**What the figures say.** With the feedback on, a terminal with a packet every slot sends sixteen
+transport blocks — one on each HARQ process of its uplink — and then waits until the gateway's
+feedback on the first could come back and a retransmission be granted: `1 + K2 + K_offset` slots
+after it was sent. At 550 km that round trip is ten slots, fewer than the sixteen processes, and the
+timing costs nothing: every slot carries a block. At 1,200 km it is nineteen slots, and the terminal
+sends sixteen and waits three: it waits 15.8 percent of the time and keeps 84 percent of the rate,
+16/19; the backlog this leaves behind is why the mean delay grows to a second. Over the
+geostationary orbit the round trip is 502 slots and sixteen processes carry sixteen blocks in that
+time: the terminal waits 96.8 percent of the time and keeps 3 percent of the rate. With the feedback
+off, the terminal learns nothing of a block and its process is free for the next slot: every slot
+carries a block on every orbit, and a block lost on the way is asked for again by the radio link
+control after the round trip. No block is lost in these runs, so there the feedback costs nothing
+but the waiting. The 78 blocks more on the air than offered at 1,200 km with the feedback on, and
+the 85 with it off, are the blocks the channel failed at the edge of the pass, sent again: by HARQ
+in the first case and by the radio link control in the second.
+
+The mean delay with the feedback off over the geostationary orbit is 752 ms: the round trip of the
+path, 499 ms, which a packet waits before its grant's slot comes and on the way to the gateway, and
+the queue of packets ahead of it, for the terminal offers a packet a slot and sends one a slot.
+
+**What the model assumes, besides the numbers of Release 17.** The terminal places its uplink in the
+gateway's frame with a timing advance computed exactly, and the residual is zero. The gateway sends
+its feedback on an uplink block in the slot after the one the block arrived in; the specifications
+leave that instant to the gateway, and one slot is the engine's assumption. A HARQ feedback is a
+timer, not a message on the air (ADR-0015), so it does not contend with the terminal's blocks at a
+half-duplex gateway. Each document places the terminal where the beams of its satellite hold it —
+under the pass the first experiment follows for the shell at 550 km, under the satellite of the
+preset at 1,200 km that passes nearest the park (plane 2, satellite 0, at about 514 s), and at the
+centre of the central beam of the geostationary preset, which points at 45 degrees of elevation —
+and the gateway beside it, where the satellite's feeder beams reach.
+
+**Budget and what was measured.** Each experiment was given a budget of 60 s of wall time and 1 GB
+of memory for `uv run wsim experiment scenarios_examples/<document>`, which runs its two variants.
+Measured with `/usr/bin/time -l` on the machine the other examples were measured on (an Apple M4
+Max with 128 GB), once for each: `ntn_timing_leo_550.json` 17.2 s and 368 MB;
+`ntn_timing_leo_1200.json` 36.9 s and 424 MB; `ntn_timing_geo.json` 13.5 s and 194 MB. The arm at
+550 km spends its time on the 1,402 s of virtual time before and after its four seconds of traffic;
+in the other two the variant with the feedback on takes the most, as the terminal waits with a
+backlog that the scheduler looks at slot by slot.

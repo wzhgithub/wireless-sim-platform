@@ -206,11 +206,14 @@ def _whole(value: Any, parameter: str, low: int, high: int) -> int:
     return int(value)
 
 
-def _slots(value: Any, parameter: str, low: int, high: int, most: int) -> tuple[int, ...]:
+def _slots(
+    value: Any, parameter: str, low: int, high: int, most: int, *, empty: bool = False
+) -> tuple[int, ...]:
     if not isinstance(value, (list, tuple)):
         raise _refused(parameter, value, "must be a list of slot offsets")
-    if not 1 <= len(value) <= most:
-        raise _refused(parameter, value, f"must hold one to {most} values")
+    least = 0 if empty else 1
+    if not least <= len(value) <= most:
+        raise _refused(parameter, value, f"must hold {least} to {most} values")
     return tuple(_whole(item, parameter, low, high) for item in value)
 
 
@@ -268,7 +271,9 @@ def parse_timing(params: dict[str, Any]) -> TimingParams | None:
         k2_slots=None if k2 is None else _slots(k2, "k2_slots", *K2_RANGE_SLOTS, 16),
         harq_processes=processes,
         feedback_disabled_processes=(
-            None if disabled is None else _slots(disabled, "feedback_disabled_processes", 0, 31, 32)
+            None
+            if disabled is None
+            else _slots(disabled, "feedback_disabled_processes", 0, 31, 32, empty=True)
         ),
         half_duplex_guard_s=guard,
     )
@@ -424,8 +429,9 @@ class InterfaceTiming:
     last_tx_end_s: float = -math.inf
     last_rx_end_s: float = -math.inf
     #: The ``K_offset`` of the beam read last: for which satellite, beam and gateway, at what
-    #: instant.
+    #: instant; and the shift of the frame read last, for the same instant.
     _k_offset: tuple[tuple[str, int | None, str, float], int] | None = None
+    _shift: tuple[TimingRoute, float, float] | None = None
 
     def link_of(self, destination: str, uplink: bool) -> LinkTiming:
         """The processes kept for ``destination``, made on first use: as many as the interface
@@ -614,11 +620,16 @@ def slot_shift_s(world: SimulationWorld, interface: InterfaceRuntime, at_s: floa
     the residual (TS 38.211 clause 4.3.1)."""
     timing = interface.timing
     route = None if timing is None else timing.route
-    if route is None or not route.uplink:
+    if timing is None or route is None or not route.uplink:
         return 0.0
+    cached = timing._shift
+    if cached is not None and cached[0] == route and cached[1] == at_s:
+        return cached[2]
     path = path_at(world, route, at_s)
     advance, _, _ = timing_advance_s(path.service_delay_s, path.feeder_delay_s, residual_of(world))
-    return path.service_delay_s + path.feeder_delay_s - advance
+    shift = path.service_delay_s + path.feeder_delay_s - advance
+    timing._shift = (route, at_s, shift)
+    return shift
 
 
 def next_slot_start(
@@ -699,14 +710,19 @@ def _process_for(timing: InterfaceTiming, packet: QueuedPacket, slot: int) -> Ha
     return next((process for process in processes if process.free_in(slot)), None)
 
 
-def process_for(interface: InterfaceRuntime, packet: QueuedPacket) -> HarqProcess | None:
-    """The HARQ process that may carry ``packet`` now, or ``None``: its slot has not come, or every
+def process_for(
+    interface: InterfaceRuntime, packet: QueuedPacket, slot: int | None = None
+) -> HarqProcess | None:
+    """The HARQ process that may carry ``packet`` in the slot ``slot`` of the interface's frame —
+    the one now, when ``slot`` is not given — or ``None``: the packet's slot has not come, or every
     process of its link holds a transport block whose feedback has not come back."""
     timing = interface.timing
     if timing is None:
         return None
     world = timing.world
-    return _process_for(timing, packet, slot_index_at(world, interface, world.now))
+    if slot is None:
+        slot = slot_index_at(world, interface, world.now)
+    return _process_for(timing, packet, slot)
 
 
 def first_sendable(interface: InterfaceRuntime) -> int | None:
@@ -718,11 +734,19 @@ def first_sendable(interface: InterfaceRuntime) -> int | None:
 
 
 def take_process(interface: InterfaceRuntime, packet: QueuedPacket) -> HarqProcess:
-    """Let a HARQ process carry ``packet``, which is going on the air now."""
+    """Let a HARQ process carry ``packet``, which is going on the air now.
+
+    The process is occupied until the verdict comes back, unless its feedback is switched off:
+    the terminal then learns nothing of the block, and the process is free for the next slot as soon
+    as the block has left (TR 38.821, the clause on HARQ)."""
     timing = interface.timing
     assert timing is not None
     process = process_for(interface, packet)
     assert process is not None, "a transmission was started that no HARQ process can carry"
+    if process.index in timing.declaration.feedback_disabled:
+        process.holding = None
+        process.free_at_slot = slot_index_at(timing.world, interface, timing.world.now) + 1
+        return process
     process.free_at_slot = None
     process.holding = packet.lineage.flow_packet_id
     return process
@@ -748,41 +772,46 @@ def on_verdict(
 
     With the feedback on, the process stays occupied until the retransmission's slot, whether the
     verdict was an acknowledgement or not: an acknowledged block frees it there, and a negative one
-    leaves it repeating on the same process. With the feedback off, the process is free from the
-    next slot, and a lost block is asked for again by the radio link control after the round trip
-    (TR 38.821 clause 7.2.2)."""
+    leaves it repeating on the same process. With the feedback off no process waits for the verdict
+    (:func:`take_process` freed it as the block left), and a lost block is asked for again by the
+    radio link control after the round trip (TR 38.821 clause 7.2.2)."""
     timing = interface.timing
     assert timing is not None
     packet = tx.packet
     assert packet is not None and tx.timing is not None
     sent = tx.timing
-    process = next(
-        (
-            item
-            for link in timing.links.values()
-            for item in link.processes
-            if item.holding == packet.lineage.flow_packet_id
-        ),
-        None,
-    )
-    if process is None:
+    if delivered:
+        if not sent.feedback_off:
+            process = _held_by(timing, packet)
+            if process is not None:
+                process.holding = None
+                process.free_at_slot = sent.slot + 1 + sent.offset + sent.k_offset
         return None
-    if process.index in timing.declaration.feedback_disabled:
-        process.holding = None
-        process.free_at_slot = sent.slot + 1
-        if delivered:
-            return None
+    if sent.feedback_off:
         # The radio link control asks for the block again once the receiver's status report has
         # reached the transmitter: a round trip after the verdict, then a grant as for a new packet.
         asked_again_s = world.now + sent.round_trip_s / 2.0
         grant_slot = math.ceil(asked_again_s / slot_s(interface) - 1e-12)
         return grant_slot + sent.offset + sent.k_offset if sent.uplink else grant_slot
+    process = _held_by(timing, packet)
+    if process is None:
+        return None
     free_at = sent.slot + 1 + sent.offset + sent.k_offset
     process.free_at_slot = free_at
-    if delivered:
-        process.holding = None
-        return None
     return free_at
+
+
+def _held_by(timing: InterfaceTiming, packet: QueuedPacket) -> HarqProcess | None:
+    """The HARQ process that holds ``packet``, if any."""
+    return next(
+        (
+            process
+            for link in timing.links.values()
+            for process in link.processes
+            if process.holding == packet.lineage.flow_packet_id
+        ),
+        None,
+    )
 
 
 @dataclass(frozen=True)
@@ -796,6 +825,8 @@ class SentTiming:
     k_offset: int
     round_trip_s: float
     uplink: bool
+    #: Whether the feedback on the block is switched off: no process waits for it.
+    feedback_off: bool = False
 
 
 def timing_of_departure(
@@ -838,14 +869,17 @@ def tick(interface: InterfaceRuntime, period_s: float) -> None:
     for destination in sorted(set(pending) | set(timing.links)):
         packets = pending.get(destination, ())
         link = timing.link_of(destination, _is_uplink(packets[0]) if packets else False)
-        if not packets and not any(process.holding is not None for process in link.processes):
-            continue
-        link.has_packets_s += period_s
         ready = [
             packet
             for packet in packets
             if packet.earliest_slot is None or packet.earliest_slot <= slot
         ]
+        # Active: a transport block in flight, or one ready — the slot of its grant has come. A
+        # block still waiting for the slot of its grant is not counted: it waits for the grant,
+        # not for a feedback.
+        if not ready and not any(process.holding is not None for process in link.processes):
+            continue
+        link.has_packets_s += period_s
         if ready and not any(_process_for(timing, packet, slot) for packet in ready):
             link.wait_s += period_s
 
@@ -887,8 +921,10 @@ def measures_of(world: SimulationWorld, node_id: str) -> dict[str, float]:
                 down_wait += link.wait_s
                 down_has += link.has_packets_s
     return {
+        "uplink_harq_active_s": up_has,
         "uplink_harq_wait_s": up_wait,
         "uplink_harq_wait_share": up_wait / up_has if up_has > 0.0 else 0.0,
+        "downlink_harq_active_s": down_has,
         "downlink_harq_wait_s": down_wait,
         "downlink_harq_wait_share": down_wait / down_has if down_has > 0.0 else 0.0,
     }
