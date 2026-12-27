@@ -491,8 +491,9 @@ def test_a_walk_is_fitted_by_a_line_that_the_field_IS_CORRECTED_BY() -> None:
 def test_a_walk_measured_in_the_laboratory_bring_its_field_closer_to_what_was_measured(
     store: SqliteArtifactStore,
 ) -> None:
-    """The laboratory ships three measured walks. Fitting a field of the venue to one of them
-    leaves less error between the field and the walk than the field had uncorrected."""
+    """The laboratory ships three walks of synthetic reference data. Fitting a field of the venue
+    to one of them leaves less error between the field and the walk than the field had
+    uncorrected."""
     with TwinStore(store) as twin_store:
         seed_builtin_twin_catalog(twin_store)
     lab = VENUES["lab-studio"]
@@ -501,12 +502,14 @@ def test_a_walk_measured_in_the_laboratory_bring_its_field_closer_to_what_was_me
     grid = CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0)
     field = service.field(lab, grid, SCENES["lab-studio-patrol"].scenario)
     walk = service.measured_walk_of(lab, "walk-test-1", read)
-    assert walk and len(walk) > 20
+    assert walk and len(walk.points) > 20
 
     fit = service.fit_measured_bias(field, walk)
 
     assert fit.confidence_level is ConfidenceLevel.HYBRID_CALIBRATED
     assert fit.sample_count >= 20
-    model, observed = service._paired(field, walk)
-    uncorrected = float(np.mean(np.abs(np.asarray(observed) - np.asarray(model))))
-    assert fit.mae_db < uncorrected
+    # On the readings held out of the fit, the calibrated field is closer to the walk than the
+    # field was before any calibration; the walk says it is not a measurement.
+    assert fit.measurement_kind == "synthetic_reference"
+    assert fit.held_out_mae_db is not None and fit.uncalibrated_mae_db is not None
+    assert fit.held_out_mae_db < fit.uncalibrated_mae_db

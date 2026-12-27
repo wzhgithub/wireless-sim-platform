@@ -1,6 +1,6 @@
 """实验室 — the laboratory: a real site of 17.85 m by 6.90 m with a ``Live Site`` in it.
 
-The laboratory is the Digital Twin's calibrated place. Two of its six transmitting branches
+The laboratory is the Digital Twin's place to calibrate. Two of its six transmitting branches
 are the site's own RRUs, which are looked at and never changed; the partition they stand
 beside is the site's own as well. Four more branches, two robot dogs and the rest of the
 furniture are the twin's, and may be changed. What belongs to the site is written once, in
@@ -11,14 +11,19 @@ With the venue come fourteen precomputed fields:
 * eleven ray fields — the reference signal a terminal would receive at every point of a grid
   over the floor, for one branch or for several, at one height or another, with the partition
   or without it;
-* three measured walks, Test 1, Test 2 and Test 3, each a replay of the events a surveyor's
-  probe would report along a path through the laboratory.
+* three walks, Test 1, Test 2 and Test 3, in the layout of measured walks: each a replay of
+  the events a surveyor's probe would report along a path through the laboratory.
 
 None of these are recordings, and none is the output of Sionna RT. They are reference
 documents, computed here from the venue's own geometry by a plain model — a wave that loses
-with distance, and loses more behind a body — and each says so in its ``source_note``. A
-field traced by Sionna RT, or a walk from a measurement campaign, is imported through the
-same seam (:func:`store_lab_fields`) and replaces the reference one.
+with distance, and loses more behind a body — and each says so in its ``source_note``. The
+three walks are *synthetic reference data*: no measurement campaign has been connected yet, and
+each walk says so three ways, for a reader to see before it calibrates anything by them — in
+its ``name``, in its ``method``, which names what made it where a recorded walk's is empty
+(:func:`wsim.twin.coverage.measurement_kind_of`), and in its ``source_note``. The laboratory
+has therefore a calibration against reference data, and says so; it is not calibrated against
+a measurement. A field traced by Sionna RT, or a walk from a measurement campaign, is imported
+through the same seam (:func:`store_lab_fields`) and replaces the reference one.
 """
 
 from __future__ import annotations
@@ -85,7 +90,11 @@ from wsim.store.artifacts import OBJECTS_DIRNAME
 
 VENUE_ID = "lab-studio"
 VENUE_NAME = "实验室"
-VENUE_VERSION = "1.0.0"
+#: Version 1.1.0 marks its three walks as synthetic reference data, where 1.0.0 shipped them under
+#: the name of measured walks. A venue is stored under a version for the content it was first
+#: stored with, so a changed venue is shipped under a new version rather than under the old one,
+#: and a store seeded before keeps the earlier one beside it.
+VENUE_VERSION = "1.1.0"
 SCENARIO_ID = VENUE_ID
 BUNDLE_ID = "lab-studio-patrol"
 SEED = 7
@@ -148,19 +157,33 @@ DOG_ROUTES: Mapping[str, tuple[str, tuple[Position, ...]]] = {
 }
 _DOG_HEIGHT_M = 0.5
 
-#: The three measured walks: their id, their name, the path walked, whether it closes on
+#: What names the three walks, in the words the owner chose for them (``Q36`` of
+#: ``docs/design/redesign-deploy-ntn-grill.md``): they are synthetic reference data, made by a
+#: program, and no measurement campaign stands behind them.
+SYNTHETIC_REFERENCE_LABEL = "合成参考数据"
+#: What a walk's ``method`` says made it. A walk a campaign recorded has no ``method``: nobody
+#: computed it.
+SYNTHETIC_REFERENCE_METHOD = "synthetic_reference"
+
+#: The three walks: their id, where each one goes, the path walked, whether it closes on
 #: itself, and how far along it the surveyor gets, in rounds of it or in metres of it.
 _WALKS: tuple[tuple[str, str, tuple[Position, ...], bool, float], ...] = (
-    ("walk-test-1", "实测步行 Test 1：西侧机房", _WEST_LOOP, True, 2.0),
-    ("walk-test-2", "实测步行 Test 2：东侧机房", _EAST_LOOP, True, 2.0),
+    ("walk-test-1", "西侧机房", _WEST_LOOP, True, 2.0),
+    ("walk-test-2", "东侧机房", _EAST_LOOP, True, 2.0),
     (
         "walk-test-3",
-        "实测步行 Test 3：穿过隔断通道",
+        "穿过隔断通道",
         ((2.0, 5.05, 0.0), (16.0, 5.05, 0.0), (2.0, 5.05, 0.0)),
         False,
         1.0,
     ),
 )
+
+
+def _walk_name(index: int, where: str) -> str:
+    """What a walk is called, as the venue lists it and the console shows it."""
+    return f"{SYNTHETIC_REFERENCE_LABEL} Test {index}：{where}"
+
 
 #: How the surveyor walks, how often the probe reports, and when the walk began. The moment is
 #: a fixed one, as the collector's clock wrote it: never the present.
@@ -318,17 +341,17 @@ def _floor_line(path: Sequence[Position]) -> tuple[tuple[float, float], ...]:
 
 
 def _scenery() -> tuple[VenueSceneryItem, ...]:
-    """What is drawn in the laboratory and ignores a wave: the three measured walks, the
-    passage through the partition, and the name of each room."""
+    """What is drawn in the laboratory and ignores a wave: the three walks, the passage through
+    the partition, and the name of each room."""
     walks = tuple(
         scenery(
             field_id,
             "road",
-            name,
+            _walk_name(index, where),
             points=_floor_line(path),
             attributes={"colour": "#4477aa", "width_m": "0.2"},
         )
-        for field_id, name, path, _, _ in _WALKS
+        for index, (field_id, where, path, _, _) in enumerate(_WALKS, start=1)
     )
     passage = scenery(
         "passage",
@@ -352,8 +375,14 @@ def build_lab_venue() -> TwinVenue:
         for dog_id, (route_id, corners) in DOG_ROUTES.items()
     )
     walks = tuple(
-        route(field_id, name, path, closed_loop=closed, speed_mps=_PROBE_SPEED_MPS)
-        for field_id, name, path, closed, _ in _WALKS
+        route(
+            field_id,
+            _walk_name(index, where),
+            path,
+            closed_loop=closed,
+            speed_mps=_PROBE_SPEED_MPS,
+        )
+        for index, (field_id, where, path, closed, _) in enumerate(_WALKS, start=1)
     )
     return TwinVenue(
         venue_id=VENUE_ID,
@@ -786,10 +815,15 @@ def build_lab_ray_fields() -> tuple[LabField, ...]:
 
 
 def build_lab_measured_walks() -> tuple[LabField, ...]:
-    """The laboratory's three measured walks, as replays of what a surveyor's probe reports."""
+    """The laboratory's three walks, as replays of what a surveyor's probe would report.
+
+    They are synthetic reference data and are marked so: ``method`` names what made them, which
+    is what tells a calibration that it is not standing on a measurement.
+    """
     step_m = _PROBE_SPEED_MPS * _SECONDS_BETWEEN_READINGS
     fields: list[LabField] = []
-    for field_id, name, path, closed, extent in _WALKS:
+    for index, (field_id, where, path, closed, extent) in enumerate(_WALKS, start=1):
+        name = _walk_name(index, where)
         distance_m = path_length(path, closed=closed) * extent
         events: list[RealtimeEvent] = []
         for index in range(int(distance_m / step_m) + 1):
@@ -853,13 +887,14 @@ def build_lab_measured_walks() -> tuple[LabField, ...]:
                     name,
                     document,
                     kind="measured_walk",
-                    method="",
+                    method=SYNTHETIC_REFERENCE_METHOD,
                     frequency_hz=ACCESS_BAND[0],
                     source_note=(
-                        "A reference trace in the layout of the laboratory's"
-                        f" {name.split('：')[0]}, computed by"
-                        " presets_examples/venues/lab_studio.py:"
-                        " not a recording. Replace it with the campaign's export."
+                        f"Synthetic reference data ({SYNTHETIC_REFERENCE_LABEL}): a trace in the"
+                        f" layout of a measured walk through the laboratory's {where}, computed"
+                        " by presets_examples/venues/lab_studio.py from the venue's own geometry."
+                        " It is not a recording, and no measurement stands behind it. Replace it"
+                        " with the campaign's export."
                     ),
                 ),
                 document,
@@ -869,7 +904,7 @@ def build_lab_measured_walks() -> tuple[LabField, ...]:
 
 
 def build_lab_fields() -> tuple[LabField, ...]:
-    """Every field the laboratory ships: eleven ray fields, then three measured walks."""
+    """Every field the laboratory ships: eleven ray fields, then three walks of reference data."""
     return (*build_lab_ray_fields(), *build_lab_measured_walks())
 
 

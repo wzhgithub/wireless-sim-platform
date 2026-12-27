@@ -1,0 +1,389 @@
+"""The Calibration of a coverage field, its Hold-out Error, and the Data Origin of what the twin
+shows (seam S3).
+
+The measurements these are checked against are made here: readings laid on a computed field, off
+by a bias and a noise of the test's choosing, as a surveyor's walk through a venue would be. What
+the glossary calls them is used throughout: a Calibration is fitted on part of the measured points
+and its Hold-out Error is taken on the rest; a Data Origin says what stands behind a number.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any
+
+import numpy as np
+import pytest
+from test_engine_ref_twin.test_geometry_propagation import FakeSionnaRt, install
+
+from presets_examples.venues.lab_studio import VENUE_VERSION as LAB_VERSION
+from test_twin_services.test_estimator_and_coverage import (
+    GRID,
+    ONE_STATION,
+    SCENES,
+    VENUES,
+    empty_venue,
+    scene_of,
+)
+from wsim.contracts import PrecomputedFieldRef
+from wsim.contracts.enums import ConfidenceLevel
+from wsim.contracts.errors import SchemaValidationError
+from wsim.contracts.twin import BiasRegressionResponse, CoverageFieldResponse, CoverageGridSpec
+from wsim.store import SqliteArtifactStore
+from wsim.store.twin_store import TwinStore, seed_builtin_twin_catalog
+from wsim.twin.coverage import (
+    CoverageService,
+    MeasuredPoint,
+    MeasuredWalk,
+    measurement_kind_of,
+)
+from wsim.twin.estimator import LiveEstimator  # noqa: F401  (the catalog's scenes are valid for it)
+from wsim.twin.origin import DataOrigin, origin_of_field
+
+TWIN = "/api/v1/twin"
+#: The readings of one walk: one at every column of the grid's middle line, y = 0.
+COLUMNS = range(31)
+
+
+def given(error: float | None) -> float:
+    """An error the answer was to give: the test stops here when it gave none."""
+    assert error is not None
+    return error
+
+
+def field_of(**grid: Any) -> CoverageFieldResponse:
+    """A field of one station over the test grid, traced by ``grid['method']`` when named."""
+    spec = GRID.model_copy(update=grid) if grid else GRID
+    scene = scene_of(nodes=ONE_STATION, links=(("ue", "bs"),))
+    return CoverageService().field(empty_venue(), spec, scene.scenario)
+
+
+def walk_along(
+    field: CoverageFieldResponse, row: int, *, bias_db: float, noise_db: float
+) -> MeasuredWalk:
+    """A recorded walk along one row of ``field``: what the field says at every reading, off by
+    ``bias_db`` and a noise that alternates its sign from one reading to the next."""
+    min_x, _, min_y, _ = field.grid.bounds_m
+    return MeasuredWalk(
+        walk_id=f"walk-row-{row}",
+        measurement_kind="recorded",
+        points=tuple(
+            MeasuredPoint(
+                (
+                    min_x + column * field.grid.step_m,
+                    min_y + row * field.grid.step_m,
+                    field.grid.height_m,
+                ),
+                field.values[row][column] + bias_db + noise_db * (1.0 if column % 2 else -1.0),
+            )
+            for column in COLUMNS
+        ),
+    )
+
+
+# --------------------------------------------------------------------------
+# The Hold-out Error
+# --------------------------------------------------------------------------
+
+
+def test_when_the_bias_is_one_and_the_noise_small_THE_HOLD_OUT_ERROR_IS_NEAR_THE_FITTED_ONE() -> (
+    None
+):
+    """Two walks made with one bias: the line fitted on the first is as far from the second, which
+    it never saw, as from the first."""
+    field = field_of()
+    west = walk_along(field, 5, bias_db=-6.0, noise_db=0.2)
+    east = walk_along(field, 3, bias_db=-6.0, noise_db=0.2)
+
+    fit = CoverageService().fit_measured_bias(field, [west, east])
+
+    assert fit.held_out_by == "walk" and fit.held_out_count == 31 and fit.sample_count == 62
+    assert fit.slope == pytest.approx(1.0, abs=0.01) and fit.intercept_db == pytest.approx(
+        -6.0, abs=0.5
+    )
+    assert fit.mae_db == pytest.approx(0.2, abs=0.1)
+    assert fit.held_out_mae_db == pytest.approx(fit.mae_db, abs=0.15)
+    assert fit.held_out_rmse_db == pytest.approx(fit.rmse_db, abs=0.2)
+    # Before any Calibration the field was off by the bias on the walk held out; after it, by the
+    # noise alone.
+    assert fit.uncalibrated_mae_db == pytest.approx(6.0, abs=0.3)
+    assert fit.uncalibrated_rmse_db == pytest.approx(6.0, abs=0.3)
+    assert given(fit.uncalibrated_mae_db) > given(fit.held_out_mae_db)
+
+
+def test_when_the_held_out_walk_is_biased_differently_THE_HOLD_OUT_ERROR_IS_THE_LARGER() -> None:
+    """As the walks of the reference page are: the third walk lies about three decibels above the
+    line the first two give, and only the points held out can show it."""
+    field = field_of()
+    west = walk_along(field, 5, bias_db=-6.0, noise_db=0.2)
+    passage = walk_along(field, 3, bias_db=-3.0, noise_db=0.2)
+
+    fit = CoverageService().fit_measured_bias(field, [west, passage])
+
+    assert fit.held_out_by == "walk"
+    assert fit.mae_db == pytest.approx(0.2, abs=0.1)
+    assert fit.held_out_mae_db == pytest.approx(3.0, abs=0.4)
+    assert given(fit.held_out_mae_db) > fit.mae_db + 2.0
+    assert given(fit.held_out_rmse_db) > fit.rmse_db + 2.0
+
+
+def test_a_venue_with_one_walk_HAS_ITS_POINTS_HELD_OUT_BY_GROUP() -> None:
+    """One walk is cut along its order: the last third of its readings are held out, and the rest
+    are fitted on."""
+    field = field_of()
+    walk = walk_along(field, 5, bias_db=-6.0, noise_db=0.2)
+
+    fit = CoverageService().fit_measured_bias(field, walk)
+
+    assert fit.held_out_by == "group"
+    assert (fit.sample_count, fit.held_out_count) == (31, 10)
+    assert fit.mae_db == pytest.approx(0.2, abs=0.1)
+    assert fit.held_out_mae_db == pytest.approx(fit.mae_db, abs=0.15)
+    assert fit.uncalibrated_mae_db == pytest.approx(6.0, abs=0.3)
+
+
+def test_a_walk_too_short_to_hold_anyTHING_OUT_OF_REPORTS_NO_HOLD_OUT_ERROR() -> None:
+    field = field_of()
+    two_readings = walk_along(field, 5, bias_db=-6.0, noise_db=0.2)
+    two_readings = MeasuredWalk(two_readings.walk_id, two_readings.points[:2], "recorded")
+
+    fit = CoverageService().fit_measured_bias(field, two_readings)
+
+    assert (fit.sample_count, fit.held_out_count, fit.held_out_by) == (2, 0, None)
+    assert fit.held_out_mae_db is None and fit.uncalibrated_mae_db is None
+    assert fit.held_out_rmse_db is None and fit.uncalibrated_rmse_db is None
+
+
+def test_the_fields_the_fit_ALWAYS_HAD_KEEP_THEIR_NAMES_AND_WHAT_THEY_SAY() -> None:
+    """The line is the least-squares line over the points it was fitted on, worked out here on its
+    own; ``sample_count`` counts every reading on the grid; ``mae_db`` and ``rmse_db`` are that
+    line's errors on the fitted points; and a field corrected by the line is still made."""
+    field = field_of()
+    walk = walk_along(field, 5, bias_db=-6.0, noise_db=0.2)
+    service = CoverageService()
+
+    fit = service.fit_measured_bias(field, walk)
+
+    model = np.array([field.values[5][column] for column in range(21)])  # the first 21 of 31
+    observed = np.array([point.rsrp_dbm for point in walk.points[:21]])
+    slope, intercept = np.polyfit(model, observed, 1)
+    assert fit.slope == pytest.approx(slope) and fit.intercept_db == pytest.approx(intercept)
+    assert fit.sample_count == 31 and fit.held_out_count == 10
+    residuals = observed - (slope * model + intercept)
+    assert fit.mae_db == pytest.approx(float(np.abs(residuals).mean()))
+    assert fit.rmse_db == pytest.approx(float(np.sqrt((residuals**2).mean())))
+    total = float(((observed - observed.mean()) ** 2).sum())
+    assert fit.r_squared == pytest.approx(1.0 - float((residuals**2).sum()) / total)
+    assert fit.corrected_field_id == f"{field.field_id}-calibrated"
+    assert fit.confidence_level is ConfidenceLevel.HYBRID_CALIBRATED
+    corrected = service.field_of(fit.corrected_field_id or "")
+    assert corrected is not None and corrected.source == "measured_calibrated"
+    assert corrected.values[5][10] == pytest.approx(slope * field.values[5][10] + intercept)
+
+
+#: The answer of a fit as the gateway wrote it before the hold-out was reported: nine fields.
+WRITTEN_BEFORE: dict[str, Any] = {
+    "field_id": "coverage-lab-9d0f4c2b7a11",
+    "sample_count": 16,
+    "intercept_db": -7.1,
+    "slope": 1.49,
+    "r_squared": 0.9991,
+    "mae_db": 0.07,
+    "rmse_db": 0.08,
+    "corrected_field_id": "coverage-lab-9d0f4c2b7a11-calibrated",
+    "confidence_level": "hybrid_calibrated",
+}
+
+
+def test_a_fit_written_before_the_hold_out_WAS_REPORTED_READS_AS_IT_DID() -> None:
+    read = BiasRegressionResponse.model_validate_json(json.dumps(WRITTEN_BEFORE))
+
+    assert read.model_dump(mode="json", exclude_unset=True) == WRITTEN_BEFORE
+    assert read.field_id == WRITTEN_BEFORE["field_id"] and read.sample_count == 16
+    # What it does not say is said to be absent, not guessed: nothing was held out of it.
+    assert read.held_out_count == 0 and read.held_out_by is None
+    assert read.uncalibrated_mae_db is None and read.held_out_mae_db is None
+    assert read.measurement_kind is None
+
+
+# --------------------------------------------------------------------------
+# The Data Origin of a coverage field
+# --------------------------------------------------------------------------
+
+
+def without_sionna(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "sionna", None)
+    monkeypatch.setitem(sys.modules, "sionna.rt", None)
+
+
+def test_a_field_the_built_in_caster_computed_SAYS_SO_IN_THE_GLOSSARYS_TERMS() -> None:
+    field = field_of()
+
+    origin = origin_of_field(field)
+
+    assert field.source == "builtin_ray_caster"
+    assert origin == DataOrigin(kind="geometry", computed_by="builtin_ray_caster", is_estimate=True)
+    assert origin.asked_of is None and origin.fell_back is False
+
+
+def test_a_field_sionna_rt_traced_through_THE_ADAPTERS_STAND_IN_SAYS_SIONNA_RT_COMPUTED_IT(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch, FakeSionnaRt())
+
+    field = field_of(method="sionna_rt")
+    origin = origin_of_field(field)
+
+    assert field.source == "sionna_rt" and field.grid.method == "sionna_rt"
+    assert origin == DataOrigin(kind="geometry", computed_by="sionna_rt", is_estimate=True)
+    assert origin.fell_back is False
+
+
+def test_a_field_asked_of_sionna_rt_ON_A_HOST_WITHOUT_IT_SAYS_THE_BUILT_IN_CASTER_TRACED_IT(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fallback is in the answer of the field itself, and not only in a trace file's metadata:
+    who was asked and who computed it are both said."""
+    without_sionna(monkeypatch)
+
+    field = field_of(method="sionna_rt")
+    origin = origin_of_field(field)
+
+    assert field.grid.method == "sionna_rt" and field.source == "builtin_ray_caster"
+    assert origin.computed_by == "builtin_ray_caster" and origin.asked_of == "sionna_rt"
+    assert origin.fell_back is True and origin.kind == "geometry"
+
+
+def test_a_calibrated_field_STILL_SAYS_WHO_TRACED_THE_MODEL_UNDER_THE_CALIBRATION(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A field asked of Sionna RT on a host without it, then calibrated: the calibrated field is
+    not passed off as Sionna RT's."""
+    without_sionna(monkeypatch)
+    field = field_of(method="sionna_rt")
+    service = CoverageService()
+
+    fit = service.fit_measured_bias(field, walk_along(field, 5, bias_db=-6.0, noise_db=0.2))
+    corrected = service.field_of(fit.corrected_field_id or "")
+
+    assert corrected is not None
+    assert corrected.source == "measured_calibrated"
+    assert corrected.grid.method == "builtin_ray_caster"
+    assert origin_of_field(corrected).computed_by == "builtin_ray_caster"
+    assert origin_of_field(corrected).is_estimate is True
+
+
+# --------------------------------------------------------------------------
+# What the laboratory's walks are, and the Calibration of a field against them
+# --------------------------------------------------------------------------
+
+
+def lab_walks() -> list[PrecomputedFieldRef]:
+    lab = VENUES["lab-studio"]
+    return [ref for ref in lab.precomputed_fields if ref.kind == "measured_walk"]
+
+
+def test_the_walks_of_the_laboratory_ARE_MARKED_AS_SYNTHETIC_REFERENCE_DATA() -> None:
+    walks = lab_walks()
+
+    assert [ref.field_id for ref in walks] == ["walk-test-1", "walk-test-2", "walk-test-3"]
+    for ref in walks:
+        assert measurement_kind_of(ref) == "synthetic_reference"
+        assert ref.method == "synthetic_reference"
+        assert "合成参考数据" in ref.name and "实测" not in ref.name
+        assert "not a recording" in ref.source_note
+    assert VENUES["lab-studio"].version == LAB_VERSION == "1.1.0"
+
+
+def test_a_field_of_the_laboratory_IS_CALIBRATED_ON_ITS_WALKS_AND_SAYS_THEY_ARE_NOT_A_MEASUREMENT(
+    store: SqliteArtifactStore,
+) -> None:
+    """The laboratory's three walks are fitted two against one: the last is held out. The answer
+    says the venue is calibrated, and that what it was calibrated against is synthetic reference
+    data, which is not a measurement."""
+    with TwinStore(store) as twin_store:
+        seed_builtin_twin_catalog(twin_store)
+    lab = VENUES["lab-studio"]
+    read = lambda uri, digest: store.verify_file_sha256(uri, digest).read_bytes()  # noqa: E731
+    service = CoverageService()
+    field = service.field(
+        lab,
+        CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0),
+        SCENES["lab-studio-patrol"].scenario,
+    )
+
+    calibration = service.calibrate(field, lab, read)
+
+    assert calibration.calibrated is True and calibration.reason is None
+    assert calibration.measurement_kind == "synthetic_reference"
+    assert calibration.walk_count == 3
+    assert calibration.fit is not None
+    walks = service.walks_of(lab, read)
+    fit = calibration.fit
+    assert fit.held_out_by == "walk"
+    # The last walk is held out whole, and every reading of the three lies on the field's grid.
+    assert fit.held_out_count == len(walks[-1].points)
+    assert fit.sample_count == sum(len(walk.points) for walk in walks)
+    assert fit.measurement_kind == "synthetic_reference"
+    # The calibration brings the field closer on the walk it never saw, and that walk — through
+    # the partition's passage — is still farther from the line than the two it was fitted on.
+    assert given(fit.uncalibrated_mae_db) > given(fit.held_out_mae_db) > fit.mae_db
+    # What stands behind the field and behind what corrected it.
+    assert calibration.field_origin.computed_by == "builtin_ray_caster"
+    assert calibration.measurement_origin == DataOrigin(
+        kind="geometry",
+        computed_by="synthetic_reference",
+        is_estimate=False,
+        note="made by a program from the venue's own geometry: not a measurement",
+    )
+    assert calibration.fit.confidence_level is ConfidenceLevel.HYBRID_CALIBRATED
+
+
+def test_a_field_asked_for_calibrated_IS_ANSWERED_WITH_THE_CALIBRATION_AND_NOT_FITTED_AGAIN(
+    store: SqliteArtifactStore,
+) -> None:
+    with TwinStore(store) as twin_store:
+        seed_builtin_twin_catalog(twin_store)
+    lab = VENUES["lab-studio"]
+    read = lambda uri, digest: store.verify_file_sha256(uri, digest).read_bytes()  # noqa: E731
+    service = CoverageService()
+    field = service.field(
+        lab,
+        CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0),
+        SCENES["lab-studio-patrol"].scenario,
+    )
+
+    calibrated = service.calibrated_field(field, lab, read)
+    again = service.calibrated_field(field, lab, read)
+
+    assert calibrated.source == "measured_calibrated"
+    assert again is calibrated  # the calibration the service already held: nothing was fitted again
+    assert calibrated.values != field.values
+
+
+def test_where_no_measurement_EXISTS_THE_ANSWER_SAYS_THE_VENUE_IS_NOT_CALIBRATED() -> None:
+    field = field_of()
+    service = CoverageService()
+    read = lambda uri, digest: b""  # noqa: E731
+
+    calibration = service.calibrate(field, empty_venue(), read)
+
+    assert calibration.calibrated is False and calibration.reason == "no_measurement"
+    assert calibration.fit is None and calibration.measurement_kind is None
+    assert calibration.measurement_origin is None
+    with pytest.raises(SchemaValidationError) as refused:
+        service.calibrated_field(field, empty_venue(), read)
+    assert refused.value.details["reason"] == "venue_not_calibrated"
+    assert "not calibrated" in str(refused.value)
+
+
+def test_a_field_asked_for_without_calibration_CARRIES_NONE() -> None:
+    """A field as it is computed is nobody's calibration: it says who traced it, and no
+    measurement stands behind it."""
+    field = field_of()
+
+    assert field.source == "builtin_ray_caster"
+    assert field.confidence_level is ConfidenceLevel.MODEL_ASSUMPTION
+    assert origin_of_field(field).computed_by == "builtin_ray_caster"
+    assert "calibrat" not in origin_of_field(field).note

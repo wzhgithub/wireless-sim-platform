@@ -15,6 +15,7 @@ from test_gateway_and_cli.support import EngineProbe
 
 from plugins_examples.twin_algorithms import mc_fm_manifest
 from presets_examples.venues import build_builtin_catalog
+from presets_examples.venues.lab_studio import VENUE_VERSION as LAB_VERSION
 from wsim.contracts import (
     PluginKind,
     TwinSceneBundle,
@@ -82,7 +83,7 @@ def test_the_gateway_seeds_what_the_platform_ships_when_it_opens(as_alice: TestC
         "subject-4-3gpp",
         "high-speed-hetero",
     }
-    lab = as_alice.get("/api/v1/twin/venues/lab-studio/versions/1.0.0").json()
+    lab = as_alice.get(f"/api/v1/twin/venues/lab-studio/versions/{LAB_VERSION}").json()
     assert lab["venue"]["site_boundary"]["locked_node_ids"] == ["rru-live-1", "rru-live-2"]
     assert lab["sha256"] == sha256_canonical(lab["venue"])
 

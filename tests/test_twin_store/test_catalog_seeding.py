@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from presets_examples.venues import build_builtin_catalog, build_campus_binjiang_venue
+from presets_examples.venues.lab_studio import VENUE_VERSION as LAB_VERSION
 from wsim.contracts import ArtifactIntegrityError, TwinVenueRef, sha256_canonical
 from wsim.store import SqliteArtifactStore
 from wsim.store.twin_store import TwinStore, seed_builtin_twin_catalog
@@ -80,7 +81,7 @@ def test_the_laboratory_fields_are_in_the_store_and_named_by_its_venue(
     twin: TwinStore, artifact_store: SqliteArtifactStore
 ) -> None:
     seed_builtin_twin_catalog(twin)
-    lab = twin.get_venue("lab-studio", "1.0.0")
+    lab = twin.get_venue("lab-studio", LAB_VERSION)
 
     walks = [ref for ref in lab.precomputed_fields if ref.kind == "measured_walk"]
     assert len(walks) == 3
@@ -115,8 +116,8 @@ def test_what_the_platform_ships_belongs_to_no_user_and_so_every_user_sees_it(
     assert len(twin.list_venues(**alice)) == 5
     assert len(twin.list_scene_bundles(**alice)) == 11
     assert len(twin.list_terminology_profiles(**alice)) == 5
-    assert twin.get_venue("lab-studio", "1.0.0", **alice).name == "实验室"
-    assert twin.get_site_boundary("lab-studio", "1.0.0", **alice).locked_node_ids == (
+    assert twin.get_venue("lab-studio", LAB_VERSION, **alice).name == "实验室"
+    assert twin.get_site_boundary("lab-studio", LAB_VERSION, **alice).locked_node_ids == (
         "rru-live-1",
         "rru-live-2",
     )
