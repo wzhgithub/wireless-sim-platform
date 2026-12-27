@@ -343,6 +343,15 @@ scene or the plan at once.
   calibrated one and the tracer of the model under it. A venue with no walk is answered as not
   calibrated, the panel says 未校准 and offers no switch; each walk the venue ships is still fitted
   on its own for its chart, with the same errors per walk.
+- **A place is opened at its newest version.** The store keeps a version of a venue, and the name
+  of a scene, for the content each was first stored with, so a place stored again under a new
+  version — the laboratory's walks marked as synthetic reference data — ships its scene under a
+  name of its own, and a store seeded before keeps the earlier scene beside it. The console offers
+  a place at the newest version the gateway stores for it (`venueChoices`, versions compared as
+  numbers in `src/lib/version.ts`), and opens it with the scene that names that version
+  (`newestSceneOf`), never with the one kept under the earlier name; where two scenes of a place
+  share a name, the scene picker tells them apart by the version each names. The Calibration of a
+  field is asked of the version the field's answer names.
 - **A walk made by a program is marked so.** A walk whose `method` names what made it
   (`synthetic_reference`) is 合成参考数据 wherever the console names it — in the list of the
   venue's data, in the chart of the walks and in the word for what a calibration was made against

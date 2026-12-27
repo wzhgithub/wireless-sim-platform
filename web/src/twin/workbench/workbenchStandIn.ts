@@ -83,6 +83,8 @@ export interface StandInOptions {
   readonly sionnaInstalled?: boolean
   /** Other scenes the library holds besides the first. */
   readonly otherScenes?: readonly TwinSceneBundleJson[]
+  /** Other versions of the venue the gateway stores, as a store seeded before a place changed keeps its earlier version beside the newest. */
+  readonly otherVenues?: readonly TwinVenueJson[]
   /** What the gateway answers when a venue version is read; a status other than 200 is a refusal. */
   readonly venueStatus?: number
   /** What the gateway answers every request for the session's exact run with; the default queues a job. */
@@ -272,6 +274,9 @@ export class WorkbenchStandIn {
         ? { ...shipped, precomputed_fields: labFieldRefsFixture(), routes: [...shipped.routes, ...walkRoutesFixture()] }
         : shipped
     this.storedVenues.set(`${venue.venue_id}@${venue.version}`, { venue, sha256: "d".repeat(64), platform: true })
+    for (const other of options.otherVenues ?? []) {
+      this.storedVenues.set(`${other.venue_id}@${other.version}`, { venue: other, sha256: "d".repeat(64), platform: true })
+    }
     this.libraryScenes.set(this.library.bundle_id, this.library)
     this.knownScenes.set(this.library.bundle_id, this.library)
     for (const scene of options.otherScenes ?? []) {
@@ -447,13 +452,29 @@ export class WorkbenchStandIn {
     this.route("POST", "/api/v1/twin/coverage/bias-regression", (request) => this.fit(request))
     this.route("POST", "/api/v1/twin/compare", (request) => this.compare(request))
     this.route("POST", "/api/v1/twin/recommend-stations", (request) => this.recommend(request))
-    this.route("GET", `/api/v1/twin/venues/${this.library.venue.venue_id}/versions/${this.library.venue.version}`, () => {
-      if (this.options.venueStatus !== undefined && this.options.venueStatus !== 200) {
-        return notFound("venue")
-      }
-      const stored = this.venueStored(this.library.venue.venue_id, this.library.venue.version)
-      return stored === undefined ? notFound("venue") : answer(200, { venue: stored.venue, sha256: stored.sha256, owner_user_id: null, created_at: NOW })
-    })
+    for (const key of this.storedVenues.keys()) {
+      const [venueId, version] = key.split("@")
+      this.route("GET", `/api/v1/twin/venues/${venueId}/versions/${version}`, () => {
+        if (this.options.venueStatus !== undefined && this.options.venueStatus !== 200) {
+          return notFound("venue")
+        }
+        const stored = this.venueStored(venueId ?? "", version ?? "")
+        return stored === undefined ? notFound("venue") : answer(200, { venue: stored.venue, sha256: stored.sha256, owner_user_id: null, created_at: NOW })
+      })
+    }
+    this.route("GET", "/api/v1/twin/venues", () =>
+      answer(200, {
+        venues: [...this.storedVenues.values()].map((stored) => ({
+          venue_id: stored.venue.venue_id,
+          version: stored.venue.version,
+          name: stored.venue.name,
+          kind: stored.venue.kind,
+          sha256: stored.sha256,
+          owner_user_id: null,
+          created_at: NOW,
+        })),
+      }),
+    )
     this.route("POST", `/api/v1/twin/venues/${this.library.venue.venue_id}/gltf`, (request) => this.upload(request))
     for (let opened = 1; opened <= SESSION_POOL; opened += 1) {
       const id = SESSION_ID_OF(opened)
@@ -1002,7 +1023,8 @@ export class WorkbenchStandIn {
   // -- coverage, comparison, recommendation and files -------------------------------------------------
 
   /** Which scene a coverage field is computed for: a session's by `?session_id=`, else a scene by `?bundle_id=` or the library's first. */
-  private sceneFor(request: FakeRequest): { venueId: string } | FakeAnswer {
+  /** The venue a coverage field is computed for: the version of the scene the request names. */
+  private sceneFor(request: FakeRequest): { venueId: string; venueVersion: string } | FakeAnswer {
     const query = queryOf(request)
     const sessionId = query.get("session_id")
     if (sessionId !== null) {
@@ -1013,11 +1035,11 @@ export class WorkbenchStandIn {
       if (bodyOf(request)["venue_id"] !== session.venue.venue_id) {
         return notFound("twin session in this venue")
       }
-      return { venueId: session.venue.venue_id }
+      return { venueId: session.venue.venue_id, venueVersion: session.venue.version }
     }
     const bundleId = query.get("bundle_id")
     const scene = bundleId === null ? this.library : this.knownScenes.get(bundleId)
-    return scene === undefined ? notFound("scene") : { venueId: scene.venue.venue_id }
+    return scene === undefined ? notFound("scene") : { venueId: scene.venue.venue_id, venueVersion: scene.venue.version }
   }
 
   private coverage(request: FakeRequest): FakeAnswer {
@@ -1026,7 +1048,7 @@ export class WorkbenchStandIn {
       return scene
     }
     if (queryOf(request).get("calibrated") === "true") {
-      return this.calibratedCoverage(request, scene.venueId)
+      return this.calibratedCoverage(request, scene)
     }
     const grid = bodyOf(request)["grid"]
     const step = isRecord(grid) ? grid["step_m"] : undefined
@@ -1044,7 +1066,7 @@ export class WorkbenchStandIn {
     // The first field is `coverage-1`, however many the gateway has forgotten since.
     const index = this.fields.size + 1 + this.forgotten
     const computed = coverageFieldFixture(`coverage-${index}`, 0, method)
-    const field = { ...computed, grid: { ...computed.grid, method: asked } }
+    const field = { ...computed, venue_id: scene.venueId, venue_version: scene.venueVersion, grid: { ...computed.grid, method: asked } }
     this.fields.set(field.field_id, { field, venueId: scene.venueId })
     while (this.fields.size > KEPT_FIELDS) {
       const oldest = this.fields.keys().next().value
@@ -1058,8 +1080,9 @@ export class WorkbenchStandIn {
   }
 
   /** A field asked for calibrated: the field as computed with the Calibration against the venue's walks applied. A venue with no walk is refused. */
-  private calibratedCoverage(request: FakeRequest, venueId: string): FakeAnswer {
-    const stored = this.venueStored(venueId, this.venueVersionOf(venueId))
+  private calibratedCoverage(request: FakeRequest, scene: { venueId: string; venueVersion: string }): FakeAnswer {
+    const { venueId } = scene
+    const stored = this.venueStored(venueId, scene.venueVersion)
     if (stored === undefined || !stored.venue.precomputed_fields.some((field) => field.kind === "measured_walk")) {
       return invalid("the venue is not calibrated: it ships no measured walk", "venue_not_calibrated", { venue_id: venueId, cause: "no_measurement" })
     }
@@ -1069,19 +1092,10 @@ export class WorkbenchStandIn {
       return invalid("step_m is a number above 0", "grid_unbounded", { step_m: step })
     }
     const index = this.fields.size + 1 + this.forgotten
-    const field = coverageFieldFixture(`coverage-${index}-calibrated`, 3.2, "builtin_ray_caster")
+    const computed = coverageFieldFixture(`coverage-${index}-calibrated`, 3.2, "builtin_ray_caster")
+    const field = { ...computed, venue_id: venueId, venue_version: scene.venueVersion }
     this.fields.set(field.field_id, { field: { ...field, source: "measured_calibrated", confidence_level: "hybrid_calibrated" }, venueId })
     return answer(200, this.fields.get(field.field_id)?.field)
-  }
-
-  /** The version of a venue this stand-in stores, when it stores it. */
-  private venueVersionOf(venueId: string): string {
-    for (const [key, stored] of this.storedVenues) {
-      if (key.startsWith(`${venueId}@`)) {
-        return stored.venue.version
-      }
-    }
-    return this.library.venue.version
   }
 
   /** The Calibration of a field against every walk its venue ships; a venue that ships no walk is answered as not calibrated. */

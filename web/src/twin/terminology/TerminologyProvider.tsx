@@ -21,7 +21,8 @@ import { useGatewayClient } from "../../session/SessionContext"
 import { fetchTerminologyProfiles } from "../api/twinClient"
 import type { TerminologyProfileJson } from "../api/types"
 import { BUILTIN_TERMINOLOGY_PROFILES } from "./builtinProfiles"
-import { labelOf, profileKey, validateTerminologyProfile, versionIsOlder } from "./profiles"
+import { versionIsOlder } from "../../lib/version"
+import { labelOf, profileKey, validateTerminologyProfile } from "./profiles"
 import type { TerminologyValidation } from "./profiles"
 
 /** How the gateway's stored vocabularies stand: still being read, read, or not to be had. */

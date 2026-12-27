@@ -143,36 +143,6 @@ export function labelOf(profile: TerminologyProfileJson, term: string, fallback?
   return trustedLabel(profile, key) ?? trustedLabel(CANONICAL_PROFILE, key) ?? fallback ?? term
 }
 
-/**
- * A vocabulary's version as a sequence to compare by: its dot-separated numbers as numbers, so
- * that `1.10.0` follows `1.9.0`; a version that is not all numbers is kept after those, by its text.
- */
-export function versionOrder(version: string): readonly [number, readonly number[], string] {
-  const parts = version.split(".")
-  if (parts.every((part) => /^\d+$/.test(part))) {
-    return [0, parts.map(Number), ""]
-  }
-  return [1, [], version]
-}
-
-/** Whether `version` is older than `other`: an earlier sequence of numbers, or a text where the other has numbers. */
-export const versionIsOlder = (version: string, other: string): boolean => {
-  const [kind, numbers, text] = versionOrder(version)
-  const [otherKind, otherNumbers, otherText] = versionOrder(other)
-  if (kind !== otherKind) {
-    return kind > otherKind
-  }
-  const least = Math.min(numbers.length, otherNumbers.length)
-  for (let index = 0; index < least; index += 1) {
-    const mine = numbers[index] ?? 0
-    const theirs = otherNumbers[index] ?? 0
-    if (mine !== theirs) {
-      return mine < theirs
-    }
-  }
-  return numbers.length === otherNumbers.length ? text < otherText : numbers.length < otherNumbers.length
-}
-
 /** The key a vocabulary is told apart by: its id without regard to `-` and `_`, or to letter case. */
 export function profileKey(profileId: string): string {
   return profileId.toLowerCase().replace(/[-_]/g, "")

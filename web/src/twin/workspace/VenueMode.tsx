@@ -29,9 +29,10 @@ import { HIGH_SPEED_PRESET_ID, SHIPPED_VENUES } from "../architecture/shippedVen
 import { TerminalList } from "../panels/TerminalList"
 import { confidenceBoundary } from "../shared/ConfidenceBadge"
 import { buildTwinScene, linksOf } from "../shared/twinScene"
+import { walkIsSynthetic, walkKindWord } from "../workbench/useCoverageField"
 import { useCameraControls } from "../viewport3d/cameraControls"
 import { useTerminology } from "../terminology/TerminologyProvider"
-import { fetchRunHistory, fetchScene, fetchScenes } from "../workbench/workbenchApi"
+import { fetchRunHistory, fetchScene, fetchScenes, newestSceneOf } from "../workbench/workbenchApi"
 import type { TwinSceneBundleSummaryJson } from "../workbench/workbenchApi"
 import { initialDraft } from "../workbench/liveEditModel"
 import type { RunSummaryJson } from "../datacenter/datacenterApi"
@@ -151,8 +152,10 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
         if (current) {
           setScenes(listed)
         }
-        const first = listed[0]
-        if (first !== undefined) {
+        // The place is drawn from the scene that names its newest version, never from one a store
+        // seeded before kept under an earlier name.
+        const first = newestSceneOf(listed)
+        if (first !== null) {
           const read = await fetchScene(client, first.bundle_id)
           if (current) {
             setBundle(read.bundle)
@@ -341,11 +344,15 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
   const choosePlace = (next: string): void =>
     void navigate(next === HIGH_SPEED_PRESET_ID ? WORKSPACE_PART_PATH["high-speed"] : withQuery(WORKSPACE_PART_PATH.overview, { venue: next }))
 
+  const walks = precomputed.filter((item) => item.kind === "measured_walk")
+  const recorded = walks.filter((item) => !walkIsSynthetic(item)).length
+  const made = walks.filter(walkIsSynthetic).length
   const originItems = [
     { label: "场所", content: venue?.name ?? "—" },
     { label: "版本", content: chosen?.storedVersion ?? "—" },
     { label: "预计算场", content: String(precomputed.filter((item) => item.kind === "ray_field").length) },
-    { label: "实测步行", content: String(precomputed.filter((item) => item.kind === "measured_walk").length) },
+    // A walk made by a program is said to be one: it stands in for a measurement, and is none.
+    { label: "步行", content: walks.length === 0 ? "0（这个场所没有实测数据，因此未校准）" : `${String(recorded)} 次实测步行 · ${String(made)} 次合成参考数据` },
     {
       label: "数字的来源",
       content: "画面上没有引擎计算的结果。打开并计算后，数字由引擎给出，其置信级别写在场景说明里。",
@@ -482,7 +489,7 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
               {precomputed.slice(0, 12).map((item) => (
                 <tr key={item.field_id}>
                   <td className="text-foreground">{item.name === "" ? item.field_id : item.name}</td>
-                  <td className="text-xs">{item.kind === "ray_field" ? "射线场" : "实测步行"}</td>
+                  <td className="text-xs">{walkKindWord(item)}</td>
                   <td className="text-xs text-muted-foreground">{item.source_note}</td>
                 </tr>
               ))}

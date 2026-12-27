@@ -30,7 +30,7 @@ import { useGatewayClient } from "../../session/SessionContext"
 import { ErrorNotice } from "../../results/RequestStates"
 import { Button, LabeledField, Panel, SelectBox } from "../../ui/kit"
 import type { LiveEditPatchJson, TwinSceneBundleJson, TwinVenueJson as VenueJson, VenueObstacleJson } from "../api/types"
-import { fetchScene, fetchScenes, fetchVenueDocument, workbenchErrorMessage } from "../workbench/workbenchApi"
+import { fetchScene, fetchScenes, fetchVenueDocument, newestSceneOf, workbenchErrorMessage } from "../workbench/workbenchApi"
 import type { TwinSceneBundleSummaryJson } from "../workbench/workbenchApi"
 import type { LiveEditController } from "../workbench/useLiveEditSession"
 import { useLiveEditSession } from "../workbench/useLiveEditSession"
@@ -274,11 +274,18 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
     }
   }, [client, libraryAttempt])
 
+  // The scene to open: the one the address names; else, of the place the address names, the one
+  // that names the place's newest version — never the one a store seeded before kept under an
+  // earlier name, which names the earlier version; else the first of the library.
   const wantedBundleId =
     bundleId ??
-    scenes?.find((summary) => summary.venue_id === venueId)?.bundle_id ??
+    newestSceneOf((scenes ?? []).filter((summary) => summary.venue_id === venueId))?.bundle_id ??
     scenes?.[0]?.bundle_id ??
     null
+  // Two scenes of a place may share a name — the laboratory's, in a store seeded before its walks
+  // were marked — and are told apart in the picker by the version of the place each names.
+  const sceneLabel = (summary: TwinSceneBundleSummaryJson): string =>
+    (scenes ?? []).some((other) => other !== summary && other.name === summary.name) ? `${summary.name}（场所版本 ${summary.venue_version}）` : summary.name
 
   const chooseScene = (nextBundleId: string): void => {
     const next = new URLSearchParams(searchParams)
@@ -764,7 +771,7 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
               <SelectBox value={wantedBundleId ?? ""} disabled={scenes === null} onChange={(event) => chooseScene(event.target.value)}>
                 {(scenes ?? []).map((summary) => (
                   <option key={summary.bundle_id} value={summary.bundle_id}>
-                    {summary.name}
+                    {sceneLabel(summary)}
                   </option>
                 ))}
               </SelectBox>

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 import type { TerminologyProfileJson } from "../api/types"
 import { BUILTIN_TERMINOLOGY_PROFILES, CANONICAL_PROFILE_ID, CANONICAL_TERMS, PLAIN_PROFILE_ID } from "./builtinProfiles"
-import { labelOf, validateTerminologyProfile, versionIsOlder } from "./profiles"
+import { versionIsOlder } from "../../lib/version"
+import { labelOf, validateTerminologyProfile } from "./profiles"
 import { termKey } from "./termKey"
 
 /** Every vocabulary the console ships, the plain one first; and the five the design's table names after it. */

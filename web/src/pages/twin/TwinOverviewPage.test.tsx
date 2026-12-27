@@ -6,7 +6,7 @@ import { SessionProvider } from "../../session/SessionContext"
 import { FakeGateway } from "../../testing/fakeGateway"
 import { DIGESTS, engineBackendsFixture, venueFixture } from "../../twin/api/twinFixtures"
 import type { EngineBackendListResponseJson, TwinVenueListResponseJson, VenueKind } from "../../twin/api/types"
-import { parkLikeBundleFixture, workbenchBundleFixture, workbenchVenueFixture } from "../../twin/workbench/workbenchFixtures"
+import { labFieldRefsFixture, parkLikeBundleFixture, workbenchBundleFixture, workbenchVenueFixture } from "../../twin/workbench/workbenchFixtures"
 import {
   TWIN_ALGORITHMS_PATH,
   TWIN_DATACENTER_PATH,
@@ -364,6 +364,33 @@ describe("a core gateway in the place", () => {
     const core = screen.getByRole("list", { name: "核心网关" })
     expect(core.querySelectorAll("li")).toHaveLength(1)
     expect(core.textContent).toContain("core")
+  })
+})
+
+describe("the data a place ships, in the opening view", () => {
+  it("marks the walks a program made as synthetic reference data, and says the place has no measurement", async () => {
+    const gateway = new FakeGateway()
+    serveEnginesAndVenues(gateway)
+    const venueId = "lab-studio"
+    // The laboratory's three walks, as its venue ships them since its walks were marked: `method` names what made them.
+    const walks = labFieldRefsFixture().filter((field) => field.kind === "measured_walk")
+    gateway.answer("GET", `/api/v1/twin/venues/${venueId}/versions/1.1.0`, () => ({
+      status: 200,
+      body: { venue: workbenchVenueFixture({ venue_id: venueId, version: "1.1.0", precomputed_fields: walks }), sha256: "e".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" },
+    }))
+    gateway.answer("GET", "/api/v1/twin/scenes", () => ({ status: 200, body: { bundles: [] } }))
+    gateway.answer("GET", "/api/v1/twin/venues", () => ({
+      status: 200,
+      body: { venues: [{ venue_id: venueId, version: "1.1.0", name: "实验室", kind: "indoor_lab", sha256: "d".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" }] },
+    }))
+    renderOverview(gateway, `${TWIN_OVERVIEW_PATH}?venue=${venueId}`)
+    await screen.findByRole("heading", { level: 1, name: "数字孪生工作区" })
+
+    fireEvent.click(screen.getByRole("tab", { name: /^数据/ }))
+    await waitFor(() => expect(document.body.textContent).toContain("0 次实测步行 · 3 次合成参考数据"))
+    const table = screen.getByRole("table", { name: "场所随附的数据" })
+    expect(within(table).getAllByText("合成参考数据")).toHaveLength(3)
+    expect(within(table).queryByText("实测步行")).toBeNull()
   })
 })
 

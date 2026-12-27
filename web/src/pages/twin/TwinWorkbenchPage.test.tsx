@@ -23,6 +23,7 @@ import {
   workbenchBundleFixture,
   workbenchVenueFixture,
 } from "../../twin/workbench/workbenchFixtures"
+import { labFieldRefsFixture, walkRoutesFixture } from "../../twin/workbench/workbenchFixtures"
 import { readSceneBundleFile as readScene, sceneExportDocument as exportDocument } from "../../twin/workbench/workbenchApi"
 
 import { TwinWorkbenchPage } from "./TwinWorkbenchPage"
@@ -120,6 +121,33 @@ describe("opening the workbench", () => {
     expect(plan.querySelector('[data-obstacle-id="partition"]')).not.toBeNull()
     expect(plan.querySelector('[data-node-id="rru-live-1"]')).not.toBeNull()
     expect(screen.queryByText(/估算中/)).toBeNull()
+  })
+
+  it("opens the place with the scene that names its newest version, not the one a store seeded before kept under the earlier name", async () => {
+    // A store seeded before the laboratory's walks were marked keeps the scene lab-studio-patrol,
+    // which names version 1.0.0, beside the scene this build ships, which names 1.1.0; the gateway
+    // lists them by id, the kept one first.
+    const kept = workbenchBundleFixture({ bundle_id: "lab-studio-patrol", venue: { venue_id: "lab-studio", version: "1.0.0", sha256: "f".repeat(64) } })
+    const newest = workbenchBundleFixture({ bundle_id: "lab-studio-patrol-marked-walks", venue: { venue_id: "lab-studio", version: "1.1.0", sha256: "f".repeat(64) } })
+    const earlierVenue = workbenchVenueFixture({ version: "1.0.0", precomputed_fields: labFieldRefsFixture().map((field) => (field.kind === "measured_walk" ? { ...field, method: "" } : field)) })
+    const newestVenue = workbenchVenueFixture({ version: "1.1.0", precomputed_fields: labFieldRefsFixture(), routes: [...workbenchVenueFixture().routes, ...walkRoutesFixture()] })
+    const gateway = serveWorkbench({ bundle: kept, venue: earlierVenue, otherScenes: [newest], otherVenues: [newestVenue] })
+
+    await openWorkbench(gateway, "/twin/workbench?venue=lab-studio", { tab: "概览" })
+
+    // The session is opened on the scene that names the newest version, and the place is read at that version.
+    expect(bodyOf(sent(gateway, "POST", SESSIONS)[0])).toMatchObject({ bundle: { bundle_id: "lab-studio-patrol-marked-walks", venue: { version: "1.1.0" } } })
+    expect(sent(gateway, "GET", "/api/v1/twin/venues/lab-studio/versions/1.1.0").length).toBeGreaterThan(0)
+    expect(sent(gateway, "GET", "/api/v1/twin/venues/lab-studio/versions/1.0.0")).toHaveLength(0)
+    // The picker tells two scenes of one name apart by the version of the place each names.
+    const options = within(screen.getByRole("combobox", { name: "场景" })).getAllByRole("option").map((option) => option.textContent)
+    expect(options).toEqual(["实验室：工作台（场所版本 1.0.0）", "实验室：工作台（场所版本 1.1.0）"])
+
+    // The Calibration of the field is asked of the newest version's walks, which are marked as made by a program.
+    openTab("数据")
+    await waitFor(() => expect(sent(gateway, "POST", "/api/v1/twin/coverage/calibration").length).toBeGreaterThan(0))
+    expect(bodyOf(sent(gateway, "POST", "/api/v1/twin/coverage/calibration").at(-1))).toMatchObject({ venue_version: "1.1.0" })
+    expect(textOf(await screen.findByRole("status", { name: "校准依据" }))).toContain("合成参考数据")
   })
 
   it("says so when the gateway has no scene to open, and offers to try again", async () => {

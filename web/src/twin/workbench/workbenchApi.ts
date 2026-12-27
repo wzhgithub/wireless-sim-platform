@@ -20,6 +20,7 @@ import { GatewayError, GatewayUnreachableError, NotSignedInError } from "../../a
 import type { GatewayClient } from "../../api/gatewayClient"
 import { errorMessageOf } from "../../results/RequestStates"
 import type { SimulationMetricsSummaryJson } from "../../results/runData"
+import { newestOf } from "../../lib/version"
 import { twinVenuePath } from "../api/twinClient"
 import type {
   BiasRegressionRequestJson,
@@ -234,6 +235,20 @@ export function fetchScenes(client: GatewayClient, venueId?: string): Promise<re
   return client.request<TwinSceneBundleListResponseJson>("GET", `${SCENES_PATH}${query}`).then((answer) => answer.bundles)
 }
 
+
+/**
+ * Of a place's scenes, the one that names the venue's newest version; the first listed where two
+ * name the same version.
+ *
+ * A scene names its venue by version, and the store keeps a scene under a name for the content it
+ * was first stored with. A place stored again under a new version — the laboratory's walks marked
+ * as synthetic reference data — ships its scene under a name of its own, and a store seeded before
+ * keeps the earlier scene beside it. The place is opened with the scene that names its newest
+ * version, and never with the one the store kept under the earlier name.
+ */
+export function newestSceneOf(scenes: readonly TwinSceneBundleSummaryJson[]): TwinSceneBundleSummaryJson | null {
+  return newestOf(scenes, (scene) => scene.venue_version)
+}
 
 /** One saved scene, whole, with the digest it is stored under. */
 export function fetchScene(client: GatewayClient, bundleId: string): Promise<TwinSceneBundleResponseJson> {
