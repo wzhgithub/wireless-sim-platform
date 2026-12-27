@@ -603,13 +603,13 @@ as the owner stated it is from each satellite to each station.
 ### The fourth experiment, as run: the park over the two payloads
 
 The fourth experiment (ADR-0015, "Three milestones and four experiments"; Q28, Q29, Q44, Q45; the
-convention of the record's fifth round) is the second experiment's main case — the park's 25
-terminals by satellite alone, its traffic to the park's one `Feeder Station`, the policy of handover
-bound, the run of 2,260 s — over the two payloads, and with the station fed in two ways, so that
-the comparison is fair in both directions. The documents are `scenarios_examples/leo_regen/
-{transparent,regenerative}_{direct,relay}.yaml`, written from the second experiment's builder by
-`scenarios_examples/leo_regen/build.py`; `README.md` beside it says what each assumes, the budget
-and what was measured. What bears on the figures is this.
+convention of the record's fifth round) is the second experiment's main case — the park's terminals
+by satellite alone on the rebuilt park, their traffic to the park's one `Feeder Station` and by it
+to the core, the policy of handover bound, the run of 2,260 s — over the two payloads, and with the
+station fed in two ways, so that the comparison is fair in both directions. The documents are
+`scenarios_examples/leo_regen/{transparent,regenerative}_{direct,relay}.yaml`, written from the
+second experiment's builder by `scenarios_examples/leo_regen/build.py`; `README.md` beside it says
+what each assumes, the budget and what was measured. What bears on the figures is this.
 
 * **The payload.** Over the `Transparent Payload` (`starlink-gen1@1.0.0`) the satellite serving the
   park only amplifies and forwards: a terminal's packet is judged once, at the station, and only
@@ -619,72 +619,96 @@ and what was measured. What bears on the figures is this.
 * **Which satellites feed the station.** A `Feeder Station` has a few antennas and serves the
   satellites it tracks. In the *direct* cases the station is fed from the two satellites whose
   beams pass over the park, as in the second experiment. In the *relay* cases it is fed from one
-  satellite only, plane 17, satellite 19, which stands 1,603 km west of the park during the
-  passage — 13.4° up, above the constellation's minimum elevation — with its dish aimed there; the
-  satellites serving the park have no `Feeder Link` of their own, and a packet reaches the station
-  only over three `Inter-Satellite Link` s, from plane 20 to plane 17, each 523 km long. The chain
-  is declared from plane 20 alone: `sat-2`, in plane 67, serves the park in the second passage and
-  has no `Inter-Satellite Link` either, so in the relay cases it reaches no station.
+  satellite only in each passage, three planes west of the park's: plane 17, satellite 19, which
+  stands 1,603 km west of the park while `sat-1` serves it — 13.4° up, above the constellation's
+  minimum elevation — and plane 64, satellite 0, which stands 1,609 km away at 13.3° while `sat-2`
+  serves it; the station's one dish is aimed at the first and serves both, the second standing
+  0.4° from its aim. The satellites serving the park have no `Feeder Link` of their own, and a
+  packet reaches the station only over three `Inter-Satellite Link` s: from plane 20 over planes 19
+  and 18 to 17, and from plane 67 over planes 66 and 65 to 64, each link about 523 km long. The
+  experiment as it was first written declared the first chain alone, and `sat-2` reached no
+  station, so its relay cases lost the second passage for a reason the case did not mean; the
+  second chain is the first's counterpart in the mirrored sky of the second passage, and it has
+  been declared since the cases were written again on the rebuilt park.
 * **The radios the regenerative cases assume.** The satellites carry a feeder dish of 40 dBi, 60°
-  wide, aimed west and down at the park's region, transmitting at 40 dBm, and radios for their
-  links at 30 GHz — the uplink half of Ka band, apart from the feeder downlink's 20 GHz — at 30 dBm
-  with the antenna the constellation gives them. These are assumptions: the feeder antenna of a
-  regenerative satellite is not public.
+  wide at half power, transmitting at 40 dBm, and radios for their links at 30 GHz — the uplink half
+  of Ka band, apart from the feeder downlink's 20 GHz — at 30 dBm with the antenna the
+  constellation gives them. The dish is pointed 45° below the western horizon of the scenario's
+  frame, as the cases were first written; the engine holds a node's pointing fixed in that frame
+  and does not turn it towards a station, so the dish gives the station 33 dBi while a satellite is
+  over the park and the floor of its pattern, 20 dBi, while a satellite feeds the station from the
+  west. These are assumptions: the feeder antenna of a regenerative satellite is not public.
 
 The four runs were made with seed 42 on the machine the other satellite experiments were measured
 on (an Apple M4 Max with 128 GB, macOS 26.7) and archived; their figures are read by
 `scenarios_examples/leo_regen/measures.py` and kept in `scenarios_examples/results/
-leo_regen_measures.csv`. Each took between 463 and 592 s and between 4.8 and 6.1 GB, within the
-second experiment's budget of 1,200 s and 8 GB.
+leo_regen_measures.csv`. Each was given the second experiment's budget of 1,200 s and 8 GB, and
+each kept within it: the transparent direct case took 878 s and 7.00 GB, the regenerative direct
+1,193 s and 7.16 GB, the transparent relay 855 s and 4.79 GB, and the regenerative relay 1,186 s
+and 7.20 GB — the regenerative cases by a seventieth of the time, for their satellites carry three
+radios where a transparent satellite carries two, and the coupling is rebuilt over every pair of
+them ten times a second.
 
 | Measure | Transparent, station over the park | Regenerative, station over the park | Transparent, station fed from afar | Regenerative, station fed from afar |
 | --- | --- | --- | --- | --- |
-| Run | `run-bd35fa1487cd2cffe7b6d4b745753a53` | `run-cfcc1b2b769275962dd96a19490d125b` | `run-c038f1b08b8bd845e1857d29c6a51684` | `run-b8359236e3b1918fdc412706170c35ff` |
+| Run | `run-8921a69c6e98945c8146b07765b99135` | `run-0d6e6a356e03962078fb42cadf5d9f53` | `run-0c68fe87bdf74e32da2f4b1d15681f4e` | `run-35ee287bbdc8056e7c41f91c1085f6b3` |
 | Mean share of time with service | 0.0029 | 0.0029 | 0.0029 | 0.0029 |
-| Mean seconds without service, a terminal | 2,253.6 s | 2,253.6 s | 2,253.6 s | 2,253.6 s |
+| Mean seconds without service, a terminal | 2,253.5 s | 2,253.5 s | 2,253.5 s | 2,253.5 s |
 | Changes of satellite, a terminal | 1.00 | 1.00 | 1.00 | 1.00 |
-| Changes of beam, a terminal | 6.00 | 6.00 | 6.00 | 6.00 |
-| Throughput delivered, the park | 65 bit/s | 65 bit/s | 0 bit/s | 42 bit/s |
-| Delay of a delivered packet | 135.89 ms | 137.20 ms | — | 157.10 ms |
-| Share of packets lost | 0.9970 | 0.9970 | 1.0000 | 0.9981 |
-| Packets offered / delivered | 95,423 / 288 | 95,423 / 288 | 95,423 / 0 | 95,423 / 186 |
-| Hops of a delivered packet | 1.00 | 2.00 | — | 5.00 |
+| Changes of beam, a terminal | 5.95 | 5.95 | 5.95 | 5.95 |
+| Throughput delivered, the park | 109 bit/s | 109 bit/s | 0 bit/s | 109 bit/s |
+| Delay of a delivered packet | 35.98 ms | 36.84 ms | — | 50.25 ms |
+| Share of packets lost | 0.9973 | 0.9973 | 1.0000 | 0.9973 |
+| Packets offered / delivered | 176,692 / 479 | 176,692 / 479 | 176,692 / 0 | 176,692 / 479 |
+| Hops of a delivered packet | 2.00 | 3.00 | — | 6.00 |
+
+Beside them, the same four cases on the park before it was rebuilt — 25 terminals standing still,
+95,423 packets offered, the Feeder Station the end of the traffic, on the engine before the timing
+of the radio interface joined the satellite line — delivered 288 packets with the station over the
+park over either payload, at 135.89 ms when transparent and 137.20 ms when regenerative; nothing
+over the `Transparent Payload` with the station fed from afar; and 186, the first passage alone, at
+157.10 ms over the `Regenerative Payload`. The transparent direct case delivers 479 packets where
+the second experiment's record, in the section above, has 514: run under this engine, the second
+experiment's own document delivers the same 479 at the same 35.98 ms, and its control what it
+recorded, so the difference is the engine's — this engine reads the beams that judge a packet in
+the frame the geometry reads them in, and refuses more packets at the edge of the pattern.
 
 The README sets the measures out in full, with what each figure rests on; what they say:
 
-* **The service is no part of the payload's.** A terminal has service for 6.4 s of the 2,260 in
+* **The service is no part of the payload's.** A terminal has service for 6.5 s of the 2,260 in
   every case, with the same changes of satellite and of beam: the beams say where a terminal is
   served, and the payload whether the packets offered then reach the station.
-* **With the station fed from the satellites over the park, judging twice costs 1.3 ms and not a
-  packet.** Both payloads deliver the same 288 of the 95,423 packets offered — every packet that
-  goes on the air while a beam holds its terminal, 186 in the first passage and 102 in the second —
-  over one radio path for the `Transparent Payload` (135.89 ms, the second experiment's figure) and
-  two hops for the `Regenerative Payload` (137.20 ms).
-* **With the station fed from afar, the transparent payload carries nothing.** No packet goes on
-  the air. A `Transparent Payload` is one radio path and uses no `Inter-Satellite Link`, so a
-  terminal's only way to the station is a `Feeder Link` declared from the satellite that serves it,
-  and the relay cases declare one from plane 17 alone — the engine's way of saying a station fed
-  from afar, since it cannot place the station far from the park. Every packet is `NO_ROUTE` at its
-  terminal. The radio of that path stands as it does in the direct case — the station under the
+* **With the station fed from the satellites over the park, judging twice costs 0.9 ms and not a
+  packet.** Both payloads deliver the same 479 of the 176,692 packets offered — every packet that
+  goes on the air while a beam holds its terminal, 304 in the first passage and 175 in the second —
+  over one radio path for the `Transparent Payload` (35.98 ms) and two for the `Regenerative
+  Payload` (36.84 ms), the difference being the 3.00 ms a regenerative satellite takes to hand the
+  packet on from a slot of its own; each then rides the station's backhaul to the core.
+* **With the station fed from afar, the transparent payload carries nothing.** No packet goes on the
+  air. A `Transparent Payload` is one radio path and uses no `Inter-Satellite Link`, so a terminal's
+  only way to the station is a `Feeder Link` declared from the satellite that serves it, and the
+  relay cases declare none from the satellites over the park — the engine's way of saying a station
+  fed from afar, since it cannot place the station far from the park. Every packet is `NO_ROUTE` at
+  its terminal. The radio of that path stands as it does in the direct case — the station under the
   satellites over the park, 550 km from them and in their beams, in the same band — so it is the
   declaration that stops it and not the satellite's antenna, the range or the band; what the aim of
-  the station's single dish would cost on top of that, 30 dB and most of the passage, is in the
-  README. From plane 17 itself a `Transparent Payload` could not feed the station at all: its
-  feeder transmission goes out through the beams that serve the ground, and the station stands
-  1,603 km from the point beneath that satellite.
-* **The regenerative payload carries every packet it is given a way for, and its delay is the
-  delay of its legs.** The 186 packets of the first passage — the same 186 the direct cases deliver
-  — travel five legs, judged on each: the uplink, three `Inter-Satellite Link` s that carry all
-  without a failure, and the `Feeder Link` of 1,603 km, the weak leg at 9.2 dB, where 26 packets
-  go again and none is lost. The mean delay is 157.10 ms against 143.43 ms for the same packets
-  over the regenerative direct case, and the least delay 17.82 ms against 5.32 ms: 8.7 ms over the
-  three links and 3.8 ms more on the longer feeder leg. The 102 packets of the second passage are
-  carried by neither payload in the relay cases, for the chain is declared from plane 20 alone and
-  the satellite that serves the park then reaches no station — the case's declaration, and not the
-  radio's.
+  the station's single dish would cost on top of that, 30 dB and four transmissions of fifteen sent
+  again, is in the README, and for one pedestrian's passage no packet.
+* **The regenerative payload carries every packet it is given a way for, in each passage, and its
+  delay is the delay of its legs.** All 479 — the same 304 and 175 the direct cases deliver —
+  travel six legs, judged on each: the uplink, three `Inter-Satellite Link` s that carry all 1,437
+  transmissions without a failure at −66.4 dBm and 22.6 dB, the `Feeder Link` of about 1,600 km, and
+  the backhaul. That `Feeder Link` is the weak leg at −79.8 dBm and 9.2 dB, where the direct case
+  has −56 dBm and 33 dB: 11 dB of it is the range and 13 dB the satellite's feeder dish, which
+  points away from the station and gives it the floor of its pattern; 62 of its 541 transmissions
+  fail and are sent again, and none of the 479 is lost. The mean delay is 50.25 ms against 36.84 ms
+  when the satellite forwards straight down: 2.91 ms to the first link and 3.00 ms to each of the
+  next two, and 7.54 ms on the long `Feeder Link` against 3.00 ms on the direct one; the least
+  delay of each run, 18.78 ms against 6.30 ms, shows the same 12.5 ms without the wait of the
+  VSAT's frame, which sets the mean in every case.
 
 What the experiment does not measure: a `Feeder Station` far from the terminals, which the engine
-cannot place soundly (below); a link cut, for the chain declares one way only — that the traffic
+cannot place soundly (below); a link cut, for each chain declares one way only — that the traffic
 takes another way at the next reading of the rule is shown by the engine's test,
 `tests/test_satellite/test_satellite_routing.py`, and not by a full run; the packets a station
 sends down to the terminals, which the park's traffic does not have; and the other shells of the
@@ -725,7 +749,16 @@ constellation, by the convention of the record's fourth round.
   its reach — the path stands only while the station stands in one of them. A satellite in service
   beams to its gateways with an antenna of its own. The `Regenerative Payload` has one, the radio
   the scenario mounts on its `feeder` interface; whether the `Transparent Payload` is given one is
-  for the owner to decide.
+  for the owner to decide. A third thing is how that radio is pointed. The engine holds a node's
+  pointing fixed in the frame of the scenario, in orbit as on the ground, and does not turn an
+  antenna towards the node it serves. The fourth experiment's feeder dish is pointed as its cases
+  first pointed it, 45 degrees below the western horizon, so the station stands 45 degrees off its
+  axis while a satellite is over the park and behind it while a satellite feeds the station from
+  the west, at the floor of the pattern; the relay cases carry their `Feeder Link` there, at −79.8
+  dBm and 9.2 dB, and send 62 of its 541 transmissions again. A satellite in service aims its
+  feeder antenna at the gateway it feeds; to point the cases' dish at the station would give the
+  direct cases 7 dB more on that leg and the relay cases 20 dB more, and it is a change to the
+  experiment's assumptions, so it is left as it is for the owner to decide.
 * **The antenna of an `Inter-Satellite Link` is one number.** The constellation gives each end of a
   link a gain — 40 dBi by default, an assumption — that the link has towards its other end and
   nothing else says; the pattern of a steerable aperture, and how far it rejects a satellite it is
