@@ -54,6 +54,7 @@ PRIMITIVES_OF_THE_PYTHON_ENGINE = frozenset(
     {
         "mob.static.v1",
         "mob.linear.v1",
+        "mob.waypoints.v1",
         "mac.tdma.v1",
         "mac.csma.v1",
         "mac.tx_only.v1",
@@ -73,6 +74,7 @@ PRIMITIVES_OF_THE_PYTHON_ENGINE = frozenset(
 BUNDLE_IDS = (
     "campus-binjiang-riverfront",
     "campus-small-walk",
+    "campus-walk",
     "lab-studio-patrol",
     "factory-demo-agv-inspection",
     "factory-demo-field-reconstruction",
@@ -82,7 +84,7 @@ BUNDLE_IDS = (
     "high-speed-hetero",
 )
 
-FACTORY_DEMONSTRATIONS = BUNDLE_IDS[3:8]
+FACTORY_DEMONSTRATIONS = BUNDLE_IDS[4:9]
 
 
 @pytest.fixture(scope="module")
@@ -154,13 +156,14 @@ def uplinks(spec: ScenarioSpec, terminal_id: str, stations: set[str]) -> list[st
 # -- every scene -----------------------------------------------------------
 
 
-def test_nine_scenes_are_shipped_for_the_five_venues(
+def test_ten_scenes_are_shipped_for_the_six_venues(
     bundles: Mapping[str, TwinSceneBundle],
 ) -> None:
     assert list(bundles) == list(BUNDLE_IDS)
     assert [bundle.venue.venue_id for bundle in bundles.values()] == [
         "campus-binjiang",
         "campus-small",
+        "campus-walk",
         "lab-studio",
         *["factory-demo"] * 5,
         "high-speed-hetero",

@@ -1,6 +1,6 @@
 """Seam S1 and Seam S3 — the venues the platform ships.
 
-Four ``Twin Venue`` documents come with the Digital Twin, and a fifth with the High-Speed
+Five ``Twin Venue`` documents come with the Digital Twin, and a sixth with the High-Speed
 Heterogeneous Network simulation. Each is built by plain deterministic code, so the tests
 below say what each venue holds, and that building it twice gives one document with one
 digest.
@@ -20,6 +20,7 @@ from presets_examples.venues import (
     build_builtin_catalog_fresh,
     build_campus_binjiang_venue,
     build_campus_small_venue,
+    build_campus_walk_venue,
     build_factory_venue,
     build_lab_fields,
     build_lab_venue,
@@ -44,6 +45,7 @@ from wsim.store import SqliteArtifactStore
 VENUE_BUILDERS: Mapping[str, Callable[[], TwinVenue]] = {
     "campus-binjiang": build_campus_binjiang_venue,
     "campus-small": build_campus_small_venue,
+    "campus-walk": build_campus_walk_venue,
     "lab-studio": build_lab_venue,
     "factory-demo": build_factory_venue,
     "high-speed-hetero": build_high_speed_venue,
@@ -60,12 +62,13 @@ def inside(venue: TwinVenue, position: tuple[float, ...]) -> bool:
 # -- what is shipped --------------------------------------------------------
 
 
-def test_the_platform_ships_four_twin_venues_and_the_corridor_of_the_high_speed_preset() -> None:
+def test_the_platform_ships_five_twin_venues_and_the_corridor_of_the_high_speed_preset() -> None:
     venues = build_all_builtin_venues()
 
     assert [(venue.venue_id, venue.kind) for venue in venues] == [
         ("campus-binjiang", VenueKind.CAMPUS_3D),
         ("campus-small", VenueKind.CAMPUS_3D),
+        ("campus-walk", VenueKind.CAMPUS_3D),
         ("lab-studio", VenueKind.INDOOR_LAB),
         ("factory-demo", VenueKind.FACTORY),
         ("high-speed-hetero", VenueKind.HIGH_SPEED_CORRIDOR),
@@ -73,6 +76,7 @@ def test_the_platform_ships_four_twin_venues_and_the_corridor_of_the_high_speed_
     assert [venue.name for venue in venues] == [
         "滨江科创园",
         "小园区",
+        "步行园区",
         "实验室",
         "厂房",
         "高速异构走廊",
@@ -80,7 +84,14 @@ def test_the_platform_ships_four_twin_venues_and_the_corridor_of_the_high_speed_
     # The park was rebuilt from the reference page after it was first shipped, and a stored
     # version of a venue keeps the content it was first stored with: the rebuilt park is a
     # version of its own.
-    assert [venue.version for venue in venues] == ["2.0.0", "1.0.0", "1.0.0", "1.0.0", "1.0.0"]
+    assert [venue.version for venue in venues] == [
+        "2.0.0",
+        "1.0.0",
+        "1.0.0",
+        "1.0.0",
+        "1.0.0",
+        "1.0.0",
+    ]
 
 
 @pytest.mark.parametrize("venue_id", list(VENUE_BUILDERS))

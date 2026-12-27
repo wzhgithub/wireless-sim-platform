@@ -39,19 +39,20 @@ CSRF_HEADER = "X-CSRF-Token"
 
 
 def test_the_gateway_seeds_what_the_platform_ships_when_it_opens(as_alice: TestClient) -> None:
-    """Four venues of the Digital Twin and the corridor of the high-speed preset, nine scenes and
+    """Five venues of the Digital Twin and the corridor of the high-speed preset, ten scenes and
     five vocabularies are there for the first user who asks."""
     venues = as_alice.get("/api/v1/twin/venues").json()["venues"]
     assert {venue["venue_id"] for venue in venues} == {
         "campus-binjiang",
         "campus-small",
+        "campus-walk",
         "lab-studio",
         "factory-demo",
         "high-speed-hetero",
     }
     assert all(venue["owner_user_id"] is None for venue in venues)
     scenes = as_alice.get("/api/v1/twin/scenes").json()["bundles"]
-    assert len(scenes) == 9 and all(scene["owner_user_id"] is None for scene in scenes)
+    assert len(scenes) == 10 and all(scene["owner_user_id"] is None for scene in scenes)
     profiles = as_alice.get("/api/v1/twin/terminology").json()["profiles"]
     assert {profile["profile"]["profile_id"] for profile in profiles} == {
         "canonical",
