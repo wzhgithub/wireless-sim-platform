@@ -24,6 +24,7 @@ from wsim.contracts.enums import (
     JobStatus,
     KnobTargetLevel,
     LinkRole,
+    LoadLevel,
     MaterializedIrKind,
     NodeRole,
     OutOfRangePolicy,
@@ -40,7 +41,7 @@ if TYPE_CHECKING:
     # A ``Constellation`` is a document apart from the ``ScenarioSpec`` (ADR-0015) and is defined
     # beside the models of the twin, which import this module: it is named here as a string and
     # bound to the ``BuildPlan`` at the foot of ``wsim.contracts.constellation``.
-    from wsim.contracts.constellation import Constellation
+    from wsim.contracts.constellation import Constellation, PayloadKind
 
 
 class FrozenModel(BaseModel):
@@ -461,6 +462,23 @@ class ScenarioSpec(FrozenModel):
     Plugin`` reads it as the observable ``satellite_timing_advance_residual_s``. It applies to a
     Radio Interface that declares the timing under ``ntn_timing`` of its MAC primitive.
     """
+    satellite_routing_interval_s: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    """How often the rule of routing of a ``Constellation`` with a ``Regenerative Payload`` is
+    computed again, in seconds.
+
+    ``None`` is one second: the engine computes each satellite's next hop towards each ``Feeder
+    Station`` over the ``Inter-Satellite Link`` s at that cadence and not at every slot
+    (ADR-0015, "Inter-satellite links and their routing"). The rule is the constellation's, never
+    a ``Control Policy Plugin``'s; this says only how often it is looked at.
+    """
+
+    # The Load Level (Q37). The field has a default, and is left out of what a scenario writes
+    # while it is ``None`` (by the serializer below), so that a scenario written before it reads
+    # as it did and keeps the digest it had.
+    load_level: LoadLevel | None = None
+    """The ``Load Level`` the scenario's traffic was built for, when it states one (Q37); ``None``
+    when it does not. The engine does not read it: it scales nothing, and a preset that offers
+    several levels builds a scenario for each."""
 
     @model_serializer(mode="wrap")
     def _leave_out_what_a_scenario_does_not_name(
@@ -478,6 +496,10 @@ class ScenarioSpec(FrozenModel):
                 written.pop("doppler_residual_hz", None)
             if self.timing_advance_residual_s is None:
                 written.pop("timing_advance_residual_s", None)
+            if self.satellite_routing_interval_s is None:
+                written.pop("satellite_routing_interval_s", None)
+            if self.load_level is None:
+                written.pop("load_level", None)
         return written
 
 
@@ -767,6 +789,14 @@ class RunManifest(FrozenModel):
     constellation the run does not name is — so that a manifest recorded before the measures
     existed is written back as it was.
     """
+    satellite_payload: PayloadKind | None = None
+    """The payload of the satellites of the ``Constellation`` the run was made with: a
+    ``Transparent Payload`` or a ``Regenerative Payload`` (ADR-0015, "Two payloads").
+
+    ``None`` for a run on the ground, and then left out of what the manifest writes. A run over a
+    ``Regenerative Payload`` is judged at the satellite and again on each leg beyond it, so a
+    result names the payload it was made under.
+    """
     # Data Origin (ADR-0016). Every field below has a default, so that a manifest recorded
     # before it existed reads as it always did.
     tracers: tuple[Tracer, ...] = ()
@@ -801,6 +831,8 @@ class RunManifest(FrozenModel):
                 written.pop("constellation_ref", None)
             if not self.terminal_service:
                 written.pop("terminal_service", None)
+            if self.satellite_payload is None:
+                written.pop("satellite_payload", None)
         return written
 
 

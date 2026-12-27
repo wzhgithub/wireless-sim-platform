@@ -23,7 +23,7 @@ import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -79,6 +79,7 @@ from wsim.engine_ref.primitives import (
     TdmaParams,
     TrafficModel,
     TxOnlyParams,
+    UlGrantParams,
     WaypointMobility,
     build_antenna,
     build_mac,
@@ -87,6 +88,9 @@ from wsim.engine_ref.primitives import (
 from wsim.runtime.lineage import PacketLineageTracker
 from wsim.runtime.trace import TraceEvent, packet_record_order
 from wsim.store.rng import SeededRng
+
+if TYPE_CHECKING:
+    from wsim.engine_ref import inter_satellite
 
 NDArrayF = npt.NDArray[np.float64]
 
@@ -125,8 +129,9 @@ class PacketStore(Protocol):
     """What the engine needs of a Radio Interface's packets waiting for transmission.
 
     Packets join at the end and are taken in the order they queued. Most interfaces keep a list;
-    one that schedules ``Physical Resource Blocks`` keeps :class:`~wsim.engine_ref.prb.LinkQueues`,
-    which also hands out the first packet of one link without walking the rest.
+    one that schedules ``Physical Resource Blocks``, or that waits for a station to grant them,
+    keeps :class:`~wsim.engine_ref.prb.LinkQueues`, which also hands out the first packet of one
+    link without walking the rest.
     """
 
     def append(self, packet: QueuedPacket) -> None: ...
@@ -313,10 +318,17 @@ class NodeRuntime:
     #: ``True`` for a ``Satellite Node`` of a constellation whose payload is transparent: it
     #: forwards a packet to the ground without judging it, and a route may pass through it.
     transparent_payload: bool = False
+    #: ``True`` for a ``Satellite Node`` of a constellation whose payload is regenerative: it
+    #: carries the ``Base Station`` on board, judges a packet where it arrives and forwards it
+    #: on to its next leg by the rule of the constellation (ADR-0015;
+    #: :mod:`wsim.engine_ref.inter_satellite`).
+    regenerative_payload: bool = False
 
     @property
     def forwards(self) -> bool:
-        return self.role in FORWARDING_ROLES
+        # A Regenerative Payload is a Base Station: it forwards a packet between its Radio
+        # Interfaces, judging a hop at each, as a relay on the ground does.
+        return self.role in FORWARDING_ROLES or self.regenerative_payload
 
     @property
     def is_satellite(self) -> bool:
@@ -344,7 +356,7 @@ class InterfaceRuntime:
     interface_id: str
     spec: RadioInterfaceSpec
     antenna: AntennaModel
-    mac: TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams
+    mac: TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams | UlGrantParams
     channel_mode: ChannelAuthorityMode
     center_freq_hz: float
     tx_power_dbm: float
@@ -371,7 +383,8 @@ class InterfaceRuntime:
     slot_table_epoch: int = 0
     busy_wait_s: float = 0.0
     rng: SeededRng | None = None
-    #: Scheduler state of an interface mounting ``mac.prb_ofdma.v1``; ``None`` on every other.
+    #: Scheduler state of an interface that plans slots of blocks — one mounting
+    #: ``mac.prb_ofdma.v1``, or a station mounting ``mac.ul_grant.v1``; ``None`` on every other.
     prb: prb.PrbState | None = None
     #: The timing of the radio interface of Release 17, where the interface declares it under
     #: ``ntn_timing`` of its MAC and the scenario names a ``Constellation`` (ADR-0015, "The timing
@@ -410,7 +423,7 @@ class InterfaceRuntime:
 
     @property
     def max_tx_attempts(self) -> int:
-        if isinstance(self.mac, (TdmaParams, CsmaParams, PrbOfdmaParams)):
+        if isinstance(self.mac, (TdmaParams, CsmaParams, PrbOfdmaParams, UlGrantParams)):
             return self.mac.max_tx_attempts
         return 1
 
@@ -474,6 +487,10 @@ class SimulationWorld:
         #: The ``Satellite Node`` s of the world and what the ground observes of them (see
         #: :mod:`wsim.engine_ref.satellites`); empty for a scenario on the ground.
         self.satellites: satellites.SatelliteGeometry
+        #: The rule of routing over the ``Inter-Satellite Link`` s of a ``Regenerative Payload``
+        #: (:mod:`wsim.engine_ref.inter_satellite`); ``None`` for a transparent constellation and
+        #: for a scenario on the ground.
+        self.satellite_routing: inter_satellite.InterSatelliteRouting | None = None
         self.irs = irs
         self._queue: list[tuple[float, int, int, str, Any]] = []
         self._sequence = 0
@@ -506,8 +523,11 @@ class SimulationWorld:
                     self.seed, f"csma/{interface.node.node_id}/{interface.interface_id}"
                 )
         self._build_links()
-        # The timing of the radio interface is declared on an interface and read over its links.
+        # The two parts of the satellite line, joined: the timing of the radio interface is declared
+        # on an interface and read over its links (Release 17), and the rule of routing of a
+        # ``Regenerative Payload`` is read from the same links. Neither reads the other's state.
         ntn_timing.attach(self)
+        self._build_routing()
         self._assign_tdma_slots()
         faults.build_jammers(self)
         traffic.build_flows(self)
@@ -558,6 +578,11 @@ class SimulationWorld:
                     and self.plan.constellation is not None
                     and self.plan.constellation.payload == "transparent"
                 ),
+                regenerative_payload=(
+                    profile.role is NodeRole.SATELLITE
+                    and self.plan.constellation is not None
+                    and self.plan.constellation.is_regenerative
+                ),
             )
             self.nodes[node_id] = node
             for interface_spec in sorted(profile.interfaces, key=lambda item: item.interface_id):
@@ -591,7 +616,7 @@ class SimulationWorld:
                         details={"per_table_ref": reference, "target_id": interface.target_id},
                     )
                 interface.per_table = table
-                if isinstance(interface.mac, PrbOfdmaParams):
+                if isinstance(interface.mac, (PrbOfdmaParams, UlGrantParams)):
                     prb.attach(interface)
                 node.interfaces[interface.interface_id] = interface
         self.interfaces = sorted(
@@ -627,6 +652,33 @@ class SimulationWorld:
             interface.may_transmit = bool(
                 self.logical.outgoing_from((interface.node.node_id, interface.interface_id))
             )
+
+    def _build_routing(self) -> None:
+        """Read the rule of routing of a ``Regenerative Payload`` for this world, and its table
+        at the start of the run; arm the cadence the scenario names.
+
+        The table is the rule read at an instant — a function of the ephemerides, the links the
+        scenario declares and the time — so it is state of this run alone and a run that resumes
+        reads it again where the checkpoint stood (ADR-0015, "Inter-satellite links and their
+        routing")."""
+        from wsim.engine_ref.inter_satellite import (
+            SATELLITE_ROUTING_EVENT,
+            InterSatelliteRouting,
+            next_routing_instant,
+        )
+
+        constellation = self.plan.constellation
+        if constellation is None or not constellation.is_regenerative:
+            return
+        routing = InterSatelliteRouting(self)
+        routing.update(self.now)
+        self.satellite_routing = routing
+        self.schedule(
+            next_routing_instant(self.now, routing.interval_s),
+            PRIORITY_STATE,
+            SATELLITE_ROUTING_EVENT,
+            None,
+        )
 
     def _assign_tdma_slots(self) -> None:
         """Automatic TX slots: each TDMA Radio Interface takes its rank modulo the frame."""
@@ -903,7 +955,8 @@ class SimulationWorld:
             extra["satellite_carrier_doppler_residual_hz"] = {
                 satellite_id: 0.0 if residual is None else residual for satellite_id in shift
             }
-        # The blocks the PRB interfaces of the view allocated in the slot each planned last.
+        # The blocks the interfaces of the view that schedule slots allocated in the slot each
+        # planned last.
         used, total, share = prb.utilization(interfaces)
         extra.update({"prb_used": used, "prb_total": total, "prb_utilization": share})
         if total:
@@ -940,7 +993,7 @@ class SimulationWorld:
 
 def _handlers() -> dict[str, Callable[[SimulationWorld, Any], None]]:
     """Event kind -> handler, resolved lazily to keep module imports acyclic."""
-    from wsim.engine_ref import faults, interference, knob_runtime, mac, traffic
+    from wsim.engine_ref import faults, inter_satellite, interference, knob_runtime, mac, traffic
 
     return {
         "tx_end": mac.on_tx_end,
@@ -957,6 +1010,7 @@ def _handlers() -> dict[str, Callable[[SimulationWorld, Any], None]]:
         "graph_refresh": interference.on_graph_refresh,
         measurements.MEASUREMENT_EVENT: measurements.on_measure,
         satellites.GEOMETRY_EVENT: satellites.on_geometry_sample,
+        inter_satellite.SATELLITE_ROUTING_EVENT: inter_satellite.on_routing_update,
         prb.SLOT_EVENT: prb.on_prb_slot,
         prb.GRANT_EVENT: prb.on_prb_grant,
     }

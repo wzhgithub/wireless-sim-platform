@@ -46,19 +46,35 @@ from wsim.engine_ref.knobs import (
     next_frame_boundary,
     validate_knob_commit,
 )
-from wsim.engine_ref.primitives import PrbOfdmaParams, TdmaParams
+from wsim.engine_ref.primitives import PrbOfdmaParams, TdmaParams, UlGrantParams, orders_of
 from wsim.engine_ref.world import PRIORITY_STATE, InterfaceRuntime, SimulationWorld
 
 
 def schedule_knob_commit(world: SimulationWorld, commit: ScheduledKnobCommit) -> None:
     """Validate a ``ScheduledKnobCommit`` and start its lifecycle at ``apply_at_s``."""
-    world.interfaces_under(commit.target_id)  # the target must exist
+    targets = world.interfaces_under(commit.target_id)  # the target must exist
     spec = validate_knob_commit(
         commit,
         knobs=world.knobs,
         current_time_s=world.now,
         target_level=target_level_of(commit.target_id),
     )
+    if commit.knob_id == PRB_SCHEDULER_KNOB:
+        # The order must be one of the MAC's own: a station that grants the uplink has no
+        # ``priority`` order. Refused here, before the commit is scheduled.
+        for interface in targets:
+            orders = orders_of(interface.mac)
+            if orders is not None and str(commit.value) not in orders:
+                raise SemanticValidationError(
+                    f"Control Knob 'mac.prb_scheduler' names the order {commit.value!r}, which"
+                    f" Radio Interface '{interface.target_id}' does not schedule by: it schedules"
+                    f" by {', '.join(orders)}",
+                    details={
+                        "target_id": interface.target_id,
+                        "scheduler": str(commit.value),
+                        "known_schedulers": list(orders),
+                    },
+                )
     world.emit(
         "knob_commit_scheduled",
         commit.target_id,
@@ -175,9 +191,7 @@ def apply_commit(world: SimulationWorld, pending: PendingKnobCommit) -> None:
 def _frame_duration_of(world: SimulationWorld, targets: list[InterfaceRuntime]) -> float:
     """TDMA frame of the target; the control frame when the target mounts no TDMA MAC."""
     for interface in targets:
-        if isinstance(interface.mac, TdmaParams):
-            return interface.mac.frame_duration_s
-        if isinstance(interface.mac, PrbOfdmaParams):
+        if isinstance(interface.mac, (TdmaParams, PrbOfdmaParams, UlGrantParams)):
             return interface.mac.frame_duration_s
     return CONTROL_FRAME_DURATION_S
 
@@ -214,10 +228,10 @@ def _write_knob(
         interface.tx_slots = tuple(sorted(int(slot) for slot in value["tx_slots"]))
         interface.slot_table_epoch += 1
     elif knob_id == PRB_SCHEDULER_KNOB:
-        if not isinstance(interface.mac, PrbOfdmaParams):
+        if orders_of(interface.mac) is None or interface.prb is None:
             raise ResourceNotFoundError(
-                f"mac.prb_scheduler targets Radio Interface '{interface.target_id}', which mounts"
-                " no mac.prb_ofdma.v1 MAC",
+                f"mac.prb_scheduler targets Radio Interface '{interface.target_id}', which"
+                " schedules no slots of blocks",
                 details={"target_id": interface.target_id},
             )
         prb.set_scheduler(interface, str(value))

@@ -33,6 +33,8 @@ from wsim.engine_ref.capability import (
     NTN_PROPAGATION,
     ORBIT_MOBILITY,
     PRB_SCHEDULERS,
+    UL_GRANT_MAC,
+    UL_GRANT_SCHEDULERS,
 )
 from wsim.engine_ref.ir_readers import AntennaGainGrid
 from wsim.engine_ref.ntn_timing import NTN_TIMING, TimingParams, parse_timing
@@ -129,6 +131,74 @@ class PrbOfdmaParams:
         """The control frame in whole slots: ten 1 ms slots at the default slot length."""
         slots = max(1, int(CONTROL_FRAME_DURATION_S / self.slot_duration_s + 1e-9))
         return slots * self.slot_duration_s
+
+
+#: Defaults of ``mac.ul_grant.v1``: a 1 ms slot of 50 Physical Resource Blocks, granted in turn.
+UL_GRANT_SLOT_S = 0.001
+UL_GRANT_TOTAL_PRBS = 50
+UL_GRANT_SCHEDULER = "rr"
+
+
+def orders_of(params: Any) -> tuple[str, ...] | None:
+    """The orders a MAC schedules its slots by, by name; ``None`` for a MAC that schedules no
+    slots of blocks."""
+    if isinstance(params, PrbOfdmaParams):
+        return PRB_SCHEDULERS
+    if isinstance(params, UlGrantParams):
+        return UL_GRANT_SCHEDULERS
+    return None
+
+
+@dataclass(frozen=True)
+class UlGrantParams:
+    """``mac.ul_grant.v1``: an uplink the station grants, slot by slot.
+
+    A ``Base Station`` that mounts it divides each slot of ``slot_duration_s`` into
+    ``total_prbs`` blocks and grants them to the terminals attached to it that have something to
+    send, in the order ``scheduler`` puts them: ``rr`` in turn, each terminal as often as every
+    other, or ``pf`` by proportional fairness. Its slots open at ``slot_offset_s`` and then once
+    every slot. A terminal that mounts it puts nothing on the uplink without a grant, and keeps
+    no slot of its own: the station's parameters are the cell's, and the terminal's are read only
+    for ``max_tx_attempts``. A frame, at whose boundary ``mac.prb_scheduler`` takes effect, is the
+    control frame cut down to whole slots.
+    """
+
+    slot_duration_s: float = UL_GRANT_SLOT_S
+    total_prbs: int = UL_GRANT_TOTAL_PRBS
+    scheduler: str = UL_GRANT_SCHEDULER
+    max_tx_attempts: int = MAX_TX_ATTEMPTS
+    slot_offset_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        _checked(self.slot_duration_s, "slot_duration_s", at_least=PRB_MIN_SLOT_S)
+        if not 0.0 <= self.slot_offset_s < self.slot_duration_s:
+            raise _refusal(
+                "slot_offset_s", self.slot_offset_s, "must lie within the slot it offsets"
+            )
+        if self.total_prbs < 1:
+            raise _refusal("total_prbs", self.total_prbs, "must be at least 1")
+        if self.max_tx_attempts < 1:
+            raise _refusal("max_tx_attempts", self.max_tx_attempts, "must be at least 1")
+        if self.scheduler not in UL_GRANT_SCHEDULERS:
+            raise CapabilityMismatchError(
+                f"mac.ul_grant.v1 names an unknown scheduler '{self.scheduler}'; a station grants"
+                f" its uplink by {', '.join(UL_GRANT_SCHEDULERS)}",
+                details={
+                    "scheduler": self.scheduler,
+                    "known_schedulers": list(UL_GRANT_SCHEDULERS),
+                },
+            )
+
+    @property
+    def frame_duration_s(self) -> float:
+        """The control frame in whole slots: ten 1 ms slots at the default slot length."""
+        slots = max(1, int(CONTROL_FRAME_DURATION_S / self.slot_duration_s + 1e-9))
+        return slots * self.slot_duration_s
+
+
+#: A MAC that schedules slots of blocks: the slot, its blocks and the order it grants in are
+#: read alike from both.
+SlotParams = PrbOfdmaParams | UlGrantParams
 
 
 @dataclass(frozen=True)
@@ -768,7 +838,9 @@ def build_mobility(ref: ModelSpecRef) -> MobilityModel:
     raise _unknown(ref, PrimitiveCategory.MOBILITY)
 
 
-def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams:
+def build_mac(
+    ref: ModelSpecRef,
+) -> TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams | UlGrantParams:
     """Build the MAC primitive of a Radio Interface's ``protocol_stack``."""
     _require(ref, PrimitiveCategory.MAC)
     params = ref.params
@@ -822,6 +894,26 @@ def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams | Prb
             priority_node_ids=tuple(str(node) for node in params.get("priority_node_ids", ())),
             max_tx_attempts=_checked_count(params, "max_tx_attempts", MAX_TX_ATTEMPTS, at_least=1),
             timing=timing,
+        )
+    if ref.type == UL_GRANT_MAC:
+        scheduler = params.get("scheduler", UL_GRANT_SCHEDULER)
+        if scheduler not in UL_GRANT_SCHEDULERS:
+            raise CapabilityMismatchError(
+                f"mac.ul_grant.v1 names an unknown scheduler {scheduler!r}; a station grants its"
+                f" uplink by {', '.join(UL_GRANT_SCHEDULERS)}",
+                details={
+                    "scheduler": str(scheduler),
+                    "known_schedulers": list(UL_GRANT_SCHEDULERS),
+                },
+            )
+        return UlGrantParams(
+            slot_duration_s=_checked_parameter(
+                params, "slot_duration_s", UL_GRANT_SLOT_S, at_least=PRB_MIN_SLOT_S
+            ),
+            total_prbs=_checked_count(params, "total_prbs", UL_GRANT_TOTAL_PRBS, at_least=1),
+            scheduler=str(scheduler),
+            max_tx_attempts=_checked_count(params, "max_tx_attempts", MAX_TX_ATTEMPTS, at_least=1),
+            slot_offset_s=_checked_parameter(params, "slot_offset_s", 0.0, at_least=0.0),
         )
     raise _unknown(ref, PrimitiveCategory.MAC)
 

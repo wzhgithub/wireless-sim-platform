@@ -186,8 +186,9 @@ class BeamLayout:
         return index, off_axis_deg, np.where(within, gains, 0.0)
 
 
-def nearest_tabulated_orbit(altitude_km: float) -> str:
-    """The orbit of TR 38.821 whose altitude is nearest to ``altitude_km``."""
+def nearest_tabulated_orbit(altitude_km: float) -> AntennaOrbit:
+    """The orbit of TR 38.821 whose altitude is nearest to ``altitude_km``: one of the three it
+    tabulates satellite parameters for."""
     return min(
         CALIBRATION_ORBIT_ALTITUDES_KM,
         key=lambda name: abs(CALIBRATION_ORBIT_ALTITUDES_KM[name] - altitude_km),
@@ -200,7 +201,7 @@ def beam_layout(
     parameter_set: AntennaParameterSet | SatelliteParameterSet,
     band: FrequencyBand,
     beam_count: int = DEFAULT_BEAM_COUNT,
-    orbit: AntennaOrbit | str | None = None,
+    orbit: AntennaOrbit | None = None,
 ) -> BeamLayout:
     """The beams of a satellite at ``altitude_km`` whose antenna is the set ``parameter_set`` of
     TR 38.821, read at the orbit ``orbit`` — or at the tabulated orbit nearest the altitude when
@@ -211,7 +212,7 @@ def beam_layout(
     geostationary orbit. The width of a beam and its greatest gains are those of the set.
     """
     parameter_set = SatelliteParameterSet(parameter_set)
-    named = nearest_tabulated_orbit(altitude_km) if orbit is None else str(orbit)
+    named = nearest_tabulated_orbit(altitude_km) if orbit is None else orbit
     tabulated_km = CALIBRATION_ORBIT_ALTITUDES_KM[named]
     payload = payload_parameters(parameter_set, named, band)
     boresights = np.asarray(

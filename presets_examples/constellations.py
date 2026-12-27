@@ -1,4 +1,5 @@
-"""The four constellations the platform ships.
+"""The constellations the platform ships: four the owner chose, and one of them with a
+``Regenerative Payload``.
 
 They are the four the owner chose for the satellite line (ADR-0015): the first generation of
 Starlink as it was authorised, a low orbit at 1,200 km, a medium orbit at 10,000 km and the
@@ -34,7 +35,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from wsim.contracts.constellation import Constellation, FrequencyBand, OrbitalShell
+from wsim.contracts.constellation import (
+    Constellation,
+    FrequencyBand,
+    InterSatelliteLinks,
+    OrbitalShell,
+)
 from wsim.engine_ref.beams import nearest_tabulated_orbit
 from wsim.engine_ref.ntn_channel import (
     BAND_FREQUENCIES,
@@ -47,8 +53,15 @@ from wsim.engine_ref.ntn_channel import (
     terminal_parameters,
 )
 
-#: The ids of the four presets, in the order the platform lists them.
-BUILTIN_CONSTELLATION_IDS = ("starlink-gen1", "leo-1200", "meo-10000", "geo")
+#: The ids of the five presets, in the order the platform lists them: the four the owner chose,
+#: and the first of them again with a ``Regenerative Payload`` and its ``Inter-Satellite Link`` s.
+BUILTIN_CONSTELLATION_IDS = (
+    "starlink-gen1",
+    "leo-1200",
+    "meo-10000",
+    "geo",
+    "starlink-gen1-regenerative",
+)
 
 ConstellationBuilder = Callable[[], Constellation]
 
@@ -170,17 +183,48 @@ def build_geo_constellation() -> Constellation:
 #: ``Constellation``'s own default.
 BEAM_COUNT = 19
 
+
+def build_starlink_gen1_regenerative_constellation() -> Constellation:
+    """The first generation of Starlink again, with a ``Regenerative Payload`` and its ``Inter-
+    Satellite Link`` s in the grid the owner chose (ADR-0015; Q28, Q29, Q44).
+
+    The orbital shells are those of :func:`build_starlink_gen1_constellation`. Every satellite
+    carries its ``Base Station`` on board and may hand a packet on over an ``Inter-Satellite Link``
+    to a neighbour in its own plane or in an adjacent plane. What is assumed, because it is not
+    public, is marked so: the links are taken to be radio links in Ka band at 20 GHz, within
+    5,000 km, between antennas of 40 dBi at each end — the defaults of the contract — where the
+    links in service are believed to be optical. A scenario declares which of the links it uses;
+    the compiler checks that each joins two neighbours of the grid.
+    """
+    transparent = build_starlink_gen1_constellation()
+    return Constellation.model_validate(
+        {
+            **transparent.model_dump(mode="json"),
+            "constellation_id": "starlink-gen1-regenerative",
+            "name": "星链第一代（星上再生，星间链路）",
+            "description": (
+                "星链第一代星座，按公开授权的四个轨道壳层建成，共 4,408 颗卫星；"
+                "卫星携带星上再生载荷，"
+                "星间按网格拓扑以星间链路相连。星间链路的频段、距离上限和天线增益是预设的假设值。"
+            ),
+            "payload": "regenerative",
+            "inter_satellite_links": InterSatelliteLinks().model_dump(mode="json"),
+        }
+    )
+
+
 #: The builders of the four presets, in the order ``BUILTIN_CONSTELLATION_IDS`` names them.
 BUILTIN_CONSTELLATION_BUILDERS: tuple[ConstellationBuilder, ...] = (
     build_starlink_gen1_constellation,
     build_leo_1200_constellation,
     build_meo_10000_constellation,
     build_geo_constellation,
+    build_starlink_gen1_regenerative_constellation,
 )
 
 
 def build_builtin_constellations() -> tuple[Constellation, ...]:
-    """The four presets, in the order ``BUILTIN_CONSTELLATION_IDS`` names them."""
+    """The presets, in the order ``BUILTIN_CONSTELLATION_IDS`` names them."""
     return tuple(builder() for builder in BUILTIN_CONSTELLATION_BUILDERS)
 
 

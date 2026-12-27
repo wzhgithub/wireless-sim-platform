@@ -108,6 +108,7 @@ from wsim.engine_ref.orbits import (
     SatelliteState,
     carrier_doppler_shift_hz,
     ground_position_m,
+    line_of_sight_is_clear,
     local_axes,
     one_way_delay_s,
 )
@@ -800,6 +801,23 @@ class SatelliteGeometry:
             }
             for name, key in OBSERVABLES.items()
         }
+        routing = self._world.satellite_routing
+        if routing is not None:
+            # The rule of routing of a Regenerative Payload, read for each satellite the node is
+            # linked to: how many Inter-Satellite Links its best route to a Feeder Station crosses
+            # and the time a signal takes over it. A satellite that reaches none is left out.
+            hops: dict[str, int] = {}
+            delay: dict[str, float] = {}
+            for node_id in sorted(owners):
+                for link in self.links_of(node_id):
+                    satellite_id = link.satellite_node_id
+                    count = routing.hops_to_feeder(satellite_id)
+                    if satellite_id in hops or count is None:
+                        continue
+                    hops[satellite_id] = count
+                    delay[satellite_id] = routing.route_delay_s(satellite_id) or 0.0
+            view["satellite_feeder_hops"] = hops
+            view["satellite_route_delay_s"] = delay
         if len(owners) == 1:
             node_id = next(iter(owners))
             state = self.service_state(node_id)
@@ -996,7 +1014,11 @@ class SatelliteGeometry:
         coupling exactly as it did. Otherwise a matrix ``[source, destination]`` that is ``False``
         where a satellite and a node on the ground have the Earth between them, and where two
         satellites are paired: a satellite enters the coupling only through a node on the ground
-        that sees it (ADR-0015, "Consequences").
+        that sees it (ADR-0015, "Consequences") — unless the constellation declares its
+        ``Inter-Satellite Link`` s, and then two satellites are a pair where they see each other,
+        and no pair where the Earth stands between them. The cut is by sight alone: two satellites
+        that see each other are candidates whether or not a ``Logical Link`` joins them, and are
+        judged by the overlap of their bands and by ``I/N`` like any pair.
         """
         if not self._satellites:
             return None
@@ -1014,7 +1036,28 @@ class SatelliteGeometry:
             clear[np.ix_(grounds, satellites)] = seen.T
         if satellites:
             clear[np.ix_(satellites, satellites)] = False
+            if (
+                self._constellation is not None
+                and self._constellation.inter_satellite_links is not None
+            ):
+                at = np.asarray(
+                    [
+                        self.satellite_state(nodes[index].node_id, world.now).position_m
+                        for index in satellites
+                    ]
+                )
+                seen = _segments_are_clear(at[:, None, :], at[None, :, :])
+                np.fill_diagonal(seen, False)
+                clear[np.ix_(satellites, satellites)] = seen
         return clear
+
+    def see_each_other(self, first: str, second: str, at_s: float) -> bool:
+        """Whether the satellites ``first`` and ``second`` see each other at ``at_s``: the Earth
+        does not stand between them."""
+        return line_of_sight_is_clear(
+            self.satellite_state(first, at_s).position_m,
+            self.satellite_state(second, at_s).position_m,
+        )
 
     def _seen_from(
         self,

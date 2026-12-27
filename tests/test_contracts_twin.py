@@ -420,16 +420,20 @@ def test_an_engine_backend_is_one_of_the_two_the_platform_runs(
 def test_a_scenario_spec_is_what_it_was() -> None:
     """A venue is described by a document of its own: nothing of it was added to a scenario.
 
-    Four fields were added since, each by addition and each left out of what a scenario writes
+    Five fields were added since, each by addition and each left out of what a scenario writes
     while it is unset — which the first assertion holds — so that a scenario written before reads
-    as it did: Data Origin's (ADR-0016) ``requires_sionna_rt``, and the satellite line's three
-    (ADR-0015): the constellation a scenario names, where its frame stands on Earth, and what
-    remains of the Carrier Doppler Shift after the terminal's compensation.
+    as it did: Data Origin's (ADR-0016) ``requires_sionna_rt``; the satellite line's five
+    (ADR-0015): the constellation a scenario names, where its frame stands on Earth, what remains
+    of the Carrier Doppler Shift after the terminal's compensation, what remains of the timing
+    advance after it, and how often the rule of routing of a ``Regenerative Payload`` is read
+    again; and the appearance line's ``load_level`` (Q37), the ``Load Level`` a preset built the
+    scenario's traffic for.
     """
     restored = ScenarioSpec.model_validate(SCENARIO_BEFORE_THE_TWIN)
 
     assert restored.model_dump(mode="json") == SCENARIO_BEFORE_THE_TWIN
     assert restored.requires_sionna_rt is False
+    assert restored.load_level is None
     assert list(ScenarioSpec.model_fields) == [
         "scenario_id",
         "version",
@@ -455,6 +459,10 @@ def test_a_scenario_spec_is_what_it_was() -> None:
         "doppler_residual_hz",
         # The timing of the radio interface (Release 17), by addition.
         "timing_advance_residual_s",
+        # The routing over the Inter-Satellite Links of a Regenerative Payload, by addition.
+        "satellite_routing_interval_s",
+        # The Load Level (Q37), by addition.
+        "load_level",
     ]
 
 

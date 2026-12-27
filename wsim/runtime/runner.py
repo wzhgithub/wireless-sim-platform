@@ -954,6 +954,9 @@ def _manifest_skeleton(
         tracers=channel.tracers,
         tracer_fallback_reasons=channel.fallback_reasons,
         constellation_ref=None if constellation is None else constellation.ref,
+        # And names the payload its satellites carried: a Regenerative Payload is judged at the
+        # satellite and again on each leg beyond it, so its results are read apart (ADR-0015).
+        satellite_payload=None if constellation is None else constellation.payload,
     )
 
 

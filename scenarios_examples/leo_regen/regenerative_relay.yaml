@@ -1,0 +1,808 @@
+# The fourth validation experiment of the satellite line (ADR-0015; Q28, Q29, Q44, Q45): the
+# park's terminals served by satellite alone, over the two payloads, with the station fed from
+# the satellites over the park or from one three planes away over the Inter-Satellite Links.
+#
+# The Regenerative Payload with the Inter-Satellite Links, the station fed from a
+# satellite three planes away: the packet is judged at the satellite, on each of three
+# Inter-Satellite Links and on the Feeder Link down to the station.
+#
+# This document is written by scenarios_examples/leo_regen/build.py from the second experiment's
+# main case. Write it again from the repository root, and change it there and not here:
+#   uv run python -m scenarios_examples.leo_regen.build
+#
+# What is assumed, and the budget, are set out in that module and in the README beside it.
+#
+# Run it from the repository root (the store is where runs are archived):
+#   uv run wsim run scenarios_examples/leo_regen/regenerative_relay.yaml --store-root <a directory outside the repo>
+#
+# Field reference: schemas/scenario_spec.schema.json
+scenario_id: leo-park-regenerative-relay
+version: 1.0.0
+duration_s: 2260.0
+preset_refs: []
+environment:
+  propagation:
+    type: prop.ntn_38_811.v1
+    version: 1.0.0
+    params: {environment: suburban, scintillation: true, terrestrial_exponent: 3.0}
+  noise_figure_db: 5.0
+  ambient_psd_dbm_hz: -174.0
+node_profiles:
+  satellite:
+    profile_id: satellite
+    role: satellite
+    mobility:
+      type: mob.orbit.v1
+      version: 1.0.0
+      params: {}
+    interfaces:
+    - interface_id: service
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 40.0
+      antenna:
+        type: ant.isotropic.v1
+        version: 1.0.0
+        params: {}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params:
+          frame_duration_s: 0.01
+          slots_per_frame: 10
+          tx_slots: []
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+    - interface_id: feeder
+      band_center_hz: 20000000000.0
+      bandwidth_hz: 100000000.0
+      tx_power_dbm: 40.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 40.0, beamwidth_3db_deg: 60.0, pointing_az_deg: 180.0, pointing_el_deg: -45.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params:
+          frame_duration_s: 0.01
+          slots_per_frame: 10
+          tx_slots: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+    - interface_id: isl
+      band_center_hz: 30000000000.0
+      bandwidth_hz: 100000000.0
+      tx_power_dbm: 30.0
+      antenna:
+        type: ant.isotropic.v1
+        version: 1.0.0
+        params: {}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params:
+          frame_duration_s: 0.01
+          slots_per_frame: 10
+          tx_slots: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  feeder-station:
+    profile_id: feeder-station
+    role: gateway
+    mobility:
+      type: mob.static.v1
+      version: 1.0.0
+      params: {}
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 20000000000.0
+      bandwidth_hz: 100000000.0
+      tx_power_dbm: 30.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 45.0, beamwidth_3db_deg: 10.0, front_to_back_db: 30.0, pointing_el_deg: 13.42, pointing_az_deg: 176.19}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params:
+          frame_duration_s: 0.01
+          slots_per_frame: 10
+          tx_slots: [5]
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian:
+    profile_id: bj-pedestrian
+    role: terminal
+    mobility:
+      type: mob.static.v1
+      version: 1.0.0
+      params: {}
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.2, slots_per_frame: 256}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-camera:
+    profile_id: bj-camera
+    role: terminal
+    mobility:
+      type: mob.static.v1
+      version: 1.0.0
+      params: {}
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.2, slots_per_frame: 256}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-vehicle-east:
+    profile_id: bj-vehicle-east
+    role: terminal
+    mobility:
+      type: mob.linear.v1
+      version: 1.0.0
+      params:
+        velocity_mps: [8.333, 0.0, 0.0]
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.2, slots_per_frame: 256}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-vehicle-west:
+    profile_id: bj-vehicle-west
+    role: terminal
+    mobility:
+      type: mob.linear.v1
+      version: 1.0.0
+      params:
+        velocity_mps: [-8.333, 0.0, 0.0]
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.2, slots_per_frame: 256}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-vehicle-standing:
+    profile_id: bj-vehicle-standing
+    role: terminal
+    mobility:
+      type: mob.static.v1
+      version: 1.0.0
+      params: {}
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.2, slots_per_frame: 256}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+nodes:
+  gw:
+    node_id: gw
+    profile_id: feeder-station
+    subnet_ids: []
+    position_m: [0.0, 0.0, 20.0]
+    metadata: {terminal_type: feeder_station}
+  ped-000:
+    node_id: ped-000
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [-253.0, 244.926, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-00, route_phase: '0.06438', speed_mps: '1.155'}
+  ped-008:
+    node_id: ped-008
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [-133.204, 157.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-01, route_phase: '0.426287', speed_mps: '1.669'}
+  ped-016:
+    node_id: ped-016
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [-67.0, 269.464, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-02, route_phase: '0.729845', speed_mps: '1.088'}
+  ped-024:
+    node_id: ped-024
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [387.0, 222.113, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-04, route_phase: '0.110194', speed_mps: '1.776'}
+  ped-032:
+    node_id: ped-032
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [-284.465, 13.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-05, route_phase: '0.443838', speed_mps: '1.667'}
+  ped-040:
+    node_id: ped-040
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [-200.027, 131.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-06, route_phase: '0.792085', speed_mps: '1.02'}
+  ped-048:
+    node_id: ped-048
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [227.0, 53.764, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-08, route_phase: '0.159095', speed_mps: '1.501'}
+  ped-056:
+    node_id: ped-056
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [313.281, 13.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-09, route_phase: '0.358977', speed_mps: '1.254'}
+  ped-064:
+    node_id: ped-064
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [-348.595, -13.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-10, route_phase: '0.815043', speed_mps: '1.688'}
+  ped-072:
+    node_id: ped-072
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [67.0, -79.415, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-12, route_phase: '0.137364', speed_mps: '1.126'}
+  ped-080:
+    node_id: ped-080
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [159.15, -131.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-13, route_phase: '0.370764', speed_mps: '1.637'}
+  ped-088:
+    node_id: ped-088
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [253.0, -20.643, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-14, route_phase: '0.725612', speed_mps: '1.743'}
+  ped-096:
+    node_id: ped-096
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [-93.0, -206.119, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-16, route_phase: '0.102628', speed_mps: '1.683'}
+  ped-104:
+    node_id: ped-104
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [49.076, -275.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-17, route_phase: '0.471032', speed_mps: '1.314'}
+  ped-112:
+    node_id: ped-112
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [93.0, -161.422, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-18, route_phase: '0.732081', speed_mps: '1.471'}
+  ped-120:
+    node_id: ped-120
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [-93.0, 149.537, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-20, route_phase: '0.115238', speed_mps: '1.121'}
+  ped-128:
+    node_id: ped-128
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [89.064, -275.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-21, route_phase: '0.378441', speed_mps: '1.001'}
+  ped-136:
+    node_id: ped-136
+    profile_id: bj-pedestrian
+    subnet_ids: [bj-air]
+    position_m: [-227.0, 250.481, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-22, route_phase: '0.716527', speed_mps: '1.444'}
+  veh-00:
+    node_id: veh-00
+    profile_id: bj-vehicle-standing
+    subnet_ids: [bj-air]
+    position_m: [402.2, 165.099, 1.5]
+    metadata: {terminal_type: vehicle, direction: south, route_id: road-00, route_phase: '0.048031', speed_mps: '8.235'}
+  veh-08:
+    node_id: veh-08
+    profile_id: bj-vehicle-standing
+    subnet_ids: [bj-air]
+    position_m: [240.745, -1.251, 1.5]
+    metadata: {terminal_type: vehicle, direction: west, route_id: road-02, route_phase: '0.196309', speed_mps: '11.512'}
+  veh-16:
+    node_id: veh-16
+    profile_id: bj-vehicle-standing
+    subnet_ids: [bj-air]
+    position_m: [-77.8, 125.56, 1.5]
+    metadata: {terminal_type: vehicle, direction: south, route_id: road-04, route_phase: '0.114333', speed_mps: '10.387'}
+  veh-24:
+    node_id: veh-24
+    profile_id: bj-vehicle-standing
+    subnet_ids: [bj-air]
+    position_m: [245.6, 20.47, 1.5]
+    metadata: {terminal_type: vehicle, direction: south, route_id: road-06, route_phase: '0.155804', speed_mps: '12.452'}
+  cam-00:
+    node_id: cam-00
+    profile_id: bj-camera
+    subnet_ids: [bj-air]
+    position_m: [-378.0, 273.0, 4.4]
+    metadata: {terminal_type: fixed_camera}
+  cam-08:
+    node_id: cam-08
+    profile_id: bj-camera
+    subnet_ids: [bj-air]
+    position_m: [179.0, 129.0, 4.4]
+    metadata: {terminal_type: fixed_camera}
+  cam-16:
+    node_id: cam-16
+    profile_id: bj-camera
+    subnet_ids: [bj-air]
+    position_m: [-171.0, -159.0, 4.4]
+    metadata: {terminal_type: fixed_camera}
+  sat-1:
+    node_id: sat-1
+    profile_id: satellite
+    subnet_ids: []
+    position_m: [0.0, 0.0, 0.0]
+    metadata: {}
+    orbit: {shell_id: shell-550-53, plane_index: 20, satellite_index: 19}
+  sat-2:
+    node_id: sat-2
+    profile_id: satellite
+    subnet_ids: []
+    position_m: [0.0, 0.0, 0.0]
+    metadata: {}
+    orbit: {shell_id: shell-550-53, plane_index: 67, satellite_index: 0}
+  sat-3:
+    node_id: sat-3
+    profile_id: satellite
+    subnet_ids: []
+    position_m: [0.0, 0.0, 0.0]
+    metadata: {}
+    orbit: {shell_id: shell-550-53, plane_index: 19, satellite_index: 19}
+  sat-4:
+    node_id: sat-4
+    profile_id: satellite
+    subnet_ids: []
+    position_m: [0.0, 0.0, 0.0]
+    metadata: {}
+    orbit: {shell_id: shell-550-53, plane_index: 18, satellite_index: 19}
+  sat-5:
+    node_id: sat-5
+    profile_id: satellite
+    subnet_ids: []
+    position_m: [0.0, 0.0, 0.0]
+    metadata: {}
+    orbit: {shell_id: shell-550-53, plane_index: 17, satellite_index: 19}
+logical_links:
+  ped-000>sat-1: {link_id: ped-000>sat-1, src_node_id: ped-000, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-000>sat-2: {link_id: ped-000>sat-2, src_node_id: ped-000, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-008>sat-1: {link_id: ped-008>sat-1, src_node_id: ped-008, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-008>sat-2: {link_id: ped-008>sat-2, src_node_id: ped-008, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-016>sat-1: {link_id: ped-016>sat-1, src_node_id: ped-016, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-016>sat-2: {link_id: ped-016>sat-2, src_node_id: ped-016, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-024>sat-1: {link_id: ped-024>sat-1, src_node_id: ped-024, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-024>sat-2: {link_id: ped-024>sat-2, src_node_id: ped-024, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-032>sat-1: {link_id: ped-032>sat-1, src_node_id: ped-032, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-032>sat-2: {link_id: ped-032>sat-2, src_node_id: ped-032, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-040>sat-1: {link_id: ped-040>sat-1, src_node_id: ped-040, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-040>sat-2: {link_id: ped-040>sat-2, src_node_id: ped-040, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-048>sat-1: {link_id: ped-048>sat-1, src_node_id: ped-048, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-048>sat-2: {link_id: ped-048>sat-2, src_node_id: ped-048, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-056>sat-1: {link_id: ped-056>sat-1, src_node_id: ped-056, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-056>sat-2: {link_id: ped-056>sat-2, src_node_id: ped-056, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-064>sat-1: {link_id: ped-064>sat-1, src_node_id: ped-064, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-064>sat-2: {link_id: ped-064>sat-2, src_node_id: ped-064, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-072>sat-1: {link_id: ped-072>sat-1, src_node_id: ped-072, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-072>sat-2: {link_id: ped-072>sat-2, src_node_id: ped-072, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-080>sat-1: {link_id: ped-080>sat-1, src_node_id: ped-080, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-080>sat-2: {link_id: ped-080>sat-2, src_node_id: ped-080, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-088>sat-1: {link_id: ped-088>sat-1, src_node_id: ped-088, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-088>sat-2: {link_id: ped-088>sat-2, src_node_id: ped-088, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-096>sat-1: {link_id: ped-096>sat-1, src_node_id: ped-096, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-096>sat-2: {link_id: ped-096>sat-2, src_node_id: ped-096, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-104>sat-1: {link_id: ped-104>sat-1, src_node_id: ped-104, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-104>sat-2: {link_id: ped-104>sat-2, src_node_id: ped-104, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-112>sat-1: {link_id: ped-112>sat-1, src_node_id: ped-112, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-112>sat-2: {link_id: ped-112>sat-2, src_node_id: ped-112, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-120>sat-1: {link_id: ped-120>sat-1, src_node_id: ped-120, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-120>sat-2: {link_id: ped-120>sat-2, src_node_id: ped-120, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-128>sat-1: {link_id: ped-128>sat-1, src_node_id: ped-128, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-128>sat-2: {link_id: ped-128>sat-2, src_node_id: ped-128, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-136>sat-1: {link_id: ped-136>sat-1, src_node_id: ped-136, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-136>sat-2: {link_id: ped-136>sat-2, src_node_id: ped-136, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  veh-00>sat-1: {link_id: veh-00>sat-1, src_node_id: veh-00, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  veh-00>sat-2: {link_id: veh-00>sat-2, src_node_id: veh-00, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  veh-08>sat-1: {link_id: veh-08>sat-1, src_node_id: veh-08, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  veh-08>sat-2: {link_id: veh-08>sat-2, src_node_id: veh-08, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  veh-16>sat-1: {link_id: veh-16>sat-1, src_node_id: veh-16, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  veh-16>sat-2: {link_id: veh-16>sat-2, src_node_id: veh-16, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  veh-24>sat-1: {link_id: veh-24>sat-1, src_node_id: veh-24, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  veh-24>sat-2: {link_id: veh-24>sat-2, src_node_id: veh-24, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  cam-00>sat-1: {link_id: cam-00>sat-1, src_node_id: cam-00, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  cam-00>sat-2: {link_id: cam-00>sat-2, src_node_id: cam-00, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  cam-08>sat-1: {link_id: cam-08>sat-1, src_node_id: cam-08, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  cam-08>sat-2: {link_id: cam-08>sat-2, src_node_id: cam-08, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  cam-16>sat-1: {link_id: cam-16>sat-1, src_node_id: cam-16, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  cam-16>sat-2: {link_id: cam-16>sat-2, src_node_id: cam-16, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  sat-5>gw: {link_id: sat-5>gw, src_node_id: sat-5, src_interface_id: feeder, dst_node_id: gw, dst_interface_id: rf0, link_role: feeder}
+  isl:sat-1>sat-3: {link_id: 'isl:sat-1>sat-3', src_node_id: sat-1, src_interface_id: isl, dst_node_id: sat-3, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-3>sat-1: {link_id: 'isl:sat-3>sat-1', src_node_id: sat-3, src_interface_id: isl, dst_node_id: sat-1, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-3>sat-4: {link_id: 'isl:sat-3>sat-4', src_node_id: sat-3, src_interface_id: isl, dst_node_id: sat-4, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-4>sat-3: {link_id: 'isl:sat-4>sat-3', src_node_id: sat-4, src_interface_id: isl, dst_node_id: sat-3, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-4>sat-5: {link_id: 'isl:sat-4>sat-5', src_node_id: sat-4, src_interface_id: isl, dst_node_id: sat-5, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-5>sat-4: {link_id: 'isl:sat-5>sat-4', src_node_id: sat-5, src_interface_id: isl, dst_node_id: sat-4, dst_interface_id: isl, link_role: inter_satellite}
+traffic_flows:
+  ped-000-up:
+    flow_id: ped-000-up
+    src_node_id: ped-000
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-008-up:
+    flow_id: ped-008-up
+    src_node_id: ped-008
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-016-up:
+    flow_id: ped-016-up
+    src_node_id: ped-016
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-024-up:
+    flow_id: ped-024-up
+    src_node_id: ped-024
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-032-up:
+    flow_id: ped-032-up
+    src_node_id: ped-032
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-040-up:
+    flow_id: ped-040-up
+    src_node_id: ped-040
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-048-up:
+    flow_id: ped-048-up
+    src_node_id: ped-048
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-056-up:
+    flow_id: ped-056-up
+    src_node_id: ped-056
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-064-up:
+    flow_id: ped-064-up
+    src_node_id: ped-064
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-072-up:
+    flow_id: ped-072-up
+    src_node_id: ped-072
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-080-up:
+    flow_id: ped-080-up
+    src_node_id: ped-080
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-088-up:
+    flow_id: ped-088-up
+    src_node_id: ped-088
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-096-up:
+    flow_id: ped-096-up
+    src_node_id: ped-096
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-104-up:
+    flow_id: ped-104-up
+    src_node_id: ped-104
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-112-up:
+    flow_id: ped-112-up
+    src_node_id: ped-112
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-120-up:
+    flow_id: ped-120-up
+    src_node_id: ped-120
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-128-up:
+    flow_id: ped-128-up
+    src_node_id: ped-128
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  ped-136-up:
+    flow_id: ped-136-up
+    src_node_id: ped-136
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 1.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  veh-00-up:
+    flow_id: veh-00-up
+    src_node_id: veh-00
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 3.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  veh-08-up:
+    flow_id: veh-08-up
+    src_node_id: veh-08
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 3.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  veh-16-up:
+    flow_id: veh-16-up
+    src_node_id: veh-16
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 3.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  veh-24-up:
+    flow_id: veh-24-up
+    src_node_id: veh-24
+    dst_node_id: gw
+    model:
+      type: traffic.poisson.v1
+      version: 1.0.0
+      params: {rate_pps: 3.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  cam-00-up:
+    flow_id: cam-00-up
+    src_node_id: cam-00
+    dst_node_id: gw
+    model:
+      type: traffic.cbr.v1
+      version: 1.0.0
+      params: {rate_pps: 4.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  cam-08-up:
+    flow_id: cam-08-up
+    src_node_id: cam-08
+    dst_node_id: gw
+    model:
+      type: traffic.cbr.v1
+      version: 1.0.0
+      params: {rate_pps: 4.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+  cam-16-up:
+    flow_id: cam-16-up
+    src_node_id: cam-16
+    dst_node_id: gw
+    model:
+      type: traffic.cbr.v1
+      version: 1.0.0
+      params: {rate_pps: 4.0}
+    start_s: 0.0
+    stop_s: 2260.0
+    packet_size_bytes: 64
+    mcs: 0
+jammers: {}
+faults: {}
+interference_pruning: {require_band_overlap: true, min_rx_interference_dbm: null, min_i_over_n_db: -10.0, max_distance_m: null}
+data_bindings: []
+plugin_bindings:
+  satellite-handover:
+    instance_id: satellite-handover
+    plugin_id: plugins_examples.handover_satellite
+    plugin_version: 1.0.0
+    scope:
+      node_ids: []
+      interface_refs: []
+      subnet_ids: []
+      roles: [terminal]
+      all_nodes: false
+    trigger: {kind: periodic, interval_ms: 100.0, event_kind: null, min_cooldown_ms: null}
+    params: {}
+remove_ids: {}
+output_level: sampled_trace
+base_seed: 42
+constellation_ref: starlink-gen1-regenerative@1.0.0
+ground_origin: {latitude_deg: 30.0, longitude_deg: 120.0}

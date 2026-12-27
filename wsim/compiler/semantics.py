@@ -15,10 +15,12 @@ from typing import Any
 
 from wsim.compiler._naming import (
     ORBIT_MOBILITY,
+    STATION_GRANTED_UPLINK_MAC,
     is_orbit_mobility,
     is_passthrough_propagation_model,
     is_raw_per_packet_trigger,
     is_rx_capable_mac,
+    is_station_granted_uplink_mac,
 )
 from wsim.compiler._topology import (
     MountedInterface,
@@ -47,8 +49,10 @@ from wsim.contracts.errors import (
 from wsim.contracts.models import (
     CollectedDataAsset,
     DataBindingEntry,
+    LogicalLinkSpec,
     ModelSpecRef,
     NodeProfile,
+    OrbitSlot,
     ScenarioSpec,
     TriggerPolicy,
 )
@@ -57,6 +61,8 @@ from wsim.contracts.models import (
 _FALLBACK_GAP_POLICIES = (GapPolicy.FALLBACK_MODEL, GapPolicy.HOLD_LAST)
 # A node that forwards between several subnets needs one Radio Interface per subnet.
 _MULTI_SUBNET_FORWARDING_ROLES = (NodeRole.GATEWAY, NodeRole.RELAY)
+#: The roles through which a node grants the uplink of a cell.
+_STATION_ROLES = (NodeRole.GATEWAY, NodeRole.RELAY)
 
 
 @dataclass(frozen=True)
@@ -313,6 +319,92 @@ def check_satellites(topology: ScenarioTopology, constellation: Constellation | 
                     "dst_node_id": link.dst_node_id,
                 },
             )
+        if link.link_role is LinkRole.INTER_SATELLITE:
+            _check_grid_neighbours(topology, constellation, link_id, link)
+
+    if spec.satellite_routing_interval_s is not None and (
+        constellation is None or not constellation.is_regenerative
+    ):
+        raise SemanticValidationError(
+            "the scenario names satellite_routing_interval_s, which is how often the rule of"
+            " routing of a Constellation with a Regenerative Payload is computed again, but the"
+            " scenario is made with"
+            + (" no constellation" if constellation is None else " a transparent one")
+            + ": a Transparent Payload has no rule of routing",
+            details={
+                "satellite_routing_interval_s": spec.satellite_routing_interval_s,
+                "constellation_ref": None if constellation is None else constellation.ref,
+            },
+        )
+
+
+def _check_grid_neighbours(
+    topology: ScenarioTopology,
+    constellation: Constellation | None,
+    link_id: str,
+    link: LogicalLinkSpec,
+) -> None:
+    """An ``Inter-Satellite Link`` joins two satellites that are neighbours in the grid of the
+    constellation (ADR-0015; Q44): the constellation declares its links, and the two satellites
+    the link joins stand next to one another in the pattern — in one plane of one shell, next to
+    one another round the plane, or in two planes that stand next to one another, at the same
+    place in each. Which pairs those are follows from the ephemerides alone, so the engine can
+    read the pattern of the links from where the satellites are, and a scenario declares no link
+    the pattern does not have."""
+    links = None if constellation is None else constellation.inter_satellite_links
+    if links is None:
+        raise SemanticValidationError(
+            f"logical link '{link_id}' is an inter_satellite link, but the scenario is made with"
+            + (
+                " no constellation: a Constellation with a Regenerative Payload declares its"
+                " Inter-Satellite Links"
+                if constellation is None
+                else f" constellation '{constellation.ref}', which declares no inter_satellite"
+                " links: a Transparent Payload uses none, and a Regenerative Payload declares the"
+                " pattern of its links"
+            ),
+            details={
+                "link_id": link_id,
+                "constellation_ref": None if constellation is None else constellation.ref,
+            },
+        )
+    assert constellation is not None  # a constellation that declares its links, checked above
+    first = topology.spec.nodes[link.src_node_id].orbit
+    second = topology.spec.nodes[link.dst_node_id].orbit
+    assert first is not None and second is not None  # both ends are Satellite Nodes, checked above
+    shell = next((item for item in constellation.shells if item.shell_id == first.shell_id), None)
+    around = 0 if shell is None else shell.satellites_per_plane
+    if not _are_neighbours_in_the_grid(first, second, around=around):
+        raise SemanticValidationError(
+            f"logical link '{link_id}' joins '{link.src_node_id}' (plane {first.plane_index},"
+            f" satellite {first.satellite_index} of '{first.shell_id}') to '{link.dst_node_id}'"
+            f" (plane {second.plane_index}, satellite {second.satellite_index} of"
+            f" '{second.shell_id}'), which are not neighbours in the grid of constellation"
+            f" '{constellation.ref}': a link joins two satellites next to one another in one"
+            " plane, or at one place in two planes that stand next to one another",
+            details={
+                "link_id": link_id,
+                "constellation_ref": constellation.ref,
+                "src_node_id": link.src_node_id,
+                "dst_node_id": link.dst_node_id,
+            },
+        )
+
+
+def _are_neighbours_in_the_grid(first: OrbitSlot, second: OrbitSlot, *, around: int = 0) -> bool:
+    """Whether two satellites stand next to one another in the ``grid`` pattern: in one plane of
+    one shell, next to one another round the plane — whose last satellite stands next to its first
+    — or in two planes that stand next to one another, at the same place in each. ``around`` is
+    how many satellites the plane carries."""
+    if first.shell_id != second.shell_id:
+        return False
+    if first.plane_index == second.plane_index:
+        apart = abs(first.satellite_index - second.satellite_index)
+        return apart == 1 or (around >= 3 and apart == around - 1)
+    return (
+        first.satellite_index == second.satellite_index
+        and abs(first.plane_index - second.plane_index) == 1
+    )
 
 
 def check_ntn_timing(topology: ScenarioTopology, constellation: Constellation | None) -> None:
@@ -381,6 +473,49 @@ def check_protocol_stacks(
                             "mac_primitives": receiving,
                         },
                     )
+
+
+def check_station_granted_uplink(topology: ScenarioTopology) -> None:
+    """``mac.ul_grant.v1`` is mounted at both ends of every link, or at neither.
+
+    A terminal that mounts the MAC transmits only with a grant of its station, so a link from it
+    must end at a ``Base Station`` that mounts the MAC too — otherwise it would wait for ever; and
+    a station that grants the uplink must receive only from terminals that mount it, since one
+    that transmits by its own schedule would speak over the grants.
+    """
+    for link_id, link in sorted(topology.spec.logical_links.items()):
+        source = topology.mount(link.src_node_id, link.src_interface_id)
+        target = topology.mount(link.dst_node_id, link.dst_interface_id)
+        if source is None or target is None:
+            continue  # a dangling end is reported by check_structure
+        source_grants = is_station_granted_uplink_mac(source.spec.protocol_stack.type)
+        target_grants = is_station_granted_uplink_mac(target.spec.protocol_stack.type)
+        source_role = topology.profile_of(source.node_id)
+        target_role = topology.profile_of(target.node_id)
+        terminal_waits = (
+            source_grants
+            and source_role is not None
+            and source_role.role is NodeRole.TERMINAL
+            and (target_role is None or target_role.role not in _STATION_ROLES)
+        )
+        if source_grants == target_grants and not terminal_waits:
+            continue
+        raise SemanticValidationError(
+            f"logical link '{link_id}' joins Radio Interface"
+            f" '{source.node_id}/{source.interface_id}', which mounts"
+            f" {source.spec.protocol_stack.type}, to Radio Interface"
+            f" '{target.node_id}/{target.interface_id}', which mounts"
+            f" {target.spec.protocol_stack.type}: {STATION_GRANTED_UPLINK_MAC} is mounted at both"
+            " ends of a link, by a station that grants the uplink and a terminal that waits for"
+            " its grants, or at neither",
+            details={
+                "link_id": link_id,
+                "source": source.target_id,
+                "source_mac": source.spec.protocol_stack.type,
+                "target": target.target_id,
+                "target_mac": target.spec.protocol_stack.type,
+            },
+        )
 
 
 def co_channel_interferers(

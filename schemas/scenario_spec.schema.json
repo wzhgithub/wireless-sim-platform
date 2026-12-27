@@ -405,6 +405,16 @@
       "title": "LinkRole",
       "type": "string"
     },
+    "LoadLevel": {
+      "description": "How a scenario's traffic stands against the capacity of its network (Q37).\n\nA ``Scenario Preset`` that is built in several levels states the one each of its scenarios\nwas built for; the engine does not measure it, so a scenario that states none is unstated.",
+      "enum": [
+        "within_capacity",
+        "at_the_edge",
+        "over_capacity"
+      ],
+      "title": "LoadLevel",
+      "type": "string"
+    },
     "LogicalLinkSpec": {
       "additionalProperties": false,
       "properties": {
@@ -896,6 +906,17 @@
       "title": "Jammers",
       "type": "object"
     },
+    "load_level": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LoadLevel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "logical_links": {
       "additionalProperties": {
         "$ref": "#/$defs/LogicalLinkSpec"
@@ -950,6 +971,19 @@
       "default": false,
       "title": "Requires Sionna Rt",
       "type": "boolean"
+    },
+    "satellite_routing_interval_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Satellite Routing Interval S"
     },
     "scenario_id": {
       "minLength": 1,

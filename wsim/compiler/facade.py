@@ -9,13 +9,11 @@ Pipeline (each step raises a typed ``WsimError`` on the first violation, in dete
 1. expand ``ScenarioPreset`` references into the canonical ``ScenarioSpec``;
 2. check what the scenario requires of the host — Sionna RT where ``requires_sionna_rt`` is set —
    and refuse it, before anything is materialized, where the host lacks it;
-3. check node / Radio Interface / link structural invariants, and — when the scenario declares
-   ``Satellite Node`` s — resolve the ``Constellation`` it names and check what must hold of them;
+3. check node / Radio Interface / link structural invariants — among them that the MAC by which a
+   station grants its uplink is mounted at both ends of a link or at neither — and, when the
+   scenario declares ``Satellite Node`` s, resolve the ``Constellation`` it names and check what
+   must hold of them;
 4. resolve and lock every bound plugin (SemVer range + capability subsets + params schema);
-5. resolve every model slot against an engine primitive or a Materialized Plugin;
-6. resolve data assets and enforce the ``ChannelAuthorityMode`` / ``ΔPSD`` contract;
-7. materialize ``MaterializedPlugin`` inputs through the injected ``Materializer``;
-8. resolve the Control Stage DAG, expand scopes, arbitrate single writers, check blackboard
    reads;
 9. grade the minimum ``confidence_level`` and assemble the ``BuildPlan``.
 
@@ -52,6 +50,7 @@ from wsim.compiler.semantics import (
     check_ntn_timing,
     check_protocol_stacks,
     check_satellites,
+    check_station_granted_uplink,
     check_structure,
     check_trigger_policy,
     fallback_policies,
@@ -330,6 +329,7 @@ def compile_scenario(
     check_protocol_stacks(
         list(expanded.node_profiles.items()), lambda ref: _stack_category(engine, ref)
     )
+    check_station_granted_uplink(topology)
     for item in bound:
         if item.manifest.kind is PluginKind.MATERIALIZED_MODEL:
             materializations.artifact_for(

@@ -2,11 +2,11 @@
 
 :func:`reference_capability_manifest` is the single validation truth source for every
 ``ModelSpecRef`` a scenario may point at the reference engine adapter.
-It declares the sixteen core ``Engine Primitive`` schemas, the three the Digital Twin adds
-(waypoint routes, Doppler fast fading, PRB scheduling), the two the satellite line adds (the
-mobility of an orbit, the channel of TR 38.811), the observable state a
-``Control Policy Plugin`` may read through ``SimViewSnapshot``, the writable ``Control Knob``
-definitions (value schema, target level, ``apply_boundary``, ``dirty_graphs``) and the
+It declares the sixteen core ``Engine Primitive`` schemas, the four the Digital Twin adds
+(waypoint routes, Doppler fast fading, PRB scheduling, an uplink granted by the station), the two
+the satellite line adds (the mobility of an orbit, the channel of TR 38.811), the observable
+state a ``Control Policy Plugin`` may read through ``SimViewSnapshot``, the writable ``Control
+Knob`` definitions (value schema, target level, ``apply_boundary``, ``dirty_graphs``) and the
 ``Materialized IR`` versions the four readers accept.
 
 Conventions
@@ -58,11 +58,15 @@ NS3_BASELINE_ID = "wsim-reference-python-1.0.0"
 #: that made it. The satellite line's tier of links raised it to 1.2.0: in a scenario that names a
 #: ``Constellation`` a reception begins when its signal arrives, a packet over a ``Transparent
 #: Payload`` is judged once at the ground, and the channel of TR 38.811 judges the links between
-#: the satellites and the ground (ADR-0015). The timing of the radio interface raised it to 1.3.0:
-#: the beams that judge a packet are read in the frame the geometry reads them in, so a scenario
-#: with satellites gives other results than before, whether or not an interface declares the
-#: timing. A scenario on the ground gives the results it gave; a run of any scenario that is made
-#: again receives a new run id, as at each raise before (ADR-0015, "Consequences").
+#: the satellites and the ground (ADR-0015). The Regenerative Payload and the Inter-Satellite
+#: Links (N5) raised it by nothing on their own: they are read only for a constellation whose
+#: payload is regenerative, and a scenario on the ground or over a Transparent Payload gives the
+#: results it gave. The timing of the radio interface raised it to 1.3.0: the beams that judge a
+#: packet are read in the frame the geometry reads them in, so a scenario with satellites gives
+#: other results than before, whether or not an interface declares the timing. A scenario on the
+#: ground gives the results it gave; a run of any scenario that is made again receives a new run
+#: id, as at each raise before (ADR-0015, "Consequences"). The two parts of the satellite line
+#: were joined at this version, which is the higher of the two.
 ADAPTER_VERSION = "1.3.0"
 #: ``ir_schema_version`` accepted by every reader.
 SUPPORTED_IR_VERSION = "1.0"
@@ -91,6 +95,12 @@ NTN_ENVIRONMENTS: tuple[str, ...] = (
 #: The environment ``prop.ntn_38_811.v1`` takes when a scenario names none: a park of the twin is
 #: a suburb.
 NTN_DEFAULT_ENVIRONMENT = "suburban"
+#: The orders a station mounting ``mac.ul_grant.v1`` grants its uplink by, by name: an equal
+#: round robin, and proportional fairness. The station grants no ``priority`` order: it grants
+#: to the terminals that have something to send, and names none before the others.
+UL_GRANT_SCHEDULERS = ("rr", "pf")
+#: Identifier of the MAC by which a station grants the blocks of its uplink to its terminals.
+UL_GRANT_MAC = "mac.ul_grant.v1"
 
 # --- knob ids -----------------------------------------------------------------
 
@@ -317,6 +327,43 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                     minimum=1, description="ARQ attempts per hop before the packet is abandoned."
                 ),
                 NTN_TIMING_PARAMETER: _ntn_timing_schema(),
+            }
+        ),
+    ),
+    PrimitiveSchema(
+        primitive_id=UL_GRANT_MAC,
+        category=PrimitiveCategory.MAC,
+        version="1.0.0",
+        params_json_schema=_object(
+            {
+                "slot_duration_s": _number(
+                    minimum=1e-4,
+                    description="Length of one scheduling slot of the station that grants the"
+                    " uplink; 1 ms. A tenth of a millisecond is the shortest accepted. A terminal"
+                    " that mounts the MAC sends nothing of its own accord, so the slot is the"
+                    " station's alone.",
+                ),
+                "total_prbs": _integer(
+                    minimum=1,
+                    description="Physical Resource Blocks the station divides each slot into.",
+                ),
+                "slot_offset_s": _number(
+                    minimum=0,
+                    description="Where the station's slot grid starts, in seconds; 0. Cells that"
+                    " share a channel stagger their grids by it, so that the grants of one do not"
+                    " all begin on the same symbols as the grants of another.",
+                ),
+                "scheduler": {
+                    "enum": list(UL_GRANT_SCHEDULERS),
+                    "description": "The order the station grants its blocks in: rr offers them to"
+                    " the terminals that have something to send in turn, alike over each pass and"
+                    " each slot, so that the spare room of a slot is theirs in turn too, and pf"
+                    " favours the terminal whose recent SINR promises the most bits per unit of its"
+                    " average throughput.",
+                },
+                "max_tx_attempts": _integer(
+                    minimum=1, description="ARQ attempts per hop before the packet is abandoned."
+                ),
             }
         ),
     ),
@@ -705,6 +752,8 @@ OBSERVABLES: dict[str, dict[str, Any]] = {
     ),
     # The timing of the radio interface (Release 17; ADR-0015, "The timing of the radio interface").
     # Read by a Radio Interface that declares the timing under ``ntn_timing`` of its MAC primitive.
+    # The two parts of the satellite line, joined: these observables, and those of the Regenerative
+    # Payload that follow, are declared side by side.
     "satellite_timing_advance_s": {
         "type": "object",
         "additionalProperties": _number(minimum=0.0),
@@ -753,6 +802,25 @@ OBSERVABLES: dict[str, dict[str, Any]] = {
         description="In ``extra``: the seconds so far in which the node had a transport block to"
         " send and could send none, every HARQ process of its uplink awaiting a feedback.",
     ),
+    # The Regenerative Payload (ADR-0015): the rule of routing over the Inter-Satellite Links,
+    # read for each satellite the node is linked to, by satellite node id; left out for a
+    # transparent constellation.
+    "satellite_feeder_hops": {
+        "type": "object",
+        "additionalProperties": _integer(minimum=0),
+        "description": "In ``extra``: for each satellite the node is linked to, how many"
+        " Inter-Satellite Links the best route from it to a Feeder Station crosses at this instant"
+        " — nought when it has one in its sight — by the rule of the constellation: the fewest"
+        " hops, and among equal counts the least delay. A satellite that reaches no Feeder Station"
+        " is left out: it carries nothing for the node.",
+    },
+    "satellite_route_delay_s": {
+        "type": "object",
+        "additionalProperties": _number(minimum=0.0),
+        "description": "In ``extra``: for each satellite the node is linked to, the time a signal"
+        " takes from the satellite to the Feeder Station its route heads for, in seconds: the sum"
+        " of the delays of the legs of the route.",
+    },
 }
 
 _NEXT_HOP_VALUE = _object(

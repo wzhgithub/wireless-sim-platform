@@ -550,6 +550,22 @@
       "$ref": "#/$defs/RunnerState",
       "default": "succeeded"
     },
+    "satellite_payload": {
+      "anyOf": [
+        {
+          "enum": [
+            "transparent",
+            "regenerative"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Satellite Payload"
+    },
     "scenario_canonical_digest": {
       "maxLength": 64,
       "minLength": 64,

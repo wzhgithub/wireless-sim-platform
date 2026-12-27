@@ -349,8 +349,12 @@ def _edit_interface(scenario: ScenarioSpec, patch: LiveEditPatch) -> ScenarioSpe
     if interface is None:
         raise _no_such("Radio Interface", patch.target_id)
     if patch.field == "prb_scheduler":
-        if interface["protocol_stack"]["type"] != "mac.prb_ofdma.v1":
-            raise _bad(patch, "only an interface scheduled by mac.prb_ofdma.v1 has a PRB scheduler")
+        if interface["protocol_stack"]["type"] not in {"mac.prb_ofdma.v1", "mac.ul_grant.v1"}:
+            raise _bad(
+                patch,
+                "only an interface scheduled by mac.prb_ofdma.v1 or mac.ul_grant.v1 has a PRB"
+                " scheduler",
+            )
         interface["protocol_stack"]["params"]["scheduler"] = str(patch.value)
     elif patch.field == "pointing_az_deg":
         # Where an antenna looks is a parameter of the antenna's own model, not of the

@@ -33,6 +33,15 @@ Where each figure comes from:
   constellation's minimum elevation as the node sees it, with the Earth not between them, and
   inside the pattern.
 
+An ``Inter-Satellite Link`` — a pair of two ``Satellite Node`` s of a constellation that declares
+its links — takes the channel of TR 38.811 as the links are ideal (the convention of the record's
+fourth round): the free space loss at the range and the frequency of the interface that transmits,
+no fading, no gases — there is no atmosphere between two satellites — and the gain of the antenna
+the constellation gives each end, in place of the scenario's antenna for that Radio Interface. The
+pair is a link only while the two satellites see each other and lie within the constellation's
+range limit (:meth:`NtnLinks.inter_satellite_link_is_up`); the routing over the links is
+:mod:`wsim.engine_ref.inter_satellite`.
+
 A ``Transparent Payload`` receives on one link and transmits on the other, and its two links are
 one radio path: the wanted channel of a packet sent over it is read at the ground end, once. Its
 signal is the satellite's own transmission on the second link — the power its Radio Interface on
@@ -45,6 +54,7 @@ sets how much that is. Nothing is adjudicated at the satellite.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -69,8 +79,13 @@ from wsim.engine_ref.ntn_channel import (
     total_path_loss_db,
     tropospheric_scintillation_db,
 )
-from wsim.engine_ref.orbits import SatelliteState, ground_position_m
-from wsim.engine_ref.physics import band_of, band_overlap_hz
+from wsim.engine_ref.orbits import (
+    EARTH_RADIUS_M,
+    SatelliteState,
+    ground_position_m,
+    line_of_sight_is_clear,
+)
+from wsim.engine_ref.physics import NDArrayF, band_of, band_overlap_hz
 from wsim.engine_ref.primitives import NtnPropagation, OrbitMobility
 from wsim.store.rng import SeededRng
 
@@ -174,6 +189,13 @@ class NtnLinks:
         self._bands: dict[tuple[str, str], FrequencyBand] | None = None
         self._draws: dict[tuple[str, str], tuple[float, float]] = {}
         self._patterns: dict[tuple[float, FrequencyBand], _Pattern] = {}
+        # The Inter-Satellite Links of the constellation, which only a Regenerative Payload
+        # declares; ``None`` without them.
+        constellation = world.plan.constellation
+        self._inter_satellite = (
+            None if constellation is None else constellation.inter_satellite_links
+        )
+        self._regenerative_feeder: dict[tuple[str, str], bool] = {}
 
     # -- configuration ------------------------------------------------------
 
@@ -280,13 +302,36 @@ class NtnLinks:
         cosine = np.clip(towards @ geometry.direction, -1.0, 1.0)
         return np.degrees(np.arccos(cosine)), pattern
 
+    def is_regenerative_feeder(self, ground: InterfaceRuntime, satellite: InterfaceRuntime) -> bool:
+        """Whether the pair is the ``Feeder Link`` of a ``Regenerative Payload``: the satellite
+        carries its base station on board and hands a packet on to the ground over a radio of its
+        own on that link. A ``Transparent Payload`` is not one: its feeder transmission is the
+        transponder's output, radiated through the beams that serve the ground."""
+        if not satellite.node.regenerative_payload or is_satellite(ground.node):
+            return False
+        key = (ground.target_id, satellite.target_id)
+        known = self._regenerative_feeder.get(key)
+        if known is None:
+            known = any(
+                link.link_role is LinkRole.FEEDER
+                and link.source == (satellite.node.node_id, satellite.interface_id)
+                and link.target == (ground.node.node_id, ground.interface_id)
+                for link in self._world.logical.links.values()
+            )
+            self._regenerative_feeder[key] = known
+        return known
+
     def serves(self, ground: InterfaceRuntime, satellite: InterfaceRuntime, at_s: float) -> bool:
         """Whether the satellite serves the node of ``ground`` at ``at_s``: it stands at or above
         the constellation's minimum elevation as the node sees it, with the Earth not between
-        them, and inside the pattern of its beams."""
+        them, and inside the pattern of its beams. Over the ``Feeder Link`` of a ``Regenerative
+        Payload`` the station needs only to be in sight: the link is read by the radio the
+        scenario mounts on the satellite for it, and not by the beams."""
         geometry = self._geometry(ground, satellite, at_s)
         if geometry.elevation_deg < self._min_elevation_deg - _AT_CONTOUR_TOLERANCE_DEG:
             return False
+        if self.is_regenerative_feeder(ground, satellite):
+            return True
         return self._in_pattern(satellite, geometry)
 
     def _in_pattern(self, satellite: InterfaceRuntime, geometry: _Geometry) -> bool:
@@ -304,9 +349,11 @@ class NtnLinks:
         above the ground node's horizon and the node is inside the pattern of its beams. ``None``
         otherwise, when the link has no loss but an infinite one."""
         geometry = self._geometry(ground, satellite, at_s)
-        if geometry.elevation_deg <= 0.0 or not self._in_pattern(satellite, geometry):
+        if geometry.elevation_deg <= 0.0:
             return None
-        return geometry
+        if self.is_regenerative_feeder(ground, satellite):
+            return geometry
+        return geometry if self._in_pattern(satellite, geometry) else None
 
     # -- draws ------------------------------------------------------------
 
@@ -389,12 +436,18 @@ class NtnLinks:
             los=los,
             elevation_deg=geometry.elevation_deg,
         )
-        basic = basic_path_loss_db(
-            geometry.slant_range_m,
-            frequency_hz,
-            clutter_loss_db=parameters.clutter_loss_db,
-            shadow_fading_db=parameters.shadow_fading_std_db * self._draw(ground, satellite)[1],
-        )
+        if self.is_regenerative_feeder(ground, satellite):
+            # The Feeder Link of a Regenerative Payload is a radio of the satellite's own, aimed
+            # at a station whose antenna is aimed at it: a link in line of sight under a clear sky,
+            # with no shadowing and no clutter drawn for it.
+            basic = free_space_path_loss_db_38_811(geometry.slant_range_m, frequency_hz)
+        else:
+            basic = basic_path_loss_db(
+                geometry.slant_range_m,
+                frequency_hz,
+                clutter_loss_db=parameters.clutter_loss_db,
+                shadow_fading_db=parameters.shadow_fading_std_db * self._draw(ground, satellite)[1],
+            )
         loss = total_path_loss_db(
             basic,
             atmospheric_loss_db=atmospheric_gas_attenuation_db(
@@ -449,6 +502,121 @@ class NtnLinks:
                 f" and a Radio Interface of a satellite link is at {frequency_hz / 1e9:g} GHz",
                 details={"frequency_hz": frequency_hz},
             )
+
+    # -- an Inter-Satellite Link -------------------------------------------
+
+    def is_inter_satellite(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> bool:
+        """Whether the pair is an ``Inter-Satellite Link``: two ``Satellite Node`` s of a
+        constellation that declares its links — a ``Regenerative Payload`` alone uses them —
+        joined by one of the links the scenario declares."""
+        return self._inter_satellite is not None and self.on_an_inter_satellite_link(src, dst)
+
+    def on_an_inter_satellite_link(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> bool:
+        """Whether a declared ``Inter-Satellite Link`` joins ``src`` to ``dst``, in either
+        direction: the antenna the constellation gives the link points at its other end."""
+        ends = {src.target_id, dst.target_id}
+        return (
+            is_satellite(src.node)
+            and is_satellite(dst.node)
+            and any(
+                link.link_role is LinkRole.INTER_SATELLITE
+                and ends
+                == {
+                    f"iface:{link.src_node_id}:{link.src_interface_id}",
+                    f"iface:{link.dst_node_id}:{link.dst_interface_id}",
+                }
+                for link in self._world.logical.links.values()
+            )
+        )
+
+    def inter_satellite_link_is_up(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float
+    ) -> bool:
+        """Whether the ``Inter-Satellite Link`` from ``src`` to ``dst`` stands at ``at_s``: the
+        two satellites see each other — the Earth is not between them — and lie within the
+        constellation's range limit."""
+        if not self.is_inter_satellite(src, dst):
+            return False
+        assert self._inter_satellite is not None
+        first = self._world.satellites.satellite_state(src.node.node_id, at_s).position_m
+        second = self._world.satellites.satellite_state(dst.node.node_id, at_s).position_m
+        if not line_of_sight_is_clear(first, second):
+            return False
+        return bool(np.linalg.norm(first - second) <= 1000.0 * self._inter_satellite.range_limit_km)
+
+    def inter_satellite_loss_db(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float
+    ) -> float:
+        """The loss of the ``Inter-Satellite Link`` from ``src`` to ``dst`` at ``at_s``, at the
+        frequency of ``src``: the free space loss of TR 38.811 clause 6.6.2 at the range between
+        the two, and nothing else. Infinite when the Earth stands between them."""
+        first = self._world.satellites.satellite_state(src.node.node_id, at_s).position_m
+        second = self._world.satellites.satellite_state(dst.node.node_id, at_s).position_m
+        if not line_of_sight_is_clear(first, second):
+            return float("inf")
+        self._check_frequency(src.center_freq_hz)
+        return free_space_path_loss_db_38_811(
+            float(np.linalg.norm(first - second)), src.center_freq_hz
+        )
+
+    def inter_satellite_power_dbm(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float
+    ) -> float:
+        """The power an ``Inter-Satellite Link`` delivers at ``dst``: the transmitter's power, the
+        gain of the antenna the constellation gives each end, the free space loss and the share of
+        the transmitter's band the receiver accepts."""
+        assert self._inter_satellite is not None
+        in_band = in_band_db(src, dst)
+        if in_band == float("-inf"):
+            return float("-inf")
+        return float(
+            src.tx_power_dbm
+            + 2.0 * self._inter_satellite.antenna_gain_db
+            - self.inter_satellite_loss_db(src, dst, at_s)
+            + in_band
+        )
+
+    def inter_satellite_antenna_gain_db(self) -> float:
+        """The gain of the antenna at each end of an ``Inter-Satellite Link``, in dBi."""
+        assert self._inter_satellite is not None
+        return self._inter_satellite.antenna_gain_db
+
+    def inter_satellite_loss_matrix(
+        self, interfaces: Sequence[InterfaceRuntime], at_s: float
+    ) -> NDArrayF:
+        """The free space loss of TR 38.811 between every pair of ``interfaces`` at ``at_s``, as
+        ``[source, destination]``, at the source's frequency; infinite where the Earth stands
+        between the two satellites or where both are the same satellite's. The places of the
+        satellites are read once, and every pair is computed at once: the coupling is refreshed ten
+        times a second over every pair."""
+        assert self._inter_satellite is not None
+        places: dict[str, NDArrayF] = {}
+        for interface in interfaces:
+            if interface.node.node_id not in places:
+                places[interface.node.node_id] = self._world.satellites.satellite_state(
+                    interface.node.node_id, at_s
+                ).position_m
+        at = np.asarray([places[interface.node.node_id] for interface in interfaces])
+        owners = np.asarray([interface.node.node_id for interface in interfaces])
+        segment = at[None, :, :] - at[:, None, :]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            turn = np.clip(
+                -np.einsum("sc,sdc->sd", at, segment) / np.einsum("sdc,sdc->sd", segment, segment),
+                0.0,
+                1.0,
+            )
+        closest = np.linalg.norm(at[:, None, :] + turn[..., None] * segment, axis=-1)
+        clear = (closest >= EARTH_RADIUS_M * (1.0 - 1e-9)) & (owners[:, None] != owners[None, :])
+        frequencies = np.asarray([item.center_freq_hz for item in interfaces])
+        for frequency in frequencies:
+            self._check_frequency(float(frequency))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            loss = (
+                32.45
+                + 20.0 * np.log10(frequencies[:, None] / 1e9)
+                + 20.0 * np.log10(np.linalg.norm(segment, axis=-1))
+            )
+        return np.asarray(np.where(clear, loss, float("inf")), dtype=np.float64)
 
     # -- a Transparent Payload -------------------------------------------
 
@@ -506,8 +674,12 @@ class NtnLinks:
     ) -> float:
         """The wanted power at ``dst`` of a transmission from ``src`` over one link with a
         satellite at an end: the budget of the engine with the loss of TR 38.811 and the gain of
-        the satellite's beam in place of the scenario's antenna."""
-        if is_satellite(src.node):
+        the satellite's beam in place of the scenario's antenna. Between two satellites of a
+        constellation that declares its links it is the ideal ``Inter-Satellite Link``."""
+        if self.is_inter_satellite(src, dst):
+            return self.inter_satellite_power_dbm(src, dst, at_s)
+        own_radio = is_satellite(src.node) and self.is_regenerative_feeder(dst, src)
+        if is_satellite(src.node) and not own_radio:
             tx_gain = self.satellite_gain_db(dst, src, at_s, receiving=False)
         else:
             tx_gain = self._world.gains(src, dst, at_s)[0]
@@ -518,7 +690,8 @@ class NtnLinks:
         in_band = in_band_db(src, dst)
         if in_band == float("-inf"):
             return float("-inf")
-        loss = self.loss_db(src, dst, at_s, frequency_hz=src.center_freq_hz)
+        ground, satellite = (dst, src) if is_satellite(src.node) else (src, dst)
+        loss = self.loss_db(ground, satellite, at_s, frequency_hz=src.center_freq_hz)
         return float(src.tx_power_dbm + tx_gain + in_band - loss + rx_gain)
 
 

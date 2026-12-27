@@ -167,6 +167,26 @@ def departure_of(
     link = packet.link
     assert link is not None
     next_hop = world.nodes[link.dst_node_id]
+    routing = world.satellite_routing
+    if routing is not None:
+        # A Regenerative Payload judges the packet where it arrives and sends it on. A satellite
+        # that reaches no Feeder Station, directly or over the Inter-Satellite Links, carries
+        # nothing for its terminals (ADR-0015).
+        if (
+            next_hop.regenerative_payload
+            and next_hop.node_id != packet.dst_node_id
+            and not routing.reaches(next_hop.node_id, packet.dst_node_id)
+        ):
+            return FailureReasonCode.LINK_OUTAGE
+        destination = world.interface(link.target)
+        if (is_satellite(next_hop) or is_satellite(interface.node)) and not (
+            world.channel.leg_is_up(RadioLeg(interface, destination), world.now)
+        ):
+            # Every leg with a satellite at an end is asked whether it stands at the departure:
+            # the satellite serves the node on the ground — it stands in one of its beams — or the
+            # Inter-Satellite Link still joins the two. The rule's table was made at its last
+            # update; a link is asked at each departure over it.
+            return FailureReasonCode.LINK_OUTAGE
     if not next_hop.transparent_payload:
         destination = world.interface(link.target)
         return Departure(destination, world.propagation_delay_s(interface, destination))
@@ -375,6 +395,9 @@ def cut_transmission(world: SimulationWorld, tx: Transmission, reason: FailureRe
     traffic.requeue_for_retry(world, interface, packet)
     knob_runtime.on_interface_idle(world, interface)
     traffic.schedule_next(world, interface)
+    if reception.dst.prb is not None:
+        # The packet was an uplink grant the station gave: its slot goes on from here.
+        prb.uplink_ended(world, reception.dst, interface)
 
 
 def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
@@ -396,9 +419,18 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
     target = (destination.node.node_id, destination.interface_id)
     if reception.mac_failure is not None:
         traffic.record(world, packet, source, target, reception.mac_failure, None)
+        # The two parts of the satellite line, joined: the packet goes back to its queue bound for
+        # the slot the timing of Release 17 lets it be sent in, or for any slot where the interface
+        # declares none; and a packet an uplink grant carried has ended, so the station's slot goes
+        # on from here.
         traffic.requeue_for_retry(
             world, interface, packet, earliest_slot=_released(interface, tx, False)
         )
+        if destination.prb is not None:
+            # The receiver may be a station that left service while an uplink grant it gave was on
+            # the air. The grant is over all the same, and the station's slot must go on from
+            # here: kept waiting for it, the station would plan no slot for the rest of the run.
+            prb.uplink_ended(world, destination, interface)
         return
     assert destination.chain is not None
     wanted = (
@@ -445,12 +477,18 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
         outcome="delivered" if verdict.delivered else str(verdict.failure_reason),
     )
     knob_runtime.on_interface_idle(world, destination)
+    # The two parts of the satellite line, joined: the HARQ process that carried the block is kept
+    # as the timing of Release 17 times it and the packet goes back to its queue bound for the slot
+    # it may be sent in; and, whether the block was delivered or not, a packet an uplink grant
+    # carried has ended, so the station's slot goes on from here.
     if not verdict.delivered:
         traffic.requeue_for_retry(
             world, interface, packet, earliest_slot=_released(interface, tx, False)
         )
     else:
         _released(interface, tx, True)
+    if destination.prb is not None:
+        prb.uplink_ended(world, destination, interface)
 
 
 def _released(interface: InterfaceRuntime, tx: Transmission, delivered: bool) -> int | None:

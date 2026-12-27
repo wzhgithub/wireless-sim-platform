@@ -25,6 +25,7 @@ from wsim.contracts import (
     PacketLineage,
     SemanticValidationError,
 )
+from wsim.engine_ref import prb
 from wsim.engine_ref.adjudication import ChainVerdict
 from wsim.engine_ref.dual_graph import LogicalLink
 from wsim.engine_ref.ntn_timing import admit, give_up_process
@@ -35,6 +36,7 @@ from wsim.engine_ref.primitives import (
     PrbOfdmaParams,
     TdmaParams,
     TxOnlyParams,
+    UlGrantParams,
     build_traffic,
 )
 from wsim.engine_ref.world import (
@@ -163,6 +165,9 @@ def enqueue(
     if admitted and source.timing is not None:
         queued = admit(world, source, queued)
     source.queue.append(queued)
+    if prb.waits_for_grant(source):
+        # The terminal transmits only with a grant: it asks the station for blocks instead.
+        prb.uplink_waiting(world, source, next_link)
     schedule_next(world, source)
 
 
@@ -175,7 +180,21 @@ def route(world: SimulationWorld, node: NodeRuntime, dst_node_id: str) -> Any:
     * ``_LINK_OUTAGE`` — a path exists but one of its ``Logical Links`` is in outage;
     * ``_NO_ROUTE`` — no path over the scenario's ``Logical Links`` exists;
     * ``_UNREGISTERED`` — a ``routing.next_hop`` override names an unlinked neighbour.
+
+    At a ``Satellite Node`` with a ``Regenerative Payload`` the route is the constellation's rule
+    and nothing else's: the next link of the best path over the ``Inter-Satellite Link`` s towards
+    a ``Feeder Station`` (ADR-0015; :mod:`wsim.engine_ref.inter_satellite`). No override comes
+    before it, for a ``Control Policy Plugin`` never routes a packet there. A satellite that
+    reaches no station at this instant stops the packet as a link in outage does when a path is
+    declared from it, and as having no route when none is.
     """
+    routing = world.satellite_routing
+    if routing is not None and node.regenerative_payload:
+        link = routing.next_link(node.node_id, dst_node_id)
+        if link is not None:
+            return link
+        return _LINK_OUTAGE if routing.route_is_declared(node.node_id, dst_node_id) else _NO_ROUTE
+
     # An override for the packet's own destination comes first, then one for every destination.
     for destination in (dst_node_id, ANY_DESTINATION):
         if destination in node.next_hop_overrides:
@@ -239,10 +258,18 @@ def reroute_queued(world: SimulationWorld, node: NodeRuntime) -> None:
 
 
 def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
-    """Arm the next transmit opportunity of a Radio Interface that has packets waiting."""
-    if interface.busy or not interface.queue or interface.opportunity_pending:
+    """Arm the next transmit opportunity of a Radio Interface that has packets waiting.
+
+    A Radio Interface that schedules slots of blocks — one mounting ``mac.prb_ofdma.v1``, or a
+    station mounting ``mac.ul_grant.v1`` — is armed while it has packets of its own or terminals
+    that have asked for uplink blocks; a terminal mounting ``mac.ul_grant.v1`` arms nothing, since
+    it transmits only when its station hands it a grant.
+    """
+    if interface.busy or interface.opportunity_pending:
         return
     if isinstance(interface.mac, TdmaParams):
+        if not interface.queue:
+            return
         if not interface.tx_slots:
             while interface.queue:
                 queued = interface.queue.pop(0)
@@ -262,16 +289,19 @@ def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
             when, PRIORITY_START, "tx_opportunity", (interface, interface.slot_table_epoch)
         )
     elif isinstance(interface.mac, CsmaParams):
+        if not interface.queue:
+            return
         assert interface.rng is not None
         slots = interface.rng.integers(0, interface.mac.contention_window_slots + 1)
         interface.busy_wait_s = 0.0
         world.schedule(
             world.now + slots * interface.mac.slot_s, PRIORITY_START, "csma_attempt", interface
         )
-    elif isinstance(interface.mac, PrbOfdmaParams):
-        from wsim.engine_ref import prb
-
-        prb.schedule_next(world, interface)
+    elif isinstance(interface.mac, (PrbOfdmaParams, UlGrantParams)):
+        if prb.has_work(interface):
+            prb.schedule_next(world, interface)
+        else:
+            return
     else:
         return
     interface.opportunity_pending = True

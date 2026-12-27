@@ -40,6 +40,7 @@ from wsim.contracts import (
     DataBindingEntry,
     DataGapError,
     GapPolicy,
+    LinkRole,
     OutOfRangeError,
     OutOfRangePolicy,
     ResampleRule,
@@ -193,7 +194,8 @@ class ChannelAuthority:
 
     def _is_ntn_link(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> bool:
         """Whether the pair is a link between a satellite and the ground under the channel of
-        TR 38.811."""
+        TR 38.811 — or an ``Inter-Satellite Link`` of a constellation that declares its links, which
+        the channel reads as the ideal link."""
         return self._ntn is not None and self._ntn.touches_a_satellite(src, dst)
 
     def satellite_is_fed(self, satellite: InterfaceRuntime, at_s: float) -> bool:
@@ -207,8 +209,11 @@ class ChannelAuthority:
         Under the channel of TR 38.811 the satellite serves the node on the ground: it stands at
         or above the constellation's minimum elevation as the node sees it, with the Earth not
         between them, and inside the pattern of its beams. Under any other model the satellite
-        needs only to be visible to the node, as its view of it says.
+        needs only to be visible to the node, as its view of it says. An ``Inter-Satellite Link``
+        stands while its two satellites see each other, within the constellation's range limit.
         """
+        if self._is_inter_satellite(leg.transmitter, leg.receiver):
+            return self.inter_satellite_link_is_up(leg.transmitter, leg.receiver, at_s)
         if is_satellite(leg.transmitter.node):
             ground, satellite = leg.receiver, leg.transmitter
         else:
@@ -216,6 +221,46 @@ class ChannelAuthority:
         if self._ntn is not None:
             return self._ntn.serves(ground, satellite, at_s)
         return self._world.satellites.is_visible(ground.node.node_id, satellite.node.node_id, at_s)
+
+    def _declares_inter_satellite_links(self) -> bool:
+        """Whether the constellation declares its ``Inter-Satellite Link`` s."""
+        constellation = self._world.plan.constellation
+        return constellation is not None and constellation.inter_satellite_links is not None
+
+    def _is_inter_satellite(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> bool:
+        """Whether the pair is an ``Inter-Satellite Link``: the two ``Inter-Satellite Link`` Radio
+        Interfaces of two satellites of a constellation that declares its links. Under the channel
+        of TR 38.811 the link is the ideal one of :mod:`wsim.engine_ref.ntn_link`; under any other
+        model it is a link of that model between the antennas the scenario mounts."""
+        if not self._declares_inter_satellite_links() or not (
+            is_satellite(src.node) and is_satellite(dst.node)
+        ):
+            return False
+        return self._on_inter_satellite_links(src, dst)
+
+    def _on_inter_satellite_links(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> bool:
+        if self._ntn is not None:
+            return self._ntn.on_an_inter_satellite_link(src, dst)
+        ends = {src.target_id, dst.target_id}
+        return any(
+            link.link_role is LinkRole.INTER_SATELLITE
+            and ends
+            == {
+                f"iface:{link.src_node_id}:{link.src_interface_id}",
+                f"iface:{link.dst_node_id}:{link.dst_interface_id}",
+            }
+            for link in self._world.logical.links.values()
+        )
+
+    def inter_satellite_link_is_up(
+        self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float
+    ) -> bool:
+        """Whether the ``Inter-Satellite Link`` from ``src`` to ``dst`` stands at ``at_s``: the
+        two satellites see each other and lie within the constellation's range limit. Under a
+        propagation model other than the channel of TR 38.811 only the sight is asked."""
+        if self._ntn is not None:
+            return self._ntn.inter_satellite_link_is_up(src, dst, at_s)
+        return self._world.satellites.see_each_other(src.node.node_id, dst.node.node_id, at_s)
 
     def relative_doppler_hz(
         self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float
@@ -559,7 +604,9 @@ class ChannelAuthority:
                 )
                 unreachable[row_s, column_g] = not np.isfinite(loss_db[row_s, column_g])
                 unreachable[column_g, row_s] = not np.isfinite(loss_db[column_g, row_s])
-                if not unreachable[row_s, column_g]:
+                if not unreachable[row_s, column_g] and not self._ntn.is_regenerative_feeder(
+                    ground, satellite
+                ):
                     gain_db[row_s, column_g] = self._ntn.satellite_gain_db(
                         ground, satellite, now, receiving=False
                     )
@@ -570,6 +617,31 @@ class ChannelAuthority:
                 if not unreachable[column_g, row_s]:
                     rx_gain_db[column_g, row_s] = self._ntn.satellite_gain_db(
                         interfaces[column_g], satellite, now, receiving=True
+                    )
+        # Two satellites of a constellation that declares its Inter-Satellite Links have the free
+        # space loss of TR 38.811 between them where they see each other, and no link where they
+        # do not, whatever radios they speak with — the cut is by sight alone, and the pruning
+        # rules judge the rest. The antenna the constellation gives an Inter-Satellite Link points
+        # at the other end of its link, so a satellite hears its own peer through it: between the
+        # two Radio Interfaces a declared link joins, that gain stands in place of the scenario's
+        # antenna at the receiving end. A transmission is counted at its source with the antenna
+        # the scenario mounts, for when it reaches a satellite it was not sent to — a neighbour's
+        # link sending on to another — it leaves on that antenna and not on the one aimed at its
+        # own peer; the wanted signal of a link is read with both gains, in
+        # ``NtnLinks.inter_satellite_power_dbm``. Every other pair keeps the antennas the scenario
+        # mounts, as a satellite's feeder radio reaching another satellite does.
+        if self._declares_inter_satellite_links() and len(satellites) > 1:
+            block = self._ntn.inter_satellite_loss_matrix(
+                [interfaces[row] for row in satellites], now
+            )
+            loss_db[np.ix_(satellites, satellites)] = block
+            unreachable[np.ix_(satellites, satellites)] = ~np.isfinite(block)
+            for row, column in zip(*np.nonzero(np.isfinite(block)), strict=True):
+                if self._is_inter_satellite(
+                    interfaces[satellites[row]], interfaces[satellites[column]]
+                ):
+                    rx_gain_db[satellites[row], satellites[column]] = (
+                        self._ntn.inter_satellite_antenna_gain_db()
                     )
         return np.ascontiguousarray(rx_gain_db), unreachable
 
@@ -673,6 +745,8 @@ class ChannelAuthority:
         """Loss of the environment's synthetic model (``nan`` when there is none)."""
         if self._is_ntn_link(src, dst):
             assert self._ntn is not None
+            if self._is_inter_satellite(src, dst):
+                return self._ntn.inter_satellite_loss_db(src, dst, at_s)
             ground, satellite = (dst, src) if is_satellite(src.node) else (src, dst)
             return self._ntn.loss_db(ground, satellite, at_s, frequency_hz=src.center_freq_hz)
         model = (

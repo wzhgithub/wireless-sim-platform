@@ -80,7 +80,13 @@ from wsim.engine_ref.prb import (
     SLOT_EVENT as PRB_SLOT_EVENT,
 )
 from wsim.engine_ref.prb import LinkHistory, PrbGrant, PrbState
-from wsim.engine_ref.primitives import CsmaParams, PrbOfdmaParams, TdmaParams, TxOnlyParams
+from wsim.engine_ref.primitives import (
+    CsmaParams,
+    PrbOfdmaParams,
+    TdmaParams,
+    TxOnlyParams,
+    UlGrantParams,
+)
 from wsim.store.rng import SeededRng
 
 if TYPE_CHECKING:
@@ -141,7 +147,7 @@ _INTERFACE_EVENTS = frozenset({"csma_attempt", PRB_SLOT_EVENT, PRB_GRANT_EVENT})
 _SLOT_TABLE_EVENTS = frozenset({"tx_opportunity"})  # (interface, slot-table epoch)
 _PENDING_EVENTS = frozenset({"knob_due", "knob_frame"})
 _PLAIN_EVENTS = frozenset(  # no payload
-    {"graph_refresh", "neighbor_measurement", "satellite_geometry"}
+    {"graph_refresh", "neighbor_measurement", "satellite_geometry", "satellite_routing"}
 )
 
 #: Tables of the lineage tracker, by the names it keeps them under. The tracker publishes counts
@@ -173,6 +179,14 @@ def export_state(world: SimulationWorld) -> dict[str, Any]:
         # What the run remembers of each terminal in a satellite network: its service, its beam and
         # its two counts of handovers (wsim.engine_ref.satellites).
         "satellite_service": world.satellites.export_service(),
+        # The instant at which the rule of routing of a Regenerative Payload was last read, written
+        # only where there is one; the table itself is read again there by a run that resumes
+        # (wsim.engine_ref.inter_satellite).
+        **(
+            {"satellite_routing": world.satellite_routing.export_state()}
+            if world.satellite_routing is not None
+            else {}
+        ),
         "nodes": [
             [
                 node.node_id,
@@ -451,6 +465,8 @@ def _write_interface(
             "used_prbs": scheduler.used_prbs,
             "allocated_prb_slots": scheduler.allocated_prb_slots,
             "planned_slots": scheduler.planned_slots,
+            "uplink_waiting": list(scheduler.uplink_waiting),
+            "inflight": None if scheduler.inflight is None else scheduler.inflight.target_id,
         }
     return state
 
@@ -539,6 +555,7 @@ def _write_mac(params: Any) -> dict[str, Any]:
         CsmaParams: "csma",
         TxOnlyParams: "tx_only",
         PrbOfdmaParams: "prb_ofdma",
+        UlGrantParams: "ul_grant",
     }[type(params)]
     written = dict(vars(params))
     timing = written.get("timing")
@@ -736,6 +753,7 @@ class _Restored:
     evaluations: int
     measurements: MeasurementRun
     satellite_service: dict[str, Any] | None
+    satellite_routing: dict[str, Any] | None
 
 
 def check_state_header(state: dict[str, Any], *, sim_time_s: float) -> None:
@@ -872,6 +890,9 @@ def _read_state(state: dict[str, Any], world: SimulationWorld, sim_time_s: float
         # Written since the beams and the handover between satellites; absent before, and then the
         # resumed run starts its measures of service afresh.
         satellite_service=_field(state, "satellite_service", optional=True),
+        # Written since the Regenerative Payload; absent before and for a transparent
+        # constellation, whose rule of routing is not read.
+        satellite_routing=_field(state, "satellite_routing", optional=True),
     )
 
 
@@ -932,7 +953,12 @@ def _read_interfaces(items: list[Any], world: SimulationWorld) -> dict[str, _Int
             current_tx=None,  # joined to its transmission once those are read
             rng=None if rng is None else _table(rng, f"{where}.rng"),
             mac=_read_mac(_table(_field(table, "mac"), f"{where}.mac"), f"{where}.mac"),
-            prb=_read_scheduler(_field(table, "prb", optional=True), f"{where}.prb"),
+            # The two parts of the satellite line, joined: the scheduler's state is read with the
+            # world and the interface, as a grant names the terminal that sends it, and the timing
+            # of Release 17 is read beside it.
+            prb=_read_scheduler(
+                _field(table, "prb", optional=True), f"{where}.prb", world, target_id
+            ),
             # Written since the timing of the radio interface of Release 17; absent before, and
             # then the interface declares no timing.
             timing=(
@@ -945,7 +971,12 @@ def _read_interfaces(items: list[Any], world: SimulationWorld) -> dict[str, _Int
     return interfaces
 
 
-def _read_scheduler(state: Any, where: str) -> PrbState | None:
+def _read_scheduler(
+    state: Any, where: str, world: SimulationWorld, target_id: str
+) -> PrbState | None:
+    """The scheduler state of Radio Interface ``target_id`` as a checkpoint holds it. A grant's
+    transmitter and the uplink asks are absent from a checkpoint written before a station could
+    grant an uplink, and are read as none."""
     if state is None:
         return None
     table = _table(state, where)
@@ -972,8 +1003,17 @@ def _read_scheduler(state: Any, where: str) -> PrbState | None:
                 direction=_text(_field(fields, "direction"), f"{at}.direction"),
                 prb_count=_whole(_field(fields, "prb_count"), f"{at}.prb_count"),
                 start_prb=_whole(_field(fields, "start_prb"), f"{at}.start_prb"),
+                transmitter=_text(
+                    _field(fields, "transmitter", optional=True) or target_id, f"{at}.transmitter"
+                ),
             )
         )
+    inflight = _field(table, "inflight", optional=True)
+    on_the_air = (
+        None if inflight is None else world.by_target.get(_text(inflight, f"{where}.inflight"))
+    )
+    if inflight is not None and on_the_air is None:
+        raise _invalid(f"{where}.inflight names a Radio Interface the plan does not hold")
     return PrbState(
         rotation=[
             _text(item, f"{where}.rotation")
@@ -987,6 +1027,13 @@ def _read_scheduler(state: Any, where: str) -> PrbState | None:
             _field(table, "allocated_prb_slots"), f"{where}.allocated_prb_slots"
         ),
         planned_slots=_whole(_field(table, "planned_slots"), f"{where}.planned_slots"),
+        uplink_waiting={
+            _text(item, f"{where}.uplink_waiting"): None
+            for item in _list(
+                _field(table, "uplink_waiting", optional=True) or [], f"{where}.uplink_waiting"
+            )
+        },
+        inflight=on_the_air,
     )
 
 
@@ -1017,6 +1064,15 @@ def _read_mac(state: dict[str, Any], where: str) -> Any:
                 ),
                 max_tx_attempts=_whole(fields["max_tx_attempts"], f"{where}.max_tx_attempts"),
                 timing=fields["timing"],
+            )
+        if kind == "ul_grant":
+            return UlGrantParams(
+                slot_duration_s=_number(fields["slot_duration_s"], f"{where}.slot_duration_s"),
+                total_prbs=_whole(fields["total_prbs"], f"{where}.total_prbs"),
+                scheduler=_text(fields["scheduler"], f"{where}.scheduler"),
+                max_tx_attempts=_whole(fields["max_tx_attempts"], f"{where}.max_tx_attempts"),
+                # Absent from a checkpoint written before a station's grid could be offset.
+                slot_offset_s=float(fields.get("slot_offset_s", 0.0)),
             )
     except KeyError as error:
         raise _invalid(f"{where} is missing {error.args[0]!r}") from error
@@ -1551,6 +1607,10 @@ def _install(world: SimulationWorld, restored: _Restored) -> None:
     world.logical.recomputations = restored.logical_recomputations
     if restored.satellite_service is not None:
         world.satellites.import_service(restored.satellite_service)
+    if restored.satellite_routing is not None:
+        if world.satellite_routing is None:
+            raise _invalid("satellite_routing is written, but the plan has no Regenerative Payload")
+        world.satellite_routing.restore_state(restored.satellite_routing)
 
     world.active = restored.transmissions[: restored.on_air]
     world.receptions = restored.receptions[: restored.in_flight]

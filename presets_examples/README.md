@@ -184,9 +184,11 @@ beside the park's (`campus_small.py`, `lab_studio.py`, `factory_demo.py`), each 
   street the page paints through its north backdrop; three parks; the river along the south with
   two bridges over it; and 1,474 trees;
 - **five rooftop base stations** on the page's five sites, each on a mast 4 m above the roof of the
-  core building its site names;
+  core building its site names, and a **core gateway** on the roof of the central site, under the
+  mast of its station, to which every station hands what it receives;
 - **200 terminals** where the page starts them — 144 pedestrians, 32 vehicles and 24 fixed cameras —
-  each sending its uplink to the base station nearest to it;
+  walking the page's loops, driving its rings or standing at their posts, each sending its uplink
+  to the core through one of the five stations;
 - the page's **32 routes**: 24 loops a walker goes around a block on, and 8 loops a car drives.
 
 The venue's frame is the page's: the district's centre is the origin, x runs east and y runs north
@@ -207,19 +209,184 @@ What the venue contract has no kind for is left out of the park: the sidewalks, 
 lawns inside the blocks, the paths, the pond, the pitch and the plaza of the parks, the riverside
 promenade, and the five facade styles of the buildings.
 
-The vehicles do not follow their routes yet: until the engine's waypoint mobility is bound, a
-vehicle whose loop runs east or west where the page starts it drives that way along its street in a
-straight line, and one whose loop runs north or south there stands where the page starts it, as the
-pedestrians do. Each keeps its route, its phase on it and its speed in its `metadata`, and the way
-its loop runs under `direction`.
+The pedestrians and the vehicles follow the page's routes. A pedestrian walks the loop the page
+starts it on and a vehicle drives its ring, from its own place on its route at the page's speed for
+it, by the engine's waypoint mobility (`mob.waypoints.v1`): each mover's `Node Profile` holds the
+corners of its loop as offsets from where the page starts it, so it goes round the loop and comes
+back to where it began. Its route, its phase on it and its speed stay in its `metadata`.
 
-The park is version `2.0.0` and its scene is `campus-binjiang-riverfront`. The store keeps a version
-of a venue, and the name of a scene, for the content it was first stored with, so the park rebuilt
-from the page is stored beside the one shipped before it, and a store that holds the earlier one
-still starts. The workbench opens the first scene of its library when its address names none, and in
-such a store that is the earlier park's scene `campus-binjiang`; until the workbench follows the
-`venue` parameter the overview sends, the rebuilt park is chosen by name in the workbench's scene
-picker.
+Which station serves a terminal is decided while the run lasts, as the owner asked (Q24). A camera
+is linked to the base station nearest to it. A pedestrian or a vehicle is linked to all five
+stations, the one nearest to where the page starts it named first, since the engine takes the first
+of a terminal's `Logical Link`s as its `Serving Base Station` when the run begins. From there the
+engine's A3 policy (`plugins_examples/handover_a3.py`), bound over every terminal of the park and
+asked every 200 ms, hands a terminal to the neighbouring station it hears 3 dB stronger than its
+serving station for 1 s — the reference page's own thresholds. The `Interference Coupling` of a
+terminal is built from the band and the received power and never from its links (ADR-0004), so the
+station a terminal is handed to is coupled with it already. A sixty-second run of the park hands
+over 55 times, 45 of them vehicles and 10 pedestrians, all by Event A3.
+
+Every terminal's traffic ends at the core, so a packet reaches the core through whichever station
+serves its sender when it is sent, before a handover and after it. The stations are `RELAY` nodes
+that carry the cells and forward to the core, and the core is the park's one `GATEWAY`. That shape
+is a decision taken, and not a change to the engine: the engine forwards a packet that reaches a
+gateway other than the one its flow names only over a path between the two, and no `Logical Link`
+joins the park's stations. With five gateways and no core, as the park had before, every packet a
+terminal sent after a handover arrived at the station it was handed to and was recorded `NO_ROUTE`
+there. The other way — five gateways, and an engine that routes between them — is a change to the
+engine, and has not been taken.
+
+### The access: an uplink the stations grant
+
+The park's access is granted by its stations. Every Radio Interface of the access band mounts the
+engine's `mac.ul_grant.v1`: a station divides each slot of 5 ms into 50 `Physical Resource Block`s
+and grants them, in turn, to the terminals attached to it that have something to send; a terminal
+transmits only with a grant, and asks its station for blocks when a packet is queued. A report of
+64 bytes in the most robust modulation is on the air for 0.704 ms, 8 of the 50 blocks of a slot,
+so six fit in a slot — 48 of its 50 blocks — and a station can grant its terminals 1,200 packets a
+second. The grants of a slot go out one after another, and each is adjudicated at the station like
+any other packet. The 24 cameras report at a constant rate, each from its own phase of the period,
+so that no station has several reports waiting at one instant.
+
+The five cells share the one 20 MHz block of n78, because a terminal must hear every station to be
+handed over from one to another. So two terminals transmitting at once in different cells interfere
+at each other's station, and the more a station grants, the more its terminals' packets meet the
+packets of other cells. The grids of the five stations are staggered by a millisecond from one
+station to the next, so that the grants of a lightly loaded cell do not begin on the same symbols
+as the grants of its neighbours; a cell that is full still shares the channel with the rest.
+
+A backhaul joins each station to the core on 5.8 GHz, on a channel of 20 MHz of its own, apart
+from the access band: a dish of 30 dBi at the station pointed at the core, and on the core a Radio
+Interface for each channel. A backhaul sends one packet in every slot of 0.72 ms — 0.704 ms for the
+packet and 16 µs to spare — so a station can hand the core 1,389 packets a second, more than its
+access can grant: the access, and not the backhaul, is what a `Load Level` is measured against.
+(Before the stations granted the uplink, the five shared one channel in a frame of five slots,
+which handed each 250 packets a second.)
+
+### The three Load Levels (Q37)
+
+The park is built at three `Load Level`s, each shipped as a scene of its own, and each terminal's
+traffic is scaled by the level's factor. The factors are chosen against the blocks the stations
+have. A station grants at most six packets in a slot of 5 ms, 1,200 a second; the busiest of the
+five, the station on the central site, is handed about a third of the park's traffic, and the least
+busy about a tenth. Measured over ten seconds of a run at each level:
+
+| Level | Scene | Factor | What the stations are granted | Delivered to the core |
+| --- | --- | --- | --- | --- |
+| within capacity, the default | `campus-binjiang-uplink-grant` | 2 | the busiest station a fifth of its blocks, the others a seventh or less; the terminals' queues stay empty between reports | 99% of the packets |
+| at the edge | `campus-binjiang-handover-at-the-edge` | 5 | the busiest station 94 of every 100 of its blocks, the others about half or fewer; its terminals wait a few slots for a grant, and their queues do not grow | 87% |
+| over it | `campus-binjiang-handover-over-capacity` | 12 | every station at least 94 of every 100 of its blocks, and the terminals' queues grow for as long as the run lasts | 62% |
+
+The traffic the park was first given — a pedestrian a packet a second, a vehicle three and a
+camera four — left the busiest station granted a tenth of its blocks: the park's traffic was very
+light, as the owner noted (Q37). Twice that leaves room to spare and still shows a utilisation
+that can rise. The edge is where the busiest station's blocks run out; over it, every station's.
+The share delivered is of the packets offered by the end of the ten seconds; over it, where the
+terminals' queues grow throughout the run, that share falls the longer the run lasts.
+
+### What a run of the park shows (Q38)
+
+For each station, a run of the park reports its `Resource Utilisation` — the blocks it granted
+over the blocks of every slot of the run — and its `Carrying Efficiency`: the payload its terminals
+sent it that the station handed on to the core and that arrived there, divided by the blocks it
+granted, in bytes to a block. A grant carries one packet of 64 bytes on 8 blocks, so the most a
+station can carry is 8 bytes to a block. The core, which grants nothing, has no carrying
+efficiency. Both are read over
+`GET /api/v1/twin/runs/{run_id}/resources`, beside the count of the run's `Cell Handover`s, and
+the scene states its level in its scenario's `load_level`.
+
+Because the cells share one channel, the utilisation rises with the load and the carrying
+efficiency falls. Over the same ten seconds: within capacity each station carries 6.6 to 7.5 bytes
+to a block and one packet in ten is sent again; at the edge the busiest station carries 2.9 bytes
+to a block and the others up to 5.0; over it, the busiest carries under one and the others no more
+than 3.5. The utilisation says how much of the resource was taken; the carrying efficiency says how much
+of what was taken carried a packet through — the two questions Q38 keeps apart. Terminals that
+turned their power down near their station, as a real network's do, would interfere less with the
+cells around them; the engine has no such control yet, and the park's cells are as they stand.
+
+The park is version `2.0.0`, and its three scenes are `campus-binjiang-uplink-grant`,
+`campus-binjiang-handover-at-the-edge` and `campus-binjiang-handover-over-capacity`. The store
+keeps a version of a venue, and the name of a scene, for the content it was first stored with, so
+a scene of the park that changes has been shipped under a name of its own, named for what happens
+in it: the park rebuilt from the page, its terminals standing still, is
+`campus-binjiang-riverfront`; the park that moves and hands its terminals over, as it was before
+its stations granted the uplink, is `campus-binjiang-handover`; and the park whose stations grant
+the uplink is `campus-binjiang-uplink-grant`, stored beside the other two in a store seeded before
+they did. (The park shipped before the rebuild is `campus-binjiang`.) The scene within capacity is
+named for the uplink the stations grant, as its identifier is, so that the scene picker of a store
+holding the moving park as well tells the two apart. The two scenes at the edge and over capacity
+were first shipped with the uplink granted, and keep their names. Where a store already holds
+another scene under the name of one the platform ships — a user's, say — the gateway keeps the
+scene that is there, writes which scene it could not store under that name and whose scene stands
+in its place, and starts all the same.
+The workbench opens the first scene of its library when its address names none, and in a store
+that holds the earlier park's scene `campus-binjiang` that is the one it opens; until the
+workbench follows the `venue` parameter the overview sends, the park whose stations grant the
+uplink is chosen by name in the workbench's scene picker, among its three levels.
+
+### The park under a satellite
+
+The park's stations keep granting its uplink when a satellite is added to its scenario (ADR-0015).
+Nothing of the park is changed to make room for one: a scenario takes the park as it ships and adds
+beside it a terminal, a satellite and a `Feeder Station`. The scenario then names a `Constellation`,
+and every link carries its delay of propagation, the park's included, so that a grant a terminal
+sends is judged at its station when it arrives. At the scale of the park that delay is a few
+microseconds against a slot of 5 ms: over the same two seconds the park delivers the same packets to
+the core, flow for flow, and each station grants the same blocks as on the ground. What changes is
+the time on every record, which is the arrival of its signal. A run takes longer, since every
+transmission now has an arrival of its own: on the machine the two lines were joined on, two seconds
+of the park took 2.6 s of wall time on the ground and 13 s under a satellite, and six seconds 7.5 s
+and 34 s, the three `Cell Handover`s of the six falling where they fall on the ground. This is held
+by `tests/test_satellite/test_the_park_under_a_satellite.py`.
+
+### The laboratory's walks (Q36)
+
+The laboratory ships three walks, Test 1, Test 2 and Test 3, in the layout of measured walks. No
+measurement campaign has been connected yet, so they are **synthetic reference data**, made by
+`venues/lab_studio.py` from the venue's own geometry in the place of a campaign's export. Each says
+so three ways: in its `name` (合成参考数据), in its `method`, which names what made it where a
+recorded walk's is left empty, and in its `source_note`. A calibration reads the `method` and says
+that what it was fitted to is not a measurement. A venue that ships no walk at all has no
+calibration, and says so when asked for one.
+
+A field is calibrated against every walk its venue ships — all but the last fitted on, the last
+held out — by `POST /api/v1/twin/coverage/calibration`. Its answer gives the error before any
+calibration and the error after it, both on the readings held out, as the `Hold-out Error`, beside
+the error on the readings the line was fitted on. The same field is had with the calibration
+applied, or without it, from `POST /api/v1/twin/coverage?calibrated=true` or without the
+parameter; once the calibration has been made, switching it on and off fits nothing again. What
+is answered with the calibration on is the calibration against every walk, whatever fit of one
+named walk was made in between. The fit of one named walk,
+`POST /api/v1/twin/coverage/bias-regression`, holds out the last third of that walk by the order
+its readings were taken. In both requests the field must be the venue's own: the walks of one
+venue are not fitted to a field of another, and such a request is not found. A venue whose walks
+say nothing at a field's grid — none of their readings lies on it — is not calibrated for that
+field: a fit against it names no corrected field, and asking for the field calibrated is refused.
+The origin of every field of the answers of the twin's analyses — a coverage field, the difference
+of two, a fit, a station recommendation, runs side by side, what a run's stations were granted and
+why a metric moved — is in the field dictionary, `GET /api/v1/twin/data-dictionary`, in the words
+of the glossary's `Data Origin`; the answer of a calibration carries the origin of the field and
+of what it was fitted to in its own `field_origin` and `measurement_origin`.
+
+Because a venue is stored under a version for the content it was first stored with, the
+laboratory with its walks marked is version `1.1.0`. A store seeded before keeps `1.0.0`, whose
+walks are named as measured walks were and say nothing of what made them — their `method` is
+empty, as a recorded walk's is — and keeps the scene `lab-studio-patrol` as it was first stored,
+which names that version; the gateway starts on such a store and seeds `1.1.0` beside the earlier
+version.
+
+On such a store the laboratory a coverage field is computed for is still the earlier one, since a
+field is computed for the version of the venue that the scene it is asked of names, and the scene
+kept under `lab-studio-patrol` names `1.0.0`. A calibration of that field is then fitted to the
+earlier version's walks — by `POST /api/v1/twin/coverage?calibrated=true`, which takes the
+version from the field, or by `venue_version` in `POST /api/v1/twin/coverage/calibration` or
+`asset_version` in `POST /api/v1/twin/coverage/bias-regression` when either names `1.0.0`. Nothing
+marks those walks, so the calibration is answered as `recorded`, as if a campaign had measured
+them. That is not so: the readings are the same program-made ones as `1.1.0` ships, under another
+label. The marked walks are had by naming `1.1.0` in either request, or on a store seeded anew.
+That the kept scene gives way to the one this build ships is not a change to the marking of the
+walks: it needs the laboratory's scene to ship under a name of its own, as the park's rebuilt
+scenes do, or the seeding to replace a scene it shipped before.
 
 ## The link parameters of the presets
 

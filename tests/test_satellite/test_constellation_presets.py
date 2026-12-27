@@ -23,6 +23,7 @@ from presets_examples.constellations import (
     build_leo_1200_constellation,
     build_meo_10000_constellation,
     build_starlink_gen1_constellation,
+    build_starlink_gen1_regenerative_constellation,
 )
 from wsim.contracts import sha256_canonical
 from wsim.contracts.constellation import (
@@ -173,11 +174,17 @@ def test_the_four_presets_are_the_four_altitudes_3gpp_publishes_figures_for() ->
     assert [shell.altitude_km for shell in leo.shells] == [1200.0]
     assert [shell.altitude_km for shell in meo.shells] == [10000.0]
     assert [shell.altitude_km for shell in geo.shells] == [35786.0]
-    assert BUILTIN_CONSTELLATION_IDS == ("starlink-gen1", "leo-1200", "meo-10000", "geo")
+    assert BUILTIN_CONSTELLATION_IDS == (
+        "starlink-gen1",
+        "leo-1200",
+        "meo-10000",
+        "geo",
+        "starlink-gen1-regenerative",
+    )
     assert [item.constellation_id for item in build_builtin_constellations()] == list(
         BUILTIN_CONSTELLATION_IDS
     )
-    assert len({item.ref for item in build_builtin_constellations()}) == 4
+    assert len({item.ref for item in build_builtin_constellations()}) == 5
 
 
 def test_the_geostationary_satellite_hangs_over_the_park_and_is_seen_from_it() -> None:
@@ -221,3 +228,33 @@ def test_every_preset_reaches_the_park_from_one_of_its_satellites_at_some_time()
         )
 
         assert seen, constellation.constellation_id
+
+
+def test_the_regenerative_preset_is_starlink_with_its_links_at_the_defaults_of_the_contract() -> (
+    None
+):
+    """The fifth preset is the first generation of Starlink under the same sky, with a
+    ``Regenerative Payload`` and the grid of links the owner chose (Q44): in Ka band, within
+    5,000 km, between antennas of 40 dBi — the contract's defaults, each an assumption the preset
+    makes. The four other presets stay transparent and declare no links."""
+    regenerative = build_starlink_gen1_regenerative_constellation()
+    transparent = build_starlink_gen1_constellation()
+
+    assert regenerative.ref == "starlink-gen1-regenerative@1.0.0"
+    assert regenerative.is_regenerative and not transparent.is_regenerative
+    assert regenerative.shells == transparent.shells
+    assert regenerative.feeder_stations == transparent.feeder_stations
+    assert regenerative.service_band == transparent.service_band
+    links = regenerative.inter_satellite_links
+    assert links is not None
+    assert (links.pattern, links.band, links.range_limit_km, links.antenna_gain_db) == (
+        "grid",
+        "Ka",
+        5000.0,
+        40.0,
+    )
+    for constellation in build_builtin_constellations():
+        if constellation.constellation_id != regenerative.constellation_id:
+            assert constellation.payload == "transparent"
+            assert constellation.inter_satellite_links is None
+            assert "inter_satellite_links" not in constellation.model_dump(mode="json")
