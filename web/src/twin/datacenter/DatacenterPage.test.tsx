@@ -124,8 +124,8 @@ function renderDatacenter(gateway: FakeGateway, path = `/twin/datacenter?run_id=
   )
 }
 
-/** The name of the control that chooses a terminal: the platform's own word for one, as the default vocabulary gives it. */
-const TERMINAL_LABEL = /^Terminal Node \(/
+/** The name of the control that chooses a terminal: the plain word for one, as the default vocabulary gives it. */
+const TERMINAL_LABEL = /^终端/
 
 const requestsTo = (gateway: FakeGateway, method: string, path: string): FakeRequest[] =>
   gateway.requests.filter((request) => request.method === method && request.path.startsWith(path))
@@ -489,7 +489,7 @@ describe("why a metric moved", () => {
 
     const metric = screen.getByRole("combobox", { name: "指标" })
     fireEvent.change(metric, { target: { value: "sinr_db" } })
-    fireEvent.change(await screen.findByRole("combobox", { name: /分析的Terminal Node/ }), { target: { value: "ue-002" } })
+    fireEvent.change(await screen.findByRole("combobox", { name: "分析的终端" }), { target: { value: "ue-002" } })
     fireEvent.click(screen.getByRole("button", { name: "分析原因" }))
 
     await waitFor(() => expect(requestsTo(gateway, "GET", CORRELATION_PATH).at(-1)?.path).toBe(`${CORRELATION_PATH}?metric=sinr_db&node_id=ue-002`))

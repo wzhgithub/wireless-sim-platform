@@ -352,8 +352,12 @@ describe("the vocabulary in the bar above the page", () => {
     const choice = within(bar).getByLabelText("术语显示风格") as HTMLSelectElement
     const labelled = (): string | null => screen.getByLabelText("a terminal, as the page labels it").textContent
 
-    // The console opens on the platform's own words.
-    expect(choice.value).toBe("canonical")
+    // The console opens on plain Chinese: a terminal is a 终端 (the record's Q12).
+    expect(choice.value).toBe("plain-chinese")
+    expect(labelled()).toBe("终端")
+
+    // The platform's own words are kept as the other choice, for whoever reads the console beside the glossary.
+    await user.selectOptions(choice, "canonical")
     expect(labelled()).toBe("Terminal Node (终端节点)")
 
     await user.selectOptions(choice, "high-speed-hetero")

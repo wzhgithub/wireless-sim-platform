@@ -39,6 +39,20 @@ this README (which names utilities only to speak of them).
   names of the pages — is written in Chinese, with the vocabulary of `GLOSSARY.md` and the design
   summary (用户, 管理员, 登录, 作业, 试验, 运行, 场景, 实测数据, 审计记录). Code, identifiers,
   comments and test names are in English.
+- **Plain words by default** (`src/twin/terminology/`, the record's Q12, ADR-0014 "plain words").
+  The console opens on the vocabulary 平实中文, which names each canonical term in plain Chinese —
+  基站, 终端, 行人, 车辆, 机器狗 — and keeps the word the glossary gives a term wherever that word
+  is already plain (数字孪生, 现场, 小区切换, 覆盖场). 平台规范, the platform's own words as
+  `GLOSSARY.md` names each term (`Terminal Node (终端节点)`), stays as the other choice of the
+  terminology setting, and a choice is remembered in the browser. The four alias packs of the
+  design's terminology table follow them. Their copies in the console (`builtinProfiles.ts`) are
+  corrected where the table filed a word under a term whose thing it does not name: a blockage by a
+  building and a propagation path are not a `Logical Link`, the ratio of signal to interference and
+  noise and a propagation loss are not the received power, and the name of one term is never filed
+  under another (`glossary.test.ts` reads every pack against `GLOSSARY.md` itself). A corrected
+  copy carries a version of its own, and of two vocabularies offered under one id — the console's
+  copy and one the gateway stores — the one with the greater version stands; so a gateway seeded
+  before the correction, which answers the earlier words under the same id, does not put them back.
 - **The gateway client.** A page sends every request through `src/api/gatewayClient.ts`
   (`useGatewayClient()`), never with a bare `fetch`. The client carries the session cookie
   (`credentials: "include"`) and the `X-CSRF-Token` header on every state-changing request, and

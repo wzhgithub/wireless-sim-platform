@@ -1,11 +1,12 @@
 /**
  * The one place that knows which words the console labels things with.
  *
- * The console opens with the five vocabularies the platform ships (`./builtinProfiles.ts`), so it
- * has words before any request is answered. {@link TerminologyProvider} then asks the gateway for
+ * The console opens with the vocabularies the platform ships (`./builtinProfiles.ts`), so it has
+ * words before any request is answered; it opens on the plain one (the record's Q12), and the
+ * platform's own words are kept as a choice. {@link TerminologyProvider} then asks the gateway for
  * the vocabularies stored for the signed-in user: one the gateway has with the same id takes the
- * place of the console's copy of it, and the others are offered beside them. A refusal, or a
- * gateway that cannot be reached, leaves the platform's vocabularies as they are.
+ * place of the console's copy of it unless it is older, and the others are offered beside them. A
+ * refusal, or a gateway that cannot be reached, leaves the platform's vocabularies as they are.
  *
  * A person may also import a vocabulary of their own as a JSON file. {@link Terminology.importCustomProfile}
  * checks it against the contract's rules before any of it is kept — above all that no term but
@@ -20,7 +21,7 @@ import { useGatewayClient } from "../../session/SessionContext"
 import { fetchTerminologyProfiles } from "../api/twinClient"
 import type { TerminologyProfileJson } from "../api/types"
 import { BUILTIN_TERMINOLOGY_PROFILES } from "./builtinProfiles"
-import { labelOf, profileKey, validateTerminologyProfile } from "./profiles"
+import { labelOf, profileKey, validateTerminologyProfile, versionIsOlder } from "./profiles"
 import type { TerminologyValidation } from "./profiles"
 
 /** How the gateway's stored vocabularies stand: still being read, read, or not to be had. */
@@ -94,21 +95,28 @@ function rememberedImports(): TerminologyProfileJson[] {
 }
 
 /**
- * The vocabularies offered, each id once; the platform's own is always the first. One that was
- * stored or imported takes the place of the console's copy of it, and an imported one takes the
- * place of a stored one: it is what the person chose last.
+ * The vocabularies offered, each id once; the plain one is always the first. Of two offered under
+ * one id, the one with the greater version stands, and of two of one version the one given last:
+ * one that was stored or imported takes the place of the console's copy of it, and an imported one
+ * the place of a stored one, as it is what the person chose last — unless it is older. The
+ * console's copies of the platform's vocabularies were corrected where they disagreed with the
+ * glossary and carry a version of their own (U9), so a gateway seeded before that still answers
+ * the earlier words under the same id does not put them back.
  */
 export function offeredProfiles(
   stored: readonly TerminologyProfileJson[],
   imported: readonly TerminologyProfileJson[],
 ): readonly TerminologyProfileJson[] {
-  // The vocabulary that stands for an id is the last one given for it.
   const standing = new Map<string, TerminologyProfileJson>()
   for (const profile of [...BUILTIN_TERMINOLOGY_PROFILES, ...stored, ...imported]) {
-    standing.set(profileKey(profile.profile_id), profile)
+    const key = profileKey(profile.profile_id)
+    const ahead = standing.get(key)
+    if (ahead === undefined || !versionIsOlder(profile.version, ahead.version)) {
+      standing.set(key, profile)
+    }
   }
 
-  // The platform's five come first, in their own order; what replaced one of them stands in its place.
+  // The platform's own come first, in their own order; what replaced one of them stands in its place.
   const offered: TerminologyProfileJson[] = BUILTIN_TERMINOLOGY_PROFILES.map(
     (profile) => standing.get(profileKey(profile.profile_id)) ?? profile,
   )
@@ -123,7 +131,7 @@ export function offeredProfiles(
   return offered
 }
 
-/** The vocabulary to label things with when none was chosen: the first offered, which is the platform's own. */
+/** The vocabulary to label things with when none was chosen: the first offered, which is the plain one. */
 function firstOffered(profiles: readonly TerminologyProfileJson[]): TerminologyProfileJson {
   return profiles[0] ?? BUILTIN_TERMINOLOGY_PROFILES[0]
 }

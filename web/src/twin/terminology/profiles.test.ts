@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest"
 import type { TerminologyProfileJson } from "../api/types"
-import { BUILTIN_TERMINOLOGY_PROFILES, CANONICAL_TERMS } from "./builtinProfiles"
-import { labelOf, validateTerminologyProfile } from "./profiles"
+import { BUILTIN_TERMINOLOGY_PROFILES, CANONICAL_PROFILE_ID, CANONICAL_TERMS, PLAIN_PROFILE_ID } from "./builtinProfiles"
+import { labelOf, validateTerminologyProfile, versionIsOlder } from "./profiles"
 import { termKey } from "./termKey"
 
-const SHIPPED_IDS = ["canonical", "campus-binjiang", "lab-workbench", "subject-4-3gpp", "high-speed-hetero"]
+/** Every vocabulary the console ships, the plain one first; and the five the design's table names after it. */
+const SHIPPED_IDS = ["plain-chinese", "canonical", "campus-binjiang", "lab-workbench", "subject-4-3gpp", "high-speed-hetero"]
+const shipped = (profileId: string): TerminologyProfileJson => {
+  const profile = BUILTIN_TERMINOLOGY_PROFILES.find((candidate) => candidate.profile_id === profileId)
+  if (profile === undefined) {
+    throw new Error(`no vocabulary shipped as ${profileId}`)
+  }
+  return profile
+}
 
 /** A custom vocabulary that breaks none of the contract's rules. */
 function subjectPack(overrides: Partial<Record<string, unknown>> = {}): Record<string, unknown> {
@@ -23,9 +31,12 @@ function subjectPack(overrides: Partial<Record<string, unknown>> = {}): Record<s
   }
 }
 
-describe("the five vocabularies the platform ships", () => {
-  it("are the five the design names, under the ids the platform stores them", () => {
+describe("the vocabularies the platform ships", () => {
+  it("are the plain one, then the five the design names, under the ids the platform stores them", () => {
     expect(BUILTIN_TERMINOLOGY_PROFILES.map((profile) => profile.profile_id)).toEqual(SHIPPED_IDS)
+    // The console opens on the plain words, and the platform's own are kept as the other choice.
+    expect(BUILTIN_TERMINOLOGY_PROFILES[0]?.profile_id).toBe(PLAIN_PROFILE_ID)
+    expect(shipped(CANONICAL_PROFILE_ID).name).toBe("平台规范")
   })
 
   it("each name all forty canonical terms, under the contract's key", () => {
@@ -48,11 +59,17 @@ describe("the five vocabularies the platform ships", () => {
 })
 
 describe("the label a vocabulary gives a term", () => {
-  const [canonical, campus] = BUILTIN_TERMINOLOGY_PROFILES
+  const canonical = shipped(CANONICAL_PROFILE_ID)
+  const campus = shipped("campus-binjiang")
 
   it("is the vocabulary's first word for the term", () => {
-    expect(labelOf(campus ?? canonical!, "Terminal Node")).toBe("终端(步行/车载/摄像头)")
-    expect(labelOf(canonical!, "Ｔｅｒｍｉｎａｌ\u200b \u2060ＮＯＤＥ")).toBe("Terminal Node (终端节点)")
+    expect(labelOf(campus, "Terminal Node")).toBe("终端(步行/车载/摄像头)")
+    expect(labelOf(canonical, "Ｔｅｒｍｉｎａｌ\u200b \u2060ＮＯＤＥ")).toBe("Terminal Node (终端节点)")
+    // A blockage by a building is not a Logical Link, and a station is not a handover: the words
+    // the design's table filed under the wrong term are gone from the console's copy of the pack.
+    expect(campus.aliases["logical link"]).not.toContain("楼宇遮挡")
+    expect(campus.aliases["cell handover"]).not.toContain("服务基站")
+    expect(campus.aliases["rx_power_dbm"]).toEqual(["RSRP"])
   })
 
   it("is the platform's own word where the vocabulary has none for the term", () => {
@@ -64,10 +81,7 @@ describe("the label a vocabulary gives a term", () => {
   })
 
   it("is the caller's own where no vocabulary has the term", () => {
-    const [profile] = BUILTIN_TERMINOLOGY_PROFILES
-    if (profile === undefined) {
-      throw new Error("no vocabulary shipped")
-    }
+    const profile = shipped(PLAIN_PROFILE_ID)
     expect(labelOf(profile, "a term the platform does not name", "自定义")).toBe("自定义")
     expect(labelOf(profile, "a term the platform does not name")).toBe("a term the platform does not name")
   })
@@ -155,5 +169,21 @@ describe("a vocabulary offered to the console", () => {
     const result = validateTerminologyProfile(subjectPack({ aliases: { run: ["一轮"], "terminal node": ["感知节点", "用户"] } }))
 
     expect(result.ok).toBe(false)
+  })
+})
+
+describe("the order of two versions of a vocabulary", () => {
+  it("puts the earlier numbers first, however many digits they have", () => {
+    expect(versionIsOlder("1.0.0", "1.1.0")).toBe(true)
+    expect(versionIsOlder("1.9.0", "1.10.0")).toBe(true)
+    expect(versionIsOlder("1.1.0", "1.1.0")).toBe(false)
+    expect(versionIsOlder("2.0.0", "1.9.9")).toBe(false)
+    expect(versionIsOlder("1.0", "1.0.0")).toBe(true)
+  })
+
+  it("keeps a version that is not all numbers after those that are, so that two are always compared", () => {
+    expect(versionIsOlder("draft", "0.0.1")).toBe(true)
+    expect(versionIsOlder("0.0.1", "draft")).toBe(false)
+    expect(versionIsOlder("alpha", "beta")).toBe(true)
   })
 })

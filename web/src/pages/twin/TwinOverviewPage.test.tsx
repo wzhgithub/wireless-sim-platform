@@ -251,7 +251,8 @@ describe("the places a person can open", () => {
 
     const bar = await screen.findByRole("combobox", { name: "场所" })
     expect(within(bar).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual([...SHIPPED_VENUE_IDS])
-    const places = screen.getByRole("region", { name: /孪生场所/ })
+    // The console opens on plain Chinese, so the panel of the place is named 场所 (the record's Q12).
+    const places = screen.getByRole("region", { name: "场所" })
     expect(within(places).getByRole("status")).toBeDefined()
   })
 })
@@ -329,12 +330,16 @@ describe("the words the overview uses", () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
-    await screen.findByRole("region", { name: /孪生场所/ })
+    await screen.findByRole("region", { name: "场所" })
 
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "术语显示风格" }), "lab-workbench")
 
     // The laboratory's researchers call a Twin Venue an 实验场景; the panel takes their word.
-    expect(screen.queryByRole("region", { name: /孪生场所/ })).toBeNull()
-    expect(screen.getByRole("region", { name: /实验场景/ })).toBeDefined()
+    expect(screen.queryByRole("region", { name: "场所" })).toBeNull()
+    expect(screen.getByRole("region", { name: "实验场景" })).toBeDefined()
+
+    // The platform's own words are the other choice, for whoever reads the console beside the glossary.
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "术语显示风格" }), "canonical")
+    expect(screen.getByRole("region", { name: "Twin Venue (孪生场所)" })).toBeDefined()
   })
 })
