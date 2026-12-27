@@ -157,7 +157,8 @@ BUNDLE_IDS: Mapping[LoadLevel, str] = {
 #: * within capacity, ``2`` — the busiest station is granted a fifth of its blocks and the others
 #:   a seventh or less, and the terminals' queues stay empty between reports;
 #: * at the edge, ``5`` — the busiest station is granted 94 of every 100 of its blocks and the
-#:   others half or fewer; its terminals wait a few slots for a grant, but their queues do not grow;
+#:   others about half or fewer; its terminals wait a few slots for a grant, but their queues do
+#:   not grow;
 #: * over it, ``12`` — every station is granted at least 94 of every 100 of its blocks, and the
 #:   terminals' queues grow for as long as the run lasts.
 #:

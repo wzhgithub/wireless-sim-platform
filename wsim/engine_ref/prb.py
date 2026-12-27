@@ -26,7 +26,11 @@ in the budget, and a slot ends with what no waiting packet can use.
 
 The orders decide who is offered the budget first:
 
-* ``rr`` — the links in turn; a link that was granted goes to the back of the line.
+* ``rr`` — the links in turn; a link that was granted goes to the back of the line. A station that
+  grants the uplink moves it there after each pass over the waiting links, and not only once the
+  slot is over: where a slot has room for more packets than one pass grants, the room left goes
+  to the links in turn from one slot to the next. An interface that schedules its own queue turns
+  the line once a slot, as it always has.
 * ``pf`` — by proportional fairness: the bits a link's recent SINR promises it, per unit of its
   moving-average throughput, largest first. A link with a good channel is served more often until
   its average catches up.
@@ -391,10 +395,18 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     used = 0
     grants: list[PrbGrant] = []
     granted: dict[str, int] = {}  # packets granted so far, per link, in this slot
+    # A station that grants the uplink in turn moves a link to the back of the line after each pass
+    # over the waiting links, and not only once the slot is over. Where a slot has room for more
+    # packets than one pass grants, the room left goes to the links in turn from one slot to the
+    # next; turned once a slot, the line gives it to the first in it in every slot. An interface
+    # that schedules its own queue keeps the line it has always kept.
+    turning = isinstance(params, UlGrantParams) and params.scheduler == "rr"
+    line = _round_robin_order(state.rotation, waiting)
     progress = True
     while progress:
         progress = False
-        for destination in _scheduling_order(world, interface, waiting):
+        served: list[str] = []
+        for destination in line if turning else _scheduling_order(world, interface, waiting):
             count = granted.get(destination, 0)
             if count >= waiting[destination]:
                 continue
@@ -418,9 +430,11 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
             )
             used += demand
             granted[destination] = count + 1
+            served.append(destination)
             history = state.history.setdefault(destination, LinkHistory())
             history.granted_bits += packet.size_bytes * 8
             progress = True
+        line = [item for item in line if item not in served] + served
 
     for grant in grants:
         entry = PrbAllocationEntry(
@@ -435,12 +449,17 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
             ALLOCATION_EVENT, interface.target_id, scheduler=params.scheduler, **entry.model_dump()
         )
 
-    # In the round-robin line a link that was granted goes to the back, in the order it was served.
-    served = list(granted)
-    state.rotation = [
-        item for item in _round_robin_order(state.rotation, waiting) if item not in served
-    ]
-    state.rotation += served
+    if turning:
+        # The line as the passes left it: the links granted last are at its back.
+        state.rotation = line
+    else:
+        # In the round-robin line a link that was granted goes to the back, in the order it was
+        # served.
+        served = list(granted)
+        state.rotation = [
+            item for item in _round_robin_order(state.rotation, waiting) if item not in served
+        ]
+        state.rotation += served
     state.grants = grants
     state.slot_index = slot_index
     state.used_prbs = used

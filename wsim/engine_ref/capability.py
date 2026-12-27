@@ -256,9 +256,10 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 "scheduler": {
                     "enum": list(UL_GRANT_SCHEDULERS),
                     "description": "The order the station grants its blocks in: rr offers them to"
-                    " the terminals that have something to send in turn, and pf favours the"
-                    " terminal whose recent SINR promises the most bits per unit of its average"
-                    " throughput.",
+                    " the terminals that have something to send in turn, alike over each pass and"
+                    " each slot, so that the spare room of a slot is theirs in turn too, and pf"
+                    " favours the terminal whose recent SINR promises the most bits per unit of its"
+                    " average throughput.",
                 },
                 "max_tx_attempts": _integer(
                     minimum=1, description="ARQ attempts per hop before the packet is abandoned."

@@ -212,6 +212,36 @@ def test_the_round_robin_order_gives_each_terminal_its_turn_whatever_it_has_wait
             assert granted_in - int(arrived / SLOT_S) <= 2, record
 
 
+def test_the_round_robin_order_offers_a_slot_s_spare_room_to_the_terminals_in_turn() -> None:
+    """A slot of 4 ms holds five packets: a 64-byte packet at MCS 0 takes 9 of its 50 blocks. From
+    the second slot on both terminals are backlogged, so each pass over them grants two and the
+    slot has room for a fifth. That one goes to the first terminal in the line in one slot and to
+    the other in the next. Slot 0 grants the one packet queued when it is planned; each of the
+    nine slots after it grants five, so over the run the terminals are granted 24 and 22 packets.
+    A line turned only once a slot gives the first in it the fifth packet of every slot: 28 and
+    18. The run ends between two slots, and the grants of slot 9 are all on the air before it
+    does."""
+    adapter = run_cell(
+        scheduler="rr",
+        rates={"ue-a": 2000.0, "ue-b": 2000.0},
+        duration_s=0.0396,
+        slot_duration_s=0.004,
+    )
+
+    events = allocations(adapter)
+    assert {event["prb_count"] for event in events} == {9}
+    assert {event["slot_index"] for event in events} == set(range(10))
+    per_slot = [
+        blocks_per_node([event for event in events if event["slot_index"] == slot])
+        for slot in range(10)
+    ]
+    assert per_slot[0] == {"ue-a": 9}
+    assert per_slot[1] == {"ue-a": 27, "ue-b": 18}
+    assert per_slot[2] == {"ue-a": 18, "ue-b": 27}
+    assert all(sum(slot.values()) == 45 for slot in per_slot[1:])
+    assert blocks_per_node(events) == {"ue-a": 216, "ue-b": 198}
+
+
 def test_the_proportionally_fair_order_grants_more_to_the_terminal_with_the_better_channel() -> (
     None
 ):

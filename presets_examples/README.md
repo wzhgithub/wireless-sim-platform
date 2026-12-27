@@ -207,13 +207,15 @@ busy about a tenth. Measured over ten seconds of a run at each level:
 | Level | Scene | Factor | What the stations are granted | Delivered to the core |
 | --- | --- | --- | --- | --- |
 | within capacity, the default | `campus-binjiang-handover` | 2 | the busiest station a fifth of its blocks, the others a seventh or less; the terminals' queues stay empty between reports | 99% of the packets |
-| at the edge | `campus-binjiang-handover-at-the-edge` | 5 | the busiest station 94 of every 100 of its blocks, the others half or fewer; its terminals wait a few slots for a grant, and their queues do not grow | 87% |
-| over it | `campus-binjiang-handover-over-capacity` | 12 | every station at least 94 of every 100 of its blocks, and the terminals' queues grow for as long as the run lasts | 47% |
+| at the edge | `campus-binjiang-handover-at-the-edge` | 5 | the busiest station 94 of every 100 of its blocks, the others about half or fewer; its terminals wait a few slots for a grant, and their queues do not grow | 87% |
+| over it | `campus-binjiang-handover-over-capacity` | 12 | every station at least 94 of every 100 of its blocks, and the terminals' queues grow for as long as the run lasts | 62% |
 
 The traffic the park was first given — a pedestrian a packet a second, a vehicle three and a
 camera four — left the busiest station granted a tenth of its blocks: the park's traffic was very
 light, as the owner noted (Q37). Twice that leaves room to spare and still shows a utilisation
 that can rise. The edge is where the busiest station's blocks run out; over it, every station's.
+The share delivered is of the packets offered by the end of the ten seconds; over it, where the
+terminals' queues grow throughout the run, that share falls the longer the run lasts.
 
 ### What a run of the park shows (Q38)
 
