@@ -1441,7 +1441,9 @@ def seed_builtin_catalog(twin_store: TwinStore) -> bool:
     kept as it is and the shipped one is not stored: a scene of the library is never replaced.
     The gateway writes which scene that was and whose stands under its name, and stores the rest,
     so that a store seeded by an earlier build — or one where a user has a scene under a name the
-    platform now ships a scene under — does not stop the gateway from starting.
+    platform now ships a scene under — does not stop the gateway from starting. A scene the
+    platform changes is therefore shipped under a name of its own, as the park's and the
+    laboratory's are, and is stored beside the one the store kept under the earlier name.
     """
     try:
         from presets_examples.venues import build_builtin_catalog, store_precomputed_fields

@@ -371,22 +371,23 @@ of what it was fitted to in its own `field_origin` and `measurement_origin`.
 Because a venue is stored under a version for the content it was first stored with, the
 laboratory with its walks marked is version `1.1.0`. A store seeded before keeps `1.0.0`, whose
 walks are named as measured walks were and say nothing of what made them — their `method` is
-empty, as a recorded walk's is — and keeps the scene `lab-studio-patrol` as it was first stored,
-which names that version; the gateway starts on such a store and seeds `1.1.0` beside the earlier
-version.
+empty, as a recorded walk's is. The store keeps the name of a scene the same way, so the
+laboratory's scene, which names its venue by version, has shipped under a name of its own since
+its walks were marked: `lab-studio-patrol-marked-walks`, beside `lab-studio-patrol` in a store
+seeded before. The gateway starts on such a store, seeds `1.1.0` and the scene that names it
+beside the earlier version and the earlier scene, and refuses nothing: the earlier scene is kept
+as it is.
 
-On such a store the laboratory a coverage field is computed for is still the earlier one, since a
-field is computed for the version of the venue that the scene it is asked of names, and the scene
-kept under `lab-studio-patrol` names `1.0.0`. A calibration of that field is then fitted to the
-earlier version's walks — by `POST /api/v1/twin/coverage?calibrated=true`, which takes the
-version from the field, or by `venue_version` in `POST /api/v1/twin/coverage/calibration` or
-`asset_version` in `POST /api/v1/twin/coverage/bias-regression` when either names `1.0.0`. Nothing
-marks those walks, so the calibration is answered as `recorded`, as if a campaign had measured
-them. That is not so: the readings are the same program-made ones as `1.1.0` ships, under another
-label. The marked walks are had by naming `1.1.0` in either request, or on a store seeded anew.
-That the kept scene gives way to the one this build ships is not a change to the marking of the
-walks: it needs the laboratory's scene to ship under a name of its own, as the park's rebuilt
-scenes do, or the seeding to replace a scene it shipped before.
+A coverage field asked of no scene in particular is computed for the scene of the venue that
+names its newest version — `lab-studio-patrol-marked-walks` on either store — and its
+calibration, by `POST /api/v1/twin/coverage?calibrated=true` or by
+`POST /api/v1/twin/coverage/calibration`, is answered as made on synthetic reference data. The
+kept scene `lab-studio-patrol` still names `1.0.0`: named in a request (`?bundle_id=`), it opens
+the laboratory as that build shipped it, and a calibration asked of `venue_version` `1.0.0`, or
+by `asset_version` in `POST /api/v1/twin/coverage/bias-regression`, is fitted to the earlier
+version's walks and answered as `recorded`, since nothing marks those. That is not so: the
+readings are the same program-made ones as `1.1.0` ships, under another label. The marked walks
+are had by naming `1.1.0`, or the scene that names it.
 
 ## The link parameters of the presets
 

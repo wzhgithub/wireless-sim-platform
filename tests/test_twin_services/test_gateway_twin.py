@@ -253,7 +253,7 @@ def sha256_canonical_bytes(data: bytes) -> str:
 def test_a_changed_scene_is_saved_under_an_id_of_its_own_and_the_library_keeps_its_copy(
     as_alice: TestClient,
 ) -> None:
-    shipped = as_alice.get("/api/v1/twin/scenes/lab-studio-patrol").json()["bundle"]
+    shipped = as_alice.get("/api/v1/twin/scenes/lab-studio-patrol-marked-walks").json()["bundle"]
     changed = {**shipped, "name": "The laboratory, as Alice sees it"}
 
     saved = as_alice.post("/api/v1/twin/scenes", json={"bundle": changed})
@@ -261,10 +261,10 @@ def test_a_changed_scene_is_saved_under_an_id_of_its_own_and_the_library_keeps_i
     assert saved.status_code == 201, saved.text
     kept = saved.json()
     assert kept["bundle"]["bundle_id"] != shipped["bundle_id"]
-    assert kept["bundle"]["bundle_id"].startswith("lab-studio-patrol-")
+    assert kept["bundle"]["bundle_id"].startswith("lab-studio-patrol-marked-walks-")
     assert kept["owner_user_id"] is not None
     # The scene the platform ships is as it was, and still everyone's.
-    again = as_alice.get("/api/v1/twin/scenes/lab-studio-patrol").json()
+    again = as_alice.get("/api/v1/twin/scenes/lab-studio-patrol-marked-walks").json()
     assert again["bundle"] == shipped and again["owner_user_id"] is None
     # Saving the changed scene again finds it, under the id it was given.
     repeated = as_alice.post("/api/v1/twin/scenes", json={"bundle": kept["bundle"]})

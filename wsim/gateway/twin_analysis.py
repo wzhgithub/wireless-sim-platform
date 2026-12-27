@@ -51,6 +51,7 @@ from wsim.gateway import identity
 from wsim.gateway.twin import TwinGateway
 from wsim.scheduler.pipeline import ExportDocument, export_stage_events
 from wsim.store.identity import UserRecord
+from wsim.store.twin_store import SceneBundleSummary
 from wsim.twin.algorithms import AlgorithmRegistry, StoreBenchmarkData
 from wsim.twin.compare import CompareRunsResponse, CompareService
 from wsim.twin.correlation import CorrelationAnalyzer
@@ -179,9 +180,10 @@ class TwinAnalyses:
     ) -> CoverageFieldResponse:
         """A coverage field over a venue's grid, from the stations of one of its scenes.
 
-        Which scene is named by a session or a saved scene; without either, the first scene the
-        platform ships for the venue. A venue with no scene at all has no stations to compute a
-        field from, and that is refused.
+        Which scene is named by a session or a saved scene; without either, the scene of the venue
+        that names its newest version — for a venue stored again under a new version, the scene
+        shipped with it and not the one an earlier build shipped under the name it keeps. A venue
+        with no scene at all has no stations to compute a field from, and that is refused.
 
         A grid that names no tracer is traced by the best one this host has: Sionna RT where it
         is installed, the built-in ray caster elsewhere (ADR-0016). One that names a tracer keeps
@@ -230,9 +232,7 @@ class TwinAnalyses:
                 " from the stations of a scene",
                 details={"venue_id": venue_id, "reason": "no_scene"},
             )
-        bundle = self._twin_store.get_scene_bundle(
-            sorted(item.bundle_id for item in summaries)[0], **_as(actor)
-        )
+        bundle = self._twin_store.get_scene_bundle(newest_scene_of(summaries), **_as(actor))
         return self._venue_of(bundle, actor), bundle.scenario
 
     def _venue_of(self, bundle: TwinSceneBundle, actor: UserRecord) -> TwinVenue:
@@ -486,3 +486,26 @@ class TwinAnalyses:
 
 def _as(actor: UserRecord) -> dict[str, Any]:
     return {"requester_user_id": actor.user_id, "is_admin": actor.is_admin}
+
+
+def version_key(version: str) -> tuple[int, tuple[int, ...], str]:
+    """``version`` as a sequence to compare by: its dot-separated numbers as numbers, so that
+    ``1.10.0`` follows ``1.9.0``; a version that is not all numbers is kept after those, by its
+    text, so that two versions of either kind can always be compared."""
+    parts = version.split(".")
+    if all(part.isdigit() for part in parts):
+        return (0, tuple(int(part) for part in parts), "")
+    return (1, (), version)
+
+
+def newest_scene_of(summaries: Sequence[SceneBundleSummary]) -> str:
+    """The id of the scene, among ``summaries`` of one venue, that names the venue's newest
+    version; of two that name the same version, the one whose id comes first.
+
+    A scene names its venue by version, and the store keeps a scene under a name for the content
+    it was first stored with: a venue stored again under a new version ships its scene under a
+    name of its own, and a store seeded before holds both. The one to open the venue with is the
+    one that names the newest version, whichever was stored first.
+    """
+    newest = max(version_key(item.venue_version) for item in summaries)
+    return min(item.bundle_id for item in summaries if version_key(item.venue_version) == newest)
