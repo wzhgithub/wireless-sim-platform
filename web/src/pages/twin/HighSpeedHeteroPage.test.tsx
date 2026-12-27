@@ -22,12 +22,14 @@ import {
 } from "../../twin/highspeed/highspeedFixtures"
 
 /**
- * The High-Speed Heterogeneous Network workbench (features 71 and 74): the corridor's twenty base
- * stations and thousand heterogeneous terminals, a run launched on either engine and followed to the
- * run it makes, two runs of the two engines set side by side, and live data bound to its nodes.
+ * The High-Speed Heterogeneous Network corridor (features 71 and 74), as a part of the Twin
+ * Workspace: the corridor's twenty base stations and thousand heterogeneous terminals drawn in the
+ * scene that fills the window, with a run launched on either engine from the panel at the right and
+ * followed to the run it makes, two runs of the two engines set side by side in a drawer, and live
+ * data bound to its nodes.
  *
  * The two engines are never confused. A run asked of the containerized `ns-3 + 5G-LENA` engine on a
- * host that cannot run it is refused by the gateway, and the page says so: it shows no run, and
+ * host that cannot run it is refused by the gateway, and the workspace says so: it shows no run, and
  * never stands the Python engine's result in for one.
  */
 
@@ -112,6 +114,16 @@ function serve(gateway: FakeGateway, answers: Answers = {}): void {
   }
 }
 
+/** A page of the panel docked at the right of the workspace; its pages are tabs. */
+type Page = "概览" | "基站" | "终端" | "实验" | "数据"
+
+function openPage(page: Page): void {
+  fireEvent.click(screen.getByRole("tab", { name: new RegExp(`^${page}`) }))
+}
+
+/** The line under the bar above the scene that says what the scene on screen simplifies. */
+const simplificationLine = (): string => document.querySelector(".twin-workspace-simplification")?.textContent ?? ""
+
 function renderWorkbench(gateway: FakeGateway): ReturnType<typeof render> {
   return render(
     <MemoryRouter initialEntries={["/twin/high-speed"]}>
@@ -139,6 +151,24 @@ afterEach(() => {
 })
 
 describe("the high-speed heterogeneous preset", () => {
+  it("opens the workspace on the corridor: the corridor fills the scene, its controls stand in the panel beside it, and no sheet covers the scene", async () => {
+    const gateway = new FakeGateway()
+    serve(gateway)
+    renderWorkbench(gateway)
+
+    // The bar above the scene names the part of the workspace that is open and the place on screen.
+    const bar = screen.getByRole("heading", { level: 1, name: "数字孪生工作区" }).closest(".twin-workspace-status") as HTMLElement
+    expect(within(bar).getByText("高速异构仿真")).toBeDefined()
+    expect(within(bar).getByRole("combobox", { name: "场所" }).textContent).toContain("高速异构走廊")
+    // The corridor is drawn once, in the workspace's own scene: the old page's viewport of its own, in a sheet over the scene, is gone.
+    await waitFor(() => expect(document.querySelector(".twin-workspace-stage [data-viewport-role='main']")).not.toBeNull())
+    expect(document.querySelectorAll("[data-viewport-role='main']")).toHaveLength(1)
+    expect(screen.queryByRole("dialog")).toBeNull()
+    // The line under the bar says what the scene simplifies: the preset's script, and nothing computed.
+    await waitFor(() => expect(simplificationLine()).toContain("没有引擎计算的结果"))
+    expect(simplificationLine()).toContain("20 座基站")
+  })
+
   it("is loaded with its standard scale: twenty base stations, a thousand terminals and eighty nodes in support, for sixty seconds", async () => {
     const gateway = new FakeGateway()
     serve(gateway)
@@ -152,6 +182,8 @@ describe("the high-speed heterogeneous preset", () => {
     expect(within(scale).getByText("60 s")).toBeDefined()
     expect(requestsTo(gateway, "GET", PRESET_PATH)).toHaveLength(1)
 
+    // The breakdown of the nodes is on the experiments' page of the panel.
+    openPage("实验")
     const table = screen.getByRole("table", { name: "节点构成表" })
     // The heterogeneous mix, each kind counted from the preset: stations, four kinds of terminal, and three in support.
     expect(within(table).getAllByRole("row")).toHaveLength(9)
@@ -173,6 +205,8 @@ describe("the high-speed heterogeneous preset", () => {
     await screen.findByText(/无法读取高速异构预设/)
     expect(screen.getByRole("radio", { name: /^Python 引擎/ })).toBeDefined()
     expect(screen.getByRole("button", { name: "运行这个场景" }).hasAttribute("disabled")).toBe(true)
+    // The bar says the same of the scene: nothing could be read, and nothing is drawn as if it had been.
+    expect(simplificationLine()).toContain("没有读到")
   })
 })
 
@@ -198,6 +232,13 @@ describe("a run of the corridor", () => {
     const inspection = screen.getByRole("region", { name: "运行检查" })
     await within(inspection).findByText(/Python 引擎/)
     expect(within(inspection).queryByText(/尚未运行这个场景/)).toBeNull()
+    // The run is played in the workspace's own scene: the bar names it, the playback floats over the scene, and the line under the bar says how far its numbers may be trusted.
+    const bar = screen.getByRole("heading", { level: 1, name: "数字孪生工作区" }).closest(".twin-workspace-status") as HTMLElement
+    await waitFor(() => expect(bar.textContent).toContain("run-hs"))
+    expect(screen.getByRole("button", { name: "播放" })).toBeDefined()
+    await waitFor(() =>
+      expect(document.querySelector('.twin-workspace-simplification [role="note"][aria-label="数据来源与置信级别"]')).not.toBeNull(),
+    )
   })
 
   it("is not asked of the containerized engine while the host cannot run it, and the reason is shown", async () => {
@@ -210,6 +251,8 @@ describe("a run of the corridor", () => {
 
     const launch = screen.getByRole("region", { name: "运行" })
     await within(launch).findByText(/docker_image_not_found/)
+    // While the job would be computing, the bar would say so; nothing is asked of the engine the host cannot run.
+    expect(screen.getByRole("heading", { level: 1, name: "数字孪生工作区" }).closest(".twin-workspace-status")?.textContent).not.toContain("计算中")
     expect(within(launch).getByRole("button", { name: "运行这个场景" }).hasAttribute("disabled")).toBe(true)
     expect(requestsTo(gateway, "POST", SESSIONS_PATH)).toHaveLength(0)
   })
@@ -271,6 +314,12 @@ describe("a run of the corridor", () => {
 })
 
 describe("two runs of the two engines, side by side", () => {
+  /** Opens the comparison's drawer over the scene from the experiments' page. */
+  function openComparison(): void {
+    openPage("实验")
+    fireEvent.click(screen.getByRole("button", { name: "双引擎对比" }))
+  }
+
   it("are compared through the platform, each named with the engine that made it", async () => {
     const gateway = new FakeGateway()
     serve(gateway, {
@@ -283,7 +332,11 @@ describe("two runs of the two engines, side by side", () => {
     renderWorkbench(gateway)
     await screen.findByRole("button", { name: "运行这个场景" })
 
-    fireEvent.change(await screen.findByRole("combobox", { name: "基准运行" }), { target: { value: "run-py" } })
+    // The comparison is a drawer over the scene: the corridor stays worked beside it, and the drawer names itself once.
+    openComparison()
+    const drawer = screen.getByRole("dialog", { name: "双引擎对比" })
+    expect(within(drawer).getAllByRole("heading", { name: "双引擎对比" })).toHaveLength(1)
+    fireEvent.change(await within(drawer).findByRole("combobox", { name: "基准运行" }), { target: { value: "run-py" } })
     fireEvent.change(screen.getByRole("combobox", { name: "对照运行" }), { target: { value: "run-lena" } })
     fireEvent.click(screen.getByRole("button", { name: "对比两次运行" }))
 
@@ -306,6 +359,7 @@ describe("two runs of the two engines, side by side", () => {
     const gateway = new FakeGateway()
     serve(gateway, { runs: [highSpeedRunFixture("run-py"), highSpeedRunFixture("run-lena")] })
     renderWorkbench(gateway)
+    openComparison()
     const compare = await screen.findByRole("button", { name: "对比两次运行" })
     expect(compare.hasAttribute("disabled")).toBe(true)
     expect(requestsTo(gateway, "POST", COMPARE_PATH)).toHaveLength(0)
@@ -324,6 +378,8 @@ describe("live data on the corridor's nodes", () => {
     serve(gateway)
     renderWorkbench(gateway)
 
+    // Live data is bound on the data page of the panel.
+    openPage("数据")
     fireEvent.change(await screen.findByRole("combobox", { name: "实时数据流" }), { target: { value: "site-lab-01" } })
     await waitFor(() => expect(FakeSocket.instances.length).toBeGreaterThan(0))
     const stamp = "2026-12-26T02:00:05.000Z"
@@ -353,6 +409,7 @@ describe("live data on the corridor's nodes", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
     const view = renderWorkbench(gateway)
 
+    openPage("数据")
     fireEvent.change(await screen.findByRole("combobox", { name: "实时数据流" }), { target: { value: "site-lab-01" } })
     await waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
     const socket = FakeSocket.newest()
@@ -368,6 +425,7 @@ describe("a thousand terminals in a list", () => {
     const gateway = new FakeGateway()
     serve(gateway)
     renderWorkbench(gateway)
+    openPage("终端")
 
     const list = await screen.findByRole("list", { name: "终端" })
     await waitFor(() => expect(within(list).getAllByRole("listitem").length).toBeGreaterThan(0))

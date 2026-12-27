@@ -1,11 +1,12 @@
-import { render, screen, within } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router-dom"
 import { afterEach, describe, expect, it } from "vitest"
 import { SessionProvider } from "../../session/SessionContext"
 import { FakeGateway } from "../../testing/fakeGateway"
-import { engineBackendsFixture, venueFixture } from "../../twin/api/twinFixtures"
-import type { EngineBackendListResponseJson, TwinVenueListResponseJson } from "../../twin/api/types"
+import { DIGESTS, engineBackendsFixture, venueFixture } from "../../twin/api/twinFixtures"
+import type { EngineBackendListResponseJson, TwinVenueListResponseJson, VenueKind } from "../../twin/api/types"
+import { workbenchBundleFixture } from "../../twin/workbench/workbenchFixtures"
 import {
   TWIN_ALGORITHMS_PATH,
   TWIN_DATACENTER_PATH,
@@ -16,7 +17,7 @@ import {
   TWIN_REALTIME_PATH,
   TWIN_WORKBENCH_PATH,
 } from "../../twin/architecture/twinRoutes"
-import { HIGH_SPEED_PRESET_ID, SHIPPED_VENUE_IDS, SHIPPED_VENUES } from "../../twin/architecture/shippedVenues"
+import { SHIPPED_VENUE_IDS, SHIPPED_VENUES } from "../../twin/architecture/shippedVenues"
 import { TwinOverviewPage } from "./TwinOverviewPage"
 
 /** The words the design forbids on a page that says every part of the twin is delivered. */
@@ -49,6 +50,42 @@ function serveEnginesAndVenues(gateway: FakeGateway, answers: { engines?: Engine
   gateway.answer("GET", "/api/v1/twin/engines", () => ({ status: 200, body: answers.engines ?? engineBackendsFixture() }))
   gateway.answer("GET", "/api/v1/twin/venues", () => ({ status: 200, body: answers.venues ?? storedShippedVenues }))
 }
+
+/** The places as the gateway keeps them: each one's document at version 1.0.0, and one scene made in it. */
+function servePlaces(gateway: FakeGateway, places: readonly { readonly venueId: string; readonly name: string; readonly kind: VenueKind; readonly sceneName: string }[]): void {
+  for (const place of places) {
+    const sceneId = `${place.venueId}-scene`
+    gateway.answer("GET", `/api/v1/twin/venues/${place.venueId}/versions/1.0.0`, () => ({
+      status: 200,
+      body: { venue: venueFixture({ venue_id: place.venueId, name: place.name, kind: place.kind }), sha256: "e".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" },
+    }))
+    gateway.answer("GET", `/api/v1/twin/scenes/${sceneId}`, () => ({
+      status: 200,
+      body: {
+        bundle: workbenchBundleFixture({ bundle_id: sceneId, name: place.sceneName, venue: { venue_id: place.venueId, version: "1.0.0", sha256: DIGESTS.buildPlan } }),
+        sha256: "f".repeat(64),
+        owner_user_id: null,
+        created_at: "2026-12-25T08:00:00Z",
+      },
+    }))
+  }
+  // The listing is asked for one place at a time; the stand-in matches a route without its query, so one answer serves them all.
+  gateway.answer("GET", "/api/v1/twin/scenes", (request) => {
+    const place = places.find((candidate) => candidate.venueId === new URL(request.path, "https://console.local").searchParams.get("venue_id"))
+    return {
+      status: 200,
+      body: {
+        bundles:
+          place === undefined
+            ? []
+            : [{ bundle_id: `${place.venueId}-scene`, name: place.sceneName, venue_id: place.venueId, venue_version: "1.0.0", sha256: "f".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" }],
+      },
+    }
+  })
+}
+
+/** The line under the bar that says what the scene on screen simplifies. */
+const simplificationLine = (): string => document.querySelector(".twin-workspace-simplification")?.textContent ?? ""
 
 afterEach(() => {
   window.localStorage.clear()
@@ -140,35 +177,43 @@ describe("the Digital Twin overview", () => {
   })
 })
 
-describe("the places a person can open from the overview", () => {
-  it("lists the four built-in venues and the high-speed heterogeneous preset, as the gateway stores them", async () => {
+describe("the places a person can open", () => {
+  it("are offered in the bar above the scene — the four built-in venues and the high-speed heterogeneous preset — the park first and the laboratory second", async () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
 
-    const venues = await screen.findByRole("region", { name: /孪生场所/ })
-    const options = within(venues).getAllByRole("option").map((option) => option.getAttribute("value"))
+    // One choice of place is on the screen: the bar's. The panel at the right says what the chosen place holds.
+    const bar = await screen.findByRole("combobox", { name: "场所" })
+    const options = within(bar).getAllByRole("option").map((option) => option.getAttribute("value"))
     expect(options).toEqual([...SHIPPED_VENUE_IDS])
-    expect(within(venues).getAllByRole("option").map((option) => option.textContent)).toEqual([
+    // The order is the owner's (the record's Q25): the park the workspace opens on, then the laboratory.
+    expect(within(bar).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "滨江科创园",
-      "小园区",
       "实验室",
+      "小园区",
       "厂房",
       "高速异构走廊",
     ])
+    expect(screen.queryAllByRole("combobox", { name: /场所/ })).toHaveLength(1)
   })
 
-  it("shows what the selected place holds and the way into it", async () => {
+  it("show, in the panel at the right, what the place the bar has chosen holds, and the way into it", async () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
 
-    await screen.findByRole("region", { name: /孪生场所/ })
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: /孪生场所/ }), HIGH_SPEED_PRESET_ID)
+    const chosen = await screen.findByRole("region", { name: "所选场所" })
+    expect(chosen.textContent).toContain("滨江科创园")
+    expect(chosen.textContent).toContain("三维园区")
+    expect(chosen.textContent).toContain("8 条路线")
+    expect(within(chosen).getByRole("link", { name: /园区工作台/ }).getAttribute("href")).toContain(TWIN_WORKBENCH_PATH)
 
-    const chosen = screen.getByRole("region", { name: "所选场所" })
-    expect(chosen.textContent).toContain("20 座基站")
-    expect(within(chosen).getByRole("link", { name: /高速异构/ }).getAttribute("href")).toContain(TWIN_HIGH_SPEED_PATH)
+    // The place is chosen in the bar, and the panel follows it: the whole card is drawn at the panel's width.
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "场所" }), "lab-studio")
+    await waitFor(() => expect(screen.getByRole("region", { name: "所选场所" }).textContent).toContain("实验室"))
+    expect(screen.getByRole("region", { name: "所选场所" }).textContent).toContain("已存入平台 · 版本 1.0.0")
+    expect(within(screen.getByRole("region", { name: "所选场所" })).getByRole("link", { name: /实验室工作台/ }).getAttribute("href")).toContain("venue=lab-studio")
   })
 
   it("offers a venue of the signed-in user's own beside the platform's", async () => {
@@ -191,22 +236,56 @@ describe("the places a person can open from the overview", () => {
     })
     renderOverview(gateway)
 
-    const venues = await screen.findByRole("region", { name: /孪生场所/ })
-    expect(within(venues).getByRole("option", { name: "我的楼顶" })).toBeDefined()
+    const bar = await screen.findByRole("combobox", { name: "场所" })
+    expect(within(bar).getByRole("option", { name: "我的楼顶" })).toBeDefined()
   })
 
   it.each([
     ["refuses", 403],
     ["knows nothing of the route", 404],
-  ])("keeps the platform's own places when the gateway %s", async (_what, status) => {
+  ])("keeps the platform's own places when the gateway %s, and says that it did not read the stored ones", async (_what, status) => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     gateway.answer("GET", "/api/v1/twin/venues", () => ({ status, body: { error_code: "X", message: "no venues", details: {} } }))
     renderOverview(gateway)
 
-    const venues = await screen.findByRole("region", { name: /孪生场所/ })
-    expect(within(venues).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual([...SHIPPED_VENUE_IDS])
-    expect(within(venues).getByRole("status")).toBeDefined()
+    const bar = await screen.findByRole("combobox", { name: "场所" })
+    expect(within(bar).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual([...SHIPPED_VENUE_IDS])
+    const places = screen.getByRole("region", { name: /孪生场所/ })
+    expect(within(places).getByRole("status")).toBeDefined()
+  })
+})
+
+describe("the line that says what the scene on screen simplifies", () => {
+  it("names the place and the scene that are drawn, and follows the place chosen in the bar", async () => {
+    const gateway = new FakeGateway()
+    serveEnginesAndVenues(gateway)
+    servePlaces(gateway, [
+      { venueId: "campus-binjiang", name: "滨江科创园", kind: "campus_3d", sceneName: "滨河园区" },
+      { venueId: "lab-studio", name: "实验室", kind: "indoor_lab", sceneName: "实验室：工作台" },
+    ])
+    renderOverview(gateway)
+
+    // The park, drawn from its venue and the script of its scene; nothing has been computed.
+    await waitFor(() => expect(simplificationLine()).toContain("滨江科创园"))
+    await waitFor(() => expect(simplificationLine()).toContain("滨河园区"))
+    expect(simplificationLine()).toContain("没有引擎计算的结果")
+
+    // The place is chosen in the bar: the line names the other place and its own scene, and no longer the first.
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "场所" }), "lab-studio")
+    await waitFor(() => expect(simplificationLine()).toContain("实验室：工作台"))
+    expect(simplificationLine()).toContain("实验室")
+    expect(simplificationLine()).not.toContain("滨江科创园")
+    expect(simplificationLine()).not.toContain("滨河园区")
+  })
+
+  it("says so when the place could not be read, naming the place", async () => {
+    const gateway = new FakeGateway()
+    serveEnginesAndVenues(gateway)
+    renderOverview(gateway, `${TWIN_OVERVIEW_PATH}?venue=lab-studio`)
+
+    await waitFor(() => expect(simplificationLine()).toContain("没有读到"))
+    expect(simplificationLine()).toContain("实验室")
   })
 })
 

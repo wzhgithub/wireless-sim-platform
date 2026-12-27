@@ -65,7 +65,7 @@ class Runner {
     }
     const std::string name = command->as_string();
     if (name == "hello") return hello(request);
-    if (name == "capability") return manifest::capability_manifest(cpu_arch_, lena_version_);
+    if (name == "capability") return capability(request);
     if (name == "prepare") return prepare(request);
     if (name == "step_until") return step_until(request);
     if (name == "snapshot") return snapshot(request);
@@ -111,6 +111,14 @@ class Runner {
     } catch (const std::exception&) {
       return std::string(64, '0');  // a build that cannot read itself cannot identify itself
     }
+  }
+
+  /// The Engine Capability Manifest, under ``manifest`` of the answer: the form the platform's
+  /// protocol reads (wsim/engine_lena/protocol.py, ``checked_manifest``).
+  Json capability(const Json& /*request*/) {
+    Json answer = Json::object();
+    answer.set("manifest", manifest::capability_manifest(cpu_arch_, lena_version_));
+    return answer;
   }
 
   Json prepare(const Json& request) {

@@ -4,10 +4,13 @@
  * from the same scene, pick the same nodes and answer the same views, so that nothing a page does
  * depends on which of the two is on screen.
  *
- * Over the view sit its controls ({@link ViewportHUD}): the four named views, the compass, zoom,
+ * Over the view sit its controls ({@link ViewportHUD}): the named views, the compass, zoom,
  * reset, full screen, a second small view and the way to swap it with the main one. The camera is
  * the page's ({@link CameraControls}): the page's keys and the controls on the viewport ask the
- * same thing of it.
+ * same thing of it. A page may lay a coverage field over the ground ({@link Viewport3DProps.coverage}),
+ * which is drawn with its legend over the scene, or over the plan in the same colours when the
+ * plan stands in for the scene. Where lines carry traffic, a word under the scene says that the
+ * dots on them are an illustration.
  *
  * Three.js is the console's own build of it. Nothing here is loaded from another site.
  */
@@ -19,13 +22,19 @@ import { cn } from "../../lib/utils"
 import type { CameraRequest } from "../shared/cameraPresets"
 import { readoutText } from "../shared/sceneReadout"
 import type { HoverReadout } from "../shared/sceneReadout"
+import { COVERAGE_SOURCE_WORD } from "../shared/coverageSource"
+import { LegendColorbar } from "../shared/LegendColorbar"
+import type { LegendScale } from "../shared/LegendColorbar"
 import type { TwinScene } from "../shared/twinScene"
 import { Viewport2D } from "../viewport2d/Viewport2D"
 import { fitView, zoomAt } from "../viewport2d/projection"
 import type { PlanView } from "../viewport2d/projection"
 import { useElementSize } from "../viewport2d/useElementSize"
 import type { CameraControls } from "./cameraControls"
+import { coverageCellsOf, coverageColourOf } from "./coverageOverlay"
+import type { CoverageOverlaySpec } from "./coverageOverlay"
 import { SceneCanvas } from "./SceneCanvas"
+import type { TwinScene3D } from "./TwinScene3D"
 import type { SceneCanvasHandle } from "./SceneCanvas"
 import { sceneColoursOf } from "./TwinScene3D"
 import { ViewportHUD } from "./ViewportHUD"
@@ -40,7 +49,57 @@ export interface Viewport3DProps {
   readonly camera: CameraControls
   /** A picture drawn under the place in the plan, from the console's own origin. */
   readonly basemapUri?: string | null
+  /**
+   * A coverage field laid over the ground — the power a terminal would receive, the throughput
+   * it would be given, or the difference against a baseline — with its legend. A page passes one
+   * of the gateway's fields as {@link coverageOfField} or {@link coverageOfDelta} makes it.
+   */
+  readonly coverage?: CoverageOverlaySpec | null
+  /** Whether the dots of traffic run along the access lines; they do unless a page stills them, as when its playback is paused. */
+  readonly trafficFlowing?: boolean
+  /** Told the three-dimensional scene each time one is made for the viewport, for a page that wants to ask it things while it is drawn. */
+  readonly onScene?: (scene: TwinScene3D) => void
+  /**
+   * Whether the legend of the coverage field is drawn over the scene; a page that shows the legend
+   * elsewhere on its screen — the workbench's dock, say — says so here. The legend is then the
+   * page's to draw, from the same field.
+   */
+  readonly coverageLegend?: boolean
   readonly className?: string
+}
+
+/** The scale of the legend a coverage field is drawn with, as the console's legends name them. */
+const LEGEND_OF: Readonly<Record<CoverageOverlaySpec["scale"], LegendScale>> = { rsrp: "rsrp", throughput: "throughput", delta: "delta" }
+
+/** The legend of the coverage field laid over the ground: its scale, and who computed it where the page said. */
+function CoverageLegend({ coverage }: { readonly coverage: CoverageOverlaySpec }): ReactElement {
+  return (
+    <div aria-label="覆盖场图例" className="pointer-events-none absolute bottom-12 left-3 w-60 rounded-lg border border-border bg-card/90 p-2 shadow-card">
+      <LegendColorbar scale={LEGEND_OF[coverage.scale]} maxMbps={coverage.mostMbps} />
+      {coverage.source !== undefined && coverage.source !== "" && <p className="mt-1 text-xs leading-5 text-muted-foreground">来源：{COVERAGE_SOURCE_WORD[coverage.source] ?? coverage.source}</p>}
+    </div>
+  )
+}
+
+/** The coverage field as the plan lays it over the place: one cell for every point of its grid, in the colour the scene gives the same point. */
+function CoverageOverPlan({ coverage }: { readonly coverage: CoverageOverlaySpec }): ReactElement {
+  const theme = useChartTheme()
+  return (
+    <g data-layer="coverage" aria-label="覆盖场图层">
+      {coverageCellsOf(coverage).map((cell) => (
+        <rect
+          key={`${cell.x}:${cell.y}`}
+          data-coverage-cell={`${cell.x}:${cell.y}`}
+          x={cell.x}
+          y={cell.y}
+          width={coverage.stepM}
+          height={coverage.stepM}
+          fill={coverageColourOf(coverage.scale, cell.value, theme, coverage.mostMbps) ?? undefined}
+          fillOpacity={0.5}
+        />
+      ))}
+    </g>
+  )
 }
 
 /** The second view, when one is shown, always looks at the whole place until it is swapped with the main one. */
@@ -49,7 +108,7 @@ const SECONDARY_ORDER: CameraRequest = { preset: "overview", serial: 0 }
 type ViewportSlot = "main" | "inset"
 
 /** The place in three dimensions, or as a plan; with the controls that work it. */
-export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri = null, className }: Viewport3DProps): ReactElement {
+export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri = null, coverage = null, trafficFlowing = true, onScene, coverageLegend = true, className }: Viewport3DProps): ReactElement {
   const theme = useChartTheme()
   const colours = useMemo(() => sceneColoursOf(theme), [theme])
   // The scene is drawn in three dimensions wherever the browser knows WebGL, and the plan is
@@ -74,6 +133,8 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
   const mainFollowed = swapped ? null : followed
   const insetFollowed = swapped ? followed : null
   const active: ViewportSlot = swapped ? "inset" : "main"
+  // Where lines carry traffic, a word under the scene says what the dots on them are.
+  const dotsFlow = trafficFlowing && scene.accessLines.some((line) => line.active)
 
   useEffect(() => {
     const onFullscreenChange = (): void => setFullscreen(document.fullscreenElement !== null)
@@ -122,6 +183,9 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
       onHover={setHover}
       onUnavailable={() => setWebgl(false)}
       onAzimuth={setAzimuthDeg}
+      trafficFlowing={trafficFlowing}
+      coverage={coverage}
+      onScene={onScene}
     />
   )
 
@@ -135,9 +199,12 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
       cameraRequest={order}
       followedNodeId={followedNodeId}
       basemapUri={basemapUri}
+      trafficFlowing={trafficFlowing}
       onHover={setHover}
       className="h-full w-full border-0"
-    />
+    >
+      {coverage !== null && <CoverageOverPlan coverage={coverage} />}
+    </Viewport2D>
   )
 
   const slotContent = (role: ViewportSlot): ReactElement =>
@@ -187,6 +254,16 @@ export function Viewport3D({ scene, selectedNodeId, onSelect, camera, basemapUri
       >
         {webgl ? "拖动旋转视角，右键拖动平移，滚轮缩放；点击节点查看详情。" : "此环境没有 WebGL，已切换到二维兼容视图：拖动平移，滚轮缩放，点击节点查看详情。"}
       </p>
+      {coverage !== null && coverageLegend && <CoverageLegend coverage={coverage} />}
+      {webgl && dotsFlow && (
+        <p
+          role="status"
+          aria-label="连线说明"
+          className="pointer-events-none absolute right-3 bottom-2 max-w-[46%] rounded-md bg-card/85 px-2 py-1 text-xs leading-5 text-muted-foreground"
+        >
+          连线上的光点为业务示意：方向随上行或下行，数量随速率变化。
+        </p>
+      )}
       {webgl && (
         <p
           role="status"

@@ -1,7 +1,8 @@
 /**
  * What a person types into: a one-line field, a field for a password, and a field of
- * several lines. Each is the browser's own control, drawn as shadcn/ui draws one, and keeps its
- * name: a label that names it by `id` still does.
+ * several lines. Each is the browser's own control, drawn as the reference pages draw one — white,
+ * with the hairline of a control and corners of 9px — and keeps its name: a label that names it by
+ * `id` still does.
  */
 
 import { Eye, EyeOff } from "lucide-react"
@@ -10,7 +11,7 @@ import type { ComponentProps, ReactElement, ReactNode } from "react"
 import { useState } from "react"
 import { cn } from "../lib/utils"
 
-/** A field whose draft is not acceptable is marked in red, and one that warns is marked in amber. */
+/** A field whose draft is not acceptable is marked in red, and one that warns in orange. */
 export type FieldStatus = "error" | "warning"
 
 // A field's own `prefix` is the browser's attribute of that name left out: here it is something
@@ -24,16 +25,16 @@ export interface InputProps extends Omit<ComponentProps<"input">, "ref" | "prefi
 }
 
 const fieldClasses = [
-  "h-9 w-full min-w-0 rounded-md border border-input bg-card px-3 py-1 text-sm text-foreground shadow-xs transition-colors",
+  "h-9 w-full min-w-0 rounded-control border border-input bg-card px-3 py-1 text-field text-foreground shadow-xs transition-colors",
   "placeholder:text-muted-foreground",
   "disabled:cursor-not-allowed disabled:opacity-50",
-  "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40",
+  "aria-invalid:border-destructive aria-invalid:ring-destructive/20",
   "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
 ]
 
 const statusClasses: Record<FieldStatus, string> = {
   error: "border-destructive ring-destructive/20",
-  warning: "border-amber-500 ring-amber-500/20",
+  warning: "border-warning ring-warning/20",
 }
 
 /** A one-line field. */
@@ -129,7 +130,7 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function 
     <textarea
       ref={ref}
       className={cn(
-        "flex w-full min-w-0 rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground shadow-xs transition-colors placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20",
+        "flex w-full min-w-0 rounded-control border border-input bg-card px-3 py-2 text-field leading-5 text-foreground shadow-xs transition-colors placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20",
         className,
       )}
       rows={lines}

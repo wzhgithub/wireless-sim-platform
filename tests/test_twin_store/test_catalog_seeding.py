@@ -14,11 +14,11 @@ from pathlib import Path
 import pytest
 
 from presets_examples.venues import build_builtin_catalog
-from wsim.contracts import ArtifactIntegrityError
+from wsim.contracts import ArtifactIntegrityError, TwinVenueRef, sha256_canonical
 from wsim.store import SqliteArtifactStore
 from wsim.store.twin_store import TwinStore, seed_builtin_twin_catalog
 
-from .conftest import Accounts, as_user, build_venue, count_rows
+from .conftest import Accounts, as_user, build_venue, bundle_of, count_rows
 
 TWIN_TABLES = (
     "venues",
@@ -165,3 +165,25 @@ def test_seeding_is_refused_rather_than_replacing_a_builtin_venue_that_holds_oth
 
     assert refused.value.http_status == 409
     assert twin.get_venue("campus-small", "1.0.0") == other
+
+
+def test_a_store_seeded_before_the_park_was_rebuilt_takes_the_rebuilt_park_beside_the_old_one(
+    twin: TwinStore,
+) -> None:
+    """A stored version of a venue and a stored scene keep the content they were first stored
+    with. The park was rebuilt from the reference page after it was first shipped, so it comes as
+    a version of its own and its scene under a name of its own: a store that holds the earlier
+    ones is still seeded, and keeps them."""
+    earlier = build_venue("campus-binjiang", "1.0.0", name="滨江科创园")
+    twin.save_venue(earlier)
+    twin.save_scene_bundle(bundle_of(earlier, bundle_id="campus-binjiang"))
+
+    seed_builtin_twin_catalog(twin)
+
+    assert twin.get_venue("campus-binjiang", "1.0.0") == earlier
+    rebuilt = twin.get_venue("campus-binjiang", "2.0.0")
+    assert rebuilt.name == "滨江科创园" and len(rebuilt.obstacles) == 312
+    assert twin.get_scene_bundle("campus-binjiang").venue.version == "1.0.0"
+    assert twin.get_scene_bundle("campus-binjiang-riverfront").venue == TwinVenueRef(
+        venue_id="campus-binjiang", version="2.0.0", sha256=sha256_canonical(rebuilt)
+    )

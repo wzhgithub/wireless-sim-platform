@@ -121,6 +121,42 @@
       "title": "PluginKind",
       "type": "string"
     },
+    "PolicyModelRecord": {
+      "additionalProperties": false,
+      "description": "The device a ``Control Policy Plugin`` that computes with a model ran on (ADR-0016).\n\nA policy says it computes with a model by offering ``bind_device``; the platform then hands it\nthe device the host has — CUDA where PyTorch reports it, the CPU elsewhere — and records here\nwhat it handed.",
+      "properties": {
+        "backend": {
+          "minLength": 1,
+          "title": "Backend",
+          "type": "string"
+        },
+        "device": {
+          "minLength": 1,
+          "title": "Device",
+          "type": "string"
+        },
+        "model_sha256": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Sha256"
+        }
+      },
+      "required": [
+        "device",
+        "backend"
+      ],
+      "title": "PolicyModelRecord",
+      "type": "object"
+    },
     "ReplayMode": {
       "enum": [
         "live_reexec",
@@ -347,6 +383,13 @@
     "metrics_summary": {
       "$ref": "#/$defs/SimulationMetricsSummary"
     },
+    "model_policies": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PolicyModelRecord"
+      },
+      "title": "Model Policies",
+      "type": "object"
+    },
     "ns3_baseline_id": {
       "minLength": 1,
       "title": "Ns3 Baseline Id",
@@ -405,6 +448,28 @@
       "default": "completed",
       "title": "Termination Reason",
       "type": "string"
+    },
+    "tracer_fallback_reasons": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Tracer Fallback Reasons",
+      "type": "array"
+    },
+    "tracers": {
+      "default": [],
+      "items": {
+        "enum": [
+          "sionna_rt",
+          "builtin_ray_caster",
+          "measured",
+          "estimate"
+        ],
+        "type": "string"
+      },
+      "title": "Tracers",
+      "type": "array"
     },
     "venue_ref": {
       "anyOf": [

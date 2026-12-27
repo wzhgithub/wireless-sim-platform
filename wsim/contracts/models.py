@@ -363,6 +363,19 @@ class ScenarioSpec(FrozenModel):
     remove_ids: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     output_level: OutputLevel = OutputLevel.SAMPLED_TRACE
     base_seed: int = 42
+    # Data Origin (ADR-0016). The field has a default, so that a scenario written before it reads
+    # as it did.
+    requires_sionna_rt: bool = False
+    """Whether the scenario requires Sionna RT to compute its channel.
+
+    ``False`` unless set: the scenario compiles on every host, and each of its channel traces is
+    computed by the tracer its binding names. ``True`` says the scenario requires Sionna RT. The
+    compiler then checks that the host has it, as it checks the primitives the scenario requires,
+    and refuses the scenario where Sionna RT is absent; nothing of it falls back to the built-in
+    ray caster there. On a host that has Sionna RT nothing is rewritten either: a trace is
+    computed by the tracer the scenario binds, and the Sionna RT adapter traces with Sionna RT by
+    its own default.
+    """
 
 
 class ExperimentSpec(FrozenModel):
@@ -490,6 +503,27 @@ class SimulationRunOutput(FrozenModel):
     warnings: tuple[str, ...] = ()
 
 
+Tracer = Literal["sionna_rt", "builtin_ray_caster", "measured", "estimate"]
+"""Who computed a channel trace or a ``Coverage Field`` — its ``Data Origin`` (ADR-0016): Sionna
+RT, the built-in ray caster, a measurement, or an estimate by a model."""
+
+
+class PolicyModelRecord(FrozenModel):
+    """The device a ``Control Policy Plugin`` that computes with a model ran on (ADR-0016).
+
+    A policy says it computes with a model by offering ``bind_device``; the platform then hands it
+    the device the host has — CUDA where PyTorch reports it, the CPU elsewhere — and records here
+    what it handed.
+    """
+
+    device: str = Field(min_length=1)
+    """Where the policy's batch was computed: ``cuda:0`` or ``cpu``."""
+    backend: str = Field(min_length=1)
+    """What computed it there: ``torch-cuda``, ``torch-cpu`` or ``numpy``."""
+    model_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    """The content digest of the weights the policy computed with, when it declares one."""
+
+
 class RunManifest(FrozenModel):
     run_id: str = Field(min_length=1)
     scenario_id: str = Field(min_length=1)
@@ -539,6 +573,31 @@ class RunManifest(FrozenModel):
 
     ``None`` for a run on the ground. The constellation itself is a document apart from the
     scenario, as a ``Twin Venue`` is, and is not written into the manifest.
+    """
+    # Data Origin (ADR-0016). Every field below has a default, so that a manifest recorded
+    # before it existed reads as it always did.
+    tracers: tuple[Tracer, ...] = ()
+    """Who computed the channel traces the run used, each once, in alphabetical order.
+
+    A run that used no channel trace computes its channel from its propagation model, and
+    says ``estimate``. Empty only on a manifest recorded before this was written, or on that of
+    a failed run whose traces could not be read, which the run's error says.
+    """
+    tracer_fallback_reasons: tuple[str, ...] = ()
+    """Why a trace the scenario asked of Sionna RT was computed by the built-in ray caster
+    instead, each reason once, in alphabetical order; empty when no trace fell back.
+
+    The reasons are those of ``plugins_examples.sionna_rt_adapter``: Sionna RT not installed on
+    the host, unable to trace the scene, or finding no path for a link of it. An invocation that
+    switched Sionna RT off asked for the built-in ray caster, and is not a fallback.
+    """
+    # Batched AI inference (ADR-0016). Added with a default, so that a manifest recorded before it
+    # existed reads as a run that scheduled no such policy.
+    model_policies: dict[str, PolicyModelRecord] = Field(default_factory=dict)
+    """``"plugin_id@version"`` -> the device each ``Control Policy Plugin`` that computes with a
+    model ran on, and the digest of the weights it ran.
+
+    Empty for a run that scheduled none.
     """
 
     @model_serializer(mode="wrap")

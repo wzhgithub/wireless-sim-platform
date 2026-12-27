@@ -4,7 +4,8 @@
 // the three traces of a run there, for the platform's own readers to read back; that covers the
 // engine's Parquet writer, which decides whether the platform can read what the engine says.
 // Started with the argument "units", it prints ``name=value`` lines about its JSON, its greeting,
-// the parameters a run asks for, and the conversion of an SINR, for the tests to compare.
+// its answer to 'capability', the parameters a run asks for, and the conversion of an SINR, for the
+// tests to compare.
 
 #include <cmath>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <string>
 
 #include "canonical_traces.hpp"
+#include "manifest.hpp"
 #include "parquet_writer.hpp"
 #include "protocol.hpp"
 #include "run_parameters.hpp"
@@ -75,6 +77,17 @@ int units() {
   Json answer = Json::object();
   answer.set("seed", seed);
   std::printf("greeting_answer=%s\n", answer.dump().c_str());
+
+  // The answer to 'capability', built with the statement the runner uses (runner.hpp): the Engine
+  // Capability Manifest under 'manifest', beside 'req_id' and 'ok'. And the form the runner had
+  // before its repair, the manifest as the whole answer, for the platform to refuse.
+  const Json capability_answer =
+      make_answer(2, Json::object().set("manifest", wsim_lena::manifest::capability_manifest(
+                                                        "linux/amd64", "v5.4")));
+  std::printf("capability_answer=%s\n", capability_answer.dump().c_str());
+  const Json bare_manifest =
+      make_answer(2, wsim_lena::manifest::capability_manifest("linux/amd64", "v5.4"));
+  std::printf("bare_manifest_answer=%s\n", bare_manifest.dump().c_str());
 
   // What a run asks of the handover algorithm, as its scenario declares it.
   const RunParameters given = wsim_lena::read_run_parameters(

@@ -2,23 +2,45 @@
  * The 场景 page: the ways to start a scenario — an empty one, one of the
  * repository's examples, an uploaded document, or a network the platform's own
  * scenario generator makes from parameters (POST /api/v1/scenarios/generate) —
- * then the editor over it: the topology canvas on the left, the whole document
- * as text beside it, the side panels for the common parts of the specification,
- * live validation through POST /api/v1/validate, and the submission of the
- * scenario as one single_run job through POST /api/v1/jobs, which lands on the
- * job's own page in the 作业 page.
+ * then the editor over it.
+ *
+ * The ways to start are cards in the reference pages' manner: a mark on a tinted
+ * tile, a name, one sentence, and what the way offers to do at the foot on the
+ * right.
+ *
+ * The editor is laid out as a screen of the reference pages: the page's heading
+ * carries, at its right, the state of the document's validation and what can be
+ * done about it — validate again, and submit the scenario as one single_run job
+ * through POST /api/v1/jobs, which lands on the job's own page — and says under
+ * it what the validation found. The topology canvas takes the whole width of the
+ * wide column under the heading, with the whole document as text under it; the
+ * side panels for the common parts of the specification stand in a column of
+ * their own at the right, the basics first. The document is validated live
+ * through POST /api/v1/validate as it changes.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement, ReactNode } from "react"
 import { ArrowLeftRight, FilePlus2, FileUp, RefreshCw, Swords, Waypoints, Workflow } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
-import { Input, LabeledField, Panel, TextArea } from "../../ui/kit"
 import { useNavigate } from "react-router-dom"
 import { GatewayError, GatewayUnreachableError } from "../../api/gatewayClient"
 import { LoadingNotice } from "../../results/RequestStates"
 import { useGatewayClient } from "../../session/SessionContext"
-import { AlertNotice, Button, CheckField, EmptyState, FileField, PageHeader, StatusTag } from "../../ui/kit"
+import {
+  AlertNotice,
+  Button,
+  Card as KitCard,
+  CheckField,
+  EmptyState,
+  FileField,
+  Input,
+  LabeledField,
+  PageHeader,
+  Panel,
+  StatusTag,
+  TextArea,
+} from "../../ui/kit"
 import { cn } from "../../lib/utils"
 import { Card, NumberField, SelectField, SubCard, TextField, readTextFile } from "./controls"
 import { EnvironmentSection, JammerSection } from "./environmentPanel"
@@ -61,67 +83,62 @@ function parseShippedBundles(): KnownBundle[] {
 // The start screen: the ways to begin
 // ---------------------------------------------------------------------------
 
-/** A colour of an icon tile: the stylesheet tool's own palette, dark counterpart included. */
-type TileTone = "indigo" | "blue" | "violet" | "emerald" | "amber" | "red"
-
-const tileToneClasses: Record<TileTone, string> = {
-  indigo: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400",
-  blue: "bg-blue-500/10 text-blue-600 dark:text-blue-400",
-  violet: "bg-violet-500/10 text-violet-600 dark:text-violet-400",
-  emerald: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-  amber: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-  red: "bg-red-500/10 text-red-600 dark:text-red-400",
-}
-
 /**
- * One way to begin, as a card: an icon on a tinted tile, its name, one sentence
- * on it, and what it offers to do at the bottom. It is a named region, which
- * the tests address.
+ * One way to begin, as a card in the reference pages' manner: a mark on the
+ * accent's tint, its name in the heading type, one sentence on it, and what it
+ * offers to do at its foot on the right. It is the console's own card — the
+ * kit's, named apart from the editor's own card of a panel — and a named
+ * region, which the tests address. Its colour is the design
+ * system's alone: the mark's tile is the accent's tint, as a panel's mark is.
  */
 function StartCard({
   label,
   icon,
-  tone,
   description,
   className,
   children,
   footer,
+  spreadFooter = false,
 }: {
   label: string
   icon: LucideIcon
-  tone: TileTone
   description: string
   className?: string
   children?: ReactNode
   footer?: ReactNode
+  /** The foot holds a choice at its left and the action at its right, instead of the action alone
+   * at the right. */
+  readonly spreadFooter?: boolean
 }): ReactElement {
   const Icon = icon
   return (
-    <section
+    <KitCard
+      role="region"
       aria-label={label}
-      className={cn(
-        "flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-card",
-        className,
-      )}
+      className={cn("flex min-w-0 flex-col gap-3 p-4", className)}
     >
-      <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex min-w-0 flex-col gap-2">
         <span
           aria-hidden="true"
-          className={cn(
-            "flex size-10 shrink-0 items-center justify-center rounded-lg [&_svg]:size-5",
-            tileToneClasses[tone],
-          )}
+          className="flex size-9 shrink-0 items-center justify-center rounded-tile bg-blue-soft text-blue-text [&_svg]:size-[18px]"
         >
           <Icon />
         </span>
-        <h2 className="text-sm leading-5 font-semibold text-foreground">{label}</h2>
-        <p className="text-sm leading-6 text-muted-foreground">{description}</p>
+        <h2 className="text-h3 font-heading text-foreground">{label}</h2>
+        <p className="text-field leading-5 text-muted-foreground">{description}</p>
       </div>
       {children}
       {footer !== undefined && (
-        <div className="mt-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-3">{footer}</div>
+        <div
+          className={cn(
+            "mt-auto flex flex-wrap items-center gap-x-4 gap-y-3 pt-1",
+            spreadFooter ? "justify-between" : "justify-end",
+          )}
+        >
+          {footer}
+        </div>
       )}
-    </section>
+    </KitCard>
   )
 }
 
@@ -143,14 +160,6 @@ function splitExamplePath(description: string): { prose: string; path: string | 
     return { prose: description, path: null }
   }
   return { prose: (matched[1] ?? "").trim(), path: matched[2] ?? null }
-}
-
-/** The tile colour of an example scenario: the same cool family the start cards wear, so the
- * page carries one accent family instead of a colour for every card. */
-const EXAMPLE_TONES: Record<string, TileTone> = {
-  "plain-link": "indigo",
-  "tdma-backbone": "blue",
-  "red-blue-jamming": "violet",
 }
 
 function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): ReactElement {
@@ -198,7 +207,6 @@ function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): Rea
           <StartCard
             label="空白场景"
             icon={FilePlus2}
-            tone="indigo"
             description="从一张空画布开始：自己添加画像、节点、链路和业务流。"
             footer={
               <Button onClick={() => onStart(emptyScenario())}>空白场景</Button>
@@ -207,7 +215,6 @@ function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): Rea
           <StartCard
             label="上传场景文件"
             icon={FileUp}
-            tone="blue"
             description="上传已有的场景规格文件（YAML 或 JSON），装载后进入编辑器，可以继续修改。"
             footer={
               <FileField
@@ -233,26 +240,25 @@ function StartScreen({ onStart }: { onStart(doc: ScenarioDocument): void }): Rea
             const Icon = EXAMPLE_ICONS[example.id] ?? Waypoints
             const { prose, path } = splitExamplePath(example.description)
             return (
+              // An example is a tile with a hairline: its mark, its name, its sentence, its place in
+              // the repository, and its way in at the foot on the right.
               <div
                 key={example.id}
-                className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-muted/40 p-4"
+                className="flex min-w-0 flex-col gap-1.5 rounded-tile border border-border bg-card p-3.5"
               >
                 <span
                   aria-hidden="true"
-                  className={cn(
-                    "flex size-9 shrink-0 items-center justify-center rounded-lg [&_svg]:size-[18px]",
-                    tileToneClasses[EXAMPLE_TONES[example.id] ?? "blue"],
-                  )}
+                  className="flex size-8 shrink-0 items-center justify-center rounded-tile bg-blue-soft text-blue-text [&_svg]:size-4"
                 >
                   <Icon />
                 </span>
-                <h3 className="text-sm leading-5 font-semibold text-foreground">{example.label}</h3>
-                <p className="text-sm leading-6 text-muted-foreground">{prose}</p>
+                <h3 className="text-[15px] leading-[21px] font-heading text-foreground">{example.label}</h3>
+                <p className="text-field leading-5 text-muted-foreground">{prose}</p>
                 {path !== null && (
-                  <p className="min-w-0 font-mono text-xs break-words text-muted-foreground">{path}</p>
+                  <p className="min-w-0 font-mono text-xs leading-5 break-words text-muted-foreground">{path}</p>
                 )}
-                <div className="mt-auto pt-1">
-                  <Button variant="outline" aria-label={example.label} onClick={() => startExample(example)}>
+                <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-2">
+                  <Button variant="outline" size="sm" aria-label={example.label} onClick={() => startExample(example)}>
                     使用这个示例
                   </Button>
                 </div>
@@ -340,8 +346,8 @@ function GenerateCard({ onStart }: { onStart(doc: ScenarioDocument): void }): Re
     <StartCard
       label="按参数生成网络"
       icon={Workflow}
-      tone="violet"
-      className="scenario-start-generate bg-muted/40"
+      className="scenario-start-generate"
+      spreadFooter
       description="填写参数，由平台已有的场景生成器生成一个网络，然后进入编辑器继续修改。留空的参数使用生成器的默认值。"
       footer={
         <>
@@ -554,81 +560,80 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
     setSelectedNodeId(added.nodeId)
   }
 
+  // -- what the heading says of the document ------------------------------------------------
+
+  /** The state of the validation, at the right of the heading: what the document is, in a word, or
+   * the sentence that says it is being checked. A document that was refused is said under the
+   * heading instead, where its reason has room. */
+  const validationReadout = (): ReactNode => {
+    switch (validation.kind) {
+      case "idle":
+        return <span className="text-xs leading-5 text-muted-foreground">文档改动后会自动校验，也可以在这里立即校验。</span>
+      case "validating":
+        return <LoadingNotice label="正在校验…" />
+      case "valid":
+        return (
+          <span role="status">
+            <StatusTag tone="success">校验通过。</StatusTag>
+          </span>
+        )
+      default:
+        return null
+    }
+  }
+
+  /** What the validation found, under the heading: the document's confidence level when it passed,
+   * the gateway's reason when it did not. An unreachable gateway is the layout's notice to answer,
+   * not this page's. */
+  const validationNote = (): ReactNode => {
+    if (validation.kind === "valid") {
+      return validation.confidence === null ? null : (
+        <p className="scenario-hint">置信级别：{CONFIDENCE_LABELS[validation.confidence] ?? validation.confidence}。</p>
+      )
+    }
+    if (validation.kind === "invalid" || validation.kind === "refused") {
+      return (
+        <p role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <StatusTag tone="error">{validation.kind === "invalid" ? "场景未通过校验。" : "校验请求失败。"}</StatusTag>
+          <span className="scenario-detail">
+            原因（{validation.code}）：{validation.message}
+          </span>
+        </p>
+      )
+    }
+    return null
+  }
+
   return (
     <div className="scenario-page scenario-editor">
-      <PageHeader
-        title="场景"
-        description="在画布和侧栏表单里编辑场景，或直接改文档文本；改动会自动校验，通过后可作为作业提交。"
-      />
-      <div className="scenario-toprow">
-        <Card label="基本设置">
-          <div className="scenario-form-grid">
-            <TextField label="场景编号" value={doc.common.scenario_id} onCommit={(value) => apply(updateBasics(doc, { scenarioId: value }))} />
-            <NumberField
-              label="仿真时长（秒）"
-              value={doc.common.duration_s}
-              onCommit={(value) => apply(updateBasics(doc, { durationS: value }))}
-            />
-          </div>
-        </Card>
-        <Card label="校验">
-          {validation.kind === "validating" && <LoadingNotice label="正在校验…" />}
-          {validation.kind === "valid" && (
+      {/* The heading carries the document's state and what can be done about it, as the reference
+          page's heading carries its state and its actions; what the validation found is said
+          under it. */}
+      <div className="flex min-w-0 flex-col gap-3">
+        <PageHeader
+          title="场景"
+          description="在画布和侧栏表单里编辑场景，或直接改文档文本；改动会自动校验，通过后可作为作业提交。"
+          extra={
             <>
-              <p role="status">
-                <StatusTag tone="success">校验通过。</StatusTag>
-              </p>
-              {validation.confidence !== null && (
-                <p>置信级别：{CONFIDENCE_LABELS[validation.confidence] ?? validation.confidence}。</p>
-              )}
+              {validationReadout()}
+              <Button variant="outline" icon={<RefreshCw />} disabled={validation.kind === "validating"} onClick={() => void runValidation(doc)}>
+                重新校验
+              </Button>
+              <Button disabled={submitState.kind === "submitting"} onClick={() => void submitJob(doc)}>
+                {submitState.kind === "submitting" ? "正在提交…" : "提交作业"}
+              </Button>
             </>
-          )}
-          {validation.kind === "invalid" && (
-            <>
-              <p role="alert">
-                <StatusTag tone="error">场景未通过校验。</StatusTag>
-              </p>
-              <p className="scenario-detail">
-                原因（{validation.code}）：{validation.message}
-              </p>
-            </>
-          )}
-          {validation.kind === "refused" && (
-            <>
-              <p role="alert">
-                <StatusTag tone="error">校验请求失败。</StatusTag>
-              </p>
-              <p className="scenario-detail">
-                原因（{validation.code}）：{validation.message}
-              </p>
-            </>
-          )}
-          {/* An unreachable gateway is the layout's notice to answer, not this page's. */}
-          {validation.kind === "idle" && <p className="scenario-hint">文档改动后会自动校验，也可以在这里立即校验。</p>}
-          <div className="scenario-actions">
-            <Button variant="outline" icon={<RefreshCw />} disabled={validation.kind === "validating"} onClick={() => void runValidation(doc)}>
-              重新校验
-            </Button>
-          </div>
-        </Card>
-        <Card label="提交作业">
-          <p className="scenario-hint">把这个场景作为一个作业提交（single_run），完成后在「作业」页面查看。</p>
-          <Button
-            disabled={submitState.kind === "submitting"}
-            onClick={() => void submitJob(doc)}
-          >
-            {submitState.kind === "submitting" ? "正在提交…" : "提交作业"}
-          </Button>
-          {submitState.kind === "refused" && (
-            <>
-              <p role="alert">作业被网关拒绝。</p>
-              <p className="scenario-detail">
-                原因（{submitState.code}）：{submitState.message}
-              </p>
-            </>
-          )}
-          {/* An unreachable gateway is the layout's notice to answer, not this page's. */}
-        </Card>
+          }
+        />
+        {validationNote()}
+        {submitState.kind === "refused" && (
+          <AlertNotice>
+            <p>作业被网关拒绝。</p>
+            <p className="scenario-detail">
+              原因（{submitState.code}）：{submitState.message}
+            </p>
+          </AlertNotice>
+        )}
       </div>
       <div className="scenario-editor-grid">
         <div className="scenario-editor-left">
@@ -694,6 +699,17 @@ function Editor({ initialDocument }: { initialDocument: ScenarioDocument }): Rea
           </Card>
         </div>
         <div className="scenario-editor-panels">
+          {/* The basics come first among the side panels: the scenario's own name and length. */}
+          <Card label="基本设置">
+            <div className="scenario-form-grid">
+              <TextField label="场景编号" value={doc.common.scenario_id} onCommit={(value) => apply(updateBasics(doc, { scenarioId: value }))} />
+              <NumberField
+                label="仿真时长（秒）"
+                value={doc.common.duration_s}
+                onCommit={(value) => apply(updateBasics(doc, { durationS: value }))}
+              />
+            </div>
+          </Card>
           <NodeSection doc={doc} bundles={bundles} apply={apply} selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} />
           <LinkSection doc={doc} bundles={bundles} apply={apply} selectedLinkId={selectedLinkId} onSelectLink={setSelectedLinkId} />
           <FlowSection doc={doc} bundles={bundles} apply={apply} selectedFlowId={selectedFlowId} onSelectFlow={setSelectedFlowId} />

@@ -2,9 +2,17 @@
  * What a chart is drawn with: the colours of the design system, named for a chart, in the scheme
  * the page is drawn in. A chart asks for them where it is built, so that it follows the scheme as
  * the rest of the page does.
+ *
+ * The theme holds no colour of its own. Every colour it names is a token of `tokens.css`, read as
+ * text (`tokens.ts`) — the same file the stylesheet draws the page from — so a figure and a card
+ * can never disagree. The chart's tokens are marked so that each reads as a mark on the surface a
+ * chart draws on, 3 to 1 at the least, in both schemes.
  */
 
+import { readTokens } from "./tokens"
+import type { Tokens } from "./tokens"
 import { useColorScheme } from "./theme"
+import type { Scheme } from "./theme"
 
 export interface ChartTheme {
   /** The scheme the page is drawn in. */
@@ -20,9 +28,12 @@ export interface ChartTheme {
   /** What a chart says of a point when the pointer is on it: the panel and its edge. */
   readonly tooltipBackground: string
   readonly tooltipBorder: string
-  /** A series of its own: one colour for each, in the order a chart takes them. */
+  /**
+   * A series of its own: one colour for each, in the order a chart takes them — blue, teal,
+   * purple, orange, rose, and the quiet grey-blue of what is idle or of none of the others.
+   */
   readonly palette: readonly [string, string, string, string, string, string]
-  /** The colour that leads: the first of the palette, and a lighter step of it for a dark ground. */
+  /** The colour that leads: the first of the palette. */
   readonly primary: string
   /** What went wrong: a mark of it, and the word of it. */
   readonly error: string
@@ -34,41 +45,54 @@ export interface ChartTheme {
   readonly pending: string
 }
 
-const LIGHT: ChartTheme = {
-  dark: false,
-  surface: "#ffffff",
-  text: "#3f3f46",
-  mutedText: "#71717a",
-  grid: "#e4e4e7",
-  tooltipBackground: "#ffffff",
-  tooltipBorder: "#e4e4e7",
-  palette: ["#4f46e5", "#0284c7", "#059669", "#d97706", "#db2777", "#7c3aed"],
-  primary: "#4f46e5",
-  error: "#ef4444",
-  errorText: "#b91c1c",
-  success: "#10b981",
-  successText: "#047857",
-  pending: "#3b82f6",
+/** The chart theme a scheme's tokens make. */
+function themeFrom(scheme: Scheme, tokens: Tokens): ChartTheme {
+  const colour = (name: string): string => {
+    const value = tokens[name]
+    if (value === undefined) {
+      throw new Error(`the tokens do not name "${name}"`)
+    }
+    return value
+  }
+  return {
+    dark: scheme === "dark",
+    surface: colour("--chart-surface"),
+    text: colour("--chart-text"),
+    mutedText: colour("--chart-muted-text"),
+    grid: colour("--chart-grid"),
+    tooltipBackground: colour("--chart-tooltip"),
+    tooltipBorder: colour("--chart-tooltip-border"),
+    palette: [
+      colour("--chart-1"),
+      colour("--chart-2"),
+      colour("--chart-3"),
+      colour("--chart-4"),
+      colour("--chart-5"),
+      colour("--chart-6"),
+    ],
+    primary: colour("--chart-1"),
+    error: colour("--chart-error"),
+    errorText: colour("--chart-error-text"),
+    success: colour("--chart-success"),
+    successText: colour("--chart-success-text"),
+    pending: colour("--chart-pending"),
+  }
 }
 
-const DARK: ChartTheme = {
-  dark: true,
-  surface: "#131316",
-  text: "#d4d4d8",
-  mutedText: "#a1a1aa",
-  grid: "#232329",
-  tooltipBackground: "#1c1c20",
-  tooltipBorder: "#3f3f46",
-  palette: ["#818cf8", "#38bdf8", "#34d399", "#fbbf24", "#f472b6", "#a78bfa"],
-  primary: "#818cf8",
-  error: "#f87171",
-  errorText: "#fca5a5",
-  success: "#34d399",
-  successText: "#6ee7b7",
-  pending: "#60a5fa",
+const byScheme: Partial<Record<Scheme, ChartTheme>> = {}
+
+/** What a chart is drawn with in a scheme, from that scheme's tokens. */
+export function chartThemeFor(scheme: Scheme): ChartTheme {
+  const madeAlready = byScheme[scheme]
+  if (madeAlready === undefined) {
+    const made = themeFrom(scheme, readTokens(scheme))
+    byScheme[scheme] = made
+    return made
+  }
+  return madeAlready
 }
 
 /** What a chart is drawn with, in the scheme the page is drawn in now. */
 export function useChartTheme(): ChartTheme {
-  return useColorScheme() === "dark" ? DARK : LIGHT
+  return chartThemeFor(useColorScheme())
 }

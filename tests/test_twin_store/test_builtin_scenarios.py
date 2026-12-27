@@ -9,8 +9,9 @@ Interface to itself.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import pytest
 
@@ -34,6 +35,7 @@ from presets_examples.venues import (
     build_campus_small_scenario,
     build_lab_scenario,
 )
+from presets_examples.venues.campus_binjiang import DRIVE_SPEED_MPS, reference_document
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
     ModelSpecRef,
@@ -42,6 +44,7 @@ from wsim.contracts import (
     TrafficFlowSpec,
     TwinSceneBundle,
     TwinVenue,
+    VenueSceneryItem,
     sha256_canonical,
 )
 from wsim.engine_ref import reference_capability_manifest
@@ -68,7 +71,7 @@ PRIMITIVES_OF_THE_PYTHON_ENGINE = frozenset(
 )
 
 BUNDLE_IDS = (
-    "campus-binjiang",
+    "campus-binjiang-riverfront",
     "campus-small-walk",
     "lab-studio-patrol",
     "factory-demo-agv-inspection",
@@ -252,47 +255,263 @@ def test_binjiang_has_five_rooftop_base_stations_and_200_terminals_of_three_kind
     assert types(spec) == Counter(
         {"pedestrian": 144, "vehicle": 32, "fixed_camera": 24, "base_station": 5}
     )
-    rooftops = [
-        (
-            obstacle.position_m[0],
-            obstacle.position_m[1],
-            obstacle.position_m[2] + obstacle.size_m[2] / 2,
-        )
-        for obstacle in venues["campus-binjiang"].obstacles
-    ]
-    for station in by_role[NodeRole.GATEWAY]:
-        x, y, z = spec.nodes[station].position_m
-        assert any(
-            abs(roof_x - x) < 1e-6 and abs(roof_y - y) < 1e-6 and 0 < z - roof < 6.0
-            for roof_x, roof_y, roof in rooftops
-        ), station
+
+    # Each station stands on one of the reference page's five sites: at the site's own place over
+    # the footprint of the core building the site names, on a mast 4 m above that roof.
+    document = reference_document()
+    roofs = {obstacle.obstacle_id: obstacle for obstacle in venues["campus-binjiang"].obstacles}
+    assert by_role[NodeRole.GATEWAY] == [f"bs-{index}" for index in range(5)]
+    for index, site in enumerate(document["sites"]):
+        station = spec.nodes[f"bs-{index}"]
+        roof = roofs[site["roof"]]
+        x, y, z = station.position_m
+        assert (x, y) == (float(site["x"]), float(-site["z"]))
+        assert abs(roof.position_m[0] - x) <= roof.size_m[0] / 2, site["id"]
+        assert abs(roof.position_m[1] - y) <= roof.size_m[1] / 2, site["id"]
+        roof_top = roof.position_m[2] + roof.size_m[2] / 2
+        assert abs(z - roof_top - 4.0) < 1e-9, site["id"]
+        assert station.metadata == {"terminal_type": "base_station", "district": site["district"]}
 
 
-def test_binjiang_moves_its_vehicles_along_its_avenues_and_keeps_every_node_in_the_park(
+def point_along(waypoints: Sequence[tuple[float, float, float]], share: float) -> tuple[float, ...]:
+    """The point ``share`` of the way round a closed path, measured the way the reference page
+    measures it: along its points in order and back to the first."""
+    corners = [*waypoints, waypoints[0]]
+    total = sum(math.dist(start, end) for start, end in zip(corners, corners[1:], strict=False))
+    remaining = share * total
+    for start, end in zip(corners, corners[1:], strict=False):
+        length = math.dist(start, end)
+        if remaining <= length:
+            return tuple(
+                start[axis] + (end[axis] - start[axis]) * remaining / length for axis in range(3)
+            )
+        remaining -= length
+    return tuple(corners[-1])
+
+
+def test_binjiang_places_its_terminals_where_the_reference_page_starts_them(
     venues: Mapping[str, TwinVenue],
 ) -> None:
+    """The page starts a walker or a car at its phase of the way round its route and a camera at
+    its fixed point. The page measures the antenna of a walker or a car at 1.5 m and of a camera
+    at 4.4 m. Each terminal keeps the route it will follow, its phase on it and its own speed in
+    its ``metadata``, for the day the engine follows waypoints."""
+    document = reference_document()
+    spec = build_campus_binjiang_scenario()
+    routes = {venue_route.route_id: venue_route for venue_route in venues["campus-binjiang"].routes}
+    prefixes = {"walk": "ped", "car": "veh", "cam": "cam"}
+    numbered: Counter[str] = Counter()
+
+    for user in document["users"]:
+        kind = user["kind"]
+        width = 3 if kind == "walk" else 2
+        terminal_id = f"{prefixes[kind]}-{numbered[kind]:0{width}d}"
+        numbered[kind] += 1
+        terminal = spec.nodes[terminal_id]
+
+        if kind == "cam":
+            assert terminal.profile_id == "bj-camera"
+            assert terminal.position_m == (float(user["xy"][0]), float(-user["xy"][1]), 4.4)
+            assert terminal.metadata == {"terminal_type": "fixed_camera"}
+            continue
+
+        route_id = document["routes"][user["route"]]["id"]
+        expected = point_along(routes[route_id].waypoints_m, user["phase"])
+        assert all(
+            abs(got - want) < 1e-3
+            for got, want in zip(terminal.position_m[:2], expected[:2], strict=True)
+        ), terminal_id
+        assert terminal.position_m[2] == 1.5
+        assert terminal.metadata["route_id"] == route_id
+        assert terminal.metadata["route_phase"] == str(user["phase"])
+        assert terminal.metadata["speed_mps"] == str(user["speed"])
+        assert terminal.metadata["terminal_type"] == ("pedestrian" if kind == "walk" else "vehicle")
+
+    # Three terminals by the page's own numbers: its first walker, its first car and its first
+    # camera.
+    assert spec.nodes["ped-000"].position_m[:2] == (-253.0, 244.926)
+    assert spec.nodes["veh-00"].position_m[:2] == (402.2, 165.099)
+    assert spec.nodes["cam-00"].position_m == (-378.0, 273.0, 4.4)
+    assert spec.nodes["cam-23"].position_m == (203.0, -273.0, 4.4)
+    assert (numbered["walk"], numbered["car"], numbered["cam"]) == (144, 32, 24)
+
+
+def loop_heading(points: Sequence[Sequence[float]], phase: float) -> str:
+    """Which way one of the page's loops runs at ``phase`` of the way round it, read from the
+    page's own points: by the longer side of the step its phase falls on.
+
+    The page rounds each corner of a loop with six short steps, so a phase can fall on a step that
+    runs neither straight along a street nor across it; that step counts by its longer side.
+    """
+    corners = [*points, points[0]]
+    total = sum(math.dist(start, end) for start, end in zip(corners, corners[1:], strict=False))
+    remaining = phase * total
+    for start, end in zip(corners, corners[1:], strict=False):
+        if remaining <= math.dist(start, end):
+            step_x = end[0] - start[0]
+            step_north = start[1] - end[1]
+            if abs(step_north) > abs(step_x):
+                return "north" if step_north > 0 else "south"
+            return "east" if step_x > 0 else "west"
+        remaining -= math.dist(start, end)
+    raise AssertionError(f"the phase {phase} falls beyond the end of its loop")
+
+
+def seconds_over(
+    start: Sequence[float], velocity: Sequence[float], road: VenueSceneryItem, duration_s: float
+) -> tuple[float, float] | None:
+    """The seconds of the run, from 0 to ``duration_s``, in which a terminal that leaves ``start``
+    at ``velocity`` stands over the rectangle of a road; none if it never does."""
+    low, high = 0.0, duration_s
+    for axis, across in ((0, road.size_m[0]), (1, road.size_m[1])):
+        if velocity[axis] == 0.0:
+            if abs(start[axis] - road.position_m[axis]) > across / 2:
+                return None
+            continue
+        edges = sorted(
+            (road.position_m[axis] + side * across / 2 - start[axis]) / velocity[axis]
+            for side in (-1.0, 1.0)
+        )
+        low, high = max(low, edges[0]), min(high, edges[1])
+    return None if low > high else (low, high)
+
+
+def test_binjiang_drives_a_vehicle_only_where_its_loop_runs_east_or_west() -> None:
+    """The vehicles do not follow the page's loops yet. Until the engine does, a vehicle whose loop
+    runs east or west where the page starts it drives that way along its street, in a straight line
+    at the park's speed limit. One whose loop runs north or south there stands where the page
+    starts it, as a pedestrian does: a straight line north or south from there runs on past the
+    corner where its loop turns. Each keeps the way its loop runs in ``direction``, and its route,
+    its phase on it and its own speed beside it."""
+    document = reference_document()
+    spec = build_campus_binjiang_scenario()
+    numbered: Counter[str] = Counter()
+    driving: Counter[str] = Counter()
+
+    for user in document["users"]:
+        if user["kind"] != "car":
+            continue
+        route = document["routes"][user["route"]]
+        way = loop_heading(route["points"], user["phase"])
+        terminal_id = f"veh-{numbered['car']:02d}"
+        numbered["car"] += 1
+        terminal = spec.nodes[terminal_id]
+        mobility = spec.node_profiles[terminal.profile_id].mobility
+
+        assert terminal.metadata["direction"] == way, terminal_id
+        assert terminal.metadata["route_id"] == route["id"]
+        assert terminal.metadata["terminal_type"] == "vehicle"
+        if way in ("east", "west"):
+            driving[way] += 1
+            assert terminal.profile_id == f"bj-vehicle-{way}", terminal_id
+            assert mobility.type == "mob.linear.v1", terminal_id
+            eastward = DRIVE_SPEED_MPS if way == "east" else -DRIVE_SPEED_MPS
+            assert mobility.params["velocity_mps"] == pytest.approx([eastward, 0.0, 0.0])
+        else:
+            assert terminal.profile_id == "bj-vehicle-standing", terminal_id
+            assert mobility.type == "mob.static.v1", terminal_id
+
+    # Of the page's 32 vehicles, 20 start on a stretch of their loop that runs east or west — 9
+    # east and 11 west — and 12, on one that runs north or south.
+    assert (numbered["car"], driving) == (32, Counter({"west": 11, "east": 9}))
+
+    # Three by the page's own numbers. The first car stands on the first loop's eastern side,
+    # 165.1 m north of the loop's middle, where the loop runs south; the second drives west along
+    # the loop's southern side, 2.2 m off the line of its street; and the eleventh, which starts
+    # on the third loop's western side, stands still instead of driving east across the block.
+    assert (spec.nodes["veh-00"].metadata["direction"], spec.nodes["veh-00"].position_m) == (
+        "south",
+        (402.2, 165.099, 1.5),
+    )
+    assert (spec.nodes["veh-01"].metadata["direction"], spec.nodes["veh-01"].position_m) == (
+        "west",
+        (-205.011, -290.2, 1.5),
+    )
+    assert spec.nodes["veh-10"].metadata["direction"] == "north"
+    assert spec.node_profiles[spec.nodes["veh-10"].profile_id].mobility.type == "mob.static.v1"
+
+
+def test_every_binjiang_terminal_starts_inside_the_park_and_stays_in_it(
+    venues: Mapping[str, TwinVenue],
+) -> None:
+    """Every terminal stands inside the venue where the page starts it, and a vehicle that drives
+    is inside it at the end of the run too. The pedestrians and the cameras stand still; each
+    walker keeps the loop it will follow in its ``metadata``."""
     venue = venues["campus-binjiang"]
     spec = build_campus_binjiang_scenario()
+    route_ids = {venue_route.route_id for venue_route in venue.routes}
 
     for node_id, node in spec.nodes.items():
         assert inside(venue, node.position_m), node_id
-        mobility = spec.node_profiles[node.profile_id].mobility.type
-        if node.metadata["terminal_type"] == "vehicle":
-            assert mobility == "mob.linear.v1", node_id
-            assert inside(venue, moves_to(spec, node_id, 60.0)), node_id
-            assert node.metadata["route_id"] in {r.route_id for r in venue.routes}
-        else:
-            assert mobility == "mob.static.v1", node_id
+        mobility = spec.node_profiles[node.profile_id].mobility
+        if node.metadata["terminal_type"] in ("vehicle", "pedestrian"):
+            assert node.metadata["route_id"] in route_ids, node_id
+        if node.metadata["terminal_type"] != "vehicle":
+            assert mobility.type == "mob.static.v1", node_id
+        elif mobility.type == "mob.linear.v1":
+            assert inside(venue, moves_to(spec, node_id, spec.duration_s)), node_id
 
 
-def test_every_binjiang_terminal_sends_its_traffic_to_one_base_station() -> None:
+def test_a_binjiang_vehicle_is_on_a_street_of_the_park_at_every_moment_of_the_run(
+    venues: Mapping[str, TwinVenue],
+) -> None:
+    """A vehicle drives on the streets of the park and nowhere else: from the first second of the
+    run to its last, each one stands over one of the venue's roads, so none of them crosses a
+    block or passes through a building."""
+    venue = venues["campus-binjiang"]
     spec = build_campus_binjiang_scenario()
-    stations = set(roles(spec)[NodeRole.GATEWAY])
+    roads = [item for item in venue.scenery if item.kind == "road"]
+    duration_s = spec.duration_s
 
-    for terminal_id in roles(spec)[NodeRole.TERMINAL]:
+    for terminal_id, terminal in spec.nodes.items():
+        if terminal.metadata["terminal_type"] != "vehicle":
+            continue
+        velocity = spec.node_profiles[terminal.profile_id].mobility.params.get("velocity_mps") or [
+            0.0,
+            0.0,
+            0.0,
+        ]
+        spans = sorted(
+            span
+            for span in (
+                seconds_over(terminal.position_m, velocity, road, duration_s) for road in roads
+            )
+            if span is not None
+        )
+        # The spans over the roads, joined end to end, reach from the start of the run to its end.
+        reached = 0.0
+        for low, high in spans:
+            assert low <= reached + 1e-9, (terminal_id, low, reached)
+            reached = max(reached, high)
+        assert reached == pytest.approx(duration_s), terminal_id
+
+
+def test_every_binjiang_terminal_sends_its_traffic_to_the_base_station_nearest_it() -> None:
+    """A terminal sends to the base station nearest to where it stands; a vehicle that drives in
+    a straight line sends to the one nearest the middle of the road it covers during the run."""
+    spec = build_campus_binjiang_scenario()
+    by_role = roles(spec)
+    stations = {
+        station_id: spec.nodes[station_id].position_m for station_id in by_role[NodeRole.GATEWAY]
+    }
+
+    for terminal_id in by_role[NodeRole.TERMINAL]:
         flows = [flow for flow in spec.traffic_flows.values() if flow.src_node_id == terminal_id]
         assert len(flows) == 1 and flows[0].dst_node_id in stations, terminal_id
-        assert len(uplinks(spec, terminal_id, stations)) == 1, terminal_id
+        assert len(uplinks(spec, terminal_id, set(stations))) == 1, terminal_id
+
+        mobility = spec.node_profiles[spec.nodes[terminal_id].profile_id].mobility
+        velocity = mobility.params.get("velocity_mps", [0.0, 0.0, 0.0])
+        x, y, z = spec.nodes[terminal_id].position_m
+        heard_from = (x + velocity[0] * 30.0, y + velocity[1] * 30.0, z)
+        nearest_station = min(
+            stations,
+            key=lambda station_id: (
+                math.dist(heard_from[:2], stations[station_id][:2]),
+                station_id,
+            ),
+        )
+        assert flows[0].dst_node_id == nearest_station, terminal_id
 
 
 # -- 小园区 -------------------------------------------------------------------

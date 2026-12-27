@@ -26,6 +26,10 @@ const test = defineConfig({
     // Runs first in every test process: it fixes the time zone, so that a test that looks
     // for a time on a page gives the same result on every machine.
     setupFiles: ['./src/testing/setup.ts'],
+    // The runner hands a stylesheet to a test as an empty module. The design system's tokens are
+    // the one file it must hand over as they are: the chart theme reads them as text
+    // (`src/ui/tokens.css?raw`), from the same file the stylesheet draws the page from.
+    css: { include: [/[/\\]ui[/\\]tokens\.css/] },
   },
 })
 

@@ -613,13 +613,13 @@ def test_a_user_may_not_add_versions_to_a_venue_that_is_not_theirs(
     )
 
     envelope(refused, 404, "RESOURCE_NOT_FOUND")
-    platform = as_bob.get("/api/v1/twin/venues/campus-binjiang/versions/1.0.0").json()["venue"]
+    platform = as_bob.get("/api/v1/twin/venues/campus-binjiang/versions/2.0.0").json()["venue"]
     squat = {**platform, "version": "0.0.1-squat"}
     refused = as_bob.post("/api/v1/twin/venues", json={"venue": squat})
     envelope(refused, 403, "FORBIDDEN")
     # The platform's venue is as it was, and Alice can still add a version of her own.
     listed = as_bob.get("/api/v1/twin/venues", params={"venue_id": "campus-binjiang"}).json()
-    assert [item["version"] for item in listed["venues"]] == ["1.0.0"]
+    assert [item["version"] for item in listed["venues"]] == ["2.0.0"]
     own = small_venue().model_copy(update={"version": "1.0.1"})
     assert (
         as_alice.post(

@@ -2830,6 +2830,9 @@ dependencies = [
 sionna = [
     { name = "sionna" },
 ]
+torch = [
+    { name = "torch" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -2856,11 +2859,12 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "sgp4", specifier = ">=2.27" },
     { name = "sionna", marker = "extra == 'sionna'", specifier = ">=2.0.0" },
+    { name = "torch", marker = "extra == 'torch'", specifier = ">=2.5.0" },
     { name = "typer", specifier = ">=0.15.0" },
     { name = "uvicorn", specifier = ">=0.32.0" },
     { name = "websockets", specifier = ">=14.0" },
 ]
-provides-extras = ["sionna"]
+provides-extras = ["sionna", "torch"]
 
 [package.metadata.requires-dev]
 dev = [

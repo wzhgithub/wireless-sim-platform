@@ -1,15 +1,17 @@
 /**
- * The page of one job: what it is, how it ended, and — when it succeeded — what
- * it produced, as a link to the run's page (a single run or a reproduction) or
- * to the experiment's page. On this page a user also reproduces the run the job
- * produced: the replay mode is chosen here, the reproduction is submitted, and
- * the page follows the new job by navigating to its own page. While the job is
- * pending or running, the page asks the gateway again every few seconds.
+ * The page of one job: what it is and how it ended — its facts in one strip of
+ * labelled values under the heading — and, under them, what it produced as the
+ * page's main action: the way to the run's page (a single run or a reproduction)
+ * or to the experiment's page. Beside it, on a wide window, stands the way to
+ * reproduce the run the job produced: the replay mode is chosen there, the
+ * reproduction is submitted, and the page follows the new job by navigating to
+ * its own page. While the job is pending or running, the page asks the gateway
+ * again every few seconds.
  */
 
 import { useCallback, useEffect, useState } from "react"
 import type { ReactElement } from "react"
-import { useNavigate, useParams } from "react-router-dom"
+import { Link, useNavigate, useParams } from "react-router-dom"
 import { ErrorNotice, LoadingNotice } from "../../results/RequestStates"
 import { formatUtcTime } from "../../results/metrics"
 import { useGatewayClient } from "../../session/SessionContext"
@@ -18,11 +20,13 @@ import {
   Badge,
   Button,
   DescriptionList,
+  FormActions,
   PageHeader,
   Panel,
   RadioChoice,
   StatusTag,
   TextLink,
+  buttonVariants,
 } from "../../ui/kit"
 import type { JobResource, ReplayModeJson } from "./jobsApi"
 import {
@@ -41,6 +45,7 @@ import {
   TONE_OF_JOB_STATUS,
 } from "./jobsApi"
 import { useIntervalRefresh } from "./useIntervalRefresh"
+import { cn } from "../../lib/utils"
 import "./jobs.css"
 
 /** How often the page asks again while its job is pending or running. */
@@ -99,24 +104,46 @@ export function JobDetailPage(): ReactElement {
         />
       )}
       {job === null && error === null && <LoadingNotice label="正在加载作业…" />}
-      {job !== null && (
-        <>
-          <JobSummary job={job} />
-          <JobProduct job={job} />
-          <ReproduceForm runId={jobRunId(job)} />
-        </>
-      )}
+      {job !== null && <JobBody job={job} />}
     </section>
   )
 }
 
-/** The job's own facts: its kind, its status, its scenario, and its error when it failed. */
+/** What the page shows of a job it has read: its facts, and under them what it produced and the
+ * way to reproduce it — two short blocks, side by side where there are two. */
+function JobBody({ job }: { job: JobResource }): ReactElement {
+  const runId = jobRunId(job)
+  const product: ReactElement | null = job.status === "succeeded" ? <JobProduct job={job} /> : null
+  const reproduce: ReactElement | null = runId === null ? null : <ReproduceForm runId={runId} />
+  return (
+    <>
+      <JobSummary job={job} />
+      {product !== null && reproduce !== null ? (
+        <div className="grid min-w-0 items-start gap-6 xl:grid-cols-2">
+          {product}
+          {reproduce}
+        </div>
+      ) : (
+        product ?? reproduce
+      )}
+    </>
+  )
+}
+
+/** The job's own facts: its kind, its status, its scenario — each under its name, in one strip —
+ * and its error under them when it failed. */
 function JobSummary({ job }: { job: JobResource }): ReactElement {
   const error = job.status === "failed" ? jobError(job) : null
   const scenario = jobScenarioId(job)
   return (
-    <Panel label="作业信息">
+    <section aria-label="作业信息" className="flex min-w-0 flex-col gap-4">
       <DescriptionList
+        stacked
+        // The job's scenario and its target are names a machine gave, the longest of its facts: on
+        // a wide window the three short facts keep the width of their own value, and the two long
+        // ones share the room that is left — the target the larger share, for a run's id is the
+        // longer of the two. Otherwise the scenario is folded into a narrow column beside them.
+        className="xl:grid-cols-[max-content_max-content_minmax(0,1.3fr)_max-content_minmax(0,1.6fr)]"
         items={[
           { label: "类型", content: <Badge tone="outline">{jobKindLabel(job.job_kind)}</Badge> },
           {
@@ -150,7 +177,7 @@ function JobSummary({ job }: { job: JobResource }): ReactElement {
           </p>
         </AlertNotice>
       )}
-    </Panel>
+    </section>
   )
 }
 
@@ -165,30 +192,36 @@ function JobProduct({ job }: { job: JobResource }): ReactElement {
   if (runId !== null) {
     return (
       <Panel label="运行产物">
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-          <p className="text-sm text-muted-foreground">
-            这次作业完成了运行 <code className="text-xs">{runId}</code>
-            ，结果里有它的数字、两张图和控制策略的决定。
-          </p>
-          <TextLink to={runPagePath(runId)}>查看运行结果</TextLink>
-        </div>
+        <p className="text-sm leading-6 text-muted-foreground">
+          这次作业完成了运行 <code className="text-xs">{runId}</code>
+          ，结果里有它的数字、两张图和控制策略的决定。
+        </p>
+        {/* The way to the results is what the page is for: a link, drawn as the action the page
+            mainly offers, at the foot on the right. */}
+        <FormActions>
+          <Link to={runPagePath(runId)} className={cn(buttonVariants(), "hover:no-underline")}>
+            查看运行结果
+          </Link>
+        </FormActions>
       </Panel>
     )
   }
   if (experimentId !== null) {
     return (
       <Panel label="试验产物">
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-          <p className="text-sm text-muted-foreground">
-            这次作业完成了一个试验。
-            {summary !== null && (
-              <span>
-                （{summary.run_count} 次运行，成功 {summary.succeeded} 次。）
-              </span>
-            )}
-          </p>
-          <TextLink to={`/experiments/${experimentId}`}>查看试验结果</TextLink>
-        </div>
+        <p className="text-sm leading-6 text-muted-foreground">
+          这次作业完成了一个试验。
+          {summary !== null && (
+            <span>
+              （{summary.run_count} 次运行，成功 {summary.succeeded} 次。）
+            </span>
+          )}
+        </p>
+        <FormActions>
+          <Link to={`/experiments/${experimentId}`} className={cn(buttonVariants(), "hover:no-underline")}>
+            查看试验结果
+          </Link>
+        </FormActions>
       </Panel>
     )
   }
@@ -244,11 +277,11 @@ function ReproduceForm({ runId }: { runId: string | null }): ReactElement {
           notFoundMessage="未找到要复现的运行：它可能不存在，或不属于当前用户。"
         />
       )}
-      <div className="flex justify-end">
+      <FormActions>
         <Button onClick={() => void submit()} loading={sending}>
           提交复现作业
         </Button>
-      </div>
+      </FormActions>
     </Panel>
   )
 }

@@ -282,3 +282,41 @@ class NumpyPolicy:
         self, sim_time_s: float, target_ids: tuple[str, ...], reason: str
     ) -> dict[str, ControlAction]:
         return {}
+
+
+class WorkerModelPolicy:
+    """A policy that computes with a model: it takes the device the worker hands it and names
+    that device in the ``reason`` of every action, for the test to read back."""
+
+    model_sha256 = "c" * 64
+
+    def __init__(self) -> None:
+        self.handed: str | None = None
+
+    def bind_device(self, device: Any) -> None:
+        self.handed = f"{device.backend}:{device.device}:{device.torch_device()}"
+
+    def on_tick_batch(
+        self,
+        sim_time_s: float,
+        target_views: dict[str, SimViewSnapshot],
+        target_states: dict[str, Any],
+        blackboard_in: ReadOnlyBlackboard,
+        target_rngs: dict[str, DeterministicRng],
+        params: dict[str, Any],
+    ) -> Answer:
+        del blackboard_in, target_rngs, params, target_states
+        assert self.handed is not None, (
+            "the worker hands a model policy its device before any batch"
+        )
+        actions = {
+            target_id: ControlAction(target_id=target_id, reason=self.handed)
+            for target_id in target_views
+            if target_id.startswith("iface:")
+        }
+        return actions, {}, {}
+
+    def fallback_batch(
+        self, sim_time_s: float, target_ids: tuple[str, ...], reason: str
+    ) -> dict[str, ControlAction]:
+        return {}

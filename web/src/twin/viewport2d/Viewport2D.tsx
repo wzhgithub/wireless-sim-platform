@@ -20,6 +20,7 @@ import type { ReactElement, ReactNode } from "react"
 import { useChartTheme } from "../../ui/chartTheme"
 import { cn } from "../../lib/utils"
 import type { CameraRequest } from "../shared/cameraPresets"
+import { stationOrderOf } from "../shared/nodeGlyphs"
 import { readoutText } from "../shared/sceneReadout"
 import type { HoverReadout } from "../shared/sceneReadout"
 import type { TwinScene } from "../shared/twinScene"
@@ -53,6 +54,8 @@ export interface Viewport2DProps {
   readonly followedNodeId?: string | null
   /** A picture drawn under the place, from the console's own origin; one from another site is not drawn. */
   readonly basemapUri?: string | null
+  /** Whether the dots of traffic run along the access lines; they do unless a page stills them, as while a playback is paused. */
+  readonly trafficFlowing?: boolean
   /** A page's own layer, drawn over the place in the venue's metres. */
   readonly children?: ReactNode
   /** Tells the page where the pointer is on the ground. */
@@ -100,12 +103,15 @@ export function Viewport2D({
   cameraRequest,
   followedNodeId = null,
   basemapUri = null,
+  trafficFlowing = true,
   children,
   onGroundPointer,
   onHover,
   className,
 }: Viewport2DProps): ReactElement {
   const theme = useChartTheme()
+  // A station's colour is its place among the stations; every shape that draws by it is told them.
+  const stationOrder = stationOrderOf(scene)
   const host = useRef<HTMLDivElement | null>(null)
   const svg = useRef<SVGSVGElement | null>(null)
   const size = useElementSize(host)
@@ -285,18 +291,20 @@ export function Viewport2D({
             {scene.accessLines.map((line) => {
               const from = nodeOf(line.terminalId)
               const to = nodeOf(line.stationId)
-              return from !== undefined && to !== undefined ? <AccessLineMark key={`${line.terminalId}>${line.stationId}`} line={line} from={from} to={to} /> : null
+              return from !== undefined && to !== undefined ? (
+                <AccessLineMark key={`${line.terminalId}>${line.stationId}`} line={line} from={from} to={to} stationOrder={stationOrder} trafficFlowing={trafficFlowing} />
+              ) : null
             })}
           </g>
           <g data-layer="handover-pulses">
             {scene.handoverPulses.map((pulse) => {
               const at = nodeOf(pulse.nodeId)
-              return at !== undefined ? <HandoverRing key={pulse.nodeId} pulse={pulse} at={at} scale={view.scale} /> : null
+              return at !== undefined ? <HandoverRing key={pulse.nodeId} pulse={pulse} at={at} scale={view.scale} stationOrder={stationOrder} /> : null
             })}
           </g>
           <g data-layer="nodes">
             {scene.nodes.map((node) => (
-              <NodeGlyph key={node.id} node={node} selected={node.id === selectedNodeId} scale={view.scale} />
+              <NodeGlyph key={node.id} node={node} selected={node.id === selectedNodeId} scale={view.scale} stationOrder={stationOrder} />
             ))}
           </g>
           <g data-layer="overlay">{children}</g>

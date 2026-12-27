@@ -158,3 +158,56 @@ time zero stands, which an element set's epoch needs. A satellite the map does n
 and so is a map that names one node for two satellites. The adapter samples each satellite once a
 second from time zero to ten minutes later; `TleEphemerisAdapter(step_s=…, duration_s=…)` sets
 both.
+## The places the Digital Twin ships
+
+`venues/` builds the `Twin Venue` documents the Digital Twin opens with — 滨江科创园, 小园区, 实验室
+and 厂房 — the scenes made in them, and the high-speed corridor's venue. Each is plain code, so the
+platform ships the same documents on every host. 小园区, 实验室 and 厂房 are built by the modules
+beside the park's (`campus_small.py`, `lab_studio.py`, `factory_demo.py`), each with its scene.
+
+**滨江科创园** is the park of the reference page
+[`数字孪生实验室_滨江科创园.html`](../docs/reference/twin-console/数字孪生实验室_滨江科创园.html)
+(ADR-0014), and its geometry is the page's own:
+
+- a core of 800 m × 576 m with **63 buildings**, and **249 backdrop buildings** around it, each at
+  the place, footprint and height the page gives it;
+- the page's grid of streets, five lines across and six down, drawn as 19 m carriageways, and the
+  street the page paints through its north backdrop; three parks; the river along the south with
+  two bridges over it; and 1,474 trees;
+- **five rooftop base stations** on the page's five sites, each on a mast 4 m above the roof of the
+  core building its site names;
+- **200 terminals** where the page starts them — 144 pedestrians, 32 vehicles and 24 fixed cameras —
+  each sending its uplink to the base station nearest to it;
+- the page's **32 routes**: 24 loops a walker goes around a block on, and 8 loops a car drives.
+
+The venue's frame is the page's: the district's centre is the origin, x runs east and y runs north
+(the page writes Z south), in metres. The bounds reach to ±896 m and ±768 m, so that they hold the
+backdrop buildings, which stand well outside the core.
+
+The page embeds the place as one JSON document, `riverfront-v1`. `scripts/extract_binjiang_venue.py`
+copies it into `venues/data/binjiang_riverfront.json`, and `venues/campus_binjiang.py` builds
+everything from that copy; the module never reads the page, because the gateway's image carries the
+package and not `docs/`. To make the copy from the page again:
+
+```sh
+uv run python scripts/extract_binjiang_venue.py           # write the copy from the page
+uv run python scripts/extract_binjiang_venue.py --check   # exit with 1 if the copy differs
+```
+
+What the venue contract has no kind for is left out of the park: the sidewalks, the paved lots and
+lawns inside the blocks, the paths, the pond, the pitch and the plaza of the parks, the riverside
+promenade, and the five facade styles of the buildings.
+
+The vehicles do not follow their routes yet: until the engine's waypoint mobility is bound, a
+vehicle whose loop runs east or west where the page starts it drives that way along its street in a
+straight line, and one whose loop runs north or south there stands where the page starts it, as the
+pedestrians do. Each keeps its route, its phase on it and its speed in its `metadata`, and the way
+its loop runs under `direction`.
+
+The park is version `2.0.0` and its scene is `campus-binjiang-riverfront`. The store keeps a version
+of a venue, and the name of a scene, for the content it was first stored with, so the park rebuilt
+from the page is stored beside the one shipped before it, and a store that holds the earlier one
+still starts. The workbench opens the first scene of its library when its address names none, and in
+such a store that is the earlier park's scene `campus-binjiang`; until the workbench follows the
+`venue` parameter the overview sends, the rebuilt park is chosen by name in the workbench's scene
+picker.

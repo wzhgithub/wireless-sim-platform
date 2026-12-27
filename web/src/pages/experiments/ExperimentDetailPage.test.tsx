@@ -6,6 +6,8 @@ import type { FakeRequest } from "../../testing/fakeGateway"
 import { experimentDetailFixture, experimentVariantFixture } from "../../testing/experimentFixtures"
 import { renderPageAt } from "./testRoutes"
 import { localTextOf } from "../../testing/timeZone"
+import { stylesheetRule } from "../../testing/stylesheet"
+import { comparisonAxisOf } from "./experimentsApi"
 
 const EXPERIMENT_ID = "exp-1"
 
@@ -249,5 +251,62 @@ describe("the page of one experiment", () => {
     expect(screen.queryByRole("status")).toBeNull()
     expect(screen.queryByText("无法连接网关，请检查网络后重试。")).toBeNull()
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull()
+  })
+})
+
+describe("the page of one experiment's layout", () => {
+  it("leads with its results: the numbers stand on the page under the heading, the experiment's identity is one strip under them, and the comparison comes next", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveExperiment(gateway)
+    renderPageAt(gateway, `/experiments/${EXPERIMENT_ID}`)
+
+    const summary = await screen.findByRole("region", { name: "试验概要" })
+    const header = screen.getByRole("heading", { level: 1 }).closest("header")!
+    expect(header.nextElementSibling).toBe(summary)
+    // The summary is not a titled panel of its own: its numbers are the first thing in it, and the
+    // page's heading stands directly above them.
+    expect(within(summary).queryByRole("heading")).toBeNull()
+    expect(summary.firstElementChild?.textContent).toContain("运行数")
+    // The experiment's identity is a strip — each value under its name — not a two-column list.
+    expect(within(summary).getByText("状态").closest("dl")?.className.split(" ")).toContain("is-stacked")
+    expect(summary.nextElementSibling).toBe(screen.getByRole("region", { name: "运行对比" }))
+  })
+
+  it("keeps its comparison as wide as its panel: the swept values break inside their column, and every other column is only as wide as its value", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveExperiment(gateway)
+    renderPageAt(gateway, `/experiments/${EXPERIMENT_ID}`)
+
+    const table = await screen.findByRole("table", { name: "运行对比" })
+    // The swept values are a parameter's path and its value — a name a machine gave, the longest
+    // word of the row: their cell breaks where it must, instead of making the table wider than its
+    // panel with the row's way to the run out of view.
+    const values = within(table).getByText("environment.propagation.params.exponent=2.5")
+    expect(values.closest("td")!.className.split(" ")).toContain("cell-code")
+    const sheet = await stylesheetRule("src/pages/experiments/experiments.css", ".experiments-page .comparison-table td:first-child")
+    expect(sheet).toMatch(/white-space:\s*normal/)
+    expect(sheet).toMatch(/overflow-wrap:\s*anywhere/)
+    // The seed, the four metrics and the action hold one value each, kept on one line; the status
+    // holds a tag or a failed run's reason, and takes the width of whichever it holds.
+    const names = within(table).getAllByRole("columnheader").map((header) => [header.textContent ?? "", header.className.split(" ").includes("w-px")] as const)
+    expect(names).toEqual([
+      ["扫描参数取值", false],
+      ["种子", true],
+      ["状态", false],
+      ["送达包数", true],
+      ["送达率", true],
+      ["平均 SINR", true],
+      ["平均时延", true],
+      ["操作", true],
+    ])
+  })
+
+  it("draws a share's axis from none of it to the whole of it, and another metric's from where its numbers are", () => {
+    // A delivery ratio of 100% is the whole: an axis that ran on to 160% read as if more could be delivered.
+    expect(comparisonAxisOf("e2e_delivery_ratio")).toEqual({ min: 0, max: 1 })
+    // A count, a level or a delay has no whole to be a share of.
+    for (const key of ["total_e2e_packets_delivered", "total_e2e_packets_sent", "mean_sinr_db", "mean_e2e_delay_ms"]) {
+      expect(comparisonAxisOf(key), key).toBeNull()
+    }
   })
 })

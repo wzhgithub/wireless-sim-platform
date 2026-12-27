@@ -1,25 +1,18 @@
 /*
- * The 审计记录 page's own styles: the bar of the two filters and the way to
- * reload above the records, and the card of detail one record opens beneath its
- * row. The heading, the records table, the refused-request alert and the
- * loading and empty notices are drawn by the console's parts.
+ * The 审计记录 page's own styles: the two filters and the way to reload on the
+ * first line of the card the records sit in, and the card of detail one record
+ * opens beneath its row. The heading, the records table, the refused-request
+ * alert and the loading and empty notices are drawn by the console's parts.
  */
 
-/* -- the bar above the table: the two filters and the way to reload ---------------- */
+/* -- the card's first line: the two filters and, at its end, the way to reload ------- */
 
-.audit-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 12px 16px;
+.audit-filter {
+  flex: 1 1 13rem;
+  max-width: 16rem;
 }
 
-.audit-bar .audit-filter {
-  flex: 1 1 220px;
-  max-width: 320px;
-}
-
-.audit-bar .audit-reload {
+.audit-reload {
   margin-left: auto;
 }
 

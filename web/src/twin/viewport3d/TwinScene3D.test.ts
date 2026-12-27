@@ -1,4 +1,5 @@
-import { InstancedMesh, Line, Mesh, PlaneGeometry, Vector3 } from "three"
+import { InstancedMesh, Line, Mesh, Vector3 } from "three"
+import type { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js"
 import { describe, expect, it, vi } from "vitest"
 import { HANDOVER, OCCLUSION, playbackFrameFixture, playbackMetaFixture, stationId, venueFixture } from "../api/twinFixtures"
 import { buildTwinScene } from "../shared/twinScene"
@@ -6,6 +7,8 @@ import type { TwinScene } from "../shared/twinScene"
 import { focusPose, poseForPreset } from "./cameraRig"
 import type { CameraPose } from "./cameraRig"
 import { TwinScene3D } from "./TwinScene3D"
+import { MarkLayer } from "./marks"
+import type { TagRect } from "./marks"
 
 const shape = { stationCount: 2, terminalCount: 6 }
 
@@ -108,6 +111,123 @@ describe("the three-dimensional scene", () => {
   })
 })
 
+/** The scene of the laboratory with the terminals named standing at other points of its ground. */
+function sceneWithTerminalsAt(places: Readonly<Record<string, readonly [number, number, number]>>): TwinScene {
+  const frame = playbackFrameFixture(0, shape)
+  return buildTwinScene({
+    venue: venueFixture(),
+    meta: playbackMetaFixture(shape),
+    frame: { ...frame, terminals: frame.terminals.map((sample) => (sample.node_id in places ? { ...sample, position_m: places[sample.node_id] ?? sample.position_m } : sample)) },
+    selectedNodeId: null,
+  })
+}
+
+/** The tag of a station as it is drawn at the rig's camera: its rectangle on a viewport 800 by 600. */
+function tagOf(rig: TwinScene3D, stationId: string): TagRect {
+  rig.syncOverlay(800, 600)
+  const tag = rig.tagRectOf(stationId, 800, 600)
+  if (tag === null) {
+    throw new Error(`no tag over ${stationId}`)
+  }
+  return tag
+}
+
+/** The pixel a share of the way across a tag and a share of the way down it. */
+function inTag(tag: TagRect, across: number, down: number): readonly [number, number] {
+  return [tag.left + tag.width * across, tag.top + tag.height * down]
+}
+
+describe("the tag that names a station", () => {
+  const named = "gnb-01"
+  const stationIn = (scene: TwinScene) => {
+    const station = scene.nodes.find((node) => node.id === named)
+    if (station === undefined) {
+      throw new Error("no station")
+    }
+    return station
+  }
+
+  it("stands over the station's mast, above its top: a pill as wide as its words and as high as a tag is read", () => {
+    const scene = sceneOf()
+    const rig = rigOf(scene)
+    rig.setPose(poseForPreset("overview", scene.bounds))
+
+    const tag = tagOf(rig, named)
+
+    // Over the mast — which stands under it — and above its top, so that the mast is not hidden
+    // by its own name.
+    const [mastX, mastY] = pixelOf(rig, stationIn(scene).position)
+    expect(tag.left).toBeLessThan(mastX)
+    expect(tag.left + tag.width).toBeGreaterThan(mastX)
+    expect(tag.top + tag.height).toBeLessThan(mastY)
+    expect(mastY - tag.top).toBeLessThan(60)
+    expect(tag.height).toBeGreaterThan(16)
+    expect(tag.height).toBeLessThan(40)
+    expect(tag.width).toBeGreaterThan(tag.height)
+  })
+
+  it("picks the station at its middle and at the ends of its words, from the whole place and from near", () => {
+    const scene = sceneOf()
+    const rig = rigOf(scene)
+
+    rig.setPose(poseForPreset("overview", scene.bounds))
+    const over = tagOf(rig, named)
+    const acrossAndDown = [
+      [0.5, 0.5],
+      [0.04, 0.5],
+      [0.96, 0.5],
+      [0.5, 0.1],
+      [0.5, 0.9],
+    ] as const
+    for (const [across, down] of acrossAndDown) {
+      const [x, y] = inTag(over, across, down)
+      expect(rig.pick(x, y, 800, 600)).toBe(named)
+    }
+
+    // A click that misses the tag by a little still picks the station; further off, it does not.
+    const [offX, offY] = inTag(over, 0, 0.5)
+    expect(rig.pick(offX - 2, offY, 800, 600)).toBe(named)
+    expect(rig.pick(offX - 12, offY, 800, 600)).not.toBe(named)
+
+    rig.setPose(focusPose(stationIn(scene).position, scene.bounds))
+    const near = tagOf(rig, named)
+    for (const [across, down] of [
+      [0.5, 0.5],
+      [0.04, 0.5],
+      [0.96, 0.5],
+    ] as const) {
+      const [x, y] = inTag(near, across, down)
+      expect(rig.pick(x, y, 800, 600)).toBe(named)
+    }
+  })
+
+  it("is picked before a terminal whose mark is drawn under it, and leaves a terminal beside it to be picked", () => {
+    const scene = sceneOf()
+    const rig = rigOf(scene)
+    rig.setPose(poseForPreset("overview", scene.bounds))
+    const tag = tagOf(rig, named)
+    // The ground a pixel shows, as a point a vehicle stands at.
+    const groundUnder = (x: number, y: number): readonly [number, number, number] => {
+      const point = rig.groundPointAt(x, y, 800, 600)
+      if (point === null) {
+        throw new Error("the pixel shows the sky")
+      }
+      return [point[0], point[1], 0.6]
+    }
+    const [middleX, middleY] = inTag(tag, 0.5, 0.5)
+    const [endX] = inTag(tag, 0.96, 0.5)
+    const besideX = tag.left + tag.width + 10
+
+    // A vehicle stands under the tag's middle, and another beside the tag.
+    rig.update(sceneWithTerminalsAt({ "ue-001": groundUnder(middleX, middleY), "ue-002": groundUnder(besideX, middleY) }))
+
+    expect(tagOf(rig, named)).toEqual(tag)
+    expect(rig.pick(middleX, middleY, 800, 600)).toBe(named)
+    expect(rig.pick(endX, middleY, 800, 600)).toBe(named)
+    expect(rig.pick(besideX, middleY, 800, 600)).toBe("ue-002")
+  })
+})
+
 describe("the scene and a control of the camera", () => {
   it("comes nearer to what it looks at when asked to zoom, leaving the point it looks at where it is", () => {
     const scene = sceneOf()
@@ -155,12 +275,13 @@ describe("the scene and a control of the camera", () => {
     expect(rig.targetWorld().z).toBeCloseTo(-12, 3)
   })
 
-  it("takes up a view a control of the camera put it in, without moving the camera", () => {
+  it("takes up a view a control of the camera put it in without moving the camera, and keeps the point it looks at inside the place", () => {
     const rig = rigOf(sceneOf())
 
-    rig.adoptCamera(new Vector3(1, 2, 3), new Vector3(4, 5, 6))
+    // The control's target lies 5 m up, above the laboratory's 4 m: it is kept to the place's top.
+    rig.adoptCamera(new Vector3(1, 2, 3), new Vector3(4, 5, -6))
 
-    expect(rig.pose()).toEqual({ position: [1, -3, 2], target: [4, -6, 5] })
+    expect(rig.pose()).toEqual({ position: [1, -3, 2], target: [4, 6, 4] })
     expect(rig.takeCameraMoved()).toBe(false)
   })
 })
@@ -189,14 +310,71 @@ describe("the place the scene draws, as it comes to be known", () => {
     expect(rig.obstacleIds()).toEqual([])
     expect(rig.nodeIds()).toHaveLength(8)
 
+    expect(rig.groundLayers()).toEqual(["ground"])
+
     rig.update(sceneOfVenue(venueFixture()))
 
     expect(rig.obstacleIds()).toEqual(["bldg-a", "bldg-b", "rru-pole"])
     // The nodes are still drawn, each once.
     expect(rig.nodeIds()).toHaveLength(8)
-    // The ground was drawn again for the place, not added to: the one ground and the venue's lawn
-    // lie flat, and no second ground lies under them.
-    expect(meshesOf(rig).filter((mesh) => mesh.geometry instanceof PlaneGeometry)).toHaveLength(2)
+    // The ground was drawn again for the place, not added to: one ground carries what the venue
+    // lays on it — its road and its lawn; the shadows of what stands there are the sun's.
+    expect(meshesOf(rig).filter((mesh) => mesh.name === "ground")).toHaveLength(1)
+    expect(rig.groundLayers()).toEqual(["ground", "road", "green"])
+  })
+
+  it("keeps its access lines in the scene when the place is drawn again, as it is when the venue arrives after the cast", () => {
+    // The playback page's order: the viewport is given the cast first, and the venue it was made in
+    // afterwards. The lines are drawn over the place, and are drawn again with it.
+    const withFrame = (venue: ReturnType<typeof venueFixture> | null): TwinScene =>
+      buildTwinScene({ venue, meta: cast, frame: playbackFrameFixture(10, shape), selectedNodeId: null })
+    /** Where the two line drawings stand, and how many lines the plain one holds. */
+    const drawn = (rig: TwinScene3D): { readonly plain: string | undefined; readonly bright: string | undefined; readonly segments: number } => {
+      const plain = rig.scene.getObjectByName("access-lines")
+      const bright = rig.scene.getObjectByName("access-lines-selected")
+      return { plain: plain?.parent?.name, bright: bright?.parent?.name, segments: (plain as LineSegments2 | undefined)?.geometry.attributes["instanceStart"]?.count ?? 0 }
+    }
+    const rig = new TwinScene3D(withFrame(null))
+    const lines = rig.accessLines()
+    expect(lines.length).toBeGreaterThan(0)
+    expect(lines.some((line) => line.emphasised)).toBe(false)
+    expect(drawn(rig)).toEqual({ plain: "overlay", bright: "overlay", segments: lines.length })
+
+    rig.update(withFrame(venueFixture({ obstacles: venueFixture().obstacles.slice(0, 1) })))
+
+    expect(rig.accessLines()).toEqual(lines)
+    expect(drawn(rig)).toEqual({ plain: "overlay", bright: "overlay", segments: lines.length })
+
+    // A building is added to the place: it is drawn again, and the lines with it.
+    rig.update(withFrame(venueFixture()))
+
+    expect(rig.accessLines()).toEqual(lines)
+    expect(drawn(rig)).toEqual({ plain: "overlay", bright: "overlay", segments: lines.length })
+  })
+
+  it("takes its view again for the place there is, when the venue of the run arrives after the camera was posed for its nodes", () => {
+    // A page often knows the run's nodes before the venue they were made in: the camera is first
+    // posed for the few metres the nodes cover, as if the place were no bigger than a room, and
+    // a flight to the whole of that small place may even be on its way.
+    const rig = new TwinScene3D(nodesOnly())
+    rig.flyToPreset("overview", nodesOnly())
+
+    const venue = venueFixture({ bounds_m: [-896, 896, -768, 768, 0, 128] })
+    rig.update(buildTwinScene({ venue, meta: playbackMetaFixture(shape), frame: null, selectedNodeId: null }))
+
+    // The flight to the small place is not carried on: the camera stands at the view it asked
+    // for, taken for the place there is, and nothing is still moving.
+    expect(rig.pose()).toEqual(poseForPreset("overview", { minX: -896, maxX: 896, minY: -768, maxY: 768, minZ: 0, maxZ: 128 }))
+    expect(rig.advance(1 / 60)).toBe(false)
+  })
+
+  it("leaves the camera where a person put it when the place changes under it", () => {
+    const rig = new TwinScene3D(nodesOnly())
+    rig.adoptCamera(new Vector3(3, 4, 5), new Vector3(1, 1, 1))
+
+    rig.update(sceneOfVenue(venueFixture()))
+
+    expect(rig.pose().position).toEqual([3, -5, 4])
   })
 
   it("is drawn again when the venue changes for another, and follows its changes", () => {
@@ -216,11 +394,11 @@ describe("the place the scene draws, as it comes to be known", () => {
 
   it("is not drawn again from one window to the next, when neither the place nor the cast changed", () => {
     const rig = rigOf(sceneOf())
-    const ground = meshesOf(rig).find((mesh) => mesh.geometry instanceof PlaneGeometry)
+    const ground = meshesOf(rig).find((mesh) => mesh.name === "ground")
 
     rig.update(sceneOf(10))
 
-    expect(meshesOf(rig).find((mesh) => mesh.geometry instanceof PlaneGeometry)).toBe(ground)
+    expect(meshesOf(rig).find((mesh) => mesh.name === "ground")).toBe(ground)
   })
 })
 
@@ -309,9 +487,20 @@ describe("the ray through what blocks a node's way, as the node moves", () => {
 })
 
 describe("letting a scene go", () => {
-  it("releases the instanced solids of its nodes as well as everything else", () => {
+  /** Every instanced drawing in the scene, whichever group it stands in. */
+  const instancedOf = (rig: TwinScene3D): InstancedMesh[] => {
+    const found: InstancedMesh[] = []
+    rig.scene.traverse((object) => {
+      if (object instanceof InstancedMesh) {
+        found.push(object)
+      }
+    })
+    return found
+  }
+
+  it("releases the instanced drawings — the trees — as well as everything else", () => {
     const rig = rigOf(sceneOf())
-    const instanced = rig.scene.children.flatMap((child) => [...child.children]).filter((child): child is InstancedMesh => child instanceof InstancedMesh)
+    const instanced = instancedOf(rig)
     expect(instanced.length).toBeGreaterThan(0)
     const released = vi.spyOn(InstancedMesh.prototype, "dispose")
 
@@ -320,14 +509,18 @@ describe("letting a scene go", () => {
     expect(released).toHaveBeenCalledTimes(instanced.length)
   })
 
-  it("releases the solids of the nodes it drew before when the cast changes", () => {
+  it("releases what it drew before when the place is drawn again, and draws the same place once", () => {
     const rig = rigOf(sceneOf())
-    const instanced = rig.scene.children.flatMap((child) => [...child.children]).filter((child): child is InstancedMesh => child instanceof InstancedMesh)
+    const instanced = instancedOf(rig)
     const released = vi.spyOn(InstancedMesh.prototype, "dispose")
+    const layersReleased = vi.spyOn(MarkLayer.prototype, "dispose")
 
     rig.update(buildTwinScene({ venue: venueFixture(), meta: playbackMetaFixture({ stationCount: 3, terminalCount: 6 }), frame: null, selectedNodeId: null }))
 
     expect(released).toHaveBeenCalledTimes(instanced.length)
+    expect(layersReleased).toHaveBeenCalledTimes(1)
+    // The trees are drawn again, once.
+    expect(instancedOf(rig)).toHaveLength(instanced.length)
   })
 })
 

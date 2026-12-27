@@ -6,10 +6,10 @@ beside them by :mod:`presets_examples.high_speed_heterogeneous`. With them come 
 (one for each of the first two venues, one for the laboratory, five for the factory's
 demonstrations and one for the corridor) and five vocabularies.
 
-Every builder here is plain deterministic code: it reads no clock, no file and no unseeded
-random generator, so the platform ships the same documents on every host, and a venue, a
-scene or a vocabulary built twice has one digest. To put all of it into a store, call
-:func:`wsim.store.twin_store.seed_builtin_twin_catalog`.
+Every builder here is plain deterministic code: it reads no clock and no unseeded random generator,
+and no file but the one the park's geometry is shipped in, so the platform ships the same documents
+on every host, and a venue, a scene or a vocabulary built twice has one digest. To put all of it
+into a store, call :func:`wsim.store.twin_store.seed_builtin_twin_catalog`.
 
 Each venue's module builds its venue, the scenario run in it and its scene, and exports them
 by the same names — ``build_<venue>_venue``, ``build_<venue>_scenario`` and

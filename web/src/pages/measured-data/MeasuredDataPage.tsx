@@ -1,15 +1,22 @@
 /**
- * The 实测数据 page: the form that uploads one raw export and turns it into one
- * of the user's assets, and the signed-in user's ingested assets under it as a
- * table — each with its id, its version, its kind (as a quiet badge), when it
- * was ingested, whether a measured SINR trace can use it (it carries a
- * reference signal power and a noise floor or a full PSD — the evidence a
- * MEASURED_SINR_TRACE interface needs), and the way to download its canonical
- * Parquet file.
+ * The 实测数据 page: the signed-in user's ingested assets — each with its id,
+ * its version, its kind (as a quiet badge), when it was ingested, whether a
+ * measured SINR trace can use it (it carries a reference signal power and a
+ * noise floor or a full PSD — the evidence a MEASURED_SINR_TRACE interface
+ * needs), and the way to download its canonical Parquet file — and the form
+ * that uploads one raw export and turns it into one of the user's assets.
  *
- * The page is built from the console's parts: its heading, a panel for the
- * upload form with its short fields side by side and its main action at the
- * bottom right, a panel for the listing and its table, the fields with their
+ * The page leads with the list, which is what a person comes to see. The upload
+ * form stands beside it only where the list keeps room beside it — from a
+ * window of 1536px — in a column of its own at the right; on a narrower window
+ * it follows the list, no wider than a form reads well across, so the form
+ * never fills the first screen ahead of the data. The list's table is never
+ * wider than its panel: its columns take only the room their one value needs,
+ * and an id too long for the room left breaks inside its cell.
+ *
+ * The page is built from the console's parts: its heading, a panel
+ * for the list and its table, a panel for the form with its short fields side by
+ * side and its main action at the foot on the right, the fields with their
  * labels, the browser's own drop-down list drawn as the console draws an input,
  * the shared loading, empty and refusal notices, and a status for what a SINR
  * trace can use. The upload is a multipart request, which the JSON-only gateway
@@ -32,6 +39,7 @@ import {
   Button,
   DataTable,
   FileField,
+  FormActions,
   LabeledField,
   PageHeader,
   Panel,
@@ -75,32 +83,45 @@ export function MeasuredDataPage(): ReactElement {
         title="实测数据"
         description="把一份采集数据导入为您自己的数据资产，以及查看您已导入的实测数据。"
       />
-      {error !== null && <ErrorNotice error={error} onRetry={() => void load()} />}
-      {assets === null && error === null && <LoadingNotice label="正在加载实测数据…" />}
-      <UploadPanel onIngested={() => void load()} />
-      {assets !== null && assets.length === 0 && (
-        <EmptyNotice title="还没有实测数据" hint="上传一个实测数据文件并导入后，它会出现在这里。" />
-      )}
-      {assets !== null && assets.length > 0 && (
-        <Panel label="数据资产" flush>
-          <DataTable
-            bare
-            caption="实测数据"
-            columns={[
-              { label: "编号" },
-              { label: "版本", className: "w-20" },
-              { label: "类型", className: "w-36" },
-              { label: "导入时间", className: "w-40" },
-              { label: "可用于实测 SINR 回放", className: "w-44" },
-              { label: "操作", className: "w-20" },
-            ]}
-          >
-            {assets.map((asset) => (
-              <AssetRow key={`${asset.asset_id}@${asset.version}`} asset={asset} />
-            ))}
-          </DataTable>
-        </Panel>
-      )}
+      {/* The list has the whole width of the page until the window is wide enough for it to keep
+          room beside the form: from 1536px, where its six columns have 800px beside the 26rem
+          form. Below that it had 704px at 1440 and 544px at 1280, and its table was wider than its
+          panel. The form follows the list on those windows. */}
+      <div className="grid min-w-0 items-start gap-6 2xl:grid-cols-[minmax(0,1fr)_26rem]">
+        <div className="flex min-w-0 flex-col gap-6">
+          {error !== null && <ErrorNotice error={error} onRetry={() => void load()} />}
+          {assets === null && error === null && <LoadingNotice label="正在加载实测数据…" />}
+          {assets !== null && assets.length === 0 && (
+            <EmptyNotice title="还没有实测数据" hint="上传一个实测数据文件并导入后，它会出现在这里。" />
+          )}
+          {assets !== null && assets.length > 0 && (
+            <Panel label="数据资产" description="您已导入的数据资产，每一条都可以下载它的 Parquet 文件。" flush>
+              <DataTable
+                bare
+                caption="实测数据"
+                // Every column but the first is only as wide as the one value it holds, kept on one
+                // line (`w-px` with the header's own rule and the cell's): the room the panel has
+                // beyond them belongs to the id. An id that does not fit breaks inside its cell
+                // (the stylesheet's rule for a machine's name), so the table is never wider than
+                // its panel and 下载 is never pushed out of view.
+                columns={[
+                  { label: "编号" },
+                  { label: "版本", className: "w-px" },
+                  { label: "类型", className: "w-px" },
+                  { label: "导入时间", className: "w-px" },
+                  { label: "可用于实测 SINR 回放", className: "w-px" },
+                  { label: "操作", className: "w-px" },
+                ]}
+              >
+                {assets.map((asset) => (
+                  <AssetRow key={`${asset.asset_id}@${asset.version}`} asset={asset} />
+                ))}
+              </DataTable>
+            </Panel>
+          )}
+        </div>
+        <UploadPanel onIngested={() => void load()} />
+      </div>
     </section>
   )
 }
@@ -110,17 +131,17 @@ function AssetRow({ asset }: { asset: AssetSummaryJson }): ReactElement {
   return (
     <tr>
       <td className="cell-code">{asset.asset_id}</td>
-      <td className="cell-code">{asset.version}</td>
-      <td>
+      <td className="cell-code whitespace-nowrap">{asset.version}</td>
+      <td className="whitespace-nowrap">
         <Badge tone="outline">{adapterOptionOf(asset.kind).label}</Badge>
       </td>
       <td className="whitespace-nowrap">{formatUtcTime(asset.created_at)}</td>
-      <td>
+      <td className="whitespace-nowrap">
         <StatusTag tone={asset.usable_as_measured_sinr_trace ? "success" : "neutral"}>
           {asset.usable_as_measured_sinr_trace ? "是" : "否"}
         </StatusTag>
       </td>
-      <td>
+      <td className="whitespace-nowrap">
         <TextAnchor
           href={assetDownloadPath(asset.asset_id, asset.version)}
           download
@@ -178,18 +199,16 @@ function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
   const chosenAdapter = adapterOptionOf(adapter)
 
   return (
-    <Panel label="上传实测数据">
-      {/* The form holds one measure — the same width its intro is set to — so no
-          field or JSON box stretches wider than a comfortable line of reading. */}
-      <div className="flex max-w-2xl flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <p className="text-sm leading-6 text-muted-foreground">
-            上传一份采集数据（原始导出），选好读取它的适配器，导入为你自己的数据资产；导入的数据只归你使用。
-          </p>
-          <p className="text-sm leading-6 text-muted-foreground">
-            单个文件最大 256 MiB，超过上限的文件会被网关拒绝。
-          </p>
-        </div>
+    <Panel
+      label="上传实测数据"
+      description="上传一份采集数据（原始导出），选好读取它的适配器，导入为你自己的数据资产；导入的数据只归你使用。"
+      // Under the list the form keeps to a measure a form reads well across, instead of
+      // stretching the width of the page; beside the list it is its column's whole width.
+      className="max-w-3xl 2xl:max-w-none"
+    >
+      {/* The form is one column: its short fields stand side by side where the column has room. */}
+      <div className="flex min-w-0 flex-col gap-4">
+        <p className="text-xs leading-5 text-muted-foreground">单个文件最大 256 MiB，超过上限的文件会被网关拒绝。</p>
         <div className="grid gap-4 sm:grid-cols-2">
           <FileField
             label="实测数据文件（CSV、JSON 或 Parquet）"
@@ -236,16 +255,17 @@ function UploadPanel({ onIngested }: { onIngested: () => void }): ReactElement {
             />
           </LabeledField>
         </div>
-        {draftError !== null && <p className="text-sm text-destructive">{draftError}</p>}
+        {draftError !== null && <p role="alert" className="text-sm text-destructive">{draftError}</p>}
         {ingested && (
           <SuccessNotice>导入成功。</SuccessNotice>
         )}
         {uploadError !== null && <UploadErrorNotice error={uploadError} onRetry={() => void submit()} />}
-        <div className="flex justify-end">
+        {/* The form's main action is at its foot, on the right. */}
+        <FormActions>
           <Button onClick={() => void submit()} disabled={uploading}>
             {uploading ? "正在导入…" : "上传并导入"}
           </Button>
-        </div>
+        </FormActions>
       </div>
     </Panel>
   )

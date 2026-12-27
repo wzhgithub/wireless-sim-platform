@@ -72,7 +72,7 @@ export function ViewportHUD({
               onClick={() => onPreset(preset.id)}
             >
               {preset.label}
-              <kbd className="ml-1 font-mono text-[11px] leading-4 text-muted-foreground">{preset.key}</kbd>
+              {preset.key !== "" && <kbd className="ml-1 font-mono text-[11px] leading-4 text-muted-foreground">{preset.key}</kbd>}
             </Button>
           ))}
         </div>

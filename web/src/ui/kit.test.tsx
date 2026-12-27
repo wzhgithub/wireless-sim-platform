@@ -6,7 +6,7 @@
 
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it } from "vitest"
 import { MemoryRouter } from "react-router-dom"
 import {
   AlertNotice,
@@ -14,12 +14,15 @@ import {
   CheckField,
   DataTable,
   DescriptionList,
+  Dialog,
   FileField,
+  FormActions,
   LabeledField,
   PageHeader,
   Panel,
   PasswordInput,
   RadioChoice,
+  SegmentedControl,
   SelectBox,
   StatCard,
   StatGrid,
@@ -48,6 +51,28 @@ describe("the console's parts", () => {
     render(<Button>登录</Button>)
     const button = screen.getByRole("button", { name: "登录" })
     expect(button.textContent).toBe("登录")
+  })
+
+  it("keeps the colour of a leading button's label beside the step of its type scale", () => {
+    render(<Button>登录</Button>)
+    // A simulated browser draws nothing, so the classes are what is read: the label's colour must
+    // survive being joined with the button's size — taken for a colour, that size would drop it,
+    // and the label would be drawn in the button's own ground.
+    const classes = screen.getByRole("button", { name: "登录" }).className.split(" ")
+    expect(classes).toEqual(expect.arrayContaining(["text-primary-foreground", "text-field"]))
+  })
+
+  it.each([
+    ["a leading one", {}],
+    ["one that takes something away", { variant: "destructive" }],
+    ["a quiet one", { variant: "ghost" }],
+  ] as const)("leaves a button's outline to the keyboard's ring: %s", (_name, props) => {
+    render(<Button {...props}>登录</Button>)
+    // The ring of the keyboard's way through a page is the control's own outline. A button that
+    // turned its outline off would be reached by the keyboard and never show it.
+    const classes = screen.getByRole("button", { name: "登录" }).className.split(" ")
+    expect(classes).not.toContain("outline-none")
+    expect(classes).not.toContain("outline-hidden")
   })
 
   it("a table names its columns and holds the rows the page gives", () => {
@@ -81,6 +106,53 @@ describe("the console's parts", () => {
     expect(term.nextElementSibling?.textContent).toBe("已完成")
     expect(screen.getByText("送达率")).toBeDefined()
     expect(screen.getByText("60%")).toBeDefined()
+  })
+
+  it("a number a listing counts stands at the end of its name's line, so the list is not pushed down", () => {
+    render(<StatCard label="运行中" value="0" inline />)
+    const card = screen.getByText("0").parentElement
+    // One line: the name, then the number at the far end — on the tint the number's meaning has.
+    expect(card?.className.split(" ")).toEqual(expect.arrayContaining(["items-center", "justify-between"]))
+    expect(card?.textContent).toBe("运行中0")
+  })
+
+  it("a name wider than its card is cut with an ellipsis, not hard at the card's edge: the name's text is a run of its own", () => {
+    render(<StatCard label="Terminal Node (终端节点)" value="200" inline />)
+    // A browser draws an ellipsis only for the inline content of a box that hides its overflow. The
+    // name's line is a flex container (it may carry an icon beside the name), and a flex container
+    // has no inline content of its own: with the text directly inside it, a name wider than the
+    // card is cut hard where the card ends — as the Twin Workspace's dock showed for the canonical
+    // "Terminal Node (终端节点)". So the text sits in a run of its own that can be cut.
+    const name = screen.getByText("Terminal Node (终端节点)")
+    expect(name.tagName).toBe("SPAN")
+    expect(name.className.split(" ")).toEqual(expect.arrayContaining(["min-w-0", "truncate"]))
+    expect(name.parentElement?.textContent).toBe("Terminal Node (终端节点)")
+  })
+
+  it("a record's fields read as a strip set each value under its name, not in a two-column list", () => {
+    render(<DescriptionList stacked items={[{ label: "状态", content: "已完成" }]} />)
+    const list = screen.getByText("状态").closest("dl")
+    expect(list?.className.split(" ")).toContain("is-stacked")
+    // Still a term and its description, one after the other, whatever way it is drawn.
+    const term = screen.getByText("状态")
+    expect(term.tagName).toBe("DT")
+    expect(term.nextElementSibling?.tagName).toBe("DD")
+    expect(term.nextElementSibling?.textContent).toBe("已完成")
+  })
+
+  it("a strip's fields share its whole width: no empty column is left standing at its end", () => {
+    render(<DescriptionList stacked items={[{ label: "状态", content: "已完成" }, { label: "场景", content: "a" }]} />)
+    const columns = screen.getByText("状态").closest("dl")!.className.split(" ").filter((name) => name.startsWith("grid-cols-"))
+    // However many fields there are, they fill the line they make: a track with no field in it
+    // collapses (auto-fit) instead of keeping a field's width and leaving the row's end empty.
+    expect(columns.some((name) => name.includes("auto-fit"))).toBe(true)
+    expect(columns.some((name) => name.includes("auto-fill"))).toBe(false)
+  })
+
+  it("a form's actions stand at its foot, on the right", () => {
+    render(<FormActions><Button>提交试验</Button></FormActions>)
+    const actions = screen.getByRole("button", { name: "提交试验" }).parentElement
+    expect(actions?.className.split(" ")).toEqual(expect.arrayContaining(["justify-end"]))
   })
 
   it("a link to another page is a link of its name", () => {
@@ -225,5 +297,105 @@ describe("the console's parts", () => {
 
     expect((screen.getByLabelText("口令") as HTMLInputElement).type).toBe("text")
     expect(screen.getByRole("button", { name: "隐藏口令" })).toBeDefined()
+  })
+})
+
+describe("a segmented control", () => {
+  it("is a group named by its legend, with one radio for each option, and chooses the one clicked", async () => {
+    const user = userEvent.setup()
+    let chosen: "day" | "hour" = "day"
+    render(
+      <SegmentedControl<"day" | "hour">
+        label="统计窗"
+        value={chosen}
+        onChange={(value) => (chosen = value)}
+        options={[
+          { value: "day", label: "按天" },
+          { value: "hour", label: "按时辰" },
+        ]}
+      />,
+    )
+    const group = screen.getByRole("group", { name: "统计窗" })
+    expect((within(group).getByRole("radio", { name: "按天" }) as HTMLInputElement).checked).toBe(true)
+
+    await user.click(within(group).getByRole("radio", { name: "按时辰" }))
+
+    expect(chosen).toBe("hour")
+  })
+
+  it("takes no choice while it is disabled", () => {
+    render(
+      <SegmentedControl
+        label="统计窗"
+        value="day"
+        onChange={() => undefined}
+        disabled
+        options={[{ value: "day", label: "按天" }]}
+      />,
+    )
+    expect((screen.getByRole("radio", { name: "按天" }) as HTMLInputElement).disabled).toBe(true)
+  })
+})
+
+describe("a dialog", () => {
+  // The simulated browser does not open a dialog itself; opening one is made to set it open.
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal = function open(this: HTMLDialogElement): void {
+      this.setAttribute("open", "")
+    }
+    HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement): void {
+      this.removeAttribute("open")
+    }
+  })
+
+  it("is a window named by its title, carrying what it says and what it offers to do", () => {
+    render(
+      <Dialog open title="删除场景" onClose={() => undefined} actions={<Button variant="destructive">删除</Button>}>
+        <p>场景和它的运行记录都会删除。</p>
+      </Dialog>,
+    )
+    const dialog = screen.getByRole("dialog", { name: "删除场景" })
+    expect(within(dialog).getByText("场景和它的运行记录都会删除。")).toBeDefined()
+    expect(within(dialog).getByRole("button", { name: "删除" })).toBeDefined()
+    expect(within(dialog).getByRole("button", { name: "关闭" })).toBeDefined()
+  })
+
+  it("is not there while it is closed", () => {
+    render(
+      <Dialog open={false} title="删除场景" onClose={() => undefined}>
+        内容
+      </Dialog>,
+    )
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(screen.queryByText("内容")).toBeNull()
+  })
+
+  it("closes by its button, by the Escape key and by a click on the dimmed page", async () => {
+    const user = userEvent.setup()
+    let closed = 0
+    render(
+      <Dialog open title="删除场景" onClose={() => (closed += 1)}>
+        <p>场景和它的运行记录都会删除。</p>
+      </Dialog>,
+    )
+    const dialog = screen.getByRole("dialog", { name: "删除场景" })
+
+    await user.click(within(dialog).getByRole("button", { name: "关闭" }))
+    await user.keyboard("{Escape}")
+    dialog.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+
+    expect(closed).toBe(3)
+  })
+
+  it("keeps a click on what it says from closing it", async () => {
+    const user = userEvent.setup()
+    let closed = 0
+    render(
+      <Dialog open title="删除场景" onClose={() => (closed += 1)}>
+        <p>场景和它的运行记录都会删除。</p>
+      </Dialog>,
+    )
+    await user.click(screen.getByText("场景和它的运行记录都会删除。"))
+    expect(closed).toBe(0)
   })
 })

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { chartThemeFor } from "../../ui/chartTheme"
 import { HANDOVER, OCCLUSION, playbackFrameFixture, playbackMetaFixture, venueFixture } from "../api/twinFixtures"
 import { buildTwinScene } from "../shared/twinScene"
 import type { TwinScene } from "../shared/twinScene"
@@ -194,6 +195,93 @@ describe("the two-dimensional viewport", () => {
     expect(ray).not.toBeNull()
     // The selected node is marked as selected, and so is the one it is served by.
     expect(document.querySelector('[data-node-id="ue-005"][data-selected="true"]')).not.toBeNull()
+  })
+
+  it("draws a station, the terminals it serves and their lines in one colour, and each station in a colour of its own", () => {
+    const theme = chartThemeFor("light")
+    render(<Viewport2D scene={sceneOf(0)} selectedNodeId={null} onSelect={() => undefined} />)
+    /** The fill of the first shape that makes a node's mark. */
+    const markOf = (id: string): string | null | undefined =>
+      document.querySelector(`[data-layer="nodes"] [data-node-id="${id}"]`)?.querySelector("path, rect, circle")?.getAttribute("fill")
+
+    // The first station's mark is a mast, filled in the palette's first colour; the second station wears the next.
+    expect(markOf("gnb-01")).toBe(theme.palette[0])
+    expect(markOf("gnb-02")).toBe(theme.palette[1])
+    // Terminals are shared among the stations in turn: the first serves terminals 1 and 3, the second 2 and 4.
+    expect(markOf("ue-001")).toBe(theme.palette[0])
+    expect(markOf("ue-002")).toBe(theme.palette[1])
+    expect(markOf("ue-003")).toBe(theme.palette[0])
+
+    // The line from a terminal to its station is drawn in the station's colour too.
+    expect(document.querySelector('[data-access-line="ue-001>gnb-01"]')?.getAttribute("stroke")).toBe(theme.palette[0])
+    expect(document.querySelector('[data-access-line="ue-002>gnb-02"]')?.getAttribute("stroke")).toBe(theme.palette[1])
+  })
+
+  it("runs the traffic on a line towards the station when it is uplink and away from it when it is downlink, with as many dots as the rate", () => {
+    const frame = playbackFrameFixture(0, shape)
+    const scene = buildTwinScene({
+      venue: venueFixture(),
+      meta: playbackMetaFixture(shape),
+      frame,
+      selectedNodeId: null,
+      linkTraffic: { "ue-001": { uplinkMbps: 0.5, downlinkMbps: 0 }, "ue-002": { uplinkMbps: 0, downlinkMbps: 3.5 } },
+    })
+    render(<Viewport2D scene={scene} selectedNodeId={null} onSelect={() => undefined} />)
+    // What is drawn with a line: the line, and the group its dots are drawn in beside it.
+    const drawnWith = (line: string): Element | null => document.querySelector(`[data-access-line="${line}"]`)?.parentElement ?? null
+    const dotPaths = (line: string): (string | null)[] =>
+      [...(drawnWith(line)?.querySelectorAll("animateMotion") ?? [])].map((motion) => motion.getAttribute("path"))
+    const node = (id: string) => scene.nodes.find((candidate) => candidate.id === id)?.position
+    if (node("ue-001") === undefined || node("ue-002") === undefined) {
+      throw new Error("no terminals")
+    }
+
+    // Uplink, half a megabit a second: one dot, from the terminal to its station.
+    const [uplink] = dotPaths("ue-001>gnb-01")
+    expect(uplink?.startsWith(`M ${node("ue-001")![0]} ${node("ue-001")![1]} L ${node("gnb-01")![0]} ${node("gnb-01")![1]}`)).toBe(true)
+    expect(dotPaths("ue-001>gnb-01")).toHaveLength(1)
+
+    // Downlink, three and a half megabits a second: four dots, from the station to the terminal.
+    const downlink = dotPaths("ue-002>gnb-02")
+    expect(downlink).toHaveLength(4)
+    for (const path of downlink) {
+      expect(path?.startsWith(`M ${node("gnb-02")![0]} ${node("gnb-02")![1]} L ${node("ue-002")![0]} ${node("ue-002")![1]}`)).toBe(true)
+    }
+  })
+
+  it("draws each dot of traffic in a group beside its line, where a browser paints it: a line is no container, and paints nothing put inside it", () => {
+    render(<Viewport2D scene={sceneOf(0)} selectedNodeId={null} onSelect={() => undefined} />)
+    const dots = [...document.querySelectorAll("[data-traffic-dot]")]
+    expect(dots.length).toBeGreaterThan(0)
+    for (const dot of dots) {
+      expect(dot.parentElement?.tagName).toBe("g")
+    }
+    // Each line and its dots are drawn under one group, where the dots run along it.
+    const lines = [...document.querySelectorAll("[data-access-line]")]
+    expect(lines.length).toBeGreaterThan(0)
+    for (const line of lines) {
+      expect(line.tagName).toBe("line")
+      expect(line.parentElement?.tagName).toBe("g")
+    }
+  })
+
+  it("draws no dots on the lines when the traffic is stilled, as while a playback is paused, and keeps the lines themselves", () => {
+    const frame = playbackFrameFixture(0, shape)
+    const scene = buildTwinScene({ venue: venueFixture(), meta: playbackMetaFixture(shape), frame, selectedNodeId: null })
+
+    const { unmount } = render(<Viewport2D scene={scene} selectedNodeId={null} onSelect={() => undefined} trafficFlowing={false} />)
+
+    expect(document.querySelector("[data-traffic-dot]")).toBeNull()
+    expect(document.querySelector("animateMotion")).toBeNull()
+    // The lines are drawn as they were, in their stations' colours.
+    expect(document.querySelectorAll('[data-layer="access-lines"] [data-access-line]')).toHaveLength(scene.accessLines.length)
+    expect(scene.accessLines.some((line) => line.active)).toBe(true)
+
+    unmount()
+    render(<Viewport2D scene={scene} selectedNodeId={null} onSelect={() => undefined} />)
+
+    // Unless a page stills the traffic, the dots run.
+    expect(document.querySelector("[data-traffic-dot]")).not.toBeNull()
   })
 
   it("rings a terminal in the window it hands over in, and draws a station that is off as off", () => {

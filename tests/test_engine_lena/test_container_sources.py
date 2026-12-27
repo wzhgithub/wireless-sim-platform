@@ -1,10 +1,20 @@
-"""The runner's sources and the image it is built into.
+"""The runner's sources, the two images and the Compose file they are deployed from.
 
-Building the image compiles ns-3 and 5G-LENA, which takes longer than a test run may. What these
-tests do instead:
+Building an image compiles ns-3 and 5G-LENA or downloads several gigabytes, which takes longer
+than a test run may. What these tests do instead:
 
-* they hold the Dockerfile to what makes the container safe to run — built in stages, pinned to
-  two commits, holding one program, run as a user that is not root;
+* they hold the engine's Dockerfile to what makes the container safe to run — built in stages,
+  pinned to two commits, holding one program with the libraries it links, the engine service and
+  Python for it, run as a user that is not root;
+* they hold the gateway's Dockerfile to its two variants (ADR-0016): one build argument chooses
+  one, an image says which it is, neither carries the development tools, and only the variant
+  with the GPU stack gets the sionna extra and the LLVM library. What each variant installs is
+  read from the lock file with the Dockerfile's own export command;
+* they hold the Compose file to asking for a GPU for the gateway only where the variant with the
+  GPU stack is chosen, to starting the gateway with the same settings in both variants and
+  under Kubernetes, and to running the engine as a service of its own beside the gateway, chosen
+  by a profile, without a network or a port, locked down, and sharing one work directory with
+  the gateway (ADR-0016);
 * they hold the runner's sources to the protocol the Python side speaks — all nine commands, the
   handover algorithm, the schedulers and the channel the engine is asked for;
 * they keep the traces the runner writes in step with the platform: the Arrow schemas embedded
@@ -21,19 +31,27 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
 import pytest
+import yaml
 
 from wsim.contracts import (
     CapabilityMismatchError,
     EngineCapabilityManifest,
+    EngineExecutionError,
     FailureReasonCode,
     PacketEventRecord,
     PacketLineage,
 )
 from wsim.contracts.twin import PrbAllocationEntry
-from wsim.engine_lena.protocol import COMMANDS, error_from_envelope
+from wsim.engine_lena.protocol import (
+    COMMANDS,
+    checked_manifest,
+    decode_frame,
+    error_from_envelope,
+)
 from wsim.engine_lena.results import read_prb_trace_parquet
 from wsim.engine_ref import reference_capability_manifest
 from wsim.runtime.trace import TraceEvent, read_event_trace_parquet, read_packet_trace_parquet
@@ -42,6 +60,12 @@ HERE = Path(__file__).parent
 REPOSITORY = HERE.parents[1]
 RUNNER = REPOSITORY / "engine_lena" / "src"
 DOCKERFILE = REPOSITORY / "deploy" / "Dockerfile.ns3-lena"
+GATEWAY_DOCKERFILE = REPOSITORY / "deploy" / "Dockerfile"
+COMPOSE_FILE = REPOSITORY / "deploy" / "compose.yaml"
+KUBERNETES_FILE = REPOSITORY / "deploy" / "kubernetes" / "gateway.yaml"
+
+#: The two variants of the gateway's image (ADR-0016): without and with the GPU stack.
+CPU, GPU = "cpu", "gpu"
 
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 RAW_JSON = re.compile(r'R"JSON\((.*?)\)JSON"', re.DOTALL)
@@ -49,14 +73,14 @@ BASE64 = re.compile(r'"([A-Za-z0-9+/=]+)"')
 
 
 # ---------------------------------------------------------------------------
-# The image
+# The engine's image
 # ---------------------------------------------------------------------------
 
 
-def instructions() -> list[tuple[str, str]]:
-    """Every instruction of the Dockerfile as (keyword, arguments), its continuations joined."""
+def instructions(dockerfile: Path = DOCKERFILE) -> list[tuple[str, str]]:
+    """Every instruction of a Dockerfile as (keyword, arguments), its continuations joined."""
     statements: list[str] = []
-    for line in DOCKERFILE.read_text(encoding="utf-8").splitlines():
+    for line in dockerfile.read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         if line[0].isspace() and statements:
@@ -100,7 +124,15 @@ def test_the_runner_is_built_by_the_build_system_of_ns3_from_the_repository_s_ow
 
     assert "COPY engine_lena/ ns-3/scratch/wsim-lena-runner/" in text
     assert "./ns3 configure" in text
-    assert "./ns3 build scratch_wsim-lena-runner_wsim-lena-runner" in text
+    # Only the runner is built, by the target the build system of ns-3 gives it. The script of
+    # ns-3 cannot be asked for it by that name: it takes the path of a built program instead and
+    # stops ("Target to build does not exist"), which is what an earlier build of this image did.
+    build = next(arguments for keyword, arguments in instructions() if "cmake --build" in arguments)
+    assert (
+        'cmake --build cmake-cache --target scratch_wsim-lena-runner_wsim-lena-runner -j "${JOBS}"'
+        in build
+    )
+    assert "./ns3 build" not in text
     assert "--enable-modules=" in text and ";nr" in text  # only what the engine needs is compiled
     assert "-DWSIM_CPU_ARCH=" in text  # the engine says which architecture it was built for
     # The switches are those the script of ns-3 takes: it has no --no-... switches, and the
@@ -114,21 +146,40 @@ def test_the_runner_is_built_by_the_build_system_of_ns3_from_the_repository_s_ow
     assert "-DWSIM_LENA_VERSION=" in text and "-DWSIM_NS3_VERSION=" in text
 
 
-def test_the_image_that_runs_holds_the_runner_and_the_c_runtime_and_nothing_of_the_build() -> None:
+def test_the_image_that_runs_holds_the_runner_and_the_libraries_it_links_and_nothing_else() -> None:
+    text = DOCKERFILE.read_text(encoding="utf-8")
     lines = instructions()
     runtime_start = max(index for index, (keyword, _) in enumerate(lines) if keyword == "FROM")
     runtime = lines[runtime_start:]
 
+    # ns-3 names a program it builds after its own release: the target it builds for the runner
+    # comes out of ./ns3 build as ns3.<release>-wsim-lena-runner, not under the target's name.
+    tag = re.search(r"^ARG NS3_TAG=(\S+)", text, re.MULTILINE)
+    assert tag is not None
+    built_as = f"ns{tag.group(1).removeprefix('ns-').replace('-', '.')}-wsim-lena-runner"
+    supervisor = (REPOSITORY / "engine_lena" / "src" / "wsim_lena_supervisor.py").read_text(
+        encoding="utf-8"
+    )
     copied = [rest for keyword, rest in runtime if keyword == "COPY"]
     assert copied == [
-        "--from=build /opt/ns-3/build/wsim-lena-runner/wsim-lena-runner"
-        " /usr/local/bin/wsim-lena-runner"
+        f"--from=build /opt/ns-3/build/wsim-lena-runner/{built_as} /usr/local/bin/wsim-lena-runner",
+        # The runner links the shared libraries of ns-3 and 5G-LENA. They stay where they were
+        # built, and the runner is told to look there.
+        "--from=build /opt/ns-3/build/lib/ /opt/ns-3/build/lib/",
+        # The engine service (ADR-0016): the repository's program, whole.
+        "engine_lena/src/wsim_lena_supervisor.py /usr/local/lib/wsim/wsim_lena_supervisor.py",
     ]
+    assert "class Supervisor" in supervisor and "def main(" in supervisor  # and not a stub
+    assert [
+        rest for keyword, rest in runtime if keyword == "ENV" and "LD_LIBRARY_PATH" in rest
+    ] == ["LD_LIBRARY_PATH=/opt/ns-3/build/lib"]
     installed = " ".join(rest for keyword, rest in runtime if keyword == "RUN")
     assert "libstdc++6" in installed
     assert "--no-install-recommends" in installed and "rm -rf /var/lib/apt/lists/*" in installed
-    for tool in ("build-essential", "cmake", "git", "g++", "python3"):
+    for tool in ("build-essential", "cmake", "git", "g++", "pip", "python3-venv"):
         assert tool not in installed
+    # The runner's C++ runtime, and Python for the engine service (ADR-0016); nothing more.
+    assert "apt-get install -y --no-install-recommends libstdc++6 python3" in installed
 
 
 def test_the_engine_runs_as_a_user_that_is_not_root() -> None:
@@ -144,17 +195,397 @@ def test_the_engine_runs_as_a_user_that_is_not_root() -> None:
     assert "--shell /usr/sbin/nologin" in created
 
 
-def test_the_engine_is_started_through_the_entry_point_and_never_through_a_shell() -> None:
+def test_the_image_s_entry_point_is_the_engine_service_which_becomes_the_runner_when_asked() -> (
+    None
+):
+    """The image starts the engine service (ADR-0016), in Python and isolated from the work
+    directory; started with the runner's arguments, the service becomes the runner, so that one
+    container per run still works from this image. Never through a shell."""
     entrypoints = [rest for keyword, rest in instructions() if keyword == "ENTRYPOINT"]
 
-    assert entrypoints == ['["/usr/local/bin/wsim-lena-runner"]']
+    assert entrypoints == ['["python3", "-I", "/usr/local/lib/wsim/wsim_lena_supervisor.py"]']
     assert not any(keyword in {"CMD", "SHELL"} for keyword, _ in instructions())
+    service = (REPOSITORY / "engine_lena" / "src" / "wsim_lena_supervisor.py").read_text(
+        encoding="utf-8"
+    )
+    assert "os.execv(DEFAULT_RUNNER, [DEFAULT_RUNNER, *arguments])" in service
+    assert service.count("DEFAULT_RUNNER = ") == 1
+
+
+def test_the_image_gives_the_engine_service_a_work_directory_that_is_the_engine_user_s_own() -> (
+    None
+):
+    """The gateway and the engine service exchange the files of a run through a work directory
+    both mount (ADR-0016). A new volume takes the ownership of the directory it is mounted over,
+    so the directory is the engine user's own in the image."""
+    lines = instructions()
+    runtime_start = max(index for index, (keyword, _) in enumerate(lines) if keyword == "FROM")
+    runtime = lines[runtime_start:]
+    created = " ".join(rest for keyword, rest in runtime if keyword == "RUN")
+
+    assert "mkdir -p /work/in /work/out /var/lib/wsim-engine" in created
+    assert "chown -R wsim:wsim /work /var/lib/wsim-engine" in created
 
 
 def test_the_image_says_which_license_its_engine_is_under() -> None:
     labels = " ".join(rest for keyword, rest in instructions() if keyword == "LABEL")
 
     assert "GPL-2.0-only" in labels
+
+
+# ---------------------------------------------------------------------------
+# The gateway's image
+# ---------------------------------------------------------------------------
+
+#: The development tools of the repository's lock file, which belong to no image.
+DEVELOPMENT_TOOLS = {
+    "pytest",
+    "pytest-asyncio",
+    "pytest-repeat",
+    "mypy",
+    "mypy-extensions",
+    "ruff",
+    "types-jsonschema",
+    "types-pyyaml",
+}
+
+#: What the GPU stack is made of (ADR-0016).
+GPU_STACK = {"sionna", "sionna-rt", "mitsuba", "drjit", "torch"}
+
+
+def gateway_installation() -> str:
+    """The one instruction of the gateway's Dockerfile that installs the packages."""
+    return next(
+        rest
+        for keyword, rest in instructions(GATEWAY_DOCKERFILE)
+        if keyword == "RUN" and "uv export" in rest
+    )
+
+
+def gateway_variants() -> dict[str, dict[str, str]]:
+    """What the choice of the variant sets for each of them: the packages of Debian and the
+    extras of the export, as the case statement of the installation names them."""
+    choice = re.search(r"case .*? in (.*) esac", gateway_installation(), re.DOTALL)
+    assert choice is not None
+    return {
+        variant: dict(re.findall(r'(\w+)="([^"]*)"', body))
+        for variant, body in re.findall(rf"({CPU}|{GPU})\)(.*?);;", choice.group(1), re.DOTALL)
+    }
+
+
+def test_the_gateway_image_comes_in_two_variants_and_one_build_argument_chooses_between_them() -> (
+    None
+):
+    text = GATEWAY_DOCKERFILE.read_text(encoding="utf-8")
+    arguments = dict(re.findall(r"^ARG\s+(\w+)(?:=(\S+))?\s*$", text, re.MULTILINE))
+
+    assert arguments["WSIM_VARIANT"] == CPU  # built without the GPU stack unless asked otherwise
+    labels = " ".join(
+        rest for keyword, rest in instructions(GATEWAY_DOCKERFILE) if keyword == "LABEL"
+    )
+    assert 'io.wsim.variant="${WSIM_VARIANT}"' in labels  # an image says which variant it is
+    choice = re.search(r"case .*? in (.*) esac", gateway_installation(), re.DOTALL)
+    assert choice is not None
+    assert set(gateway_variants()) == {CPU, GPU}
+    refused = re.search(r"\*\)(.*?);;", choice.group(1), re.DOTALL)
+    assert refused is not None and "exit 1" in refused.group(1)  # any other value stops the build
+
+
+def test_only_the_variant_with_the_gpu_stack_gets_the_sionna_extra_and_dr_jit_s_libraries() -> None:
+    variants = gateway_variants()
+
+    assert variants[CPU] == {"system_packages": "", "extra": ""}  # nothing beyond the platform
+    assert variants[GPU]["extra"] == "--extra sionna"
+    packages = set(variants[GPU]["system_packages"].split())
+    # Dr.Jit loads the LLVM library to trace on a CPU: version 15 or later (ADR-0016).
+    llvm = [package for package in packages if package.startswith("libllvm")]
+    assert len(llvm) == 1 and int(llvm[0].removeprefix("libllvm")) >= 15
+    # Dr.Jit's thread library is linked to libatomic, which the image of Python does not hold:
+    # without it Dr.Jit, and with it Sionna RT, does not import at all.
+    assert "libatomic1" in packages
+
+
+def test_no_variant_of_the_gateway_installs_the_development_tools() -> None:
+    export = re.search(r"uv export ([^>]*)>", gateway_installation())
+    assert export is not None
+    flags = export.group(1).split()
+
+    assert {"--frozen", "--no-emit-project", "--no-dev"} <= set(flags)
+    assert not {"--all-groups", "--all-extras", "--group"} & set(flags)
+    assert "${extra}" in flags  # the one extra is the variant's, and no other is named
+
+
+def shell_words(flag: str, extra: str) -> list[str]:
+    """The words a flag of the export stands for once the variant's extra is put in its place."""
+    return extra.split() if flag == "${extra}" else [flag]
+
+
+def test_what_each_variant_of_the_gateway_installs_is_what_the_lock_file_pins_for_it() -> None:
+    """The export command of the Dockerfile, run for each variant on the repository's lock file:
+    what the image installs is exactly what comes out of it."""
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("uv is not on this host: the image's packages are checked by its build")
+    export = re.search(r"uv export ([^>]*)>", gateway_installation())
+    assert export is not None
+    flags = export.group(1).split()
+    variants = gateway_variants()
+
+    installed: dict[str, set[str]] = {}
+    for variant in (CPU, GPU):
+        command = [
+            uv,
+            "export",
+            # The extra stands for its words, as an unquoted expansion does to the shell: none
+            # at all where the variant has none.
+            *(word for flag in flags for word in shell_words(flag, variants[variant]["extra"])),
+            "--no-hashes",
+            "--no-annotate",
+            "--no-header",
+        ]
+        done = subprocess.run(
+            command, cwd=REPOSITORY, capture_output=True, text=True, timeout=120, check=True
+        )
+        installed[variant] = {line.split("==")[0].strip() for line in done.stdout.splitlines()}
+
+    platform = {"fastapi", "uvicorn", "pyarrow", "numpy", "pydantic", "typer", "websockets"}
+    assert platform <= installed[CPU]
+    assert not installed[CPU] & DEVELOPMENT_TOOLS  # what the platform needs, and no tool of ours
+    assert not installed[CPU] & GPU_STACK
+    assert DEVELOPMENT_TOOLS.isdisjoint(installed[GPU])
+    assert installed[GPU] >= GPU_STACK  # Sionna RT, Mitsuba, Dr.Jit and PyTorch
+    assert installed[CPU] <= installed[GPU]  # the gpu variant is the other one and the GPU stack
+
+
+def test_nothing_of_the_installation_is_left_in_either_variant_of_the_gateway() -> None:
+    installation = gateway_installation()
+
+    # Removed in the layer that installed them, so that no variant carries them at all.
+    for removal in (
+        "rm -rf wsim plugins_examples presets_examples pyproject.toml uv.lock README.md",
+        "rm -f /usr/local/bin/uv",
+        "rm -rf /root/.cache/uv",
+    ):
+        assert removal in installation
+
+
+# ---------------------------------------------------------------------------
+# The Compose file
+# ---------------------------------------------------------------------------
+
+#: What sets one variant of the gateway apart from the other in the Compose file.
+VARIANT_KEYS = {"profiles", "image", "build", "deploy"}
+
+#: The profile that chooses the engine service (ADR-0016), and nothing else does.
+ENGINE = "engine"
+
+#: Where the gateway and the engine service both mount the work directory they exchange the
+#: files of a run through, and the service's socket file in it.
+ENGINE_WORK_DIR = "/var/lib/wsim-engine"
+ENGINE_SOCKET = ENGINE_WORK_DIR + "/engine.sock"
+
+
+def compose_services() -> dict[str, dict[str, Any]]:
+    document: dict[str, Any] = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
+    services: dict[str, dict[str, Any]] = document["services"]
+    return services
+
+
+def gateways(services: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The two variants of the gateway, by their profiles; the engine service is neither."""
+    return {
+        name: service
+        for name, service in services.items()
+        if {CPU, GPU} & set(service.get("profiles", []))
+    }
+
+
+def engine_service(services: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    return services["engine"]
+
+
+def devices_asked_for(service: dict[str, Any]) -> list[dict[str, Any]]:
+    """The devices a service reserves or hands in, wherever in its definition they are."""
+    resources = service.get("deploy", {}).get("resources", {})
+    reserved = resources.get("reservations", {}).get("devices", [])
+    return [*reserved, *service.get("devices", [])]
+
+
+def mounts_of(service: dict[str, Any]) -> dict[str, str]:
+    """A service's volumes by the path they are mounted at, with each setting at its default."""
+    return {item.split(":")[1]: item.split(":")[0] for item in with_defaults(service["volumes"])}
+
+
+def test_the_gateway_asks_for_a_gpu_only_where_the_variant_with_the_gpu_stack_is_chosen() -> None:
+    services = compose_services()
+    variants = gateways(services)
+
+    with_gpu = [name for name, service in variants.items() if devices_asked_for(service)]
+    without = [name for name, service in variants.items() if not devices_asked_for(service)]
+    assert len(variants) == 2 and len(with_gpu) == 1 and len(without) == 1
+    reservation = devices_asked_for(variants[with_gpu[0]])
+    assert [device["driver"] for device in reservation] == ["nvidia"]
+    assert ["gpu"] in [device["capabilities"] for device in reservation]
+    for service in services.values():
+        assert "nvidia" not in service.get("runtime", "")  # a runtime is another way to ask
+    for name in without:
+        assert "deploy" not in variants[name]  # the other variant reserves nothing at all
+    assert not devices_asked_for(engine_service(services))  # and the engine reserves none
+
+
+def test_each_variant_of_the_gateway_is_chosen_by_a_profile_of_its_own_and_never_both() -> None:
+    variants = gateways(compose_services())
+
+    profiles = {name: service["profiles"] for name, service in variants.items()}
+    assert sorted(profiles.values()) == [[CPU], [GPU]]  # no variant runs unless it is chosen
+    for service in variants.values():
+        assert service["profiles"] == [GPU if devices_asked_for(service) else CPU]
+
+
+def test_each_variant_of_the_gateway_runs_the_image_of_that_variant() -> None:
+    for service in gateways(compose_services()).values():
+        variant = service["profiles"][0]
+        # Without WSIM_IMAGE, each variant runs the image the README builds for it.
+        tag = "local" if variant == CPU else GPU
+        assert service["image"] == "${WSIM_IMAGE:-wsim-gateway:" + tag + "}"
+        build = service["build"]
+        assert (build["context"], build["dockerfile"]) == ("..", "deploy/Dockerfile")
+        assert build["args"]["WSIM_VARIANT"] == variant  # built as the variant that runs
+        assert (build["args"]["TARGETARCH"], build["args"]["BUILDARCH"]) == ("amd64", "amd64")
+
+
+def with_defaults(value: Any) -> Any:
+    """A setting of the Compose file with each variable replaced by its default, as a server
+    that has no .env gets it."""
+    if isinstance(value, list):
+        return [with_defaults(item) for item in value]
+    if isinstance(value, dict):
+        return {key: with_defaults(item) for key, item in value.items()}
+    if isinstance(value, str):
+        return re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", value)
+    return value
+
+
+def kubernetes_command() -> list[str]:
+    """The command line the gateway is started with under Kubernetes: the arguments of its
+    container, with the settings of the ConfigMap put in place of their names."""
+    documents = list(yaml.safe_load_all(KUBERNETES_FILE.read_text(encoding="utf-8")))
+    settings = next(doc["data"] for doc in documents if doc["kind"] == "ConfigMap")
+    deployment = next(doc for doc in documents if doc["kind"] == "Deployment")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    return [
+        re.sub(r"\$\((\w+)\)", lambda match: settings[match.group(1)], arg)
+        for arg in container["args"]
+    ]
+
+
+def engine_service_settings(command: list[str]) -> tuple[list[str], list[str]]:
+    """A gateway's command line without the two settings that name the engine service, and those
+    two settings as they were given."""
+    kept: list[str] = []
+    named: list[str] = []
+    index = 0
+    while index < len(command):
+        if (
+            command[index] == "--lena-socket"
+            and index + 2 < len(command)
+            and command[index + 2] == "--lena-work-dir"
+        ):
+            named = command[index : index + 4]
+            index += 4
+            continue
+        kept.append(command[index])
+        index += 1
+    return kept, named
+
+
+def test_the_gateway_is_started_with_the_same_settings_in_both_variants_and_under_kubernetes() -> (
+    None
+):
+    variants = gateways(compose_services())
+
+    settings = {
+        name: {key: item for key, item in service.items() if key not in VARIANT_KEYS}
+        for name, service in variants.items()
+    }
+    assert len({json.dumps(value, sort_keys=True) for value in settings.values()}) == 1
+    line = with_defaults(next(iter(settings.values()))["command"])
+    composed, named = engine_service_settings(line)
+    # The gateway always names the engine service (ADR-0016): the service is what may be absent,
+    # and then jobs that ask for the engine are refused. What the installer renders for
+    # Kubernetes names it the same way, or names nothing until the engine is installed there.
+    under_kubernetes, kubernetes_named = engine_service_settings(kubernetes_command())
+    assert composed == under_kubernetes
+    assert named == ["--lena-socket", ENGINE_SOCKET, "--lena-work-dir", ENGINE_WORK_DIR]
+    assert kubernetes_named in ([], named)
+
+
+# The engine as a service of its own (ADR-0016)
+
+
+def test_the_engine_is_a_service_of_its_own_chosen_by_a_profile_of_its_own() -> None:
+    services = compose_services()
+
+    assert set(services) == {"gateway", "gateway-gpu", "engine"}
+    engine = engine_service(services)
+    assert engine["profiles"] == [ENGINE]
+    assert all(ENGINE not in service.get("profiles", []) for service in gateways(services).values())
+    # Without WSIM_ENGINE_IMAGE it runs the image the README builds; the image is built for the
+    # server's architecture, as the gateway's are.
+    assert engine["image"] == "${WSIM_ENGINE_IMAGE:-wsim/ns3-lena:5.4}"
+    assert (engine["build"]["context"], engine["build"]["dockerfile"]) == (
+        "..",
+        "deploy/Dockerfile.ns3-lena",
+    )
+    assert engine["build"]["args"]["TARGETARCH"] == "amd64"
+    # The gateway starts after it where it is chosen, and does not wait for it where it is not.
+    for service in gateways(services).values():
+        assert service["depends_on"]["engine"] == {
+            "condition": "service_started",
+            "required": False,
+        }
+
+
+def test_the_engine_service_has_no_network_and_publishes_no_port() -> None:
+    engine = engine_service(compose_services())
+
+    assert engine["network_mode"] == "none"
+    assert "ports" not in engine and "networks" not in engine and "expose" not in engine
+
+
+def test_the_engine_service_and_the_gateway_share_one_work_directory_and_nothing_else() -> None:
+    services = compose_services()
+    engine_mounts = mounts_of(engine_service(services))
+
+    assert engine_mounts == {ENGINE_WORK_DIR: "wsim-engine-work"}
+    for service in gateways(services).values():
+        mounts = mounts_of(service)
+        # The gateway mounts the work directory at the same path, beside its own store; the
+        # engine sees nothing of the store.
+        assert mounts == {"/var/lib/wsim": "wsim-store", ENGINE_WORK_DIR: "wsim-engine-work"}
+    # The service's socket is in that directory, which is how the gateway reaches the engine.
+    command = with_defaults(engine_service(services)["command"])
+    assert command == ["serve", "--work-dir", ENGINE_WORK_DIR]
+
+
+def test_the_engine_service_is_locked_down_and_runs_as_the_gateway_does() -> None:
+    engine = engine_service(compose_services())
+    gateway = next(iter(gateways(compose_services()).values()))
+
+    # The user the gateway's image runs as: each must read what the other writes in the work
+    # directory (deploy/Dockerfile, ``useradd --uid 10001``).
+    assert engine["user"] == "10001:10001"
+    assert engine["read_only"] is True
+    assert engine["cap_drop"] == ["ALL"]
+    assert engine["security_opt"] == ["no-new-privileges:true"]
+    assert engine["security_opt"] == gateway["security_opt"]
+    assert "privileged" not in engine
+    # Whether it answers is asked on its socket; no port is opened for it.
+    assert engine["healthcheck"]["test"][1:4] == ["python3", "-I", "-c"]
+    assert ENGINE_SOCKET in engine["healthcheck"]["test"][-1]
+    # The work directory holds nothing that must survive: it is not the store.
+    document = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
+    assert set(document["volumes"]) == {"wsim-store", "wsim-engine-work"}
 
 
 # ---------------------------------------------------------------------------
@@ -179,10 +610,14 @@ def test_the_runner_has_the_files_the_build_and_the_bridge_are_made_of() -> None
         "sha256.hpp",
         "sinr.hpp",
         "wsim_lena_runner.cpp",
+        "wsim_lena_supervisor.py",
     ]
     build_file = (REPOSITORY / "engine_lena" / "CMakeLists.txt").read_text(encoding="utf-8")
     for name in ("protocol.hpp", "run_parameters.hpp", "sinr.hpp", "nr_bridge.hpp", "runner.hpp"):
         assert f"${{wsim_lena_src}}/{name}" in build_file  # every header is part of the build
+    # The supervisor is the engine service (ADR-0016), a program of Python that the image starts;
+    # it is copied into the image whole and is nothing for the compiler.
+    assert "wsim_lena_supervisor" not in build_file
     assert (REPOSITORY / "engine_lena" / "CMakeLists.txt").is_file()
     assert not (REPOSITORY / "engine_lena" / "src" / "CMakeLists.txt").exists()
 
@@ -198,6 +633,23 @@ def test_every_command_of_the_protocol_has_its_handler_in_the_runner() -> None:
     assert built.count("runner.handle(request)") == 1
     for frame in ("make_answer", "make_refusal"):
         assert frame in built
+
+
+def test_the_runner_carries_the_manifest_of_its_capability_answer_under_manifest() -> None:
+    """The platform reads the answer to ``capability`` through ``checked_manifest``, which takes
+    the manifest from the member ``manifest`` of the answer (wsim/engine_lena/protocol.py). The
+    runner once returned the manifest as the whole answer, which the platform refuses (ADR-0016)."""
+    handlers = source("runner.hpp")
+    dispatch = re.search(r"Json handle\(const Json& request\) \{(.*?)\n  \}", handlers, re.DOTALL)
+    handler = re.search(r"Json capability\(const Json& [^)]*\) \{(.*?)\n  \}", handlers, re.DOTALL)
+
+    assert dispatch is not None and handler is not None
+    assert 'if (name == "capability") return capability(request);' in dispatch.group(1)
+    assert (
+        'answer.set("manifest", manifest::capability_manifest(cpu_arch_, lena_version_));'
+        in handler.group(1)
+    )
+    assert "return manifest::capability_manifest(" not in handlers  # never the bare manifest again
 
 
 def test_the_runner_is_started_as_the_platform_starts_it() -> None:
@@ -494,6 +946,36 @@ def test_the_greeting_compares_the_seed_as_the_exact_integer_it_is(runner_progra
     # The seed comes back as the same integer, which Python reads without loss.
     assert json.loads(units["greeting_answer"]) == {"seed": largest}
     assert units["greeting_answer"] == json.dumps({"seed": largest}, separators=(",", ":"))
+
+
+def test_the_capability_answer_the_runner_writes_is_read_by_the_platform_as_its_manifest(
+    runner_program: Path,
+) -> None:
+    """Both ends of the handshake, on one wire: the runner's answer, compiled from its own JSON
+    and manifest, and the platform's reader of it."""
+    units = runner_units(runner_program)
+
+    frame = decode_frame(units["capability_answer"].encode("utf-8"))
+
+    assert [key for key in frame if key != "manifest"] == ["ok", "req_id"]  # nothing else beside
+    assert frame["req_id"] == 2 and frame["ok"] is True
+    manifest = checked_manifest(frame)
+    assert (manifest.engine_capability_api, manifest.cpu_arch) == ("1.1.0", "linux/amd64")
+    assert manifest.ns3_baseline_id == "ns3-5g-lena-v5.4"
+
+
+def test_the_bare_manifest_the_runner_once_answered_with_is_refused_by_the_platform(
+    runner_program: Path,
+) -> None:
+    units = runner_units(runner_program)
+
+    bare = decode_frame(units["bare_manifest_answer"].encode("utf-8"))
+    assert "engine_capability_api" in bare and "manifest" not in bare
+
+    with pytest.raises(EngineExecutionError) as refused:
+        checked_manifest(bare)
+
+    assert refused.value.details["violation"] == "manifest_not_nested"
 
 
 def test_the_handover_parameters_a_scenario_declares_are_read(runner_program: Path) -> None:

@@ -264,3 +264,56 @@ describe("the page of one job", () => {
     expect(screen.queryByRole("region", { name: "作业信息" })).toBeNull()
   })
 })
+
+describe("the page of one job's layout", () => {
+  it("sets the job's facts in one strip, makes the way to the results the page's main action, and sets it beside the way to reproduce the run", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveJob(
+      gateway,
+      jobFixture({
+        job_kind: "single_run",
+        status: "succeeded",
+        result: runResultFixture({ run_id: "run-9", scenario_id: "scenario-p2p" }),
+      }),
+    )
+    renderPageAt(gateway, "/jobs/job-1")
+
+    const summary = await screen.findByRole("region", { name: "作业信息" })
+    // Each fact is a value under its name, in one strip.
+    expect(within(summary).getByText("类型").closest("dl")?.className.split(" ")).toContain("is-stacked")
+
+    const product = screen.getByRole("region", { name: "运行产物" })
+    const link = within(product).getByRole("link", { name: "查看运行结果" })
+    // Still a link, drawn as the action the page mainly offers.
+    expect(link.className.split(" ")).toEqual(expect.arrayContaining(["bg-primary", "text-primary-foreground"]))
+
+    // What the job produced and the way to reproduce it are two short blocks, side by side.
+    const reproduce = screen.getByRole("region", { name: "复现此运行" })
+    expect(product.parentElement).toBe(reproduce.parentElement)
+    expect(product.parentElement!.className).toContain("xl:grid-cols-2")
+  })
+
+  it("gives the facts that carry a name a machine gave — the scenario and the target — the room the short facts leave on a wide window", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveJob(
+      gateway,
+      jobFixture({
+        job_kind: "single_run",
+        status: "succeeded",
+        target_ref_id: "run-0123456789abcdef0123456789abcdef",
+        result: runResultFixture({ run_id: "run-0123456789abcdef0123456789abcdef", scenario_id: "binjiang-park-evening-rush-hour" }),
+      }),
+    )
+    renderPageAt(gateway, "/jobs/job-1")
+
+    const summary = await screen.findByRole("region", { name: "作业信息" })
+    const strip = within(summary).getByText("类型").closest("dl")!
+    // Five facts in the order the page lists them; on a wide window the strip names five tracks,
+    // and the two a long name stands in are the ones that stretch — a short fact keeps the width
+    // of its own value, so no name is folded into a narrow column beside them.
+    const template = /(?:^|\s)xl:grid-cols-\[([^\]]+)\]/.exec(strip.className)?.[1] ?? ""
+    const tracks = template.split("_")
+    expect(tracks).toHaveLength(5)
+    expect(tracks.map((track) => track.endsWith("fr)"))).toEqual([false, false, true, false, true])
+  })
+})

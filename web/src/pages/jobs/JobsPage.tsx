@@ -38,17 +38,21 @@ export const JOBS_PAGE_SIZE = 50
 /** How often the page asks again while a job is pending or running. */
 export const JOBS_REFRESH_INTERVAL_MS = 2000
 
-/** The listing's columns, in the order the rows give their cells; the widths keep the
- * scenario's name the widest word of the row and the other columns the room they need. */
+/** The listing's columns, in the order the rows give their cells. The four that hold one short
+ * value are only as wide as it (`w-px` on the header, the value kept on one line); the scenario's
+ * name has the room the panel has left, and breaks wherever it must when that is not enough for
+ * it on one line — so the table is never wider than its panel, and the row's status and its way to
+ * the job stay in view on a narrow window. */
 const JOB_COLUMNS: readonly DataTableColumnLike[] = [
   { label: "场景" },
-  { label: "类型", className: "w-24" },
-  { label: "状态", className: "w-32" },
-  { label: "提交时间", className: "w-44" },
-  { label: "操作", className: "w-20" },
+  { label: "类型", className: "w-px" },
+  { label: "状态", className: "w-px" },
+  { label: "提交时间", className: "w-px" },
+  { label: "操作", className: "w-px" },
 ]
 
-/** The numbers the page leads with, counted from the loaded listing. */
+/** The numbers the page counts, in one compact row between its heading and the list: the list is
+ * what a person comes for, and stays the first block under the heading. */
 function JobStats({ jobs }: { jobs: JobResource[] }): ReactElement {
   const counts = useMemo(() => {
     const tally = { running: 0, pending: 0, succeeded: 0, failed: 0 }
@@ -61,10 +65,10 @@ function JobStats({ jobs }: { jobs: JobResource[] }): ReactElement {
   }, [jobs])
   return (
     <StatGrid note="统计范围为已加载的作业；已取消的作业不计入。">
-      <StatCard label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
-      <StatCard label="排队中" value={formatCount(counts.pending)} icon={<Hourglass />} tone="warning" />
-      <StatCard label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
-      <StatCard label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
+      <StatCard inline label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
+      <StatCard inline label="排队中" value={formatCount(counts.pending)} icon={<Hourglass />} tone="warning" />
+      <StatCard inline label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
+      <StatCard inline label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
     </StatGrid>
   )
 }
@@ -151,12 +155,16 @@ export function JobsPage(): ReactElement {
       )}
       {jobs !== null && jobs.length > 0 && (
         <>
-          <JobStats jobs={jobs} />
-          <DataTable caption="作业" columns={JOB_COLUMNS} tableClassName="jobs-table">
-            {jobs.map((job) => (
-              <JobRow key={job.job_id} job={job} />
-            ))}
-          </DataTable>
+          {/* The counts and the list are one block: a tally of what the list holds, and the list
+              itself a step under it. */}
+          <div className="flex min-w-0 flex-col gap-4">
+            <JobStats jobs={jobs} />
+            <DataTable caption="作业" columns={JOB_COLUMNS} tableClassName="jobs-table">
+              {jobs.map((job) => (
+                <JobRow key={job.job_id} job={job} />
+              ))}
+            </DataTable>
+          </div>
         </>
       )}
       {hasMore && (
@@ -178,7 +186,10 @@ function JobRow({ job }: { job: JobResource }): ReactElement {
   const scenario = jobScenarioId(job)
   return (
     <tr>
-      <td className={scenario === null ? undefined : "font-medium"}>
+      {/* The scenario's name is the one that gives way when the panel has no room for it on one
+          line: it is a name a machine gave, and breaks wherever it must (the stylesheet's rule for
+          `cell-name`), where every other cell keeps its one value whole. */}
+      <td className={scenario === null ? undefined : "cell-name font-medium"}>
         {scenario === null ? <FaintDash /> : scenario}
       </td>
       <td>

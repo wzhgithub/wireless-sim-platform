@@ -24,6 +24,7 @@ import type { BiasRegressionResponseJson, CoverageDeltaResponseJson, CoverageFie
 import type { TwinVenueJson } from "../api/types"
 import { computeCoverage, coverageDelta, fitMeasuredBias, workbenchErrorMessage } from "./workbenchApi"
 import { coverageGridFor } from "./liveEditModel"
+import { COVERAGE_SOURCE_WORD } from "../shared/coverageSource"
 import type { WorkbenchDraft } from "./liveEditModel"
 
 /** Which field the plan draws. */
@@ -102,13 +103,9 @@ const START: State = {
   precomputedId: null,
 }
 
-/** How the gateway names where a field came from, in the console's words. */
-export const COVERAGE_SOURCE_WORD: Readonly<Record<string, string>> = {
-  builtin_ray_caster: "内置射线追踪",
-  sionna_rt: "Sionna RT",
-  measured: "实测",
-  measured_calibrated: "实测校准",
-}
+
+/** How the gateway names where a field came from: the console's one table of those words, kept where the pages have taken them. */
+export { COVERAGE_SOURCE_WORD }
 
 /** The venue's measured walks, by id, as its document lists them. */
 export const walkIdsOf = (venue: TwinVenueJson | null): readonly string[] =>

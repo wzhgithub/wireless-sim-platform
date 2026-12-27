@@ -2,10 +2,17 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { StrictMode, useState } from "react"
 import type { ReactElement } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { playbackMetaFixture, venueFixture } from "../api/twinFixtures"
+import { playbackFrameFixture, playbackMetaFixture, venueFixture } from "../api/twinFixtures"
+import { chartThemeFor } from "../../ui/chartTheme"
 import { buildTwinScene } from "../shared/twinScene"
+import type { CoverageFieldResponseJson } from "../api/types"
+import { coverageColour } from "../shared/coverageColours"
 import { fitView } from "../viewport2d/projection"
+import { coverageOfField } from "./coverageOverlay"
+import type { CoverageOverlaySpec } from "./coverageOverlay"
+import type { TwinScene } from "../shared/twinScene"
 import { TwinScene3D } from "./TwinScene3D"
+import { pixelRatioFor } from "./SceneCanvas"
 import { useCameraControls } from "./cameraControls"
 import type { CameraControls } from "./cameraControls"
 import { Viewport3D } from "./Viewport3D"
@@ -26,20 +33,23 @@ const scene = buildTwinScene({
 let camera: CameraControls | null = null
 
 /** The viewport with the camera controls a page keeps, and what the page chose. */
-function Harness({ onSelect }: { readonly onSelect?: (nodeId: string | null) => void }): ReactElement {
+function Harness({ onSelect, coverage, onScene, scene: shown = scene, trafficFlowing }: { readonly onSelect?: (nodeId: string | null) => void; readonly coverage?: CoverageOverlaySpec | null; readonly onScene?: (made: TwinScene3D) => void; readonly scene?: TwinScene; readonly trafficFlowing?: boolean }): ReactElement {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const controls = useCameraControls(selectedNodeId)
   camera = controls
   return (
     <>
       <Viewport3D
-        scene={scene}
+        scene={shown}
         selectedNodeId={selectedNodeId}
         onSelect={(nodeId) => {
           setSelectedNodeId(nodeId)
           onSelect?.(nodeId)
         }}
         camera={controls}
+        coverage={coverage}
+        trafficFlowing={trafficFlowing}
+        onScene={onScene}
       />
       <output aria-label="相机指令">{`${controls.order.preset}#${controls.order.serial}`}</output>
     </>
@@ -136,6 +146,21 @@ describe("the 3D viewport where WebGL is not to be had", () => {
     expect(viewport.getAttribute("data-mode")).toBe("compat")
     expect(within(viewport).getByRole("application", { name: "场所平面图" })).toBeDefined()
     expect(within(viewport).getByRole("status", { name: "视图状态" }).textContent).toContain("WebGL")
+  })
+
+  it("stills the dots on the plan's lines too when the traffic is stilled, as while a playback is paused", () => {
+    // A window in which the terminals carried traffic: its lines have dots.
+    const flowing = buildTwinScene({ venue: venueFixture(), meta: playbackMetaFixture({ stationCount: 2, terminalCount: 6 }), frame: playbackFrameFixture(0, { stationCount: 2, terminalCount: 6 }), selectedNodeId: null })
+    const first = render(<Harness scene={flowing} />)
+    expect(document.querySelector("[data-traffic-dot]")).not.toBeNull()
+
+    first.unmount()
+    render(<Harness scene={flowing} trafficFlowing={false} />)
+
+    expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("compat")
+    expect(document.querySelector("[data-traffic-dot]")).toBeNull()
+    // The lines themselves stay.
+    expect(document.querySelectorAll('[data-layer="access-lines"] [data-access-line]')).toHaveLength(flowing.accessLines.length)
   })
 
   it("asks for no WebGL context anywhere, neither for the view nor for a small view shown beside it", () => {
@@ -239,24 +264,26 @@ describe("the 3D viewport where WebGL is not to be had", () => {
   })
 })
 
-describe("the 3D viewport where WebGL is to be had", () => {
-  let askedOf: HTMLCanvasElement[] = []
+/** The canvases the WebGL stand-in was asked of. */
+let askedOf: HTMLCanvasElement[] = []
 
-  beforeEach(() => {
-    // A browser that knows WebGL at all defines these; the context itself is the stand-in below.
-    vi.stubGlobal("WebGLRenderingContext", function WebGLRenderingContext() {})
-    vi.stubGlobal("WebGL2RenderingContext", function WebGL2RenderingContext() {})
-    askedOf = []
-    contextsReleased = 0
-    // The stand-in answers for WebGL, and remembers which canvas asked; anything else has no context.
-    HTMLCanvasElement.prototype.getContext = function getContext(this: HTMLCanvasElement, kind: string) {
-      if (kind === "webgl2" || kind === "webgl") {
-        askedOf.push(this)
-        return fakeContext()
-      }
-      return null
-    } as unknown as HTMLCanvasElement["getContext"]
-  })
+/** A browser that knows WebGL: its classes are defined, and each canvas that asks is answered by the stand-in context. */
+function stubWebGL(): void {
+  vi.stubGlobal("WebGLRenderingContext", function WebGLRenderingContext() {})
+  vi.stubGlobal("WebGL2RenderingContext", function WebGL2RenderingContext() {})
+  askedOf = []
+  contextsReleased = 0
+  HTMLCanvasElement.prototype.getContext = function getContext(this: HTMLCanvasElement, kind: string) {
+    if (kind === "webgl2" || kind === "webgl") {
+      askedOf.push(this)
+      return fakeContext()
+    }
+    return null
+  } as unknown as HTMLCanvasElement["getContext"]
+}
+
+describe("the 3D viewport where WebGL is to be had", () => {
+  beforeEach(stubWebGL)
 
   it("opens a WebGL context only for a canvas that is drawn on: one for the view, and one more for a small view once shown", async () => {
     render(<Harness />)
@@ -354,6 +381,135 @@ describe("the 3D viewport where WebGL is to be had", () => {
     await waitFor(() => expect(compass.textContent).toContain("45°"), { timeout: 6000 })
   }, 20000)
 })
+
+/** A coverage field over the middle of the laboratory: four points of reference-signal power, ten metres apart. */
+function fieldFixture(): CoverageFieldResponseJson {
+  return {
+    field_id: "field-1",
+    venue_id: "lab-studio",
+    venue_version: "1.0.0",
+    run_id: null,
+    grid: { bounds_m: [10, 30, 5, 15], step_m: 10, height_m: 1.5, method: "builtin_ray_caster" },
+    source: "builtin_ray_caster",
+    metric: "rsrp_dbm",
+    unit: "dBm",
+    values: [
+      [-110, -90],
+      [-80, -70],
+    ],
+    confidence_level: "model_assumption",
+    artifact_sha256: null,
+  }
+}
+
+/** How many frames the scene has drawn, as its host says. */
+const framesDrawn = (): number => Number(document.querySelector('[data-viewport-role="main"] [data-frames]')?.getAttribute("data-frames"))
+
+describe("the scene draws only when something changes", () => {
+  beforeEach(stubWebGL)
+  it("leaves a still scene alone once it is drawn, and draws a flight until it lands", async () => {
+    // The scene tells the page when it is made; the test keeps it, to ask whether it is moving.
+    let drawn: TwinScene3D | null = null
+    render(<Harness onScene={(made) => (drawn = made)} />)
+    await waitFor(() => expect(drawn).not.toBeNull())
+    // The opening flight is carried to its end, and then nothing in this scene moves: its
+    // terminals stand still and carry no traffic.
+    await waitFor(() => expect(drawn?.isAnimating()).toBe(false), { timeout: 8000 })
+    // The last frame of the flight is drawn, and one more after it in which nothing moves; then
+    // the scene is left alone.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const settled = framesDrawn()
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    expect(framesDrawn()).toBe(settled)
+
+    fireEvent.click(screen.getByRole("button", { name: /角落/ }))
+    await waitFor(() => expect(framesDrawn()).toBeGreaterThan(settled))
+    await waitFor(() => expect(drawn?.isAnimating()).toBe(false), { timeout: 8000 })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const landed = framesDrawn()
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    expect(framesDrawn()).toBe(landed)
+  }, 20000)
+
+  it("keeps the sharpness it is drawn at within bounds, on a screen of many device pixels to a pixel", () => {
+    expect(pixelRatioFor(1)).toBe(1)
+    expect(pixelRatioFor(2)).toBe(2)
+    // A screen with three device pixels to a pixel is drawn at two: the picture is as sharp as
+    // a person can tell, and the graphics card is asked for no more than it can keep up with.
+    expect(pixelRatioFor(3)).toBe(2)
+    expect(pixelRatioFor(0)).toBe(1)
+  })
+})
+
+describe("a coverage field over the ground", () => {
+  beforeEach(stubWebGL)
+  it("is laid over the scene with its legend, which says who computed it", async () => {
+    render(<Harness coverage={coverageOfField(fieldFixture())} />)
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+
+    const legend = screen.getByLabelText("覆盖场图例")
+    expect(within(legend).getByRole("group", { name: "RSRP 色标（dBm）" })).toBeDefined()
+    expect(legend.textContent).toContain("-110")
+    // In the words the plan and the dock name the same source by.
+    expect(legend.textContent).toContain("来源：内置射线追踪")
+    expect(screen.queryByRole("application", { name: "场所平面图" })).toBeNull()
+  })
+
+  it("is laid over the plan, where the plan stands in for the scene, in the colour the plan gives each point", async () => {
+    render(<Harness coverage={coverageOfField(fieldFixture())} />)
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+    fireEvent.click(screen.getByRole("checkbox", { name: "二维兼容模式" }))
+
+    const theme = chartThemeFor("light")
+    const cells = document.querySelectorAll('[data-layer="coverage"] [data-coverage-cell]')
+    expect(cells).toHaveLength(4)
+    // A cell is named by the corner it starts from, and the grid's points start at its minimum corner.
+    const fillOf = (cell: Element): string | null => cell.getAttribute("fill")
+    const weak = [...cells].find((cell) => cell.getAttribute("data-coverage-cell") === "10:5")
+    const strong = [...cells].find((cell) => cell.getAttribute("data-coverage-cell") === "20:15")
+    if (weak === undefined || strong === undefined) {
+      throw new Error(`cells: ${[...cells].map((cell) => cell.getAttribute("data-coverage-cell")).join(",")}`)
+    }
+    void fillOf
+    expect(weak?.getAttribute("fill")).toBe(coverageColour(-110, theme))
+    expect(strong?.getAttribute("fill")).toBe(coverageColour(-70, theme))
+    expect(weak?.getAttribute("fill")).not.toBe(strong?.getAttribute("fill"))
+    expect(screen.getByLabelText("覆盖场图例")).toBeDefined()
+  })
+})
+
+describe("what the scene says of itself", () => {
+  beforeEach(stubWebGL)
+  it("says that the dots on the lines are an illustration, where lines carry traffic", async () => {
+    const withTraffic = buildTwinScene({ venue: venueFixture(), meta: playbackMetaFixture({ stationCount: 2, terminalCount: 6 }), frame: playbackFrameFixture(0, { stationCount: 2, terminalCount: 6 }), selectedNodeId: null })
+    expect(withTraffic.accessLines.some((line) => line.active)).toBe(true)
+    render(<HarnessWithScene scene={withTraffic} />)
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+
+    const note = screen.getByRole("status", { name: "连线说明" })
+    expect(note.textContent).toContain("示意")
+    expect(note.textContent).toContain("上行或下行")
+    expect(note.textContent).toContain("速率")
+  })
+
+  it("offers the street and the river views beside the four it had, by their buttons", async () => {
+    render(<Harness />)
+    expect(screen.getByRole("button", { name: "街区近景" })).toBeDefined()
+    expect(screen.getByRole("button", { name: "滨河" })).toBeDefined()
+
+    fireEvent.click(screen.getByRole("button", { name: "街区近景" }))
+    expect(order()).toContain("street#")
+    fireEvent.click(screen.getByRole("button", { name: "滨河" }))
+    expect(order()).toContain("riverside#")
+  })
+})
+
+/** The viewport over a scene of a test's own, with the camera controls a page keeps. */
+function HarnessWithScene({ scene: own }: { readonly scene: TwinScene }): ReactElement {
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+  const controls = useCameraControls(selectedNodeId)
+  return <Viewport3D scene={own} selectedNodeId={selectedNodeId} onSelect={setSelectedNodeId} camera={controls} />
+}
 
 describe("what the viewports load", () => {
   it("is drawn from the console's own build: nothing comes from another site", () => {

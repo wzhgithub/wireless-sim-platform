@@ -169,7 +169,8 @@ class CoverageService:
 
         ``grid.method`` names who is asked to trace the paths. ``sionna_rt`` is served by Sionna RT
         where it is installed; where it is not, the built-in ray caster traces them, and the field
-        says in its ``source`` which of the two made it.
+        says in its ``source`` which of the two made it. The gateway fills ``method`` in with the
+        host's default where a request names none (ADR-0016): Sionna RT where the host has it.
         """
         if scenario is None:
             raise SchemaValidationError(

@@ -12,17 +12,26 @@ A fault file is a JSON list of rules. Each rule names the command it applies to 
   something that is not a protocol frame), ``refuse`` (answer an error envelope), ``crash`` (end
   the process), ``hang`` (never answer), ``silent`` (read the next request without answering
   this one), ``raw_frame`` (write a frame exactly as the rule's ``text`` gives it, with
-  ``{req_id}`` replaced by the request's number);
+  ``{req_id}`` replaced by the request's number), ``wait_for_file`` (hold the answer until the
+  file at ``path`` exists, for at most ``timeout_s``, so that a test can keep one run busy
+  while another is served beside it);
 * after the command ran, changing its answer (``after: true``): ``wrong_req_id``, ``no_ok``,
-  ``override`` (merge ``fields`` into the answer), ``tamper_output`` (append to a published file),
-  ``symlink_output`` (replace a file in ``out/`` by a symbolic link to ``target``), and
-  ``raw_frame``, which then stands in place of the answer;
+  ``override`` (merge ``fields`` into the answer), ``unfold_member`` (put the members of the
+  answer's member ``member`` into the answer in its place: the form the runner had before its
+  repair, when it answered ``capability`` with the manifest itself), ``tamper_output`` (append to
+  a published file), ``symlink_output`` (replace a file in ``out/`` by a symbolic link to
+  ``target``), and ``raw_frame``, which then stands in place of the answer;
 * while the ``checkpoint`` command runs: ``raw_checkpoint`` (write ``text`` as the checkpoint and
   declare ``sim_time_s`` and the digest of what was written).
 
 The stub emulates the two bind mounts of Docker mode: a request that names ``/work/in/...`` or
 ``/work/out/...`` is read from and written to the same place inside the work directory it was
 given, which on the host is the run directory.
+
+Runs served at once by the engine service share the environment of the service, so one faults file
+and one outputs directory would fault and publish for all of them alike. ``WSIM_STUB_RUN_SETTINGS``
+names a directory in which a run has settings of its own, by its seed: ``<directory>/<seed>/``
+``faults.json`` and ``outputs/`` stand in for the shared ones where they exist.
 """
 
 from __future__ import annotations
@@ -74,6 +83,8 @@ ENV_OUTPUTS = "WSIM_STUB_OUTPUTS"
 ENV_MANIFEST = "WSIM_STUB_MANIFEST"
 #: Where the directory given with ``--work-dir`` appears to the engine, when a client mounts it.
 ENV_REPORT_WORK_DIR = "WSIM_STUB_REPORT_WORK_DIR"
+#: Where the settings of one run are, by its seed; see the module docstring.
+ENV_RUN_SETTINGS = "WSIM_STUB_RUN_SETTINGS"
 
 #: What a fault that runs before the command decides.
 _ANSWER_NORMALLY = 0
@@ -130,6 +141,9 @@ class Engine:
 
     def __init__(self, work_dir: Path, seed: int) -> None:
         self.work_dir = work_dir
+        settings = os.environ.get(ENV_RUN_SETTINGS)
+        #: This run's own settings, by its seed, when the test gives it any.
+        self.settings = Path(settings) / str(seed) if settings else None
         # The directory the engine reports its files under. A container's engine sees the run
         # directory at /work while the client that started it reads the host directory.
         self.reported_dir = Path(os.environ.get(ENV_REPORT_WORK_DIR) or work_dir)
@@ -172,6 +186,23 @@ class Engine:
         except ValueError:
             return str(host)  # not a file of the run directory
         return str(self.reported_dir / inside)
+
+    def faults(self, command: str) -> list[dict[str, Any]]:
+        """The fault rules that apply to ``command`` in this run."""
+        if self.settings is None:
+            return _faults(command)
+        own = self.settings / "faults.json"
+        if not own.is_file():
+            return []  # a run with no faults of its own is a healthy engine
+        rules = json.loads(own.read_text(encoding="utf-8"))
+        assert isinstance(rules, list)
+        return [rule for rule in rules if rule.get("on", "*") in (command, "*")]
+
+    def outputs(self) -> Path:
+        """The directory this run publishes its files from."""
+        if self.settings is not None and (self.settings / "outputs").is_dir():
+            return self.settings / "outputs"
+        return Path(os.environ.get(ENV_OUTPUTS, "."))
 
     # -- the nine commands ---------------------------------------------------------------------
 
@@ -300,7 +331,7 @@ class Engine:
         self._require_prepared()
         target = self.host_path(str(request["out_path"]))
         crafted = next(
-            (rule for rule in _faults("checkpoint") if rule.get("action") == "raw_checkpoint"),
+            (rule for rule in self.faults("checkpoint") if rule.get("action") == "raw_checkpoint"),
             None,
         )
         if crafted is not None:
@@ -322,7 +353,7 @@ class Engine:
     def collect(self, request: dict[str, Any]) -> dict[str, Any]:
         self._require_prepared()
         answer: dict[str, Any] = {}
-        source = Path(os.environ.get(ENV_OUTPUTS, "."))
+        source = self.outputs()
         for name, field in OUTPUTS:
             origin = source / name
             if not origin.is_file():
@@ -368,6 +399,11 @@ def _run_early_fault(rule: dict[str, Any], req_id: Any) -> int:
         # Written exactly as the rule gives it, for what no JSON writer would put on the wire,
         # such as a number too large for a double.
         _write_bytes(rule["text"].replace("{req_id}", str(req_id)).encode("utf-8") + b"\n")
+    elif action == "wait_for_file":
+        target = Path(rule["path"])
+        deadline = time.monotonic() + float(rule.get("timeout_s", 60.0))
+        while not target.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
     elif action == "silent":
         return _STAY_SILENT
     elif action == "refuse":
@@ -393,6 +429,12 @@ def _perturbed(rule: dict[str, Any], answer: dict[str, Any], engine: Engine) -> 
         return {key: value for key, value in answer.items() if key != "ok"}
     if action == "override":
         return {**answer, **rule.get("fields", {})}
+    if action == "unfold_member":
+        # The form the runner had before its repair: what the answer carries under ``member`` is
+        # put into the answer itself, as if the engine had never wrapped it.
+        member = str(rule["member"])
+        unfolded: dict[str, Any] = answer[member]
+        return {key: value for key, value in answer.items() if key != member} | unfolded
     if action == "symlink_output":
         planted = engine.work_dir / "out" / str(rule.get("file", "checkpoint_out.json"))
         planted.unlink(missing_ok=True)
@@ -448,7 +490,7 @@ def serve(argv: list[str]) -> int:
             )
             continue
 
-        rules = _faults(command)
+        rules = engine.faults(command)
         if any(
             _run_early_fault(rule, request.get("req_id")) == _STAY_SILENT
             for rule in rules

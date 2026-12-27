@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ReactElement } from "react"
 import { MemoryRouter, Route, Routes, useParams } from "react-router-dom"
 import { SessionProvider } from "../../session/SessionContext"
+import { Card } from "../../ui/kit"
 import { FakeGateway, fakeUser } from "../../testing/fakeGateway"
 import {
   answerJobSubmission,
@@ -626,5 +627,69 @@ describe("Scenario Preset bundles", () => {
     answerPresets(gateway, [{ preset_id: "wsim.tdma-backbone", version: "1.0.0", sha256: "e".repeat(64) }])
     await user.click(screen.getByRole("button", { name: "重试" }))
     await waitFor(() => expect(screen.getByText(/网关上已注册 1 个预设包版本/)).toBeDefined())
+  })
+})
+
+describe("the 场景 page's layout", () => {
+  /** Every class name the start screen writes, on every element it draws. */
+  function classesOfStartScreen(): string[] {
+    return Array.from(document.querySelectorAll(".scenario-page [class]")).flatMap((element) =>
+      (element.getAttribute("class") ?? "").split(/\s+/),
+    )
+  }
+
+  /** A class of the stylesheet tool's own palette: a colour by a name of its own, not by what it means. */
+  const TOOL_PALETTE =
+    /(^|:)(bg|text|border|from|to|via|ring|fill|stroke|outline|decoration)-(slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}/
+
+  it("draws its ways to begin with the design system's colours alone", () => {
+    renderScenarioPage(new FakeGateway(fakeUser()))
+
+    expect(classesOfStartScreen().filter((name) => TOOL_PALETTE.test(name))).toEqual([])
+  })
+
+  it("draws each way to begin as the console's own card, the one the kit gives a page", () => {
+    renderScenarioPage(new FakeGateway(fakeUser()))
+
+    // A page takes its parts from the kit, so the console keeps one card — one edge, one corner,
+    // one shadow — everywhere: everything the kit's Card gives a card, a way to begin carries.
+    const card = screen.getByRole("region", { name: "空白场景" })
+    const kitCard = render(<Card />)
+    const given = Array.from(kitCard.container.firstElementChild!.classList)
+    kitCard.unmount()
+    expect(given.length).toBeGreaterThan(0)
+    for (const name of given) {
+      expect(card.classList.contains(name), name).toBe(true)
+    }
+  })
+
+  it("sets each way to begin's main action at its foot, on the right", () => {
+    renderScenarioPage(new FakeGateway(fakeUser()))
+
+    expect(screen.getByRole("button", { name: "空白场景" }).closest("[class*='justify-end']")).not.toBeNull()
+    expect(screen.getByRole("button", { name: "点对点链路" }).closest("[class*='justify-end']")).not.toBeNull()
+    expect(screen.getByRole("button", { name: "生成网络" }).closest("[class*='justify-between']")).not.toBeNull()
+  })
+
+  it("keeps the validation and the submission at the heading's line, and gives the canvas the whole width beside the side panels", async () => {
+    const user = userEvent.setup()
+    await openEmptyScenario(new FakeGateway(fakeUser()), user)
+
+    // The page's heading carries the state of the document and what can be done about it, as the
+    // reference page's heading carries its state and its actions.
+    const header = screen.getByRole("heading", { level: 1, name: "场景" }).closest("header")!
+    expect(header.contains(screen.getByRole("button", { name: "重新校验" }))).toBe(true)
+    expect(header.contains(screen.getByRole("button", { name: "提交作业" }))).toBe(true)
+    expect(within(header).getByText("文档改动后会自动校验，也可以在这里立即校验。")).toBeDefined()
+
+    // The canvas and the text view share the wide column, one above the other; the side panels,
+    // the basics first, have a column of their own beside it.
+    const canvas = screen.getByRole("region", { name: "画布" })
+    const text = screen.getByRole("region", { name: "文本视图" })
+    const basics = screen.getByRole("region", { name: "基本设置" })
+    expect(canvas.parentElement).toBe(text.parentElement)
+    expect(canvas.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(canvas.parentElement!.nextElementSibling?.contains(basics) ?? false).toBe(true)
+    expect(basics.parentElement!.contains(screen.getByRole("region", { name: "节点" }))).toBe(true)
   })
 })

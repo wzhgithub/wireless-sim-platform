@@ -1,23 +1,28 @@
 /**
- * The page of one experiment: the experiment's numbers first (its runs, those
- * that succeeded, those that failed, each as a card with its mark, and the
- * state as a tag), then the comparison of its runs — one row per variant with
- * the swept values it got, its seed, its status, its main metrics in the
- * shared formatting, and the way to the run's own page (design summary 4.2) —
- * and a line chart of one chosen metric against one chosen sweep parameter,
- * both chosen at the chart card's top right, drawn with the shared chart
- * figure and readable as a table of the same values under it.
+ * The page of one experiment: it leads with what a person came for — the
+ * comparison of its runs and the chart against the swept parameter. Above
+ * them, directly under the heading, stand the experiment's numbers (its runs,
+ * those that succeeded, those that failed, each on a tint as the reference
+ * pages set a number) with its status, scenario and times as one strip of
+ * labelled values under them — no panel of their own. Then the comparison of
+ * its runs — one row per variant with the swept values it got, its seed, its
+ * status, its main metrics in the shared formatting, and the way to the run's
+ * own page (design summary 4.2) — and a line chart of one chosen metric
+ * against one chosen sweep parameter, both chosen at the chart card's top
+ * right, drawn with the shared chart figure and readable as a table of the
+ * same values under it.
  *
  * An experiment whose variants the gateway does not know (one archived without
  * a gateway job) is said to have no comparison — the summary stands alone
  * instead of an empty table. The page asks again every couple of seconds while
  * the experiment is still running (design summary 8.4).
  *
- * The page is built from the console's shared parts: a header, a summary panel
- * that leads with the experiment's numbers, a table of its runs, and a chart
- * panel whose two choices are the console's own drop-down lists. Its tables sit
- * inside their panels without cards of their own — the borderless chart table
- * the run page draws — so no panel frames a card inside itself.
+ * The page is built from the console's shared parts: a header, the numbers a
+ * page leads with and the fields of one record set directly on the page, a
+ * table of its runs, and a chart panel whose two choices are the console's own
+ * drop-down lists. Its tables sit inside their panels without cards of their
+ * own — the borderless chart table the run page draws — so no panel frames a
+ * card inside itself.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -47,6 +52,7 @@ import { useIntervalRefresh } from "../jobs/useIntervalRefresh"
 import type { ExperimentDetailJson, ExperimentVariantJson } from "./experimentsApi"
 import {
   COMPARISON_METRICS,
+  comparisonAxisOf,
   comparisonMetricOf,
   experimentStatusLabel,
   fetchExperiment,
@@ -84,18 +90,21 @@ const TONE_OF_VARIANT_STATUS: Readonly<Record<string, Tone>> = {
   cancelled: "neutral",
 }
 
-/** The comparison table's columns, in the order the rows give their cells; the numbers' headers
- * carry the right alignment their right-aligned cells sit under, with the widths the figures ask
- * for, as the listing page's numeric columns do. */
+/** The comparison table's columns, in the order the rows give their cells. The seed, the four
+ * metrics and the action hold one short value each, and are only as wide as it (`w-px` on the
+ * header, the value kept on one line, the numbers' headers right-aligned under their cells); the
+ * status holds a tag or a failed run's reason, as wide as whichever it holds. The swept values have
+ * the room the panel has left, and break wherever they must — so the table is never wider than its
+ * panel, and the row's way to the run stays in view. */
 const VARIANT_COLUMNS: readonly DataTableColumnLike[] = [
   "扫描参数取值",
-  { label: "种子", className: "w-20 text-right" },
+  { label: "种子", className: "w-px text-right" },
   "状态",
-  { label: "送达包数", className: "w-20 text-right" },
-  { label: "送达率", className: "w-20 text-right" },
-  { label: "平均 SINR", className: "w-24 text-right" },
-  { label: "平均时延", className: "w-24 text-right" },
-  "操作",
+  { label: "送达包数", className: "w-px text-right" },
+  { label: "送达率", className: "w-px text-right" },
+  { label: "平均 SINR", className: "w-px text-right" },
+  { label: "平均时延", className: "w-px text-right" },
+  { label: "操作", className: "w-px" },
 ]
 
 /** The page of one experiment. */
@@ -178,12 +187,11 @@ function ExperimentDetail({
         description="这次试验各次运行的对比：扫描参数取值、种子、状态和主要指标。"
         extra={<TextLink to="/experiments">返回试验列表</TextLink>}
       />
-      <Panel label="试验概要">
+      <section aria-label="试验概要" className="flex min-w-0 flex-col gap-4">
         <StatGrid className="md:grid-cols-3">
-          <StatCard bare label="运行数" value={String(detail.run_count)} icon={<Layers />} />
-          <StatCard bare label="成功数" value={String(detail.succeeded_run_count)} icon={<CircleCheck />} tone="success" />
+          <StatCard label="运行数" value={String(detail.run_count)} icon={<Layers />} />
+          <StatCard label="成功数" value={String(detail.succeeded_run_count)} icon={<CircleCheck />} tone="success" />
           <StatCard
-          bare
             label="失败数"
             value={detail.variants.length === 0 ? DASH : String(failedRuns)}
             icon={<CircleX />}
@@ -191,6 +199,7 @@ function ExperimentDetail({
           />
         </StatGrid>
         <DescriptionList
+          stacked
           items={[
             {
               label: "状态",
@@ -205,7 +214,7 @@ function ExperimentDetail({
             { label: "结束时间", content: detail.finished_at === null ? DASH : formatUtcTime(detail.finished_at) },
           ]}
         />
-      </Panel>
+      </section>
 
       {detail.variants.length === 0 ? (
         <Panel label="运行对比">
@@ -328,6 +337,9 @@ function ComparisonChart({
       chart.palette[5],
     ])
     const numeric = points.every((point) => typeof point.paramValue === "number")
+    // A share of the whole is drawn between none of it and all of it; another metric's axis starts
+    // where its numbers are, not at a zero the data never touches.
+    const axis = comparisonAxisOf(metricKey)
     // The scale starts where the numbers are, not at a zero the data never
     // touches; the axes themselves stay out of the way.
     const xAxis =
@@ -378,6 +390,7 @@ function ComparisonChart({
         axisTick: { show: false },
         splitLine: hairline,
         scale: true,
+        ...(axis ?? {}),
       },
       series: [
         {
