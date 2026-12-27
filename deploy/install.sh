@@ -1928,6 +1928,7 @@ import_images_here() {
     # installer reaches this machine alone: the owner is told what to run on every other node of
     # the cluster, or to name the user by which it reaches them.
     local archive next
+    phase "导入镜像"
     next="确认镜像文件可以读取（.tar、.tar.gz 或 .tgz），这台机器上的容器运行时可以导入它之后，重新运行这条命令"
     import_tool
     list_archives
@@ -2019,10 +2020,11 @@ push_images() {
     local index archive name target next
     phase "推送镜像"
     next="确认这台机器可以把镜像推送到 $S_REGISTRY 之后重新运行这条命令：仓库要求登录时，先用 docker login 登录；用 HTTP（不带证书）的仓库，要先写进 Docker 的 insecure-registries 配置"
-    if ! { import_tool && [ "${IMPORT[0]}" = docker ]; }; then
-        fail "推送镜像需要这台机器上的 Docker，而它的守护进程没有应答" \
-            "在这台机器上启动 Docker，并确认当前用户可以使用它；或者把 REGISTRY 留空，改为把镜像导入各个节点"
-    fi
+    # The push is Docker's, whatever else is here: ctr, which imports into a node's runtime, does
+    # not stand in for it, and does not keep Docker from making it.
+    [ "$DOCKER_ANSWERS" -eq 1 ] || fail \
+        "推送镜像需要这台机器上的 Docker，而它的守护进程没有应答" \
+        "在这台机器上启动 Docker，并确认当前用户可以使用它；或者把 REGISTRY 留空，改为把镜像导入各个节点"
     for index in "${!RECORD_FILE[@]}"; do
         archive=$S_IMAGE_ARCHIVES/${RECORD_FILE[$index]}
         name=${RECORD_NAME[$index]}

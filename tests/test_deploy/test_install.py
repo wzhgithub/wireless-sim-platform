@@ -1734,6 +1734,58 @@ def test_an_image_imported_into_this_machines_docker_is_held_against_the_digest_
     assert run.status == 0, run.text
 
 
+def test_an_image_file_that_cannot_be_imported_into_this_machine_names_that_step(
+    tmp_path: Path,
+) -> None:
+    # The import into this machine is a step of its own in what the installer writes, as the
+    # import into the nodes and the push are: when a file cannot be imported, the failure names
+    # that step, and not the one before it.
+    rig = Installer(tmp_path)
+    server_with_compose(rig)
+    images = a_package(rig, **{"wsim-gateway:gpu": b"the gateway with the GPU stack\n"})
+    rig.stub("docker", ["load"], "", status=1, error="Error processing tar file: unexpected EOF")
+    settings = write_settings(rig, IMAGE_ARCHIVES=str(images))
+
+    refused = rig.install("install", settings=settings)
+
+    assert refused.status == 1, refused.text
+    assert "== 导入镜像 ==" in refused.text
+    assert "失败的一步：导入镜像" in refused.text and "unexpected EOF" in refused.text
+    assert not [call for call in rig.calls() if call[:3] == ["docker", "compose", "up"]]
+
+
+def test_images_are_pushed_by_docker_where_the_machine_also_has_ctr(tmp_path: Path) -> None:
+    # A server that is a node of the cluster as well has ctr beside Docker. ctr imports into a
+    # node's runtime; the push is made by Docker alone, and it is not refused because ctr is there.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    rig.stub("ctr", ["--version"], "ctr github.com/containerd/containerd/v2 2.0.0")
+    rig.stub("ctr", ["-n", "k8s.io", "images", "import"], "unpacking wsim-gateway:gpu...done")
+    images = a_package(rig, **{"wsim-gateway:gpu": b"the gateway with the GPU stack\n"})
+    rig.stub("docker", ["load"], "Loaded image: wsim-gateway:gpu")
+    rig.stub(
+        "docker",
+        ["image", "inspect", "--format", "{{.Id}}", "wsim-gateway:gpu"],
+        digest_of("wsim-gateway:gpu"),
+    )
+    rig.stub("docker", ["tag"], "")
+    rig.stub("docker", ["push"], "digest: sha256:7b1c size: 5295")
+    settings = write_settings(rig, IMAGE_ARCHIVES=str(images), REGISTRY="registry.internal:5000")
+
+    checked = rig.install("check", settings=settings)
+    run = rig.install("install", settings=settings)
+
+    assert checked.status == 0, checked.text
+    assert run.status == 0, run.text
+    assert calls_matching(rig.calls(), "docker", "push") == [
+        ["docker", "push", "registry.internal:5000/wsim-gateway:gpu"]
+    ]
+    # Nothing is imported into a node's runtime, here or elsewhere: the nodes fetch from the
+    # registry.
+    assert not [call for call in rig.calls() if call[0] == "ctr" and "import" in call], rig.calls()
+    assert not [call for call in rig.calls() if call[0] == "ssh"], rig.calls()
+
+
 def test_an_upgrade_copies_the_store_first_and_keeps_the_administrator(tmp_path: Path) -> None:
     rig = Installer(tmp_path)
     server_with_a_gpu(rig)
