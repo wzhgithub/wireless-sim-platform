@@ -22,10 +22,14 @@ gives the reason for the fallback under ``wsim.sionna_rt_fallback_reason``::
 
 Both write a ``CHANNEL_TRACE_TENSOR`` of one form, so one scenario compiles and runs the same way
 on a laptop and on a GPU server, and a field or a coverage grid says which of the two produced it.
+A link an end of which moves is traced at every sample time from where its ends stand then, on
+both paths, by the mobility the link names for that end
+(:class:`~plugins_examples.geometry_propagation.LinkEnd`).
 
 The Sionna RT path speaks the interface of sionna-rt 2.2.1. The scene is an empty
-``sionna.rt.Scene`` at the trace's frequency. Every distinct position a link starts from is a
-transmitter and every one a link ends at a receiver, each with one isotropic antenna. Every body of
+``sionna.rt.Scene`` at the trace's frequency. Every distinct position a link starts from at a
+sample time is a transmitter and every one a link ends at is a receiver, each with one isotropic
+antenna. Every body of
 the venue is a closed mesh over the geometry of :func:`mesh_geometry` — a Mitsuba mesh, which is
 what Sionna RT builds its scene objects from — carrying the ITU-R P.2040 radio material the body
 names in ``VenueObstacle.material``; a body named twice is one body, as it is for the built-in
@@ -71,6 +75,7 @@ from plugins_examples.geometry_propagation import (
     DEFAULTS,
     METHOD_METADATA_KEY,
     GeometryPropagationMaterializer,
+    link_ends,
     write_trace_with_metadata,
 )
 from wsim.contracts import (
@@ -210,11 +215,15 @@ class SionnaRtMaterializer:
         )
 
 
-def _trace_with_sionna(rt: Any, params: dict[str, Any]) -> list[float]:
-    """The path loss in dB of every link, as Sionna RT finds it for the scene of the parameters.
+def _trace_with_sionna(rt: Any, params: dict[str, Any]) -> list[list[float]]:
+    """The path loss in dB of every link at every sample time, as Sionna RT finds it for the scene
+    of the parameters.
 
     ``rt`` is the ``sionna.rt`` package, which has chosen the back end it runs on when it was
     imported: a GPU where there is one, Dr.Jit's LLVM back end otherwise. Nothing here sets it.
+
+    A link an end of which moves stands in the scene at every place that end holds at a sample
+    time: a transmitter and a receiver for each, each once where two coincide.
     """
     options = {**DEFAULTS, **params}
     depth = int(options["sionna_max_depth"])
@@ -231,9 +240,13 @@ def _trace_with_sionna(rt: Any, params: dict[str, Any]) -> list[float]:
     scene.tx_array = array
     scene.rx_array = array
 
-    links = params["links"]
-    sources = _distinct(link["src_position_m"] for link in links)
-    receivers = _distinct(link["dst_position_m"] for link in links)
+    times = [float(value) for value in params["sample_times_s"]]
+    places = [
+        [(source.where_at(time), destination.where_at(time)) for time in times]
+        for source, destination in map(link_ends, params["links"])
+    ]
+    sources = _distinct(position for link_places in places for position, _ in link_places)
+    receivers = _distinct(position for link_places in places for _, position in link_places)
     scene.add(
         [
             rt.Transmitter(name=f"tx-{index}", position=_place(position))
@@ -260,7 +273,12 @@ def _trace_with_sionna(rt: Any, params: dict[str, Any]) -> list[float]:
     coefficients, _ = paths.cir(normalize_delays=True, out_type="numpy")
     # Sionna RT works in single precision; the powers of a link are summed in double.
     return _path_losses_db(
-        np.asarray(coefficients, dtype=np.complex128), sources, receivers, links, depth
+        np.asarray(coefficients, dtype=np.complex128),
+        sources,
+        receivers,
+        params["links"],
+        places,
+        depth,
     )
 
 
@@ -346,15 +364,18 @@ def _path_losses_db(
     sources: list[npt.NDArray[np.float64]],
     receivers: list[npt.NDArray[np.float64]],
     links: Sequence[Mapping[str, Any]],
+    places: Sequence[Sequence[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]]],
     depth: int,
-) -> list[float]:
-    """The path loss in dB of every link from the channel coefficients Sionna RT returned.
+) -> list[list[float]]:
+    """The path loss in dB of every link at every sample time, from the channel coefficients
+    Sionna RT returned.
 
-    The coefficients have six axes, in this order: receiver, receiver antenna, transmitter,
-    transmitter antenna, path and time step. A link's channel is the sum of its paths' powers,
-    over the one antenna at each end and at the first instant; its loss is ten times the logarithm
-    of that power. Sionna RT scales a line-of-sight path ``d`` metres long to
-    ``(lambda / 4 pi d)^2``, so this is the whole path loss, spreading included.
+    ``places`` gives, for each link of ``links``, where its source and its receiver stand at each
+    sample time. The coefficients have six axes, in this order: receiver, receiver antenna,
+    transmitter, transmitter antenna, path and time step. A link's channel at a sample time is the
+    sum of its paths' powers, over the one antenna at each end and at the first instant; its loss
+    is ten times the logarithm of that power. Sionna RT scales a line-of-sight path ``d`` metres
+    long to ``(lambda / 4 pi d)^2``, so this is the whole path loss, spreading included.
     """
     if coefficients.ndim != 6:
         raise ValueError(
@@ -370,20 +391,36 @@ def _path_losses_db(
             f"Sionna RT returned channels for {power.shape[0]} receivers and {power.shape[1]}"
             f" transmitters, not {len(receivers)} and {len(sources)}"
         )
-    losses: list[float] = []
-    for link in links:
-        source = _position_index(link["src_position_m"], sources)
-        receiver = _position_index(link["dst_position_m"], receivers)
-        received = float(power[receiver, source])
-        if not received > 0.0:
-            # No path carries no power, and a trace holds finite losses only. Nothing is invented
-            # for such a link: the caller traces the whole scene with the built-in caster instead.
-            raise SionnaNoPath(
-                f"Sionna RT found no path from {link['src_node_id']} to {link['dst_node_id']}"
-                f" with sionna_max_depth {depth}"
-            )
-        losses.append(-10.0 * math.log10(received))
+    losses: list[list[float]] = []
+    for link, link_places in zip(links, places, strict=True):
+        losses.append(
+            [
+                _channel_loss_db(
+                    power,
+                    _position_index(source, sources),
+                    _position_index(receiver, receivers),
+                    link,
+                    depth,
+                )
+                for source, receiver in link_places
+            ]
+        )
     return losses
+
+
+def _channel_loss_db(
+    power: npt.NDArray[np.float64], source: int, receiver: int, link: Mapping[str, Any], depth: int
+) -> float:
+    """The loss in dB of the channel from transmitter ``source`` to receiver ``receiver``."""
+    received = float(power[receiver, source])
+    if not received > 0.0:
+        # No path carries no power, and a trace holds finite losses only. Nothing is invented
+        # for such a link: the caller traces the whole scene with the built-in caster instead.
+        raise SionnaNoPath(
+            f"Sionna RT found no path from {link['src_node_id']} to {link['dst_node_id']}"
+            f" with sionna_max_depth {depth}"
+        )
+    return -10.0 * math.log10(received)
 
 
 def _one_element(values: npt.NDArray[np.float64], axis: int, what: str) -> npt.NDArray[np.float64]:
@@ -563,13 +600,15 @@ def _rotation(rotation_deg: Sequence[float]) -> npt.NDArray[np.float64]:
 
 
 def _write_sionna_trace(
-    params: dict[str, Any], losses: list[float], out_dir: Path
+    params: dict[str, Any], losses: list[list[float]], out_dir: Path
 ) -> tuple[MaterializedIrKind, Path, str]:
-    """Write what Sionna RT found as a ``CHANNEL_TRACE_TENSOR``, named as its work."""
+    """Write what Sionna RT found as a ``CHANNEL_TRACE_TENSOR``, named as its work: one row for
+    each link at each sample time, with the loss of the link as its ends stand then."""
     schema = ir_arrow_schema(MaterializedIrKind.CHANNEL_TRACE_TENSOR)
     columns: dict[str, list[Any]] = {name: [] for name in schema.names}
-    for link, loss in zip(params["links"], losses, strict=True):
-        for value in (float(item) for item in params["sample_times_s"]):
+    times = [float(value) for value in params["sample_times_s"]]
+    for link, link_losses in zip(params["links"], losses, strict=True):
+        for value, loss in zip(times, link_losses, strict=True):
             columns["src_node_id"].append(str(link["src_node_id"]))
             columns["src_interface_id"].append(str(link.get("src_interface_id", "")))
             columns["dst_node_id"].append(str(link["dst_node_id"]))

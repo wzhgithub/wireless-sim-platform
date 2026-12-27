@@ -520,6 +520,178 @@ def _site_asset() -> CollectedDataAsset:
     )
 
 
+# -- a link whose end moves ------------------------------------------------------------------------
+
+
+def walk(**params: Any) -> dict[str, Any]:
+    """The mobility of an end that walks a route, as a scenario names ``mob.waypoints.v1``."""
+    return {"type": "mob.waypoints.v1", "version": "1.0.0", "params": params}
+
+
+#: A wall 40 m wide and 20 m deep across the ground, which a walking end passes behind.
+WALL = VenueObstacle(
+    obstacle_id="wall", position_m=(50.0, 0.0, 5.0), size_m=(40.0, 20.0, 10.0), attenuation_db=15.0
+)
+#: Where the walking end sets out: 60 m east of ``a`` and 42 m south of it.
+WALK_START = (60.0, -42.0, 1.5)
+#: Its route: 84 m north, at 4 m/s, in the twenty-one seconds the trace is cast over. The ray
+#: from ``a`` crosses the wall while the end is within 20 m either side of ``a``'s latitude.
+WALK_ROUTE: dict[str, Any] = walk(
+    waypoints_m=[[0.0, 0.0, 0.0], [0.0, 84.0, 0.0]], speed_mps=4.0, closed_loop=False
+)
+WALK_TIMES = [float(second) for second in range(21)]
+#: The seconds of the walk at whose sample the end is behind the wall: its latitude is −18 m
+#: at 6 s and 18 m at 15 s, and no sample falls on the edge of the wall's shadow.
+BEHIND_THE_WALL_S = range(6, 16)
+
+
+def walking_params(mobility: dict[str, Any] = WALK_ROUTE, **more: Any) -> dict[str, Any]:
+    """A link ``a -> b`` whose receiver ``b`` walks ``mobility`` from where the link places it,
+    cast at every second from 0 s to 20 s past the wall."""
+    link = {
+        "src_node_id": "a",
+        "src_interface_id": "rf0",
+        "dst_node_id": "b",
+        "dst_interface_id": "rf0",
+        "src_position_m": list(AT_GROUND),
+        "dst_position_m": list(WALK_START),
+        "dst_mobility": mobility,
+    }
+    return {
+        "frequency_hz": FREQUENCY_HZ,
+        "sample_times_s": list(WALK_TIMES),
+        "links": [link],
+        "obstacles": [WALL.model_dump(mode="json")],
+        **more,
+    }
+
+
+def samples_of(table: pa.Table, destination: str) -> list[tuple[float, float]]:
+    """``(sim_time_s, path_loss_db)`` of the rows ending at ``destination``, in time order."""
+    return sorted(
+        (row["sim_time_s"], row["path_loss_db"])
+        for row in table.to_pylist()
+        if row["dst_node_id"] == destination
+    )
+
+
+def engine_mobility(mobility: dict[str, Any]) -> Any:
+    """The engine's own mobility object for a route, as it moves the node that mounts it."""
+    from wsim.contracts import ModelSpecRef
+    from wsim.engine_ref.primitives import build_mobility
+
+    return build_mobility(ModelSpecRef.model_validate(mobility))
+
+
+def loss_to(where: Any) -> float:
+    """The loss the caster charges from ``a`` to a receiver standing at ``where``."""
+    walked = cast(AT_GROUND, where, [WALL]).total_attenuation_db
+    distance = float(np.linalg.norm(np.asarray(where) - np.asarray(AT_GROUND)))
+    return free_space_loss_db(distance) + walked
+
+
+def test_a_link_whose_end_walks_is_traced_again_at_every_sample_time(tmp_path: Path) -> None:
+    """One ray per sample time, from where the moving end stands at that instant: the loss is
+    the law of the distance at that instant, with the wall's cost while the end is behind it."""
+    _, table, metadata = materialize(
+        GeometryPropagationMaterializer(), walking_params(), tmp_path / "out"
+    )
+
+    samples = samples_of(table, "b")
+    assert [time for time, _ in samples] == WALK_TIMES  # one row a sample time, and no other
+    for time, loss in samples:
+        where = (WALK_START[0], WALK_START[1] + 4.0 * time, WALK_START[2])
+        assert loss == pytest.approx(loss_to(where), abs=1e-9), time
+        assert cast(AT_GROUND, where, [WALL]).occluded == (time in BEHIND_THE_WALL_S), time
+    # The loss is not one loss written at every sample time: the walk crosses the wall's shadow.
+    assert dict(samples)[0.0] != dict(samples)[9.0] != dict(samples)[20.0]
+    # Before the wall the loss is the law of distance alone; behind it, 15 dB more.
+    assert dict(samples)[5.0] == pytest.approx(free_space_loss_db(math.hypot(60.0, 22.0)), abs=1e-9)
+    assert dict(samples)[9.0] - free_space_loss_db(math.hypot(60.0, 6.0)) == pytest.approx(15.0)
+    # What each blocked sample met is recorded beside the trace, sample by sample.
+    occlusions = json.loads(metadata[OCCLUSIONS_METADATA_KEY])
+    assert set(occlusions) == {f"a/rf0>b/rf0@{float(time)}" for time in BEHIND_THE_WALL_S}
+    assert occlusions["a/rf0>b/rf0@9.0"]["occluding_obstacle_ids"] == ["wall"]
+    assert metadata[METHOD_METADATA_KEY] == BUILTIN
+
+
+def test_a_moving_end_stands_where_the_engine_s_waypoint_mobility_puts_it(tmp_path: Path) -> None:
+    """The place of a moving end at an instant is the engine's own, for the same mobility: so
+    the trace follows the terminal to where the run will find it, on an open route and past its
+    end, on a closed loop, and with a dwell at each corner."""
+    routes = {
+        "open": walk(waypoints_m=[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]], speed_mps=3.0),
+        "closed": walk(
+            waypoints_m=[[0.0, 0.0, 0.0], [60.0, 20.0, 0.0], [60.0, -20.0, 0.0]],
+            speed_mps=4.0,
+            closed_loop=True,
+        ),
+        "dwelling": walk(
+            waypoints_m=[[0.0, 0.0, 0.0], [70.0, 10.0, 0.0], [70.0, -10.0, 0.0]],
+            speed_mps=6.0,
+            dwell_s=1.5,
+        ),
+    }
+    for name, mobility in routes.items():
+        _, table, _ = materialize(
+            GeometryPropagationMaterializer(), walking_params(mobility), tmp_path / name
+        )
+        engine = engine_mobility(mobility)
+        origin = np.asarray(WALK_START, dtype=np.float64)
+
+        for time, loss in samples_of(table, "b"):
+            where = engine.position_m(origin, time)
+            assert loss == pytest.approx(loss_to(where), abs=1e-9), (name, time)
+
+
+def test_an_end_that_walks_and_an_end_that_stands_are_traced_independently(tmp_path: Path) -> None:
+    """Both ends of a link may move, each by its own route; a link beside them keeps one loss."""
+    both = walking_params(
+        walk(waypoints_m=[[0.0, 0.0, 0.0], [0.0, 40.0, 0.0]], speed_mps=2.0),
+        links=[
+            {
+                **walking_params()["links"][0],
+                "src_mobility": walk(
+                    waypoints_m=[[0.0, 0.0, 0.0], [0.0, -20.0, 0.0]], speed_mps=1.0
+                ),
+            },
+            params()["links"][1],  # a -> c: two ends that stand still
+        ],
+        obstacles=[WALL.model_dump(mode="json")],
+    )
+
+    _, table, _ = materialize(GeometryPropagationMaterializer(), both, tmp_path / "out")
+
+    engine_source = engine_mobility(both["links"][0]["src_mobility"])
+    engine_receiver = engine_mobility(both["links"][0]["dst_mobility"])
+    for time, loss in samples_of(table, "b"):
+        source = engine_source.position_m(np.asarray(AT_GROUND), time)
+        receiver = engine_receiver.position_m(np.asarray(WALK_START), time)
+        walked = cast(source, receiver, [WALL]).total_attenuation_db
+
+        assert loss == pytest.approx(
+            free_space_loss_db(float(np.linalg.norm(receiver - source))) + walked, abs=1e-9
+        ), time
+    assert [loss for _, loss in samples_of(table, "c")] == pytest.approx(
+        [free_space_loss_db(60.0)] * len(WALK_TIMES), abs=1e-9
+    )
+
+
+def test_a_moving_end_whose_mobility_is_not_a_waypoint_route_is_refused(tmp_path: Path) -> None:
+    """The trace follows a route and a speed, as ``mob.waypoints.v1`` names them: nothing else."""
+    linear = {"type": "mob.linear.v1", "version": "1.0.0", "params": {"velocity_mps": [1.0, 0, 0]}}
+
+    with pytest.raises(SchemaValidationError, match="mob.waypoints.v1"):
+        materialize(GeometryPropagationMaterializer(), walking_params(linear), tmp_path / "out")
+    # The schema refuses it before any tracer runs, as a scenario is compiled.
+    from wsim.compiler.capability import validate_against_schema
+
+    with pytest.raises(SchemaValidationError):
+        validate_against_schema(
+            walking_params(linear), geometry_propagation_manifest().config_schema, subject="params"
+        )
+
+
 # -- the Sionna RT adapter -------------------------------------------------------------------------
 
 
@@ -1001,3 +1173,62 @@ def test_the_adapters_manifest_declares_the_same_artifact_as_the_built_in_caster
     assert manifest.kind is PluginKind.MATERIALIZED_MODEL
     assert manifest.produces_ir_kind is builtin.produces_ir_kind
     assert manifest.entrypoint == "plugins_examples.sionna_rt_adapter:SionnaRtMaterializer"
+
+
+# -- the Sionna RT adapter and a link whose end moves ---------------------------------------------
+
+
+def test_a_moving_end_falls_back_on_the_built_in_caster_byte_for_byte(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without Sionna RT a link whose end walks is traced by the built-in caster, and the trace
+    says so and why."""
+    monkeypatch.setitem(sys.modules, "sionna", None)
+    monkeypatch.setitem(sys.modules, "sionna.rt", None)
+    builtin, builtin_table, _ = materialize(
+        GeometryPropagationMaterializer(), walking_params(), tmp_path / "b"
+    )
+    adapted, adapted_table, metadata = materialize(
+        SionnaRtMaterializer(), walking_params(), tmp_path / "a"
+    )
+
+    assert metadata[METHOD_METADATA_KEY] == BUILTIN
+    assert metadata[FALLBACK_REASON_KEY] == "sionna_rt_not_installed"
+    assert adapted_table.to_pylist() == builtin_table.to_pylist()
+    del builtin
+
+
+def test_where_sionna_rt_traces_a_moving_end_it_is_asked_for_the_place_of_every_sample(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The scene holds a receiver wherever the end stands at a sample time, and the loss written
+    at each sample is Sionna RT's channel between the ends as they stand then."""
+    # One transmitter, one receiver a sample time: each receiver's channel is given its own loss,
+    # a hundred decibels and the sample's number, so a loss written at the wrong sample shows.
+    powers = {
+        (index, 0): [10.0 ** (-(100.0 + time) / 10.0)] for index, time in enumerate(WALK_TIMES)
+    }
+    fake = FakeSionnaRt(powers=powers)
+    install(monkeypatch, fake)
+    _, table, metadata = materialize(SionnaRtMaterializer(), walking_params(), tmp_path / "a")
+
+    assert metadata[METHOD_METADATA_KEY] == "sionna_rt"
+    assert FALLBACK_REASON_KEY not in metadata
+    # Sionna RT's coefficients come back in single precision, so the losses do too.
+    samples = samples_of(table, "b")
+    assert [time for time, _ in samples] == WALK_TIMES
+    assert [loss for _, loss in samples] == pytest.approx(
+        [100.0 + time for time in WALK_TIMES], abs=1e-5
+    )
+    (scene,) = fake.scenes
+    assert scene["transmitters"] == [("tx-0", list(AT_GROUND))]  # the end that stands still
+    assert (
+        scene["receivers"]
+        == [
+            ("rx-0", list(WALK_START)),  # where the walk begins, as the link places it
+            *(
+                (f"rx-{index}", [WALK_START[0], WALK_START[1] + 4.0 * time, WALK_START[2]])
+                for index, time in enumerate(WALK_TIMES[1:], start=1)
+            ),
+        ]
+    )

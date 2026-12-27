@@ -29,6 +29,16 @@ authority for a ``MEASURED_LOSS_TRACE`` Radio Interface, so a scenario that bind
 it with a passthrough propagation model (ADR-0006). The format has a column for the whole loss
 only, so what each blocked sample met is recorded beside it, in the file's metadata.
 
+A link whose end moves
+----------------------
+An end of a link may move: ``src_mobility`` or ``dst_mobility`` names the end's mobility as a
+scenario names it for a node, and the end's position in the link is where the route starts. The
+link is then traced again at every sample time, from where the end stands at that instant, and the
+trace carries a loss per sample time. The route is ``mob.waypoints.v1`` — corners, a speed, a
+closed loop and a dwell — and the place of the end is computed by the engine's own mobility
+(:class:`wsim.engine_ref.primitives.WaypointMobility`), so the trace follows a terminal to where
+the run itself will find it. A link whose ends stand still is traced once, as before.
+
 Determinism: the ray caster is a pure function of the geometry and the frequency. It reads no
 clock, draws no random number and uses no accelerator, so the same venue gives the same trace —
 and the same ``sha256`` — on every host. That is what lets it stand in for Sionna RT where that is
@@ -39,7 +49,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -53,12 +63,14 @@ from wsim.contracts import (
     CollectedDataAsset,
     DeterministicRng,
     MaterializedIrKind,
+    ModelSpecRef,
     PluginKind,
     PluginManifest,
     SchemaValidationError,
     VenueObstacle,
     sha256_canonical,
 )
+from wsim.engine_ref.primitives import MobilityModel, build_mobility
 from wsim.materializer import IR_SCHEMA_VERSION, ir_arrow_schema
 
 #: ``plugin_id`` of the materializer, for the manifest and the plugin registry.
@@ -72,10 +84,40 @@ METHOD_METADATA_KEY = "wsim.propagation_method"
 OCCLUSIONS_METADATA_KEY = "wsim.geometry_occlusions"
 #: Carrier frequency a ray is cast at when none is given.
 DEFAULT_FREQUENCY_HZ = 2.4e9
+#: The mobility a link's end may follow: a route and a speed, as ``mob.waypoints.v1`` names them.
+MOVING_END_MOBILITY = "mob.waypoints.v1"
 
 _SPEED_OF_LIGHT_MPS = 299_792_458.0
 _POSITION = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
 _NAME = {"type": "string", "minLength": 1}
+#: The mobility of a link's end: the parameters of ``mob.waypoints.v1``, as a scenario names them.
+_MOBILITY = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["type", "version"],
+    "properties": {
+        "type": {"const": MOVING_END_MOBILITY},
+        "version": {"const": "1.0.0"},
+        "params": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "waypoints_m": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": _POSITION,
+                    "description": "The corners of the route, each as [x, y, z] in metres from"
+                    " the end's position in the link, which is where the route starts.",
+                },
+                "speed_mps": {"type": "number", "minimum": 0},
+                "closed_loop": {"type": "boolean"},
+                "dwell_s": {"type": "number", "minimum": 0},
+            },
+        },
+    },
+    "description": "The mobility of a moving end; without it the end stands where the link places"
+    " it.",
+}
 
 CONFIG_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -103,6 +145,8 @@ CONFIG_SCHEMA: dict[str, Any] = {
                     "dst_interface_id": {"type": "string"},
                     "src_position_m": {**_POSITION, "description": "Where the source stands."},
                     "dst_position_m": {**_POSITION, "description": "Where the receiver stands."},
+                    "src_mobility": _MOBILITY,
+                    "dst_mobility": _MOBILITY,
                 },
             },
         },
@@ -261,6 +305,109 @@ def knife_edge_loss_db(height_m: float, near_m: float, far_m: float, wavelength_
     if nu <= -0.78:
         return 0.0  # the line clears the edge: the edge costs nothing
     return 6.9 + 20.0 * math.log10(math.sqrt((nu - 0.1) ** 2 + 1.0) + nu - 0.1)
+
+
+# ---------------------------------------------------------------------------
+# The ends of a link, and where a moving one stands
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LinkEnd:
+    """One end of a link of the parameters: where the link places it, and how it leaves there.
+
+    Without a mobility the end stands where the link places it at every sample time. With one, the
+    place at an instant is the engine's own for that mobility — ``mob.waypoints.v1``, whose corners
+    are offsets from the position the link gives, which is where the route starts.
+    """
+
+    position_m: npt.NDArray[np.float64]
+    mobility: MobilityModel | None = None
+
+    @classmethod
+    def of(cls, link: Mapping[str, Any], end: str) -> LinkEnd:
+        """The ``"src"`` or ``"dst"`` end of ``link``.
+
+        Raises :class:`~wsim.contracts.errors.SchemaValidationError` for a place that is not three
+        finite coordinates, or for a mobility that is not a waypoint route.
+        """
+        position = _point(link[f"{end}_position_m"], f"{end}_position_m")
+        named = link.get(f"{end}_mobility")
+        if named is None:
+            return cls(position)
+        if not isinstance(named, Mapping) or named.get("type") != MOVING_END_MOBILITY:
+            raise _refused(
+                f"{end}_mobility",
+                named.get("type") if isinstance(named, Mapping) else named,
+                f"must name the mobility {MOVING_END_MOBILITY}",
+            )
+        return cls(position, build_mobility(ModelSpecRef.model_validate(named)))
+
+    def where_at(self, sim_time_s: float) -> npt.NDArray[np.float64]:
+        """Where the end stands at ``sim_time_s``."""
+        if self.mobility is None:
+            return self.position_m
+        return np.asarray(self.mobility.position_m(self.position_m, sim_time_s), dtype=np.float64)
+
+
+def link_ends(link: Mapping[str, Any]) -> tuple[LinkEnd, LinkEnd]:
+    """The source and the destination of ``link``, as :class:`LinkEnd` sees them."""
+    return LinkEnd.of(link, "src"), LinkEnd.of(link, "dst")
+
+
+def end_moves(link: Mapping[str, Any]) -> bool:
+    """Whether an end of ``link`` leaves the place the link gives it."""
+    return any(key in link for key in ("src_mobility", "dst_mobility"))
+
+
+def _traced(
+    link: Mapping[str, Any],
+    times: Sequence[float],
+    bodies: Sequence[_Body],
+    *,
+    frequency_hz: float,
+    diffraction: bool,
+) -> Iterator[tuple[float, float, RayOcclusionResult]]:
+    """``(sim_time_s, distance_m, what the ray met)`` for ``link`` at every sample time.
+
+    A link whose ends stand still is cast once, and its loss is every sample's. A link an end of
+    which moves is cast again at each sample time, between the places the ends hold at that
+    instant.
+    """
+    source, destination = link_ends(link)
+    if not end_moves(link):
+        distance_m, result = _cast(
+            source.position_m, destination.position_m, bodies, frequency_hz, diffraction
+        )
+        return ((value, distance_m, result) for value in times)
+    return (
+        (
+            value,
+            *_cast(
+                source.where_at(value),
+                destination.where_at(value),
+                bodies,
+                frequency_hz,
+                diffraction,
+            ),
+        )
+        for value in times
+    )
+
+
+def _cast(
+    source: npt.ArrayLike,
+    destination: npt.ArrayLike,
+    bodies: Sequence[_Body],
+    frequency_hz: float,
+    diffraction: bool,
+) -> tuple[float, RayOcclusionResult]:
+    """The distance between two places, and what the ray between them meets."""
+    start, end = _point(source, "src_position_m"), _point(destination, "dst_position_m")
+    distance_m = float(np.linalg.norm(end - start))
+    return distance_m, trace_ray_occlusion(
+        start, end, bodies, frequency_hz=frequency_hz, diffraction=diffraction
+    )
 
 
 def _point(value: npt.ArrayLike, name: str) -> npt.NDArray[np.float64]:
@@ -547,16 +694,12 @@ class GeometryPropagationMaterializer:
         columns: dict[str, list[Any]] = {name: [] for name in schema.names}
         occluded: dict[str, dict[str, Any]] = {}
         for link in params["links"]:
-            source = _point(link["src_position_m"], "src_position_m")
-            destination = _point(link["dst_position_m"], "dst_position_m")
-            distance_m = max(
-                float(np.linalg.norm(destination - source)), float(options["reference_distance_m"])
-            )
-            base_db = _base_loss_db(distance_m, options)
-            result = trace_ray_occlusion(
-                source, destination, bodies, frequency_hz=frequency_hz, diffraction=diffraction
-            )
-            for value in times:
+            for value, distance_m, result in _traced(
+                link, times, bodies, frequency_hz=frequency_hz, diffraction=diffraction
+            ):
+                base_db = _base_loss_db(
+                    max(distance_m, float(options["reference_distance_m"])), options
+                )
                 columns["src_node_id"].append(str(link["src_node_id"]))
                 columns["src_interface_id"].append(str(link.get("src_interface_id", "")))
                 columns["dst_node_id"].append(str(link["dst_node_id"]))
@@ -667,13 +810,17 @@ __all__ = [
     "CONFIG_SCHEMA",
     "DEFAULTS",
     "DEFAULT_FREQUENCY_HZ",
+    "MOVING_END_MOBILITY",
     "GeometryPropagationMaterializer",
+    "LinkEnd",
     "METHOD_METADATA_KEY",
     "OCCLUSIONS_METADATA_KEY",
     "PLUGIN_ID",
     "PLUGIN_VERSION",
     "RayOcclusionResult",
+    "end_moves",
     "geometry_propagation_manifest",
     "knife_edge_loss_db",
+    "link_ends",
     "trace_ray_occlusion",
 ]
