@@ -25,6 +25,19 @@ describe("a terminal in the window being shown", () => {
     }
   })
 
+  it("says who computed its numbers: the engine, in this run, and not an estimate", () => {
+    render(<TerminalInspector sample={terminalSampleFixture(4, 0, 3)} terminalType="agv" onLocate={() => undefined} onDrillDown={() => undefined} />)
+
+    // The record's Q4: every link and metric says who computed it, in the back end's words.
+    expect(screen.getByRole("note", { name: "数据来源" }).textContent).toContain("仿真引擎")
+    expect(screen.getByRole("note", { name: "数据来源" }).textContent).toContain("不是估算")
+    // The panel's own words call its numbers what they are — the engine's statistics of the window —
+    // and never a measurement, which only a campaign or a Live Site makes.
+    const panel = screen.getByRole("region", { name: "终端详情" })
+    expect(panel.textContent).toContain("引擎的统计")
+    expect(panel.textContent).not.toContain("测量")
+  })
+
   it("names the buildings that stand between it and the station serving it", () => {
     const sample = terminalSampleFixture(5, OCCLUSION.fromWindow + 5, 3)
     render(<TerminalInspector sample={sample} terminalType="agv" onLocate={() => undefined} onDrillDown={() => undefined} />)

@@ -41,6 +41,10 @@ export function StationInspector({ sample, onLocate, onDrillDown, className }: S
         </>
       }
     >
+      {/* Every number here is the engine's own statistic for the window, and the panel says so (the record's Q4). */}
+      <p role="note" aria-label="数据来源" className="text-xs leading-5 text-muted-foreground">
+        这些数字由仿真引擎在这一次运行里计算，是引擎的统计，不是估算。
+      </p>
       <DescriptionList
         items={[
           { label: "基站", content: <span className="font-mono text-sm">{sample.node_id}</span> },

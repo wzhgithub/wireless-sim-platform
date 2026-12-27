@@ -28,10 +28,11 @@ import { VenueCard, venueChoices } from "../architecture/VenueChoice"
 import { HIGH_SPEED_PRESET_ID, SHIPPED_VENUES } from "../architecture/shippedVenues"
 import { TerminalList } from "../panels/TerminalList"
 import { confidenceBoundary } from "../shared/ConfidenceBadge"
-import { buildTwinScene } from "../shared/twinScene"
+import { buildTwinScene, linksOf } from "../shared/twinScene"
+import { walkIsSynthetic, walkKindWord } from "../workbench/useCoverageField"
 import { useCameraControls } from "../viewport3d/cameraControls"
 import { useTerminology } from "../terminology/TerminologyProvider"
-import { fetchRunHistory, fetchScene, fetchScenes } from "../workbench/workbenchApi"
+import { fetchRunHistory, fetchScene, fetchScenes, newestSceneOf } from "../workbench/workbenchApi"
 import type { TwinSceneBundleSummaryJson } from "../workbench/workbenchApi"
 import { initialDraft } from "../workbench/liveEditModel"
 import type { RunSummaryJson } from "../datacenter/datacenterApi"
@@ -151,8 +152,10 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
         if (current) {
           setScenes(listed)
         }
-        const first = listed[0]
-        if (first !== undefined) {
+        // The place is drawn from the scene that names its newest version, never from one a store
+        // seeded before kept under an earlier name.
+        const first = newestSceneOf(listed)
+        if (first !== null) {
           const read = await fetchScene(client, first.bundle_id)
           if (current) {
             setBundle(read.bundle)
@@ -218,10 +221,12 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
         events: [],
       }
   // No run is on screen, so no station serves a terminal yet and no access line is drawn: the
-  // lines, and which way their traffic runs, are the run's to say when one is opened.
+  // lines, and which way their traffic runs, are the run's to say when one is opened. The
+  // scenario's links are known from its document, and tell a station no terminal is linked to.
+  const links = useMemo(() => linksOf(draft?.scenario.logical_links), [draft?.scenario.logical_links])
   const scene = useMemo(
-    () => buildTwinScene({ venue, meta: castMeta, frame: null, selectedNodeId }),
-    [venue, castMeta, selectedNodeId],
+    () => buildTwinScene({ venue, meta: castMeta, frame: null, selectedNodeId, links }),
+    [venue, castMeta, selectedNodeId, links],
   )
   const locate = (nodeId: string): void => {
     setSelectedNodeId(nodeId)
@@ -232,10 +237,14 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
   const closeSheet = (): void => void navigate(WORKSPACE_PART_PATH.overview)
   const openSheet = (part: WorkspacePart): void => void navigate(WORKSPACE_PART_PATH[part])
 
-  // A Base Station carries a cell of its own: a relay is counted among the nodes in support of the
-  // terminals, as the platform's own page of the corridor counts them, and keeps its own role in the scene.
-  const stations = scripted?.cast.filter((node) => node.role === "gateway") ?? []
-  const support = scripted?.cast.filter((node) => node.role !== "gateway" && node.role !== "terminal") ?? []
+  // A Base Station carries a cell of its own, on the ground one of role GATEWAY or RELAY (the
+  // glossary): the park's five stations are relays. A station no terminal is linked to is a core
+  // gateway, drawn and named apart from the stations and counted with neither.
+  const coreIds = new Set(scene.nodes.filter((node) => node.kind === "core").map((node) => node.id))
+  const isStation = (node: PlaybackNodeInfoJson): boolean => (node.role === "gateway" || node.role === "relay") && !coreIds.has(node.node_id)
+  const stations = scripted?.cast.filter(isStation) ?? []
+  const cores = scripted?.cast.filter((node) => coreIds.has(node.node_id)) ?? []
+  const support = scripted?.cast.filter((node) => node.role !== "gateway" && node.role !== "relay" && node.role !== "terminal") ?? []
   const terminals = scripted?.cast.filter((node) => node.role === "terminal") ?? []
   const sceneName = bundle?.name ?? null
   const placeName = venue?.name ?? chosen?.name ?? chosenId
@@ -335,11 +344,15 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
   const choosePlace = (next: string): void =>
     void navigate(next === HIGH_SPEED_PRESET_ID ? WORKSPACE_PART_PATH["high-speed"] : withQuery(WORKSPACE_PART_PATH.overview, { venue: next }))
 
+  const walks = precomputed.filter((item) => item.kind === "measured_walk")
+  const recorded = walks.filter((item) => !walkIsSynthetic(item)).length
+  const made = walks.filter(walkIsSynthetic).length
   const originItems = [
     { label: "场所", content: venue?.name ?? "—" },
     { label: "版本", content: chosen?.storedVersion ?? "—" },
     { label: "预计算场", content: String(precomputed.filter((item) => item.kind === "ray_field").length) },
-    { label: "实测步行", content: String(precomputed.filter((item) => item.kind === "measured_walk").length) },
+    // A walk made by a program is said to be one: it stands in for a measurement, and is none.
+    { label: "步行", content: walks.length === 0 ? "0（这个场所没有实测数据，因此未校准）" : `${String(recorded)} 次实测步行 · ${String(made)} 次合成参考数据` },
     {
       label: "数字的来源",
       content: "画面上没有引擎计算的结果。打开并计算后，数字由引擎给出，其置信级别写在场景说明里。",
@@ -411,8 +424,14 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
         <Panel label={t("Base Station")} description="场景脚本里的基站。打开并计算后，这里读出它们每一窗口的状态与负载。">
           {scriptedCastList("基站", stations)}
         </Panel>
+        {cores.length > 0 && (
+          <Panel label="核心网关" description="场景里没有终端接入的站：各基站把收到的业务交给它，它自己不承载小区。">
+            {scriptedCastList("核心网关", cores)}
+          </Panel>
+        )}
         {support.length > 0 && (
-          <Panel label="支持节点" description="中继、被动监测节点与干扰机：它们支持终端，自己不是基站。">
+          // A relay that carries a cell is listed with the stations above, as the glossary counts it a Base Station.
+          <Panel label="支持节点" description="被动监测节点与干扰机：它们支持终端，自己不是基站。">
             {scriptedCastList("支持节点", support)}
           </Panel>
         )}
@@ -420,7 +439,7 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
       </>
     ),
     terminals: (
-      <Panel label={t("Terminal Node")} description="场景脚本里的终端。打开并计算后，这里读出它们每一窗口的测量与业务。">
+      <Panel label={t("Terminal Node")} description="场景脚本里的终端。打开并计算后，这里读出仿真引擎给出的每一窗口的接收质量与业务统计。">
         <TerminalList
           nodes={terminals}
           samples={new Map()}
@@ -471,7 +490,7 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
               {precomputed.slice(0, 12).map((item) => (
                 <tr key={item.field_id}>
                   <td className="text-foreground">{item.name === "" ? item.field_id : item.name}</td>
-                  <td className="text-xs">{item.kind === "ray_field" ? "射线场" : "实测步行"}</td>
+                  <td className="text-xs">{walkKindWord(item)}</td>
                   <td className="text-xs text-muted-foreground">{item.source_note}</td>
                 </tr>
               ))}

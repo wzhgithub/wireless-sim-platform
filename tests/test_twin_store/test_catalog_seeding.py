@@ -1,6 +1,6 @@
 """Seam S3 — the built-in catalog put into a store.
 
-``seed_builtin_twin_catalog`` stores what the platform ships: five venues, eleven scenes and
+``seed_builtin_twin_catalog`` stores what the platform ships: six venues, twelve scenes and
 five vocabularies, with the documents the laboratory's venue names. Running it again must
 find all of it there and change nothing, not even a timestamp.
 """
@@ -62,8 +62,8 @@ def test_seeding_stores_every_venue_scene_and_vocabulary_the_platform_ships(
     assert sorted(summary.bundle_id for summary in twin.list_scene_bundles()) == sorted(
         bundle.bundle_id for bundle in catalog.bundles
     )
-    assert len(catalog.venues) == 5
-    assert len(catalog.bundles) == 11
+    assert len(catalog.venues) == 6
+    assert len(catalog.bundles) == 12
     assert len(catalog.profiles) == 5
     for venue in catalog.venues:
         assert twin.get_venue(venue.venue_id, venue.version) == venue
@@ -72,8 +72,8 @@ def test_seeding_stores_every_venue_scene_and_vocabulary_the_platform_ships(
         assert twin.get_venue_record(bundle.venue.venue_id, bundle.venue.version).sha256 == (
             bundle.venue.sha256
         )
-    assert count_rows(artifact_store, "venues") == 5
-    assert count_rows(artifact_store, "twin_scene_bundles") == 11
+    assert count_rows(artifact_store, "venues") == 6
+    assert count_rows(artifact_store, "twin_scene_bundles") == 12
     assert count_rows(artifact_store, "terminology_profiles") == 5
 
 
@@ -104,7 +104,7 @@ def test_a_seeded_scene_can_be_opened_as_a_session_and_names_a_venue_that_is_sto
             == twin.get_venue_record(summary.venue_id, summary.venue_version).sha256
         )
         assert session.owner_user_id is None
-    assert len(twin.list_sessions()) == 11
+    assert len(twin.list_sessions()) == 12
 
 
 def test_what_the_platform_ships_belongs_to_no_user_and_so_every_user_sees_it(
@@ -113,8 +113,8 @@ def test_what_the_platform_ships_belongs_to_no_user_and_so_every_user_sees_it(
     seed_builtin_twin_catalog(twin)
     alice = as_user(accounts.alice.user_id)
 
-    assert len(twin.list_venues(**alice)) == 5
-    assert len(twin.list_scene_bundles(**alice)) == 11
+    assert len(twin.list_venues(**alice)) == 6
+    assert len(twin.list_scene_bundles(**alice)) == 12
     assert len(twin.list_terminology_profiles(**alice)) == 5
     assert twin.get_venue("lab-studio", LAB_VERSION, **alice).name == "实验室"
     assert twin.get_site_boundary("lab-studio", LAB_VERSION, **alice).locked_node_ids == (

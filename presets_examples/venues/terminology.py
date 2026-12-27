@@ -16,6 +16,21 @@ store accepts:
 
 Where the design's table leaves a cell empty, the subject has no word of its own for the term
 and the vocabulary carries the platform's.
+
+The four alias packs are the design's table as corrected, and they say the same words as the
+console's own copies of them (``web/src/twin/terminology/builtinProfiles.ts``), at the same
+versions. A word the table filed under a term whose thing it does not name is left out, as the
+record's correction 3 found them: a blockage by a building and a propagation path are not a
+``Logical Link``, the ratio of signal to interference and noise and a propagation loss are not
+the received power, and the name of one term is not filed under another. So is every name
+``GLOSSARY.md`` lists as one to avoid, in English (``gNB``, ``UE``) and in the Chinese readings of
+its lists (the bare 资源块 and 吞吐量, a heatmap, 传播场, 负载). Where a subject's every word for a
+term was left out, the vocabulary carries the platform's own name for it. The console labels
+things with its copy the moment it opens, and with what the gateway stores under
+``GET /api/v1/twin/terminology`` beside it; of two offered under one id it shows the one with the
+greater version. Each corrected pack therefore carries a version of its own, and
+``tests/test_twin_store/test_terminology.py`` holds the builder and the console's copies to each
+other.
 """
 
 from __future__ import annotations
@@ -72,7 +87,8 @@ CANONICAL_TERMS: tuple[str, ...] = (
 #: How one row of the design's table is read here: the canonical term, what the platform's own
 #: vocabulary calls it, and then the aliases of the four subject packs, in the order of
 #: 滨江科创园, 实验室工作台, 课题四 / 3GPP and 高速异构.
-#: An empty tuple is a cell the table leaves empty.
+#: An empty tuple is a cell the table leaves empty. The four columns hold the table's cells as
+#: corrected (the module's docstring says how): a word left out is not in them.
 _Row = tuple[str, str, Sequence[str], Sequence[str], Sequence[str], Sequence[str]]
 
 _ROWS: tuple[_Row, ...] = (
@@ -130,17 +146,17 @@ _ROWS: tuple[_Row, ...] = (
         "Terminal Node",
         "Terminal Node (终端节点)",
         ("终端（步行/车载/摄像头）",),
-        ("机器狗", "AGV", "探针", "UE"),
+        ("机器狗", "AGV", "探针"),
         ("虚拟终端", "行人 A", "终端 B"),
-        ("异构终端", "高速终端", "UE"),
+        ("异构终端", "高速终端"),
     ),
     (
         "Base Station",
         "Base Station (基站)",
         ("楼顶基站", "服务站", "站点"),
         ("发射分支", "RRU", "基站"),
-        ("基站", "服务小区", "gNB"),
-        ("gNB", "接入基站", "双接口中继"),
+        ("基站",),
+        ("接入基站", "双接口中继"),
     ),
     (
         "Control Knob",
@@ -161,18 +177,18 @@ _ROWS: tuple[_Row, ...] = (
     (
         "Cell Handover",
         "Cell Handover (小区切换)",
-        ("移动切换", "接入变化", "服务基站"),
+        ("移动切换", "接入变化"),
         ("分支选择", "切换优化"),
-        ("接入切换", "切换迟滞", "触发时长"),
-        ("Event A3 切换", "服务小区"),
+        ("接入切换",),
+        ("Event A3 切换",),
     ),
     (
         "Logical Link",
         "Logical Link (逻辑链路)",
-        ("接入连线", "直视", "楼宇遮挡"),
-        ("传播路径", "遮挡路径"),
-        ("无线路径", "建筑遮挡"),
-        ("逻辑链路", "无线传播路径"),
+        ("接入连线",),
+        ("逻辑链路",),
+        ("逻辑链路",),
+        ("逻辑链路",),
     ),
     (
         "Venue Obstacle",
@@ -201,18 +217,18 @@ _ROWS: tuple[_Row, ...] = (
     (
         "Effective Throughput",
         "Effective Throughput (有效吞吐量)",
-        ("吞吐量", "有效速率"),
-        ("吞吐量", "有效吞吐量"),
+        ("有效吞吐量", "有效速率"),
+        ("有效吞吐量",),
         ("上行速率", "上行总吞吐量"),
         ("端到端有效吞吐量",),
     ),
     (
         "Physical Resource Block",
         "Physical Resource Block (物理资源块)",
-        ("负载", "资源利用率"),
+        ("物理资源块",),
         ("资源池", "资源竞争"),
-        ("PRB", "等效 PRB", "每时隙 50 PRB"),
-        ("NR PRB 资源块", "时隙"),
+        ("PRB", "等效 PRB"),
+        ("NR PRB 资源块",),
     ),
     (
         "queue_depth",
@@ -226,17 +242,17 @@ _ROWS: tuple[_Row, ...] = (
         "attempt_id",
         "attempt_id",
         ("重传",),
-        ("协议重传", "误块率"),
-        ("HARQ ACK/NACK", "传输块"),
-        ("HARQ 重传", "BLER"),
+        ("协议重传",),
+        ("HARQ 传输",),
+        ("HARQ 重传",),
     ),
     (
         "rx_power_dbm",
         "rx_power_dbm",
-        ("RSRP", "SINR", "传播损耗"),
-        ("参考信号估值", "链路预算"),
-        ("RSRP", "SINR", "RSRQ"),
-        ("RSRP", "RSRQ", "SINR"),
+        ("RSRP",),
+        ("参考信号估值", "接收功率"),
+        ("RSRP",),
+        ("RSRP",),
     ),
     (
         "Interference Coupling",
@@ -266,7 +282,7 @@ _ROWS: tuple[_Row, ...] = (
         "Collected Data Asset",
         "Collected Data Asset (真实采集数据资产)",
         (),
-        ("实测", "历史测量", "实测偏置回归"),
+        ("实测", "历史测量"),
         (),
         ("外场实测校准数据",),
     ),
@@ -298,7 +314,7 @@ _ROWS: tuple[_Row, ...] = (
         "Simulation Engine",
         "Simulation Engine (仿真底座)",
         ("孪生引擎",),
-        ("算法引擎", "重算射线", "ns-3 归档", "Sionna"),
+        ("算法引擎", "ns-3 归档"),
         ("仿真引擎",),
         ("Python 引擎", "5G-LENA 引擎"),
     ),
@@ -314,7 +330,7 @@ _ROWS: tuple[_Row, ...] = (
         "Realtime Ingest",
         "Realtime Ingest (实时数据接入)",
         (),
-        ("数据接入", "采集器", "事件", "entity_id", "绑定实时位置"),
+        ("数据接入", "采集器", "entity_id", "绑定实时位置"),
         (),
         ("实时遥测流", "绑定映射"),
     ),
@@ -339,7 +355,7 @@ _ROWS: tuple[_Row, ...] = (
         "Twin Snapshot",
         "Twin Snapshot (孪生快照)",
         (),
-        ("快照", "场景库", "运行记录", "导出导入场景"),
+        ("快照",),
         ("运行记录",),
         ("状态快照", "想定库"),
     ),
@@ -363,9 +379,9 @@ _ROWS: tuple[_Row, ...] = (
         "Coverage Field",
         "Coverage Field (覆盖场)",
         ("信号覆盖",),
-        ("覆盖场", "传播场", "热图", "内场覆盖", "有效覆盖率"),
+        ("覆盖场", "内场覆盖"),
         ("信号分布",),
-        ("空间覆盖场", "场强热图"),
+        ("空间覆盖场",),
     ),
     (
         "JobStatus",
@@ -417,7 +433,10 @@ def _profile(pack: tuple[str, str, str, int]) -> TerminologyProfile:
             aliases[term] = tuple(subject_packs[column - 2]) or (platform_name,)
     return TerminologyProfile(
         profile_id=profile_id,
-        version="1.0.0",
+        # The platform's own words were never corrected; each alias pack was, after a gateway had
+        # seeded the words first read from the design's table, and is stored under a version of its
+        # own beside the earlier one.
+        version="1.0.0" if column == 1 else "1.1.0",
         name=name,
         description=description,
         aliases=aliases,

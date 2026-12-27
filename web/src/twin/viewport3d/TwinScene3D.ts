@@ -437,6 +437,8 @@ export class TwinScene3D {
   #glyphs = new Map<string, NodeGlyphShape>()
   #stationOrder: readonly string[] = []
   #masts: Group[] = []
+  /** The core gateways' cabinets, each named for the node it stands for. */
+  #cores: Group[] = []
   #markers: SceneMarker[] = []
   #tagTexts = new Map<string, string>()
   #tagPictures = new Map<string, { readonly texture: Texture | null; readonly pixels: { readonly width: number; readonly height: number } }>()
@@ -671,9 +673,10 @@ export class TwinScene3D {
     let best: { readonly id: string; readonly distance: number } | null = null
     for (const [id, at] of this.#nodeAt) {
       const [x, y] = this.#pixelOf(at, width, height)
-      // A station is picked by the top of its mast, and by its tag, not by the body of the mast.
+      // A station is picked by the top of its mast, and by its tag, not by the body of the mast;
+      // a core gateway is picked as widely, over its cabinet.
       const distance = Math.hypot(x - pixelX, y - pixelY)
-      const reach = this.#stationOrder.includes(id) ? 16 : 11
+      const reach = this.#stationOrder.includes(id) || this.#glyphs.get(id) === "cabinet" ? 16 : 11
       if (distance <= reach && (best === null || distance < best.distance)) {
         best = { id, distance }
       }
@@ -978,6 +981,7 @@ export class TwinScene3D {
     const drawnAt = this.#nodeAt
     this.#drawBodies(twin, drawnAt)
     this.#drawMasts(twin, drawnAt)
+    this.#drawCores(twin, drawnAt)
     this.#beginPulses(twin, drawnAt)
     this.#drawMarks(twin, drawnAt, selectedNodeId)
     this.#drawLinks(twin, drawnAt, selectedNodeId)
@@ -1013,6 +1017,7 @@ export class TwinScene3D {
     this.#groundTextured = false
     this.#groundLayers = []
     this.#masts = []
+    this.#cores = []
     this.#markers = []
     this.#tagTexts.clear()
     this.#tagPictures.clear()
@@ -1367,6 +1372,73 @@ export class TwinScene3D {
     this.#markers = stations.map((node) => ({ id: node.id, position: [node.position[0], node.position[1], node.position[2] + TAG_LIFT_M] }))
   }
 
+  /**
+   * The core gateways: a station no terminal is linked to is drawn as the cabinet it is — a box
+   * on the roof under it with a short mast for its backhauls — and not as a station, which is a
+   * mast carrying antenna panels. Its mark and tag are drawn with the other marks (`#drawMarks`).
+   */
+  #drawCores(twin: TwinScene, drawnAt: Map<string, Vector3>): void {
+    const cores = twin.nodes.filter((node) => node.kind === "core")
+    const wanted = new Set(cores.map((node) => node.id))
+    for (const core of this.#cores) {
+      if (!wanted.has(idOf(core) ?? "")) {
+        this.#place.remove(core)
+        core.traverse(disposeOf)
+      }
+    }
+    this.#cores = this.#cores.filter((core) => wanted.has(idOf(core) ?? ""))
+    for (const node of cores) {
+      let core = this.#cores.find((group) => idOf(group) === node.id)
+      if (core === undefined) {
+        core = this.#makeCore(node)
+        this.#cores.push(core)
+        this.#place.add(core)
+      }
+      const at = drawnAt.get(node.id)
+      if (at === undefined) {
+        continue
+      }
+      const colour = this.#nodeColour.get(node.id) ?? this.#colours.station
+      // The cabinet stands on the roof under the core, or on the ground where there is none.
+      const under = bodyUnder(twin.obstacles, at)
+      const base = under === null ? this.#bounds.minZ : under.position[2] + under.size[2]
+      core.position.set(at.x, base, at.z)
+      core.traverse((part) => {
+        if (part instanceof Mesh) {
+          const material = part.material as MeshLambertMaterial
+          material.color.set(part.name === "panel" ? "#eef1f3" : colour)
+          material.opacity = node.online ? 1 : 0.35
+        }
+      })
+    }
+  }
+
+  /** A core gateway's cabinet: a box as wide as two of a station's foot, a door in front of it, and a short mast with one panel for the backhauls. */
+  #makeCore(node: SceneNode): Group {
+    const core = new Group()
+    core.name = `core-${node.id}`
+    core.userData["twinId"] = node.id
+    const material = new MeshLambertMaterial({ color: this.#colours.station, transparent: true })
+    const cabinet = new Mesh(new BoxGeometry(2.4, 1.6, 1.6), material)
+    cabinet.name = "cabinet"
+    cabinet.position.y = 0.8
+    const door = new Mesh(new BoxGeometry(0.9, 1.2, 0.06), material)
+    door.name = "door"
+    door.position.set(0, 0.75, 0.83)
+    const pole = new Mesh(new CylinderGeometry(0.1, 0.14, 1.6, 8), material)
+    pole.name = "pole"
+    pole.position.set(-0.8, 1.6 + 0.8, -0.4)
+    const panel = new Mesh(new BoxGeometry(0.6, 0.6, 0.1), new MeshLambertMaterial({ color: "#eef1f3", transparent: true }))
+    panel.name = "panel"
+    panel.position.set(-0.8, 1.6 + 1.6, -0.4)
+    core.add(cabinet, door, pole, panel)
+    core.traverse((part) => {
+      part.userData["twinId"] = node.id
+      part.castShadow = true
+    })
+    return core
+  }
+
   /** A station's mast: a bolted foot, a pole, and a head of three antenna panels set a third of a turn apart. */
   #makeMast(node: SceneNode): Group {
     const mast = new Group()
@@ -1424,9 +1496,12 @@ export class TwinScene3D {
         // The mark floats a little over the node, so that it is not lost in the ground.
         marks.push({ glyph, at: at.clone().setY(at.y + 0.4), colour: node.online ? colour : new Color(this.#colours.grid), shown: true })
       }
-      if (node.kind === "station") {
-        this.#tagTexts.set(`station:${node.id}`, node.id)
-        tags.push(this.#tag(`station:${node.id}`, at.clone().setY(at.y + TAG_LIFT_M), { text: node.id, colour: `#${colour.getHexString()}`, kind: "station", selected: node.id === selectedNodeId }))
+      if (node.kind === "station" || node.kind === "core") {
+        // A station is named by its own name; a core gateway as what it is, for it is no station
+        // of the place's cells and has no terminals to be told from the others by.
+        const text = node.kind === "core" ? "核心网关" : node.id
+        this.#tagTexts.set(`station:${node.id}`, text)
+        tags.push(this.#tag(`station:${node.id}`, at.clone().setY(at.y + TAG_LIFT_M), { text, colour: `#${colour.getHexString()}`, kind: "station", selected: node.id === selectedNodeId }))
         continue
       }
       if (node.id === selectedNodeId && selected !== null) {

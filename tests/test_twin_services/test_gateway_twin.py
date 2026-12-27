@@ -62,19 +62,20 @@ def warnings_of(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 def test_the_gateway_seeds_what_the_platform_ships_when_it_opens(as_alice: TestClient) -> None:
-    """Four venues of the Digital Twin and the corridor of the high-speed preset, eleven scenes and
-    five vocabularies are there for the first user who asks."""
+    """Five venues of the Digital Twin and the corridor of the high-speed preset, twelve scenes
+    and five vocabularies are there for the first user who asks."""
     venues = as_alice.get("/api/v1/twin/venues").json()["venues"]
     assert {venue["venue_id"] for venue in venues} == {
         "campus-binjiang",
         "campus-small",
+        "campus-walk",
         "lab-studio",
         "factory-demo",
         "high-speed-hetero",
     }
     assert all(venue["owner_user_id"] is None for venue in venues)
     scenes = as_alice.get("/api/v1/twin/scenes").json()["bundles"]
-    assert len(scenes) == 11 and all(scene["owner_user_id"] is None for scene in scenes)
+    assert len(scenes) == 12 and all(scene["owner_user_id"] is None for scene in scenes)
     profiles = as_alice.get("/api/v1/twin/terminology").json()["profiles"]
     assert {profile["profile"]["profile_id"] for profile in profiles} == {
         "canonical",
@@ -253,7 +254,7 @@ def sha256_canonical_bytes(data: bytes) -> str:
 def test_a_changed_scene_is_saved_under_an_id_of_its_own_and_the_library_keeps_its_copy(
     as_alice: TestClient,
 ) -> None:
-    shipped = as_alice.get("/api/v1/twin/scenes/lab-studio-patrol").json()["bundle"]
+    shipped = as_alice.get("/api/v1/twin/scenes/lab-studio-patrol-marked-walks").json()["bundle"]
     changed = {**shipped, "name": "The laboratory, as Alice sees it"}
 
     saved = as_alice.post("/api/v1/twin/scenes", json={"bundle": changed})
@@ -261,10 +262,10 @@ def test_a_changed_scene_is_saved_under_an_id_of_its_own_and_the_library_keeps_i
     assert saved.status_code == 201, saved.text
     kept = saved.json()
     assert kept["bundle"]["bundle_id"] != shipped["bundle_id"]
-    assert kept["bundle"]["bundle_id"].startswith("lab-studio-patrol-")
+    assert kept["bundle"]["bundle_id"].startswith("lab-studio-patrol-marked-walks-")
     assert kept["owner_user_id"] is not None
     # The scene the platform ships is as it was, and still everyone's.
-    again = as_alice.get("/api/v1/twin/scenes/lab-studio-patrol").json()
+    again = as_alice.get("/api/v1/twin/scenes/lab-studio-patrol-marked-walks").json()
     assert again["bundle"] == shipped and again["owner_user_id"] is None
     # Saving the changed scene again finds it, under the id it was given.
     repeated = as_alice.post("/api/v1/twin/scenes", json={"bundle": kept["bundle"]})

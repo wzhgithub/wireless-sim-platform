@@ -9,6 +9,7 @@ Reusable, versioned `ScenarioPreset` bundles. Each file is one bundle; reference
 | `wsim.tdma-backbone@1.0.0` | `tdma_backbone.yaml` | TDMA terminals / relay / gateway under `PHYSICAL_MODEL`, a `sensing → spectrum_control` loop joined by a `Control Blackboard` topic, and a default analyzer |
 | `wsim.measured-link-replay@1.0.0` | `measured_link_replay.yaml` | A `MEASURED_LOSS_TRACE` terminal profile for replaying a measured link, with a default analyzer |
 | `wsim.red-blue-jamming@1.0.0` | `red_blue_jamming.json` | Blue terminal and Red jammer controllers writing the same knob on disjoint scopes, the Red one on a `jamming_decision` windowed event |
+| `wsim.campus-walk@1.0.0` | `campus_walk.yaml` | The network of the reference page 课题四 in the venue 步行园区: one base station, a walking pedestrian and a fixed terminal, with the uplink shared by two turns of a TDMA frame — alike, or pedestrian first — and a default analyzer |
 
 ## Composition rules
 
@@ -49,6 +50,13 @@ Ready-made examples that reference the bundles live in `scenarios_examples/`
 
 - A `MEASURED_LOSS_TRACE` Radio Interface requires a passthrough propagation model, identified by
   its type id (`prop.passthrough.v1`).
+- A Radio Interface under a measured `ChannelAuthorityMode` must have a trace behind it: a bound
+  `LINK_LOSS_OR_SNR` `Collected Data Asset` that covers it, or — for `MEASURED_LOSS_TRACE` alone —
+  a binding of one of the two channel tracers the platform ships
+  (`plugins_examples.geometry_propagation`, `plugins_examples.sionna_rt_channel`) that traces a
+  link to it. A trace a tracer computes is a model's estimate and never a measurement: a run
+  whose traced Radio Interfaces are covered by a tracer alone and not by an asset is graded
+  `model_assumption`, and its manifest names the tracer.
 - A `JAMMER` node may only mount transmit-only MAC primitives, identified by their type id
   (`mac.tx_only.v1`); any other MAC primitive is treated as receive-capable and rejected.
 - A `windowed_event` trigger needs a non-empty `event_kind` and a positive `min_cooldown_ms`.
@@ -169,10 +177,11 @@ second from time zero to ten minutes later; `TleEphemerisAdapter(step_s=…, dur
 both.
 ## The places the Digital Twin ships
 
-`venues/` builds the `Twin Venue` documents the Digital Twin opens with — 滨江科创园, 小园区, 实验室
-and 厂房 — the scenes made in them, and the high-speed corridor's venue. Each is plain code, so the
+`venues/` builds the `Twin Venue` documents the Digital Twin opens with — 滨江科创园, 小园区, 步行园区,
+实验室 and 厂房 — the scenes made in them, and the high-speed corridor's venue. Each is plain code, so the
 platform ships the same documents on every host. 小园区, 实验室 and 厂房 are built by the modules
-beside the park's (`campus_small.py`, `lab_studio.py`, `factory_demo.py`), each with its scene.
+beside the park's (`campus_small.py`, `lab_studio.py`, `factory_demo.py`), each with its scene, and
+步行园区 by `campus_walk.py`, described at the end of this page.
 
 **滨江科创园** is the park of the reference page
 [`数字孪生实验室_滨江科创园.html`](../docs/reference/twin-console/数字孪生实验室_滨江科创园.html)
@@ -324,6 +333,39 @@ that holds the earlier park's scene `campus-binjiang` that is the one it opens; 
 workbench follows the `venue` parameter the overview sends, the park whose stations grant the
 uplink is chosen by name in the workbench's scene picker, among its three levels.
 
+**步行园区** is the campus of the reference page
+[`课题四_三维园区行人与虚拟终端业务孪生.html`](../docs/reference/twin-console/课题四_三维园区行人与虚拟终端业务孪生.html),
+laid out as the page's own code lays it out (the record's Q25: the page's scene is the engine's
+reference case). The page embeds no venue document, so `venues/campus_walk.py` copies its literals
+and replays its generator; the tests hold every one of them to the page — its 13 campus buildings,
+the central building that occludes (12 m by 18 m and 12 m high, costing a wave 16 dB), the ring of
+30 buildings around them, its 118 trees, its five roads and its ground of grass, the station's mast
+at the origin and Pedestrian A's 80 m walk at 1.6 m/s. The venue contract has no kind for a car, a
+lamp or a bench, so the page's six cars, twelve lamps and eight benches are kept as data in the
+module, in the venue's frame, until it has one.
+
+The venue's frame is the page's with the depth turned round: x is the page's coordinate along its
+street, and y is the negative of its depth, as for the park. The station's mast is (0, 0); its
+antenna, 15 m up the mast, is where the page's `tower` stands.
+
+The page's network is the **`wsim.campus-walk`** bundle: the station on the mast, Pedestrian A
+(who walks the route with the engine's waypoint mobility, a terminal 1.5 m above the ground) and
+Terminal B, which stands still where the page's `still` terminal does. `scenarios_examples/campus_walk.yaml`
+is the scene the platform ships for the venue, and `scenarios_examples/campus_walk_pedestrian_first.yaml`
+the same scene under the other turn. Both carry the central building's blockage into the run by a
+channel trace that the built-in ray caster casts along the walk; what the engine reaches of the
+page's conclusions, and what it does not, is written under *What the engine reaches of the page's
+conclusions*.
+
+Three things of the page are kept as they are, by decision. The page's six cars, twelve lamps and
+eight benches are kept as data in `venues/campus_walk.py` (`CARS`, `LAMPS`, `BENCHES`), in the
+venue's frame, and are not drawn: the venue contract has no scenery kind for them, and the
+contract is not opened for this. The two turns of the scene — alike, and pedestrian first — are
+made with fixed slot tables in the bundle's profiles, not by a scheduler that divides a slot among
+terminals, as the bundle's header says. And the scene the console opens for the venue, the one
+`build_campus_walk_bundle` ships to the Digital Twin, still runs the walk under the page's law of
+distance alone: it is the two examples under `scenarios_examples/` that bind the ray caster.
+
 ### The park under a satellite
 
 The park's stations keep granting its uplink when a satellite is added to its scenario (ADR-0015).
@@ -371,22 +413,148 @@ of what it was fitted to in its own `field_origin` and `measurement_origin`.
 Because a venue is stored under a version for the content it was first stored with, the
 laboratory with its walks marked is version `1.1.0`. A store seeded before keeps `1.0.0`, whose
 walks are named as measured walks were and say nothing of what made them — their `method` is
-empty, as a recorded walk's is — and keeps the scene `lab-studio-patrol` as it was first stored,
-which names that version; the gateway starts on such a store and seeds `1.1.0` beside the earlier
-version.
+empty, as a recorded walk's is. The store keeps the name of a scene the same way, so the
+laboratory's scene, which names its venue by version, has shipped under a name of its own since
+its walks were marked: `lab-studio-patrol-marked-walks`, beside `lab-studio-patrol` in a store
+seeded before. The gateway starts on such a store, seeds `1.1.0` and the scene that names it
+beside the earlier version and the earlier scene, and refuses nothing: the earlier scene is kept
+as it is.
 
-On such a store the laboratory a coverage field is computed for is still the earlier one, since a
-field is computed for the version of the venue that the scene it is asked of names, and the scene
-kept under `lab-studio-patrol` names `1.0.0`. A calibration of that field is then fitted to the
-earlier version's walks — by `POST /api/v1/twin/coverage?calibrated=true`, which takes the
-version from the field, or by `venue_version` in `POST /api/v1/twin/coverage/calibration` or
-`asset_version` in `POST /api/v1/twin/coverage/bias-regression` when either names `1.0.0`. Nothing
-marks those walks, so the calibration is answered as `recorded`, as if a campaign had measured
-them. That is not so: the readings are the same program-made ones as `1.1.0` ships, under another
-label. The marked walks are had by naming `1.1.0` in either request, or on a store seeded anew.
-That the kept scene gives way to the one this build ships is not a change to the marking of the
-walks: it needs the laboratory's scene to ship under a name of its own, as the park's rebuilt
-scenes do, or the seeding to replace a scene it shipped before.
+A coverage field asked of no scene in particular is computed for the scene of the venue that
+names its newest version — `lab-studio-patrol-marked-walks` on either store — and its
+calibration, by `POST /api/v1/twin/coverage?calibrated=true` or by
+`POST /api/v1/twin/coverage/calibration`, is answered as made on synthetic reference data. The
+kept scene `lab-studio-patrol` still names `1.0.0`: named in a request (`?bundle_id=`), it opens
+the laboratory as that build shipped it, and a calibration asked of `venue_version` `1.0.0`, or
+by `asset_version` in `POST /api/v1/twin/coverage/bias-regression`, is fitted to the earlier
+version's walks and answered as `recorded`, since nothing marks those. That is not so: the
+readings are the same program-made ones as `1.1.0` ships, under another label. The marked walks
+are had by naming `1.1.0`, or the scene that names it.
+
+### The vocabularies the console offers
+
+`venues/terminology.py` builds the five vocabularies the gateway seeds (`TerminologyProfile`s):
+the platform's own words, 平台规范, as `GLOSSARY.md` names each of the forty terms, and the four
+alias packs of the design's terminology table — 滨江科创园, 实验室工作台, 课题四 / 3GPP and
+高速异构 — in which a subject's own words stand for each term. A word the design's table filed
+under a term whose thing it does not name is left out, as the record's correction 3 found them: a
+blockage by a building and a propagation path are not a `Logical Link`, SINR and a propagation
+loss are not the received power, a serving cell is not a `Cell Handover`, and the name of one term
+is never filed under another. So is every name `GLOSSARY.md` says to avoid, in English (`gNB`,
+`UE`) and in Chinese (the bare 资源块 and 吞吐量, a heatmap, 传播场, 负载). Where a subject's every
+word for a term was left out, the vocabulary carries the platform's own name for it, as it does
+where the table leaves a cell empty.
+
+The console keeps a copy of each pack of its own, to label things with before the gateway
+answers (`web/src/twin/terminology/builtinProfiles.ts`), and of two vocabularies offered under
+one id it shows the one with the greater version. The builder and the console's copy of each
+alias pack therefore say the same words at the same version, `1.1.0`, and
+`tests/test_twin_store/test_terminology.py` holds them to each other. A store seeded before the
+correction keeps `1.0.0`, whose words are the table's as it was first read; the gateway starts on
+such a store, seeds `1.1.0` beside it, and the console shows the newer.
+
+## What the engine reaches of the page's conclusions, and what it does not
+
+The page's model is small and written down in full: a path loss of `43 + 30·log10(d)` dB with 16 dB
+more behind the building; slots of 1 ms of 50 Physical Resource Blocks; packets of 100 bytes; two
+turns of the uplink, alike and pedestrian first. Its conclusions, which the engine is to reach under
+the same simplified settings, are four: Pedestrian A's uplink rate falls while the building stands
+between A and the station and recovers once the walk has passed it; Terminal B's rate does not change
+meanwhile; under the turn that favours the pedestrian A's rate is higher than under the other while
+the building blocks; and packets are conserved.
+
+**How far this is done.** All four are reached. The first two are reached *in one run of the
+walk*: the two examples under `scenarios_examples/` bind the built-in ray caster, which casts a
+channel trace along the walk — a ray for each link at every sample time, from where the pedestrian
+then stands — and in each of them A's uplink rate falls while A is behind the building and is
+itself again past it. All four are held at the three stations of the walk, where the pedestrian
+stands still, by `tests/test_engine_ref_twin/test_campus_walk_stations.py`; the first two in one
+run are held by `tests/test_engine_ref_twin/test_campus_walk_blockage.py`.
+
+**What one run shows.** The examples run the page's scene for 60 s with the trace sampled every
+100 ms. A is behind the building from 15 s to 35 s of its walk, and the rates of its uplink, in
+packets a second, are:
+
+| Stretch of the walk | Turn alike | Turn pedestrian first |
+| --- | --- | --- |
+| before the building, 0 to 15 s | 250 | 300 |
+| behind the building, 15 to 35 s | 122 | 146 |
+| past the building, 35 to 60 s | 250 | 300 |
+
+Terminal B's uplink delivers 250 packets a second under the alike turn and 200 under the other
+over the whole run. The alike turn delivers 36,374 of its 42,000 packets, where the scene without
+the blockage delivers 39,000; the pedestrian-first turn 35,844, against 38,999. The packets that
+are not delivered are nearly all waiting in a queue at the end, not lost: a packet that fails
+behind the building is sent again, and every attempt takes a slot of the terminal's turn.
+`scenarios_examples/README.md` gives the account packet by packet.
+
+**What approaches the page.**
+
+- *The loss of the link.* The page's law is a log-distance law of exponent 3 from one metre. The
+  channel trace the ray caster casts uses the free-space loss at one metre at the carrier, 43.3 dB
+  at 3.5 GHz, in place of the page's 43 dB: a third of a decibel, and the whole of the difference
+  between the two laws.
+- *The blockage.* Behind the building the page charges 16 dB more. The venue's central building
+  carries that as its attenuation, and the ray caster charges the cheaper of going through it and of
+  the knife-edge loss over its roof, which is more than 16 dB for a station 15 m up and a terminal
+  1.5 m up: so the trace carries the page's 16 dB, and A's signal-to-noise ratio behind the
+  building is 16 dB below what the same spot gives without it: 27.6 dB before the building, 12.0 dB
+  behind it.
+- *Where the building blocks.* The caster finds the building on the same stretch of the walk as the
+  page does, from x = −16 to x = 16. The trace is sampled every 100 ms and the engine holds each
+  sample until the next, and at the two instants x = ±16 the ray only grazes the building's edge,
+  which the page counts and the caster does not: so the engine's blockage runs from 15.1 s to
+  35.0 s of the walk, where the page's runs from 15 s to 35 s — a tenth of a second short at the
+  start.
+- *The turns.* The page's alike turn gives each terminal two and a half of the five groups of an
+  uplink slot. Its pedestrian-first turn goes A, A, B, so A has two groups to B's one while both
+  have packets waiting; a terminal with nothing to send passes its group on, so by the page's own
+  count over its run A has 3.31 of the five and B 1.69, 66 to 34. The bundle's alike turn gives each
+  terminal five of ten uplink slots, the page's 50 to 50, and its pedestrian-first turn six and
+  four, 60 to 40.
+- *The conclusions, at the three stations.* A's uplink rate falls to half while the building blocks
+  and is itself again past it; B's rate is the same at every station; under the pedestrian-first
+  turn A's rate behind the building is a fifth higher than under the alike turn, and B's is lower;
+  every packet is delivered, lost after its last attempt or waiting at the end; and a run made twice
+  gives the same results.
+
+**What cannot approach the page, and why.**
+
+- *The absolute rates.* The page sends up to four packets of 100 bytes per group of ten blocks,
+  twenty a slot. The engine's `mac.tdma.v1` sends one packet a turn, and every packet carries a
+  header of 24 bytes at the base rate; the scene's turns therefore carry 250 packets a second each,
+  where the page carries about 4,000. The scene keeps the page's *load* rather than its counts: A
+  asks for a fifth more than its alike turn carries and B for exactly its turn, as each does of the
+  page's turn.
+- *The signal-to-noise ratios.* The page's uplink ratio is `116 − L`, a constant of its own; the
+  engine's is the terminal's transmit power, the station's antenna gain and the thermal noise over
+  the band, 23 dBm, about 9.6 dBi and −96 dBm. The *difference* between a clear and a blocked link is
+  the page's 16 dB; the levels are the engine's.
+- *The steps of the rate.* The page sorts each slot's ratio into four tiers and lets a terminal send
+  four, two, one or no packets a group, failing 3, 9 or 22 per cent of the time. The engine has no
+  link adaptation: a flow keeps one modulation and one packet size, and its rate falls through
+  failures — the built-in error curve of MCS 2, twelve decibels wide, gives a blocked link a packet
+  error rate of one half. So the engine's blocked rate is half its clear one, where the page's is a
+  fifth.
+- *The scene the console opens.* The scene `build_campus_walk_bundle` ships to the Digital Twin runs
+  the walk under the page's law of distance alone, without the trace; the blockage is in the two
+  examples under `scenarios_examples/`. To carry it into the console's scene too is a change to
+  that bundle, which is the Digital Twin's and was not made here.
+
+The engine's numbers at the three stations, in packets a second, each run of two and a half seconds:
+
+| Station of the walk | Turn | A's uplink | B's uplink | A's ratio, uplink |
+| --- | --- | --- | --- | --- |
+| before the building (x = −20) | alike | 250 | 250 | 27.6 dB, no errors |
+| behind the building (x = 3) | alike | 122 | 250 | 12.0 dB, half fail |
+| past the building (x = 30) | alike | 250 | 250 | 27.1 dB, no errors |
+| before the building | pedestrian first | 300 | 200 | 27.6 dB, no errors |
+| behind the building | pedestrian first | 144 | 200 | 12.0 dB, half fail |
+| past the building | pedestrian first | 300 | 200 | 27.1 dB, no errors |
+
+The page has A behind the building from 15 s to 35 s of its 50 s walk, from x = −16 to x = 16: the
+ray from its antenna meets the building's near face at three eighths of A's x. The shipped scene's
+readings are taken at 27 s, in the middle of that stretch, and at 45 s.
 
 ## The link parameters of the presets
 

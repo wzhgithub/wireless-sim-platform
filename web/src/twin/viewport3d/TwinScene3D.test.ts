@@ -137,6 +137,41 @@ function inTag(tag: TagRect, across: number, down: number): readonly [number, nu
   return [tag.left + tag.width * across, tag.top + tag.height * down]
 }
 
+describe("a core gateway, a station no terminal is linked to", () => {
+  const CORE = stationId(2)
+  const sceneWithACore = (): TwinScene => {
+    const meta = playbackMetaFixture(shape)
+    const terminals = meta.nodes.filter((node) => node.role === "terminal").map((node) => node.node_id)
+    return buildTwinScene({
+      venue: venueFixture(),
+      meta,
+      frame: null,
+      selectedNodeId: null,
+      links: [...terminals.map((id) => ({ from: id, to: stationId(1) })), { from: stationId(1), to: CORE }],
+    })
+  }
+
+  it("is drawn apart from the stations: no mast, and a tag that names it as the core and not by a station's name", () => {
+    const rig = rigOf(sceneWithACore())
+
+    expect(rig.stationParts(CORE)).toEqual([])
+    expect(rig.stationTagText(CORE)).toBe("核心网关")
+    // The station the terminals are linked to is drawn as every station is.
+    expect(rig.stationParts(stationId(1))).toContain("mast")
+    expect(rig.stationTagText(stationId(1))).toBe(stationId(1))
+  })
+
+  it("is picked by its tag, as a station is", () => {
+    const scene = sceneWithACore()
+    const rig = rigOf(scene)
+    rig.setPose(poseForPreset("overview", scene.bounds))
+    const tag = tagOf(rig, CORE)
+
+    const [x, y] = inTag(tag, 0.5, 0.5)
+    expect(rig.pick(x, y, 800, 600)).toBe(CORE)
+  })
+})
+
 describe("the tag that names a station", () => {
   const named = "gnb-01"
   const stationIn = (scene: TwinScene) => {

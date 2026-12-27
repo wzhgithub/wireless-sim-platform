@@ -22,6 +22,9 @@ import { DataTable, StatusTag } from "../../ui/kit"
 import type { BiasRegressionResponseJson, CoverageFieldResponseJson } from "../api/types"
 import type { TwinVenueJson } from "../api/types"
 import { calibratedValues, fieldAlongRoute, pointAlongRoute, routeLengths } from "./coverageMath"
+import { walkIsSynthetic } from "./useCoverageField"
+
+const db = (value: number | null | undefined): string => (typeof value === "number" ? value.toFixed(1) : "—")
 
 export interface MeasuredWalkCompareProps {
   readonly venue: TwinVenueJson | null
@@ -40,7 +43,7 @@ const TOP = 14
 /** The walks a venue ships, in the order its document lists them. */
 const walksOf = (venue: TwinVenueJson | null) => (venue?.precomputed_fields ?? []).filter((item) => item.kind === "measured_walk")
 
-/** The three measured walks of a venue against the model: the fits, and the chosen walk's route against the field. */
+/** The walks a venue ships against the model: each one's fit with its Hold-out Error beside the error before it, and the chosen walk's route against the field. */
 export function MeasuredWalkCompare({ venue, field, fits, walkId, simTimeS, onSelectWalk }: MeasuredWalkCompareProps): ReactElement {
   const theme = useChartTheme()
   const walks = walksOf(venue)
@@ -117,18 +120,23 @@ export function MeasuredWalkCompare({ venue, field, fits, walkId, simTimeS, onSe
   }
 
   return (
-    <section aria-label="实测步行对照" className="flex min-w-0 flex-col gap-3">
+    <section aria-label="步行对照" className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-medium text-foreground">实测步行对照</h3>
+        <h3 className="text-sm font-medium text-foreground">步行对照</h3>
+        {walks.length > 0 && (
+          <StatusTag tone={walks.every(walkIsSynthetic) ? "warning" : "neutral"}>
+            {walks.every(walkIsSynthetic) ? "合成参考数据（未接入实测）" : "实测步行"}
+          </StatusTag>
+        )}
         {fits.size > 0 && <StatusTag tone="success">混合校准（HYBRID_CALIBRATED）</StatusTag>}
       </div>
       {walks.length === 0 ? (
-        <p className="text-sm text-muted-foreground">这个场所没有随附实测步行。</p>
+        <p className="text-sm text-muted-foreground">这个场所没有随附步行，没有可以校准的读数。</p>
       ) : (
         <>
           <DataTable
-            caption="实测步行对照"
-            columns={["步行", "采样点", "斜率", "截距 (dB)", "R²", "MAE (dB)", "RMSE (dB)"]}
+            caption="步行对照"
+            columns={["步行", "采样点", "斜率", "截距 (dB)", "R²", "拟合读数上的 MAE (dB)", "留出误差 MAE (dB)", "校准前 MAE (dB)", "RMSE (dB)"]}
             bare
           >
             {walks.map((item) => {
@@ -138,19 +146,22 @@ export function MeasuredWalkCompare({ venue, field, fits, walkId, simTimeS, onSe
                   <td>
                     <button
                       type="button"
-                      aria-label={`实测步行对照 ${item.field_id}`}
+                      aria-label={`步行对照 ${item.field_id}`}
                       aria-pressed={walk?.field_id === item.field_id}
                       className="cursor-pointer rounded-md px-1.5 py-0.5 text-left text-sm text-link underline-offset-4 hover:underline aria-[pressed=true]:font-medium"
                       onClick={() => onSelectWalk(item.field_id)}
                     >
                       {item.name === "" ? item.field_id : item.name}
                     </button>
+                    {walkIsSynthetic(item) && <span className="ml-1.5 text-xs text-muted-foreground">合成参考数据</span>}
                   </td>
                   <td className="cell-number">{itemFit?.sample_count ?? "—"}</td>
                   <td className="cell-number">{itemFit === undefined ? "—" : itemFit.slope.toFixed(2)}</td>
                   <td className="cell-number">{itemFit === undefined ? "—" : itemFit.intercept_db.toFixed(1)}</td>
                   <td className="cell-number">{itemFit === undefined || itemFit.r_squared === null ? "—" : itemFit.r_squared.toFixed(3)}</td>
                   <td className="cell-number">{itemFit === undefined ? "—" : itemFit.mae_db.toFixed(1)}</td>
+                  <td className="cell-number">{db(itemFit?.held_out_mae_db)}</td>
+                  <td className="cell-number">{db(itemFit?.uncalibrated_mae_db)}</td>
                   <td className="cell-number">{itemFit === undefined ? "—" : itemFit.rmse_db.toFixed(1)}</td>
                 </tr>
               )
@@ -171,7 +182,7 @@ export function MeasuredWalkCompare({ venue, field, fits, walkId, simTimeS, onSe
             </li>
           </ul>
           <p className="text-xs leading-5 text-muted-foreground">
-            实测读数由网关在偏置回归中逐点拟合并给出误差统计，不逐点下发，所以这里画的是模型场与拟合线，而不是实测点本身。
+            读数由网关对每一次步行分别拟合并给出误差统计，不逐点下发，所以这里画的是模型场与拟合线，而不是读数本身。留出误差是拟合线在没有参与拟合的读数上的误差，校准前的误差是模型场在同样这些读数上的误差；整个场所的校准见「校准」一栏。
           </p>
         </>
       )}

@@ -14,7 +14,7 @@
  */
 
 import type { TerminologyProfileJson } from "../api/types"
-import { BUILTIN_TERMINOLOGY_PROFILES } from "./builtinProfiles"
+import { BUILTIN_TERMINOLOGY_PROFILES, CANONICAL_PROFILE_ID } from "./builtinProfiles"
 import { HUMAN_TERM_KEY, callsSomethingAUser, normalizeLabel, termKey } from "./termKey"
 
 export type TerminologyRejectionCode =
@@ -118,7 +118,8 @@ export function validateTerminologyProfile(pack: unknown): TerminologyValidation
 }
 
 /** The platform's own vocabulary, which every other falls back on for a term it has no word for. */
-const CANONICAL_PROFILE: TerminologyProfileJson = BUILTIN_TERMINOLOGY_PROFILES[0]
+const CANONICAL_PROFILE: TerminologyProfileJson =
+  BUILTIN_TERMINOLOGY_PROFILES.find((profile) => profile.profile_id === CANONICAL_PROFILE_ID) ?? BUILTIN_TERMINOLOGY_PROFILES[0]
 
 /** The vocabulary's first word for a term, if it has one that keeps the rule of `User`. */
 function trustedLabel(profile: TerminologyProfileJson, key: string): string | undefined {

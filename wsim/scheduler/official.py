@@ -46,6 +46,7 @@ from plugins_examples.control_policies import (
 )
 from plugins_examples.data_adapters import VENDOR_TELEMETRY, VendorTelemetryAdapter
 from plugins_examples.geometry_propagation import PLUGIN_ID as GEOMETRY_PROPAGATION
+from plugins_examples.geometry_propagation import PLUGIN_VERSION as GEOMETRY_PROPAGATION_VERSION
 from plugins_examples.geometry_propagation import GeometryPropagationMaterializer
 from plugins_examples.handover_a3 import PLUGIN_ID as HANDOVER_A3
 from plugins_examples.handover_a3 import HandoverA3Policy
@@ -54,6 +55,7 @@ from plugins_examples.handover_satellite import SatelliteHandoverPolicy
 from plugins_examples.measured_replay import MEASURED_REPLAY, MeasuredReplayPlugin
 from plugins_examples.patch_antenna import DirectionalPatchAntennaPlugin
 from plugins_examples.sionna_rt_adapter import PLUGIN_ID as SIONNA_RT_CHANNEL
+from plugins_examples.sionna_rt_adapter import PLUGIN_VERSION as SIONNA_RT_CHANNEL_VERSION
 from plugins_examples.sionna_rt_adapter import SionnaRtMaterializer
 from plugins_examples.trained_mcs_policy import TRAINED_MCS, TrainedMcsPolicy
 from plugins_examples.twin_algorithms import (
@@ -106,7 +108,14 @@ class _NoBenchmarkData:
 
 
 def official_plugins() -> PluginCatalog:
-    """Manifests and implementations of every official reference plugin."""
+    """Manifests and implementations of every official reference plugin.
+
+    Each implementation stands under the version its manifest says: the one every official plugin
+    shares, but for the two channel tracers. Their manifests changed when a traced link learned to
+    follow an end that walks, so they took a version of their own; the registry serves that one
+    alone — a scenario naming the earlier version is told so by the compiler — and a store seeded
+    by the earlier build keeps what it registered under it.
+    """
     version = PLUGIN_VERSION
     return PluginCatalog(
         manifests=official_manifests(),
@@ -114,8 +123,8 @@ def official_plugins() -> PluginCatalog:
             (PATCH_ANTENNA, version): DirectionalPatchAntennaPlugin(),
             (RAY_TRACED_CHANNEL, version): RayTracedChannelPlugin(),
             # The Digital Twin (ADR-0013): a venue's buildings as two materializers write them.
-            (GEOMETRY_PROPAGATION, version): GeometryPropagationMaterializer(),
-            (SIONNA_RT_CHANNEL, version): SionnaRtMaterializer(),
+            (GEOMETRY_PROPAGATION, GEOMETRY_PROPAGATION_VERSION): GeometryPropagationMaterializer(),
+            (SIONNA_RT_CHANNEL, SIONNA_RT_CHANNEL_VERSION): SionnaRtMaterializer(),
             # Built without a store: the MaterializationRunner hands it the store it reads from.
             (MEASURED_REPLAY, version): MeasuredReplayPlugin(),
         },

@@ -88,7 +88,8 @@ BUNDLE_IDS = (
     "campus-binjiang-handover-at-the-edge",
     "campus-binjiang-handover-over-capacity",
     "campus-small-walk",
-    "lab-studio-patrol",
+    "campus-walk",
+    "lab-studio-patrol-marked-walks",
     "factory-demo-agv-inspection",
     "factory-demo-field-reconstruction",
     "factory-demo-video-backhaul",
@@ -97,7 +98,7 @@ BUNDLE_IDS = (
     "high-speed-hetero",
 )
 
-FACTORY_DEMONSTRATIONS = BUNDLE_IDS[5:10]
+FACTORY_DEMONSTRATIONS = BUNDLE_IDS[6:11]
 
 
 @pytest.fixture(scope="module")
@@ -169,7 +170,7 @@ def uplinks(spec: ScenarioSpec, terminal_id: str, stations: set[str]) -> list[st
 # -- every scene -----------------------------------------------------------
 
 
-def test_eleven_scenes_are_shipped_for_the_five_venues(
+def test_twelve_scenes_are_shipped_for_the_six_venues(
     bundles: Mapping[str, TwinSceneBundle],
 ) -> None:
     """The park ships at each of its three ``Load Level`` s, within capacity first; every other
@@ -178,6 +179,7 @@ def test_eleven_scenes_are_shipped_for_the_five_venues(
     assert [bundle.venue.venue_id for bundle in bundles.values()] == [
         *["campus-binjiang"] * 3,
         "campus-small",
+        "campus-walk",
         "lab-studio",
         *["factory-demo"] * 5,
         "high-speed-hetero",
@@ -660,7 +662,7 @@ def test_the_lab_scene_holds_the_two_live_base_stations_its_venue_locks(
 def test_the_lab_scene_never_schedules_a_change_to_the_live_site(
     bundles: Mapping[str, TwinSceneBundle], venues: Mapping[str, TwinVenue]
 ) -> None:
-    scene = bundles["lab-studio-patrol"]
+    scene = bundles["lab-studio-patrol-marked-walks"]
     locked = set(venues["lab-studio"].site_boundary.locked_node_ids)
     changed = {action.target_id for action in scene.timeline_actions if action.kind != "sample"}
 
