@@ -242,6 +242,18 @@ _Avoid_: Onboard gNB (for the concept), processing payload, regenerating payload
 The path between two `Satellite Node`s over which traffic passes without reaching the ground. A `Regenerative Payload` uses it; a `Transparent Payload` does not.
 _Avoid_: ISL (alone), laser link, cross-link
 
+**Inter-Satellite Grid (网格拓扑)**:
+The pattern of the `Inter-Satellite Link`s of a `Constellation`: each `Satellite Node` is joined to its two neighbours in the plane of its `Orbital Shell` and to one satellite in each adjacent plane, so that it has at most four links. A link stands only while its two satellites see each other, with the Earth not between them, and lie within the constellation's range limit.
+_Avoid_: Mesh, full mesh, star topology, dynamic topology
+
+**Inter-Satellite Routing (星间路由)**:
+The rule of a `Constellation` with a `Regenerative Payload` that names, for each `Satellite Node`, the next hop towards each `Feeder Station` over the `Inter-Satellite Grid`: the path with the fewest hops and, among those of equal count, the one of least delay. It is computed from the `Ephemeris`es alone, read again at a cadence the scenario names, and is never a `Control Policy Plugin`'s. A satellite that reaches no `Feeder Station`, directly or over the grid, carries nothing for its terminals.
+_Avoid_: Routing protocol, online routing, ISL routing (alone), route override
+
+**Satellite Routing Table (星间路由表)**:
+What `Inter-Satellite Routing` gives at one instant: the next hop of each `Satellite Node` towards each `Feeder Station`. It is state of the run alone — read again where a resumed run stands, and traced at each reading — and not part of the `BuildPlan`.
+_Avoid_: Route cache, forwarding table, FIB, static route
+
 **Satellite Handover (卫星切换)**:
 The transfer of a `Terminal Node`'s service from one `Satellite Node` to another. With a `Transparent Payload` the `Serving Base Station` need not change.
 _Avoid_: Beam handover, satellite reselection, space handover
