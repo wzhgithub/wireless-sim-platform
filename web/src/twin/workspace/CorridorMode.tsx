@@ -36,7 +36,7 @@ import { fetchEngineBackends, fetchTwinRunManifest, fetchTwinVenue } from "../ap
 import type { EngineBackendListResponseJson, TerminalWindowSampleJson, TwinRunManifestJson, TwinSceneBundleResponseJson, TwinVenueJson } from "../api/types"
 import { confidenceLevelOf } from "../shared/ConfidenceBadge"
 import { ConfidenceBadge } from "../shared/ConfidenceBadge"
-import { buildTwinScene, linkTrafficOf, trafficFlowsOf } from "../shared/twinScene"
+import { buildTwinScene, linkTrafficOf, linksOf, trafficFlowsOf } from "../shared/twinScene"
 import { useTerminology } from "../terminology/TerminologyProvider"
 import { TerminalList } from "../panels/TerminalList"
 import { PlaybackBar } from "../playback/PlaybackBar"
@@ -311,9 +311,10 @@ export function CorridorMode(): ReactElement {
   const linkTraffic = useMemo(() => linkTrafficOf(trafficFlowsOf(flows), terminalIds ?? [], frame), [flows, terminalIds, frame])
   // The scene is the preset's cast until a run's own shape is read, and the run's from then on: the
   // corridor never empties between the two.
+  const links = useMemo(() => linksOf(preset?.bundle.scenario["logical_links"]), [preset])
   const scene = useMemo(
-    () => withLivePositions(buildTwinScene({ venue, meta: meta ?? cast, frame, selectedNodeId, linkTraffic }), liveEntities),
-    [venue, cast, meta, frame, selectedNodeId, linkTraffic, liveEntities],
+    () => withLivePositions(buildTwinScene({ venue, meta: meta ?? cast, frame, selectedNodeId, linkTraffic, links }), liveEntities),
+    [venue, cast, meta, frame, selectedNodeId, linkTraffic, links, liveEntities],
   )
   const samples = useMemo(
     () =>

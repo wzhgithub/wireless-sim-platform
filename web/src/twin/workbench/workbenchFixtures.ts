@@ -285,6 +285,53 @@ export function workbenchBundleFixture(overrides: Partial<TwinSceneBundleJson> =
   }
 }
 
+/**
+ * A scene shaped like the park: stations that are relays, each linked to the terminals and
+ * joined by a backhaul to a core gateway that no terminal is linked to. The console draws the
+ * core apart from the stations, by the scenario's links.
+ */
+export function parkLikeBundleFixture(overrides: Partial<TwinSceneBundleJson> = {}): TwinSceneBundleJson {
+  const scenario = scenarioFixture() as Record<string, unknown>
+  const profiles = { ...(scenario["node_profiles"] as Record<string, Record<string, unknown>>) }
+  profiles["relay"] = { ...profiles["branch"], profile_id: "relay", role: "relay" }
+  const node = (nodeId: string, profileId: string, at: readonly [number, number, number]): Record<string, unknown> => ({
+    node_id: nodeId,
+    profile_id: profileId,
+    subnet_ids: ["park-air"],
+    position_m: at,
+    metadata: { terminal_type: profileId === "relay" || profileId === "branch" ? "base_station" : "robot_dog" },
+  })
+  const stations = ["station-1", "station-2", "station-3"]
+  const dogs = ["dog-01", "dog-02"]
+  const links: Record<string, unknown> = {}
+  for (const dog of dogs) {
+    for (const station of stations) {
+      links[`${dog}-${station}`] = { src_node_id: dog, dst_node_id: station, role: "access" }
+    }
+  }
+  for (const station of stations) {
+    links[`${station}-core`] = { src_node_id: station, dst_node_id: "core", role: "backbone" }
+  }
+  return workbenchBundleFixture({
+    bundle_id: "park-like",
+    name: "园区：三座基站与核心网关",
+    scenario: {
+      ...scenario,
+      scenario_id: "park-like",
+      node_profiles: profiles,
+      nodes: {
+        core: node("core", "branch", [20, 12, 9]),
+        ...Object.fromEntries(stations.map((station, index) => [station, node(station, "relay", [6 + index * 12, 6, 9])])),
+        ...Object.fromEntries(dogs.map((dog, index) => [dog, node(dog, "dog", [8 + index * 10, 4, 0.5])])),
+      },
+      logical_links: links,
+      traffic_flows: {},
+    } as unknown as TwinSceneBundleJson["scenario"],
+    timeline_actions: [],
+    ...overrides,
+  })
+}
+
 // -- what the gateway answers while the workbench runs --------------------------------------
 
 /** The run ids of the workbench's tests: the first exact run, then one per edit. */

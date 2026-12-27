@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router-dom"
 import { afterEach, describe, expect, it } from "vitest"
@@ -6,7 +6,7 @@ import { SessionProvider } from "../../session/SessionContext"
 import { FakeGateway } from "../../testing/fakeGateway"
 import { DIGESTS, engineBackendsFixture, venueFixture } from "../../twin/api/twinFixtures"
 import type { EngineBackendListResponseJson, TwinVenueListResponseJson, VenueKind } from "../../twin/api/types"
-import { workbenchBundleFixture } from "../../twin/workbench/workbenchFixtures"
+import { parkLikeBundleFixture, workbenchBundleFixture, workbenchVenueFixture } from "../../twin/workbench/workbenchFixtures"
 import {
   TWIN_ALGORITHMS_PATH,
   TWIN_DATACENTER_PATH,
@@ -82,6 +82,23 @@ function servePlaces(gateway: FakeGateway, places: readonly { readonly venueId: 
       },
     }
   })
+}
+
+/** A place whose scene is shaped like the park's, served as the gateway would. */
+function serveParkLikePlace(gateway: FakeGateway): void {
+  const venueId = "campus-binjiang"
+  gateway.answer("GET", `/api/v1/twin/venues/${venueId}/versions/1.0.0`, () => ({
+    status: 200,
+    body: { venue: workbenchVenueFixture({ venue_id: venueId, name: "滨江科创园", kind: "campus_3d" }), sha256: "e".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" },
+  }))
+  gateway.answer("GET", "/api/v1/twin/scenes/park-like", () => ({
+    status: 200,
+    body: { bundle: parkLikeBundleFixture({ venue: { venue_id: venueId, version: "1.0.0", sha256: DIGESTS.buildPlan } }), sha256: "f".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" },
+  }))
+  gateway.answer("GET", "/api/v1/twin/scenes", () => ({
+    status: 200,
+    body: { bundles: [{ bundle_id: "park-like", name: "园区：三座基站与核心网关", venue_id: venueId, venue_version: "1.0.0", sha256: "f".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" }] },
+  }))
 }
 
 /** The line under the bar that says what the scene on screen simplifies. */
@@ -322,6 +339,31 @@ describe("the engine backends on this host", () => {
     const backends = await screen.findByRole("region", { name: "引擎后端" })
     expect(within(backends).getAllByRole("article")).toHaveLength(2)
     expect(within(backends).getAllByText("状态未知")).toHaveLength(2)
+  })
+})
+
+describe("a core gateway in the place", () => {
+  it("is drawn and named apart from the stations: by the scenario's links, the station no terminal is linked to is the core", async () => {
+    const gateway = new FakeGateway()
+    serveEnginesAndVenues(gateway)
+    serveParkLikePlace(gateway)
+    renderOverview(gateway, `${TWIN_OVERVIEW_PATH}?venue=campus-binjiang`)
+    await screen.findByRole("heading", { level: 1, name: "数字孪生工作区" })
+
+    // On the plan, the stations are named by their own names and the core as what it is.
+    const plan = await screen.findByRole("application", { name: "场所平面图" })
+    await waitFor(() => expect(plan.querySelector('[data-node-label="core"]')?.textContent).toBe("核心网关"))
+    expect(plan.querySelector('[data-node-id="core"]')?.getAttribute("data-kind")).toBe("core")
+    expect(plan.querySelector('[data-node-label="station-1"]')?.textContent).toBe("station-1")
+
+    // The stations' page of the dock counts the three stations the terminals are linked to, and names the core apart from them.
+    fireEvent.click(screen.getByRole("tab", { name: /^基站/ }))
+    const stations = screen.getByRole("list", { name: "基站" })
+    expect(stations.querySelectorAll("li")).toHaveLength(3)
+    expect(within(stations).queryByText("core")).toBeNull()
+    const core = screen.getByRole("list", { name: "核心网关" })
+    expect(core.querySelectorAll("li")).toHaveLength(1)
+    expect(core.textContent).toContain("core")
   })
 })
 

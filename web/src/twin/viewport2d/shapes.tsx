@@ -283,6 +283,14 @@ export function NodeGlyph({
             <circle cx={x} cy={y - r * 0.7} r={r * 0.22} fill={colour} />
           </>
         )
+      case "cabinet":
+        // A core gateway: a cabinet wider than it is deep, with a door, and no mast.
+        return (
+          <>
+            <rect x={x - r} y={y - r * 0.75} width={r * 2} height={r * 1.5} rx={r * 0.2} fill={fill} stroke={stroke} strokeWidth={1} {...outline} />
+            <rect x={x - r * 0.35} y={y - r * 0.45} width={r * 0.7} height={r * 0.9} fill={node.online ? theme.surface : "none"} {...outline} />
+          </>
+        )
       case "square":
         return <rect x={x - r} y={y - r} width={r * 2} height={r * 2} rx={r * 0.25} fill={fill} stroke={stroke} strokeWidth={1} {...outline} />
       case "diamond":

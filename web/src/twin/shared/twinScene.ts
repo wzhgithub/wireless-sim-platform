@@ -19,7 +19,37 @@ import type {
   Vec3,
 } from "../api/types"
 
-export type SceneNodeKind = "station" | "terminal" | "monitor" | "jammer"
+/**
+ * How a node of the scenario is shown. A station is a `Base Station` a terminal is linked to; a
+ * `core` is a station no terminal is linked to — the core gateway of the park, to which its five
+ * stations hand what they receive over their backhauls — drawn and named apart from them.
+ */
+export type SceneNodeKind = "station" | "terminal" | "monitor" | "jammer" | "core"
+
+/** One of a scenario's `Logical Link`s, as the scene reads it: its two ends. */
+export interface SceneLink {
+  readonly from: string
+  readonly to: string
+}
+
+/**
+ * A scenario's table of `Logical Links`, as the scene reads it: the two ends of each. A link
+ * that does not name both its ends is passed over, as a page shows nothing of it.
+ */
+export function linksOf(table: unknown): readonly SceneLink[] {
+  const entries: readonly unknown[] = Array.isArray(table) ? table : table !== null && typeof table === "object" ? Object.values(table as Record<string, unknown>) : []
+  const links: SceneLink[] = []
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== "object") {
+      continue
+    }
+    const link = entry as Record<string, unknown>
+    if (typeof link["src_node_id"] === "string" && typeof link["dst_node_id"] === "string") {
+      links.push({ from: link["src_node_id"], to: link["dst_node_id"] })
+    }
+  }
+  return links
+}
 
 /** A node of the scenario as the viewports show it. */
 export interface SceneNode {
@@ -226,6 +256,7 @@ export function nodeKindWord(kind: SceneNodeKind): string {
     terminal: "终端",
     monitor: "监测节点",
     jammer: "干扰机",
+    core: "核心网关",
   }
   return words[kind]
 }
@@ -238,7 +269,11 @@ function readDb(value: number | null): string {
 /** One line on a node: what it is, who serves it, and what it measured in the window being shown. */
 export function describeSceneNode(node: SceneNode): string {
   const parts: string[] = []
-  if (node.kind === "station") {
+  if (node.kind === "core") {
+    // A core gateway is named as what it is: no terminal is linked to it, and it serves none.
+    parts.push(`核心网关 ${node.id}`)
+    parts.push(node.online ? "在线" : "离线")
+  } else if (node.kind === "station") {
     parts.push(`基站 ${node.id}`)
     parts.push(node.online ? "在线" : "离线")
     if (node.attachedTerminals !== null) {
@@ -304,14 +339,45 @@ export interface TwinSceneInput {
    * have sent what the window says it carried, towards its station.
    */
   readonly linkTraffic?: Readonly<Record<string, LinkTraffic>>
+  /**
+   * The scenario's `Logical Links` (`linksOf` of its table), for a page that knows the scenario.
+   * They are what tells a station no terminal is linked to — a core gateway — from the stations;
+   * where none are given, every station is drawn as a station.
+   */
+  readonly links?: readonly SceneLink[]
 }
 
 /** How a node of the scenario is shown: a Base Station carries a cell; the rest are told apart by their role. */
-function kindOf(role: PlaybackNodeInfoJson["role"]): SceneNodeKind {
+function kindOf(role: PlaybackNodeInfoJson["role"], isCore: boolean): SceneNodeKind {
   if (role === "gateway" || role === "relay") {
-    return "station"
+    return isCore ? "core" : "station"
   }
   return role === "jammer" ? "jammer" : role === "passive_monitor" ? "monitor" : "terminal"
+}
+
+/**
+ * The stations of a cast that no terminal is linked to, by id, read off the scenario's links.
+ *
+ * A link with one terminal end names the station at its other end as one a terminal may reach; a
+ * link between two stations, a backhaul, says nothing of access. Where no link joins a terminal
+ * to any station — the links were not given, or the scenario has no access — nothing can be told
+ * from them, and no station is taken for a core.
+ */
+function coresOf(cast: readonly PlaybackNodeInfoJson[], links: readonly SceneLink[] | undefined): ReadonlySet<string> {
+  if (links === undefined) {
+    return new Set()
+  }
+  const terminals = new Set(cast.filter((node) => node.role === "terminal").map((node) => node.node_id))
+  const linked = new Set<string>()
+  for (const link of links) {
+    if (terminals.has(link.from) !== terminals.has(link.to)) {
+      linked.add(terminals.has(link.from) ? link.to : link.from)
+    }
+  }
+  if (linked.size === 0) {
+    return new Set()
+  }
+  return new Set(cast.filter((node) => (node.role === "gateway" || node.role === "relay") && !linked.has(node.node_id)).map((node) => node.node_id))
 }
 
 /** The cast of the run as it is listed before the first frame, or as the first frame names it. */
@@ -336,7 +402,7 @@ function castOf(meta: PlaybackMetaJson | null, frame: PlaybackFrameJson | null):
  * The scene of one window of a run in a venue. Before the first frame the nodes stand where
  * the run's cast lists them; in a window they stand where that window shows them.
  */
-export function buildTwinScene({ venue, meta, frame, selectedNodeId, linkTraffic }: TwinSceneInput): TwinScene {
+export function buildTwinScene({ venue, meta, frame, selectedNodeId, linkTraffic, links }: TwinSceneInput): TwinScene {
   const terminalSamples = new Map<string, TerminalWindowSampleJson>(
     (frame?.terminals ?? []).map((sample) => [sample.node_id, sample]),
   )
@@ -345,8 +411,10 @@ export function buildTwinScene({ venue, meta, frame, selectedNodeId, linkTraffic
   const lockedNodes = new Set(venue?.site_boundary.locked_node_ids ?? [])
   const lockedObstacles = new Set(venue?.site_boundary.locked_obstacle_ids ?? [])
 
-  const nodes: SceneNode[] = castOf(meta, frame).map((info) => {
-    const kind = kindOf(info.role)
+  const cast = castOf(meta, frame)
+  const cores = coresOf(cast, links)
+  const nodes: SceneNode[] = cast.map((info) => {
+    const kind = kindOf(info.role, cores.has(info.node_id))
     const terminal = terminalSamples.get(info.node_id)
     const station = stationSamples.get(info.node_id)
     const shown = terminal?.position_m ?? info.position_m

@@ -17,13 +17,17 @@
 import type { ChartTheme } from "../../ui/chartTheme"
 import type { AccessLine, SceneNode, TwinScene } from "./twinScene"
 
-/** The shape a node's mark takes. */
-export type NodeGlyphShape = "mast" | "dot" | "square" | "diamond" | "lens" | "ring" | "burst"
+/** The shape a node's mark takes: a station's mast, a core gateway's cabinet, and a terminal's mark by its type. */
+export type NodeGlyphShape = "mast" | "cabinet" | "dot" | "square" | "diamond" | "lens" | "ring" | "burst"
 
 /** A node's mark by what the node is. */
 export function glyphOf(node: SceneNode): NodeGlyphShape {
   if (node.kind === "station") {
     return "mast"
+  }
+  // A core gateway is drawn as the cabinet it is, not as a station's mast with its antenna panels.
+  if (node.kind === "core") {
+    return "cabinet"
   }
   if (node.kind === "monitor" || node.terminalType === "relay") {
     return "ring"
@@ -66,6 +70,10 @@ export function nodeColour(node: SceneNode, theme: ChartTheme, stationOrder: rea
   if (node.kind === "monitor") {
     return theme.palette[5]
   }
+  // A core gateway wears no station's colour: the stations' colours are theirs alone, one each.
+  if (node.kind === "core") {
+    return theme.text
+  }
   if (node.kind === "station") {
     const index = stationOrder.indexOf(node.id)
     return index < 0 ? theme.palette[0] : stationColourAt(index, theme)
@@ -98,7 +106,7 @@ export function trafficDotCount(line: AccessLine): number {
 
 /** A node's radius in metres: its own, or what makes it a visible mark where the place is large. */
 export function nodeRadiusMetres(node: SceneNode, scale: number): number {
-  const own = node.kind === "station" ? 1.5 : 0.8
-  const leastPixels = node.kind === "station" ? 8 : 5
+  const own = node.kind === "station" || node.kind === "core" ? 1.5 : 0.8
+  const leastPixels = node.kind === "station" || node.kind === "core" ? 8 : 5
   return Math.max(own, leastPixels / scale)
 }

@@ -40,7 +40,7 @@ import { WorkbenchOverlay } from "../workbench/WorkbenchOverlay"
 import { confidenceBoundary, confidenceLevelOf } from "../shared/ConfidenceBadge"
 import type { ConfidenceSource } from "../shared/ConfidenceBadge"
 import { useToasts } from "../shared/ToastStack"
-import { buildTwinScene, linkTrafficOf, trafficFlowsOf } from "../shared/twinScene"
+import { buildTwinScene, linkTrafficOf, linksOf, trafficFlowsOf } from "../shared/twinScene"
 import type { LinkTraffic } from "../shared/twinScene"
 import { coverageOfDelta, coverageOfField } from "../viewport3d/coverageOverlay"
 import type { CoverageOverlaySpec } from "../viewport3d/coverageOverlay"
@@ -659,9 +659,11 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
     () => linkTrafficOf(trafficFlowsOf(flows), terminalIds ?? [], frame),
     [flows, terminalIds, frame],
   )
+  // The scenario's links tell the scene which station no terminal is linked to: the park's core gateway.
+  const links = useMemo(() => linksOf(draft?.scenario.logical_links), [draft?.scenario.logical_links])
   const place = useMemo(
-    () => buildTwinScene({ venue: draft?.venue ?? null, meta, frame, selectedNodeId, linkTraffic }),
-    [draft?.venue, meta, frame, selectedNodeId, linkTraffic],
+    () => buildTwinScene({ venue: draft?.venue ?? null, meta, frame, selectedNodeId, linkTraffic, links }),
+    [draft?.venue, meta, frame, selectedNodeId, linkTraffic, links],
   )
   // A scene being switched to is the newest thing going on, so its estimate is read first; then
   // the estimate of an edit whose exact result is awaited; and once an edit's recomputation has

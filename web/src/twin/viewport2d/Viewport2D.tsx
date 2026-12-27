@@ -311,11 +311,12 @@ export function Viewport2D({
         </g>
         {/* Text is written where the page writes it, in pixels, so that it is never turned upside down. */}
         <g data-layer="labels" fill={theme.mutedText} fontSize={11} fontFamily="var(--font-sans)" style={{ pointerEvents: "none" }}>
-          {scene.nodes.filter((node) => node.kind === "station").map((node) => {
+          {scene.nodes.filter((node) => node.kind === "station" || node.kind === "core").map((node) => {
             const [px, py] = venueToScreen(view, node.position[0], node.position[1], size.width, size.height)
             return (
-              <text key={node.id} x={px} y={py - 12} textAnchor="middle">
-                {node.id}
+              <text key={node.id} x={px} y={py - 12} textAnchor="middle" data-node-label={node.id}>
+                {/* A core gateway is named as what it is; a station by its own name. */}
+                {node.kind === "core" ? "核心网关" : node.id}
               </text>
             )
           })}

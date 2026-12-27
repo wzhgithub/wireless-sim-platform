@@ -253,6 +253,17 @@ wears the same colour in both. It is drawn in the manner of the reference pages 
   mast, three panels and a tag that names it; a click on a mark picks its node, and a click
   anywhere in a station's tag picks the station — over whatever stands behind the tag. Each
   station has a colour of its own, and its terminals and their access lines wear it too.
+- **A core gateway is drawn and named apart from the stations.** A station no terminal is linked
+  to — the park's core, to which its five stations hand what they receive over their backhauls —
+  is a node of its own kind in the scene (`core` in `src/twin/shared/twinScene.ts`), told from the
+  stations by the scenario's `Logical Links` (`linksOf`, which the opening view, the workbench and
+  the corridor pass to `buildTwinScene`): a link with a terminal at one end names the station at its
+  other end as one a terminal reaches, and a link between two stations says nothing of access. In
+  the scene it is a cabinet with a short mast, not a mast carrying antenna panels; on the plan a
+  cabinet and not a mast; its tag and its line read 核心网关, where a station's tag is its own name.
+  It takes no station's colour, so the five stations keep five colours of their own, and the
+  opening view lists it under 核心网关 and counts it with neither the stations nor the terminals.
+  Where a page passes no links, every station is drawn as a station.
 - **Access lines** are drawn in the station's colour, bright for the station or the terminal
   chosen on the page, with dots of traffic that run towards the station for uplink and away from
   it for downlink, as many of them as the traffic's rate. The dots are an illustration, and a word
