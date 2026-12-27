@@ -2120,6 +2120,24 @@ next_step_for_the_pod() {
     esac
 }
 
+newer_store_refusal() {
+    # newer_store_refusal: what to do when the gateway's log says it refused the store because a
+    # newer version wrote it, and nothing otherwise. After a copy is written back, this is the one
+    # reason a gateway does not start that its log names outright, so it is said in place of the
+    # list of everything it might have been.
+    local written="一个更新的版本"
+    if [ "$TARGET" = kubernetes ]; then
+        run kubectl -n "$S_NAMESPACE" logs "deployment/$GATEWAY" --tail=50
+    else
+        run docker compose -f "$COMPOSE_FILE" logs --tail=50 gateway
+    fi
+    [[ $OUTPUT == *STORE_WRITTEN_BY_NEWER_VERSION* ]] || return 1
+    if [[ $OUTPUT =~ written\ by\ wsim\ ([^,\ ]+) ]]; then
+        written="wsim ${BASH_REMATCH[1]}"
+    fi
+    printf '%s' "网关没有打开数据目录：数据目录是由更新的版本（$written）写过的，现在安装的版本不打开它，以免损坏那个版本写下的记录。用 bash install.sh restore 写回一份由现在安装的版本或者更早的版本写过的副本；或者把平台升级到 $written 或者更新的版本：在设置文件里写下新版本的镜像名，再运行 bash install.sh upgrade"
+}
+
 confirm_running() {
     # Whether the gateway started: the cluster says so of its deployment, Compose of its service.
     phase "等待网关启动"
@@ -2128,10 +2146,14 @@ confirm_running() {
     fi
     run kubectl -n "$S_NAMESPACE" rollout status "deployment/$GATEWAY" --timeout="${ROLLOUT_TIMEOUT}s"
     if [ "$STATUS" -ne 0 ]; then
+        local seen next refusal
+        seen=$(said)
         run kubectl -n "$S_NAMESPACE" get pods -l "$NAME_LABEL=$GATEWAY"
         PODS_OUTPUT=$OUTPUT
         [ -z "$PODS_OUTPUT" ] || say "$PODS_OUTPUT"
-        fail "网关在 $ROLLOUT_TIMEOUT 秒内没有启动起来（$(said)）" "$(next_step_for_the_pod)"
+        next=$(next_step_for_the_pod)
+        if refusal=$(newer_store_refusal); then next=$refusal; fi
+        fail "网关在 $ROLLOUT_TIMEOUT 秒内没有启动起来（$seen）" "$next"
     fi
     say "$OUTPUT"
     # The engine that is installed, by the settings of this run or by the record of the
@@ -2524,22 +2546,34 @@ copy_store() {
 
 restore_store() {
     # restore_store ARCHIVE START-AGAIN [KEPT]: the store is replaced by what ARCHIVE holds, with
-    # the gateway stopped; START-AGAIN is as for copy_store. What the store held is removed first
-    # and the archive is read into its place, so a write-back that fails midway leaves the store
-    # incomplete: the failure says so, and names the copies that hold everything, ARCHIVE and
-    # KEPT, the archive a rollback made of the store it replaces.
-    local archive=$1 start_again=$2 kept=${3:-} next image=$IMAGE
+    # the gateway stopped; START-AGAIN is as for copy_store. The copy is read through to its end
+    # first, by tar in the image of the gateway: one that was cut off, or damaged, is not written
+    # back, and the store is left as it was. What the store held is then removed and the archive
+    # is read into its place, so a write-back that fails midway leaves the store incomplete: the
+    # failure says so, and names the copies that hold everything, ARCHIVE and KEPT, the archive a
+    # rollback made of the store it replaces.
+    local archive=$1 start_again=$2 kept=${3:-} next image=$IMAGE after elsewhere
     phase "恢复数据目录"
     [ -r "$archive" ] || fail "找不到副本 $archive，或者它不可读" \
         "给出 bash install.sh backup 或者升级、回退之前写下的副本的路径（它们在 $OUTPUT_DIR/backups 里）；副本不在了时，联系工程师"
     next=$(gateway_stopped_next "$image")
     after="副本 $archive 没有改动，重新运行这条命令就可以重新写回"
     [ -z "$kept" ] || after="$after；新版本写过的数据目录保存在 $kept，没有丢失"
+    elsewhere="换一份副本时，用 bash install.sh restore 写回它；副本都读不到时，联系工程师"
+    [ -z "$kept" ] || elsewhere="$elsewhere。新版本写过的数据目录保存在 $kept，没有丢失"
     if [ "$TARGET" = kubernetes ]; then
         # The pod that writes the store back mounts the claim and runs as the gateway's user; the
         # archive reaches it through the exec's input.
         stop_the_gateway "$next"
         copy_pod "$image" "$next"
+        # The copy is read through in the pod, which mounts the claim, before anything is removed
+        # from the store.
+        kubectl -n "$S_NAMESPACE" exec -i "$COPY_POD" -- tar -tf - >"$archive.errors" 2>&1 <"$archive"
+        if [ "$?" -ne 0 ]; then
+            remove_copy_pod
+            fail "副本 $archive 不能读到底（$(said_from_file "$archive.errors")），它可能损坏了。数据目录没有改动，网关已经停止" \
+                "$next。$elsewhere"
+        fi
         kubectl -n "$S_NAMESPACE" exec -i "$COPY_POD" -- sh -c "$WRITE_BACK" <"$archive" >"$archive.errors" 2>&1
         if [ "$?" -ne 0 ]; then
             remove_copy_pod
@@ -2552,6 +2586,13 @@ restore_store() {
             start_the_gateway "$(gateway_started_next)"
         fi
     else
+        # A container of the gateway's image, mounting nothing, reads the copy through while the
+        # gateway still runs: a copy that cannot be read is found with the platform in service.
+        docker run --rm -i --network none --entrypoint tar "$image" -tf - >"$archive.errors" 2>&1 <"$archive"
+        if [ "$?" -ne 0 ]; then
+            fail "副本 $archive 不能读到底（$(said_from_file "$archive.errors")），它可能损坏了。数据目录没有改动，网关仍在运行" \
+                "$elsewhere"
+        fi
         # The container that writes the store back mounts the store's volume and runs the
         # gateway's image as root, to mount it; the files are then given to the gateway's user.
         stop_the_gateway "$next"
@@ -2818,12 +2859,35 @@ command_restore() {
     say "数据目录已经由副本 ${PASSTHROUGH[0]} 取代。运行 bash install.sh selfcheck 确认平台运行正常。"
 }
 
+#: How often the installer asks Compose about the gateway's container while the container is
+#: starting, and how long it waits between the asks.
+COMPOSE_ASKS=36
+COMPOSE_WAIT=5
+
 confirm_compose_healthy() {
-    # Whether the gateway's container runs and is healthy, as Compose says of its service.
-    run docker compose -f "$COMPOSE_FILE" ps gateway
-    if [ "$STATUS" -ne 0 ] || [[ $OUTPUT != *healthy* ]]; then
-        fail "网关的容器没有在正常运行（$(said)）" "$(gateway_started_next)"
-    fi
+    # Whether the gateway's container runs and is healthy, as Compose says of its service. A
+    # container that was just started is starting its health check for a while: Compose is asked
+    # again while it says so, up to a number of times. A container that is unhealthy, or has
+    # exited, is not healthy, and is said so at once.
+    local asks=0 seen next refusal
+    while :; do
+        run docker compose -f "$COMPOSE_FILE" ps gateway
+        seen=$(said)
+        # Compose's word for a container whose health check failed holds "healthy" within it.
+        if [ "$STATUS" -eq 0 ] && [[ $OUTPUT == *healthy* ]] && [[ $OUTPUT != *unhealthy* ]]; then
+            return 0
+        fi
+        # "Restarting" holds "starting" within it: a container that keeps exiting is not waited for.
+        if [ "$STATUS" -ne 0 ] || [[ $OUTPUT != *starting* ]] || [[ $OUTPUT == *estarting* ]]; then
+            break
+        fi
+        asks=$((asks + 1))
+        [ "$asks" -lt "$COMPOSE_ASKS" ] || break
+        sleep "$COMPOSE_WAIT"
+    done
+    next=$(gateway_started_next)
+    if refusal=$(newer_store_refusal); then next=$refusal; fi
+    fail "网关的容器没有在正常运行（$seen）" "$next"
 }
 
 command_selfcheck() {

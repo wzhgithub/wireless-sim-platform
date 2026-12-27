@@ -127,7 +127,8 @@ STUB = r"""#!/bin/bash
 # then the lines it read, separated by \036. It prints the answer the test left for it in
 # PRECHECK_STUB_ANSWERS: the file named after the command and the first words of its arguments,
 # the longest such name that exists; <name>.rc is the exit status it ends with and <name>.err what
-# it writes to its error output.
+# it writes to its error output. When <name>.again exists, the first call is answered from <name>
+# and every later one from <name>.again, with its own .rc and .err.
 name=${0##*/}
 answers=$PRECHECK_STUB_ANSWERS
 tokens=()
@@ -188,6 +189,12 @@ while [ -z "$answer" ] && [ "$count" -ge 0 ]; do
     count=$((count - 1))
 done
 [ -n "$answer" ] || exit 0
+if [ -f "$answers/$answer.again" ]; then
+    seen=0
+    [ ! -f "$answers/$answer.seen" ] || seen=$(<"$answers/$answer.seen")
+    printf '%s\n' "$((seen + 1))" >"$answers/$answer.seen"
+    [ "$seen" -eq 0 ] || answer=$answer.again
+fi
 [ ! -f "$answers/$answer.err" ] || printf '%s\n' "$(<"$answers/$answer.err")" >&2
 [ ! -f "$answers/$answer.rc" ] || exit "$(<"$answers/$answer.rc")"
 printf '%s\n' "$(<"$answers/$answer")"
@@ -707,6 +714,15 @@ def assert_never_builds(rig: Installer) -> None:
     """No stub was asked to build an image."""
     building = [call for call in rig.calls() if "build" in call[1:]]
     assert building == [], f"the installer asked a tool to build an image: {building}"
+
+
+def sleeping_answers_at_once(rig: Installer) -> None:
+    """Make ``sleep`` on the rig's PATH return at once, and record that it was asked: where the
+    installer waits, it waits with sleep, and a test that waited with it would take as long as the
+    owner does. Only for runs that do not run the precheck, which keeps its own time limits with
+    the real sleep."""
+    (rig.bin / "sleep").unlink()
+    (rig.bin / "sleep").symlink_to("stub")
 
 
 def assert_store_is_copied_out_of_an_idling_pod(calls: Sequence[Sequence[str]]) -> None:
