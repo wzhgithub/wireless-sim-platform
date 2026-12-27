@@ -569,7 +569,10 @@ def test_a_packet_travelling_at_the_cut_is_delivered_after_the_resume_as_if_it_n
     """The run is cut at 2 ms, with the terminal's first packet between the satellite and the
     gateway: its transmission is over and its reception has not begun. The resumed run delivers it
     as the uninterrupted run did — the checkpoint keeps the generation time of a packet whose
-    signal travels — and what it reports from the cut on is what the whole run reported after it."""
+    signal travels — and what it reports from the cut on is what the whole run reported after it.
+    Nothing was judged before the cut, so its metrics summary is the whole run's; where packets
+    were judged before the cut, the records and the events are the same and the means agree to
+    the rounding of floating-point arithmetic."""
     spec = dish_gateway_scenario(duration_s=0.06, uplink_pps=100.0)
     whole = prepared(spec)
     whole.step_until(0.06)
@@ -599,6 +602,47 @@ def test_a_packet_travelling_at_the_cut_is_delivered_after_the_resume_as_if_it_n
     )
     events = resumed.collect_trace_events()
     assert list(events) == list(whole.collect_trace_events())[len(cut.collect_trace_events()) :]
+
+
+def test_a_run_cut_after_packets_were_judged_goes_on_from_the_cut_with_the_means_to_rounding(
+    tmp_path: Path,
+) -> None:
+    """The run is cut at 10 ms: the terminal's first packet has been judged and delivered at the
+    gateway and its second is on the air. The resumed run judges what comes after the cut as the
+    uninterrupted run did — its records and events are the whole run's from the cut on — and its
+    means cover the whole run, the packets before the cut being kept as counts and sums. The
+    additions group differently from an unbroken run, so the means agree to the rounding of
+    floating-point arithmetic and not necessarily to the last digit."""
+    spec = dish_gateway_scenario(duration_s=0.06, uplink_pps=100.0)
+    whole = prepared(spec)
+    whole.step_until(0.06)
+    cut = prepared(spec)
+    cut.step_until(0.01)
+    path = tmp_path / "cut.json"
+    time_s, sha256 = cut.save_checkpoint(path)
+    (judged,) = cut.collect_results().packet_records
+    assert judged.lineage.flow_packet_id == "uplink#000001"
+    assert judged.delivered_hop is True
+
+    resumed = ReferenceDiscreteEventAdapter()
+    resumed.load_checkpoint(path, sha256)
+    resumed.prepare(compile_satellite_plan(spec), {}, 42)
+    resumed.step_until(0.06)
+
+    assert time_s == pytest.approx(0.01)
+    uninterrupted = whole.collect_results()
+    output = resumed.collect_results()
+    assert list(output.packet_records) == list(uninterrupted.packet_records)[1:]
+    assert (
+        list(resumed.collect_trace_events())
+        == list(whole.collect_trace_events())[len(cut.collect_trace_events()) :]
+    )
+    expected, found = uninterrupted.metrics_summary, output.metrics_summary
+    assert found.total_e2e_packets_sent == expected.total_e2e_packets_sent
+    assert found.total_e2e_packets_delivered == expected.total_e2e_packets_delivered > 1
+    assert found.failure_reason_counts == expected.failure_reason_counts
+    assert found.mean_e2e_delay_ms == pytest.approx(expected.mean_e2e_delay_ms, rel=1e-12)
+    assert found.mean_sinr_db == pytest.approx(expected.mean_sinr_db, rel=1e-12)
 
 
 def test_a_node_outside_the_pattern_of_the_satellites_beams_has_no_link_and_is_no_candidate() -> (

@@ -445,7 +445,8 @@ class SimulationWorld:
         self.receptions: list[Reception] = []
         #: Where the signal travels: the transmissions whose source has stopped radiating them
         #: and whose radiation has not finished arriving everywhere, by the ``target_id`` of
-        #: their source. A carrier sense hears them until it has (ADR-0015, "Delay and Doppler").
+        #: their source. A carrier sense hears them, and a reception that begins meanwhile takes
+        #: them as interferers, until their radiation has arrived (ADR-0015, "Delay and Doppler").
         self.travelling: dict[str, list[Transmission]] = {}
         #: Set at build: see :meth:`_longest_delay`.
         self.longest_delay_s = 0.0

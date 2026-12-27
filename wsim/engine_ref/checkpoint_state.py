@@ -15,7 +15,8 @@ the wanted channel is written with the reception it belongs to.
 A transmission that travels carries its delay of propagation, and its arrival and its end are
 events of the queue like any other (ADR-0015, "Delay and Doppler"). What has left the air and
 is still travelling towards the Radio Interfaces that may hear it is written too, so that the
-carrier sense of a resumed run hears what a listener would hear were the run unbroken.
+carrier sense of a resumed run hears what a listener would hear were the run unbroken, and a
+reception that begins after the resume is interfered with by what is still arriving.
 
 What the run produced is not written either, except as counts and sums. A run resumed from a
 checkpoint holds the packet records, the engine events, the ``Physical Resource Block`` allocations
@@ -194,7 +195,8 @@ def export_state(world: SimulationWorld) -> dict[str, Any]:
         "on_air": len(world.active),
         "receptions": [_write_reception(reception, tx_ref) for reception in receptions],
         "in_flight": len(world.receptions),
-        # What has left the air and is still travelling, for the carrier sense.
+        # What has left the air and is still travelling: the carrier sense hears it, and so does
+        # a reception that begins while it still arrives.
         "travelling": [
             [source_id, [tx_ref(tx) for tx in recent]]
             for source_id, recent in world.travelling.items()
@@ -938,7 +940,8 @@ def _read_jammers(
 def _read_travelling(
     items: list[Any], transmissions: list[Transmission], world: SimulationWorld
 ) -> list[tuple[str, list[int]]]:
-    """The transmissions kept for the carrier sense, by the ``target_id`` of their source."""
+    """The transmissions kept while their radiation still travels, by the ``target_id`` of their
+    source."""
     kept: list[tuple[str, list[int]]] = []
     seen: set[str] = set()
     for index, item in enumerate(items):

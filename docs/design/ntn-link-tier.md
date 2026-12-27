@@ -197,14 +197,19 @@ the next transmission begins there.
   when what it radiates has travelled the range between the two and ends a delay after it stops,
   and it is registered only if it arrives while the reception lasts. An interferer whose radiation
   is over before the wanted signal arrives is not heard; one that starts after the signal has left
-  the sender and arrives before it has passed is.
+  the sender and arrives before it has passed is. So is one that has left the air before the signal
+  left the sender and is still arriving when the signal comes: a reception that begins takes the
+  transmissions on the air and those kept in `world.travelling`, and the interval of one that has
+  already stopped is closed where its radiation has passed. What reaches the receiver decides, not
+  when it left its source (`test_a_talker_in_the_slot_before_is_judged_as_one_on_the_air_with_the_wanted_signal`).
 * The carrier sense of a CSMA Radio Interface (`interference.channel_busy`) is on the same
   clock: a terminal that listens before it sends hears what has arrived at it. A transmission
   is heard at an interface from the instant its signal arrives there until a delay after its
   source stops radiating it — the end of its airtime or the instant it was cut short — and not
   before it arrives. So a transmission that has left the air is kept (`world.travelling`, by
   its source) while its radiation may still be travelling, which is at most the delay of the
-  farthest two Radio Interfaces of the world; the checkpoint writes what is kept. The random
+  farthest two Radio Interfaces of the world, for the carrier sense and for the receptions that
+  begin meanwhile; the checkpoint writes what is kept. The random
   access of a satellite link — its timing by the round trip — is the timing of the radio
   interface, a later milestone.
 * A transmission cut short — its node leaving service — is recorded where it is cut, as before;

@@ -14,6 +14,7 @@ goes on as one never interrupted.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ import numpy as np
 import pytest
 from test_engine_and_golden_phy.support import (
     ScenarioBuilder,
+    free_space_path_loss_db,
     interface,
     interface_target,
     knob_commit,
@@ -185,6 +187,225 @@ def test_an_interferer_whose_radiation_is_over_before_the_signal_arrives_is_not_
     ][:1]
     assert judged.payload["interferer_count"] == 0
     assert judged.payload["chunk_count"] == 1
+
+
+# ---------------------------------------------------------------------------
+# An interferer that has left the air before the wanted signal leaves
+# ---------------------------------------------------------------------------
+
+#: The TDMA slot of the scenarios below, in seconds.
+SLOT_S = 200e-6
+#: What the talker puts on the air: one byte at MCS 7, 192 µs of header and little more.
+TALKER_AIRTIME_S = PhyConfig().airtime_s(1, 7)
+
+
+def talker_scenario(
+    *,
+    talker_slot: int,
+    talker_distance_m: float,
+    talker_tx_power_dbm: float = 20.0,
+    wanted_slot: int = 1,
+    with_constellation: bool = True,
+) -> ScenarioSpec:
+    """The link ``a -> b`` of the park under free space, with a talker ``x -> y`` beside it.
+
+    ``a`` sends one 64-byte packet at MCS 0 in TDMA slot ``wanted_slot`` of 200 µs — 704 µs on the
+    air — and ``x``, standing ``talker_distance_m`` north of ``b``, one byte at MCS 7 in slot
+    ``talker_slot`` at ``talker_tx_power_dbm``; ``y`` is 100 m north of ``x``. What reaches ``b``,
+    and when, follows from the distances alone: ``b`` is 300 m from ``a``.
+    """
+    slot = {"frame_duration_s": 0.002, "slots_per_frame": 10, "max_tx_attempts": 1}
+    builder = ScenarioBuilder("talker", duration_s=0.002)
+    builder.with_propagation("prop.free_space.v1")
+    builder.with_profiles(
+        profile(
+            "sender",
+            NodeRole.TERMINAL,
+            interface("rf0", S_BAND, stack_params={**slot, "tx_slots": [wanted_slot]}),
+        ),
+        profile(
+            "talker",
+            NodeRole.TERMINAL,
+            interface(
+                "rf0",
+                S_BAND,
+                tx_power_dbm=talker_tx_power_dbm,
+                stack_params={**slot, "tx_slots": [talker_slot]},
+            ),
+        ),
+        profile(
+            "hearer",
+            NodeRole.TERMINAL,
+            interface("rf0", S_BAND, stack_params={**slot, "tx_slots": []}),
+        ),
+    )
+    builder.with_node("a", "sender", position=(0.0, 0.0, 1.5))
+    builder.with_node("b", "hearer", position=(0.0, 300.0, 1.5))
+    builder.with_link("a", "rf0", "b", "rf0")
+    builder.with_flow("f", "a", "b", rate_pps=500.0, packet_size_bytes=64, mcs=0, stop_s=0.001)
+    # The talker's reach into ``b`` is kept however far it stands: the pruning rule is not what
+    # these scenarios are about.
+    builder.with_pruning(min_i_over_n_db=-40.0)
+    builder.with_node("x", "talker", position=(0.0, 300.0 + talker_distance_m, 1.5))
+    builder.with_node("y", "hearer", position=(0.0, 400.0 + talker_distance_m, 1.5))
+    builder.with_link("x", "rf0", "y", "rf0")
+    builder.with_flow("talk", "x", "y", rate_pps=500.0, packet_size_bytes=1, mcs=7, stop_s=0.001)
+    spec = builder.build()
+    return (
+        spec.model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+        if with_constellation
+        else spec
+    )
+
+
+def judged_at_b(adapter: ReferenceDiscreteEventAdapter) -> Any:
+    """The event of the wanted packet's adjudication at ``b``."""
+    (event,) = [
+        event
+        for event in events_of(adapter, "packet_adjudicated")
+        if event.target_id == interface_target("b")
+    ]
+    return event
+
+
+def talker_power_at_b_dbm(distance_m: float, tx_power_dbm: float = 20.0) -> float:
+    """The power the talker delivers to ``b`` while its signal is there, under free space."""
+    return tx_power_dbm - free_space_path_loss_db(distance_m, S_BAND[0])
+
+
+def test_an_interferer_off_the_air_before_the_wanted_left_is_heard_while_it_still_arrives() -> None:
+    """``x`` is 9 km from ``b``: its signal reaches ``b`` 30 µs after it is radiated. It sends in
+    slot 0 and stops 8 µs before ``a`` sends in slot 1, but what it radiated arrives at ``b`` until
+    222 µs, and the wanted signal from 201 µs: ``b`` hears the talker over the first 21 µs of the
+    reception. The reception has two chunks and one interferer. A scenario on the ground judges at
+    the departure, when the talker is off the air, and hears nothing."""
+    heard = prepared(talker_scenario(talker_slot=0, talker_distance_m=9000.0))
+    heard.step_until(0.002)
+    at_departure = prepared(
+        talker_scenario(talker_slot=0, talker_distance_m=9000.0, with_constellation=False)
+    )
+    at_departure.step_until(0.002)
+
+    judged = judged_at_b(heard)
+    assert judged.payload["interferer_count"] == 1
+    assert judged.payload["chunk_count"] == 2
+    overlap_s = TALKER_AIRTIME_S + delay_over(9000.0) - SLOT_S - delay_over(300.0)
+    assert overlap_s == pytest.approx(21e-6, abs=1e-6)
+    record = records_of(heard)[0]
+    assert record.interference_dbm == pytest.approx(
+        talker_power_at_b_dbm(9000.0) + 10.0 * math.log10(overlap_s / AIRTIME_S), abs=1e-9
+    )
+    assert (
+        judged.payload["effective_sinr_db"] < judged_at_b(at_departure).payload["effective_sinr_db"]
+    )
+
+    plain = judged_at_b(at_departure)
+    assert plain.payload["interferer_count"] == 0
+    assert plain.payload["chunk_count"] == 1
+    assert records_of(at_departure)[0].interference_dbm is None
+
+
+def test_a_talker_in_the_slot_before_is_judged_as_one_on_the_air_with_the_wanted_signal() -> None:
+    """What reaches the receiver decides, not when it left its source. A talker 90 km away sends
+    in the slot before the wanted one, and a talker 30 km away in the wanted's own slot: their
+    radiation reaches ``b`` over the same 192 µs, from 300 µs on, the second having 9.5 dB less to
+    travel. The talker that has left the air before ``a`` sends is given the same count, the same
+    chunks, the same interference power and the same effective SINR as the one on the air with
+    ``a``."""
+    before = prepared(talker_scenario(talker_slot=0, talker_distance_m=90_000.0))
+    before.step_until(0.002)
+    nearer = 90_000.0 - SLOT_S * SPEED_OF_LIGHT_MPS
+    with_wanted = prepared(
+        talker_scenario(
+            talker_slot=1,
+            talker_distance_m=nearer,
+            talker_tx_power_dbm=20.0 - 20.0 * math.log10(90_000.0 / nearer),
+        )
+    )
+    with_wanted.step_until(0.002)
+
+    left = judged_at_b(before)
+    radiating = judged_at_b(with_wanted)
+    assert left.payload["interferer_count"] == radiating.payload["interferer_count"] == 1
+    assert left.payload["chunk_count"] == radiating.payload["chunk_count"] == 3
+    assert records_of(before)[0].interference_dbm == pytest.approx(
+        records_of(with_wanted)[0].interference_dbm, abs=1e-9
+    )
+    assert left.payload["effective_sinr_db"] == pytest.approx(
+        radiating.payload["effective_sinr_db"], abs=1e-9
+    )
+    # Counted over the part of the reception the talker's radiation covers.
+    assert records_of(before)[0].interference_dbm == pytest.approx(
+        talker_power_at_b_dbm(90_000.0) + 10.0 * math.log10(TALKER_AIRTIME_S / AIRTIME_S), abs=1e-9
+    )
+
+
+def test_a_talker_switched_off_and_on_again_couples_again_while_its_signal_is_still_there() -> None:
+    """``x`` sends in slot 0, 9 km from ``b``. It is switched off at 195 µs, with nothing on the
+    air, and on again at 210 µs, while its radiation is still arriving at ``b`` and the wanted
+    signal is there: from then the two couple again, and the reception hears the talker from 210 µs
+    until its radiation has passed at 222 µs: a clean chunk, the talker's, then a clean one."""
+    heard = prepared(talker_scenario(talker_slot=0, talker_distance_m=9000.0))
+    heard.apply_knob_commit(knob_commit("node:x", "node.enabled", False, apply_at_s=195e-6))
+    heard.apply_knob_commit(knob_commit("node:x", "node.enabled", True, apply_at_s=210e-6))
+    heard.step_until(0.002)
+
+    judged = judged_at_b(heard)
+    assert judged.payload["interferer_count"] == 1
+    assert judged.payload["chunk_count"] == 3
+    heard_for_s = TALKER_AIRTIME_S + delay_over(9000.0) - 210e-6
+    assert records_of(heard)[0].interference_dbm == pytest.approx(
+        talker_power_at_b_dbm(9000.0) + 10.0 * math.log10(heard_for_s / AIRTIME_S), abs=1e-9
+    )
+
+
+def test_a_talker_switched_on_again_after_its_radiation_has_passed_is_not_heard() -> None:
+    """The same, with ``x`` switched on again at 230 µs: its radiation passed ``b`` at 222 µs, so
+    nothing of it arrives while the two couple, and the reception is as if there were no talker."""
+    heard = prepared(talker_scenario(talker_slot=0, talker_distance_m=9000.0))
+    heard.apply_knob_commit(knob_commit("node:x", "node.enabled", False, apply_at_s=195e-6))
+    heard.apply_knob_commit(knob_commit("node:x", "node.enabled", True, apply_at_s=230e-6))
+    heard.step_until(0.002)
+
+    judged = judged_at_b(heard)
+    assert judged.payload["interferer_count"] == 0
+    assert judged.payload["chunk_count"] == 1
+    assert records_of(heard)[0].interference_dbm is None
+
+
+@pytest.mark.parametrize(
+    "cut_at_s", [195e-6, 500e-6], ids=["before-the-wanted-leaves", "while-both-signals-are-there"]
+)
+def test_a_talker_still_travelling_at_the_cut_is_heard_after_the_resume(
+    tmp_path: Path, cut_at_s: float
+) -> None:
+    """The run is cut at 195 µs, after the talker has left the air and before ``a`` sends, and at
+    500 µs, with the talker's signal passed and the wanted one still arriving. The checkpoint
+    keeps what travels, so the resumed run hears the talker as the uninterrupted run did."""
+    spec = talker_scenario(talker_slot=0, talker_distance_m=9000.0)
+    whole = prepared(spec)
+    whole.step_until(0.002)
+    cut = prepared(spec)
+    cut.step_until(cut_at_s)
+    path = tmp_path / "cut.json"
+    time_s, sha256 = cut.save_checkpoint(path)
+
+    resumed = ReferenceDiscreteEventAdapter()
+    resumed.load_checkpoint(path, sha256)
+    resumed.prepare(compile_satellite_plan(spec), {}, 42)
+    resumed.step_until(0.002)
+
+    assert time_s == pytest.approx(cut_at_s)
+    before = len(cut.collect_results().packet_records)
+    assert (
+        list(resumed.collect_results().packet_records)
+        == list(whole.collect_results().packet_records)[before:]
+    )
+    assert (
+        list(resumed.collect_trace_events())
+        == list(whole.collect_trace_events())[len(cut.collect_trace_events()) :]
+    )
+    assert judged_at_b(resumed).payload["interferer_count"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -504,7 +725,9 @@ def test_a_run_with_a_signal_in_flight_resumed_from_a_checkpoint_goes_on_as_one_
 ) -> None:
     """The run is cut at 2 ms, with the terminal's packet between the satellite and the gateway.
     What the resumed run reports from the cut on is what the uninterrupted run reported after it
-    had traced as far, and its metrics are the whole run's."""
+    had traced as far. Nothing was judged before the cut, so its metrics summary equals the whole
+    run's; where packets were judged before the cut, the records and the events are still the
+    same, and the means agree to the rounding of floating-point arithmetic."""
     whole = prepared(bent_pipe_scenario(duration_s=0.06, uplink_pps=100.0))
     whole.step_until(0.06)
     cut = prepared(bent_pipe_scenario(duration_s=0.06, uplink_pps=100.0))
