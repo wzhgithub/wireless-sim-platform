@@ -3,11 +3,13 @@ it, which are the scene of the reference page 课题四 as the platform ships it
 
 The bundle holds the station and the two terminals under the two turns of the uplink; each
 example supplies the place, the links, the traffic and the environment; and what the two make
-together is the scene of the venue 步行园区. The examples are run through the ``wsim`` command
-line by ``test_examples.py``, which pins what each delivers; here the bundle and the examples are
-held to the scene they are made from, the turn each example takes is read from what the command
-line compiles, and what each leaves undelivered is read from the engine's view of its queues when
-the run is over.
+together is the scene of the venue 步行园区, with the central building's blockage carried by a
+channel trace that the built-in ray caster casts along the walk. The examples are run through the
+``wsim`` command line by ``test_examples.py``, which pins what each delivers; here the bundle and
+the examples are held to the scene they are made from — the scene the venue's module builds, with
+its Radio Interfaces traced, its environment passthrough and the ray caster bound — the turn each
+example takes is read from what the command line compiles, and what each leaves undelivered is
+read from the engine's view of its queues and of its packets when the run is over.
 """
 
 from __future__ import annotations
@@ -24,8 +26,11 @@ from presets_examples.venues.campus_walk import campus_walk_profiles
 from wsim.cli.common import load_scenario
 from wsim.compiler import compile_scenario, load_preset_file
 from wsim.compiler.presets import expand_presets
-from wsim.contracts import PluginKind, ScenarioPreset, ScenarioSpec
+from wsim.contracts import ChannelAuthorityMode, PluginKind, ScenarioPreset, ScenarioSpec
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
+from wsim.materializer import MaterializationRunner
+from wsim.scheduler.official import official_plugins
+from wsim.store import SqliteArtifactStore
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "scenarios_examples"
 PRESET_FILE = Path(__file__).resolve().parents[2] / "presets_examples" / "campus_walk.yaml"
@@ -36,12 +41,21 @@ EXAMPLES_BY_TURN = {
     "campus_walk.yaml": "alike",
     "campus_walk_pedestrian_first.yaml": "pedestrian_first",
 }
-#: The packets waiting in each node's queue when its minute is over. The packets an example does
-#: not deliver are these and one more: Pedestrian A's oldest unsent packet, which is on the
-#: air when the run ends.
+#: The packets waiting in each node's queue when its minute is over.
 WAITING_AT_THE_END = {
-    "campus_walk.yaml": {"gnb-01": 0, "pedestrian-a": 2999, "terminal-b": 0},
-    "campus_walk_pedestrian_first.yaml": {"gnb-01": 0, "pedestrian-a": 0, "terminal-b": 3000},
+    "campus_walk.yaml": {"gnb-01": 0, "pedestrian-a": 5550, "terminal-b": 0},
+    "campus_walk_pedestrian_first.yaml": {"gnb-01": 0, "pedestrian-a": 3009, "terminal-b": 3000},
+}
+#: The packets an example loses: each fails behind the central building on its last attempt. In
+#: the alike run they are 7 of Pedestrian A's uplink and 68 of the station's downlink to A; in
+#: the other, 78 and 68.
+LOST_AFTER_THE_LAST_ATTEMPT = {"campus_walk.yaml": 75, "campus_walk_pedestrian_first.yaml": 146}
+#: What a traced example changes in the scene the venue's module builds: the coupling the
+#: passthrough environment keeps for the pair of terminals no trace covers, the page's law.
+COUPLING = {
+    "interference_coupling_exponent": 3.0,
+    "interference_coupling_reference_distance_m": 1.0,
+    "interference_coupling_reference_loss_db": 43.0,
 }
 #: How long before the end every packet has been created and every slot but the last has opened:
 #: after it no packet is delivered, and one leaves Pedestrian A's queue.
@@ -105,13 +119,49 @@ def test_the_bundle_is_the_page_s_network_under_its_two_turns() -> None:
 
 @pytest.mark.parametrize("example", sorted(EXAMPLES_BY_TURN))
 def test_each_example_with_the_bundle_is_the_scene_of_the_walking_campus(example: str) -> None:
-    """The example and the bundle make the scene the venue's module builds for that turn, with the
-    bundle's delivery report beside it."""
+    """The example and the bundle make the scene the venue's module builds for that turn, with
+    three things changed so that the trace is the only loss authority of the run: every Radio
+    Interface takes its loss from the trace, the environment is passthrough, and the built-in ray
+    caster is bound beside the bundle's delivery report."""
     scene = build_campus_walk_scenario(EXAMPLES_BY_TURN[example])
+    # The example gives the three profiles its nodes mount, traced; the two of the other turn
+    # stay the bundle's.
+    mounted = {node.profile_id for node in scene.nodes.values()}
+    profiles = {
+        profile_id: profile.model_copy(
+            update={
+                "interfaces": tuple(
+                    interface.model_copy(
+                        update={"channel_mode": ChannelAuthorityMode.MEASURED_LOSS_TRACE}
+                    )
+                    for interface in profile.interfaces
+                )
+            }
+        )
+        if profile_id in mounted
+        else profile
+        for profile_id, profile in scene.node_profiles.items()
+    }
+    passthrough = scene.environment.propagation.model_copy(
+        update={"type": "prop.passthrough.v1", "params": COUPLING}
+    )
+    traced = scene.model_copy(
+        update={
+            "node_profiles": profiles,
+            "environment": scene.environment.model_copy(update={"propagation": passthrough}),
+        }
+    )
     expanded = composed(example)
+    geometry = expanded.plugin_bindings["geometry"]
+    ray_caster = official_manifests()["plugins_examples.geometry_propagation", "1.0.0"]
 
-    assert expanded.model_copy(update={"plugin_bindings": {}}) == scene
-    assert set(expanded.plugin_bindings) == {"delivery-report"}
+    assert expanded.model_copy(update={"plugin_bindings": {}}) == traced
+    assert set(expanded.plugin_bindings) == {"geometry", "delivery-report"}
+    assert (geometry.plugin_id, geometry.plugin_version) == (
+        ray_caster.plugin_id,
+        ray_caster.version,
+    )
+    assert expanded.data_bindings == ()
 
 
 def test_the_command_line_compiles_each_example_with_its_turn(
@@ -143,30 +193,54 @@ def test_the_command_line_compiles_each_example_with_its_turn(
 
 
 @pytest.mark.parametrize("example", sorted(WAITING_AT_THE_END))
-def test_what_each_example_leaves_undelivered_when_its_minute_is_over(example: str) -> None:
-    """No packet fails in either run, and every packet a flow creates but the run does not deliver
-    is accounted for at the end. Under the alike turn Pedestrian A asks for a fifth more than its
-    turn carries, so 3,000 of its uplink packets are not delivered; under the turn that favours it
-    A's turn carries all it asks for, and it is Terminal B that asks for more than its smaller
-    turn carries: its last 3,000 wait in its queue. All of these wait in a queue but one of A's,
-    which is on the air when the run ends: the run ends at 60.000 s, the instant at which the
-    engine opens A's first slot of a new frame, so the packet leaves A's queue there and its
-    reception falls after the run."""
+def test_what_each_example_leaves_undelivered_when_its_minute_is_over(
+    example: str, store: SqliteArtifactStore
+) -> None:
+    """Every packet a flow creates is delivered, lost after its last attempt, waiting in a queue
+    at the end or on the air as the run ends. Behind the central building about half of
+    Pedestrian A's transmissions fail and are sent again, and every attempt takes a slot of
+    its turn; a few packets are lost after their last attempt, and the rest of what is not
+    delivered waits. Under the alike turn A asks for a fifth more than its turn carries, and the
+    sending again behind the building holds back more: 5,550 wait in its queue at the end. Under
+    the turn that favours A its turn carries exactly its load, so a backlog made behind the
+    building is never worked off: 3,009 wait in A's queue, and 3,000 in Terminal B's, which asks
+    for more than its smaller turn carries. One packet of A's leaves its queue at 60.000 s, the
+    instant at which the engine opens A's first slot of a new frame, and is on the air when the
+    run ends."""
     spec = composed(example)
-    plan = compile_scenario(spec, reference_capability_manifest(), plugins=official_manifests())
+    plugins = official_plugins()
+    plan = compile_scenario(
+        spec,
+        reference_capability_manifest(),
+        plugins=plugins.manifests,
+        materialized_plugins=plugins.materialized_plugins,
+        materializer=MaterializationRunner(store),
+    )
+    [artifact] = plan.materialized_irs
+    trace = store.verify_file_sha256(artifact.uri, artifact.artifact_sha256)
     adapter = ReferenceDiscreteEventAdapter()
-    adapter.prepare(plan, {}, spec.base_seed)
+    adapter.prepare(plan, {artifact.ir_id: trace}, spec.base_seed)
     adapter.step_until(spec.duration_s - BEFORE_THE_END_S)
     before = queue_depths(adapter, example)
     delivered_before = adapter.collect_results().metrics_summary.total_e2e_packets_delivered
     adapter.step_until(spec.duration_s)
-    summary = adapter.collect_results().metrics_summary
+    output = adapter.collect_results()
+    summary = output.metrics_summary
     waiting = queue_depths(adapter, example)
+    delivered = {
+        (record.lineage.flow_id, record.lineage.flow_packet_id)
+        for record in output.packet_records
+        if record.delivered_e2e
+    }
+    lost = {
+        (record.lineage.flow_id, record.lineage.flow_packet_id)
+        for record in output.packet_records
+        if record.lineage.attempt_id == 4 and not record.delivered_hop
+    } - delivered
 
-    assert summary.failure_reason_counts == {}
-    assert summary.total_e2e_packets_sent - summary.total_e2e_packets_delivered == sum(
-        before.values()
-    )
+    assert len(delivered) == summary.total_e2e_packets_delivered
+    assert len(lost) == LOST_AFTER_THE_LAST_ATTEMPT[example]
+    assert summary.total_e2e_packets_sent == len(delivered) + len(lost) + sum(waiting.values()) + 1
     assert summary.total_e2e_packets_delivered == delivered_before
     assert waiting == WAITING_AT_THE_END[example]
     assert before["pedestrian-a"] == waiting["pedestrian-a"] + 1
