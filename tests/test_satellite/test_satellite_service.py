@@ -31,6 +31,7 @@ from test_satellite.support import (
     TEST_CONSTELLATION_REF,
     orbiting_constellation,
     satellite_node,
+    two_satellite_constellation,
 )
 from test_satellite.test_satellite_beams import (
     SWEEP_PHASE_DEG,
@@ -81,41 +82,6 @@ def beam_holds(constellation: Constellation, place_m: Any, at_s: float) -> bool:
     layout = layout_of(constellation, shell.altitude_km, band=constellation.service_band)
     u, v = uv_coordinates(state.position_m, satellite_axes(state), place_m)
     return layout.beam_at(float(u), float(v)) is not None
-
-
-def two_satellite_constellation() -> Constellation:
-    """Two satellites over the park at the start, in two shells of one satellite each on the park's
-    meridian: ``sat-1`` half a degree of phase behind the zenith, about 55 km south of it, and
-    ``sat-2`` at the zenith. Both are in sight of the park."""
-    return Constellation.model_validate(
-        {
-            "constellation_id": "test-orbit",
-            "version": "1.0.0",
-            "name": "测试星座",
-            "service_band": "S",
-            "feeder_band": "Ka",
-            "shells": [
-                {
-                    "shell_id": "lead",
-                    "altitude_km": 550.0,
-                    "inclination_deg": 90.0,
-                    "plane_count": 1,
-                    "satellites_per_plane": 1,
-                    "raan_offset_deg": 120.0,
-                    "phase_offset_deg": 29.5,
-                },
-                {
-                    "shell_id": "zenith",
-                    "altitude_km": 550.0,
-                    "inclination_deg": 90.0,
-                    "plane_count": 1,
-                    "satellites_per_plane": 1,
-                    "raan_offset_deg": 120.0,
-                    "phase_offset_deg": 30.0,
-                },
-            ],
-        }
-    )
 
 
 def service_scenario(

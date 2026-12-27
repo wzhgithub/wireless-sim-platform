@@ -35,7 +35,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from wsim.contracts import NodeRole
+from wsim.contracts import LinkRole, NodeRole
 from wsim.contracts.twin import PrbAllocationEntry
 from wsim.engine_ref.measurements import BASE_STATION_ROLES
 from wsim.engine_ref.primitives import PrbOfdmaParams
@@ -51,6 +51,15 @@ SLOT_EVENT = "prb_slot"
 GRANT_EVENT = "prb_grant"
 #: ``event_kind`` of the engine event that records one grant, as a ``PrbAllocationEntry``.
 ALLOCATION_EVENT = "prb_allocation"
+#: The links the beams of a ``Satellite Node`` do not carry (ADR-0015, "Beams"). Its beams are
+#: laid out for the service band and say where a node on the ground served by them stands: a
+#: ``Feeder Link`` reaches a ``Feeder Station`` that may stand far outside them while the satellite
+#: is high over it, and an ``Inter-Satellite Link`` reaches no node on the ground at all. A link of
+#: either kind takes its interface's first cell, and an interface that carries none but such links
+#: has that one cell.
+LINKS_OUTSIDE_THE_BEAMS: frozenset[LinkRole] = frozenset(
+    {LinkRole.FEEDER, LinkRole.INTER_SATELLITE}
+)
 #: Slots the proportional-fair throughput average reaches over.
 PF_WINDOW_SLOTS = 20
 #: Smallest average throughput, in bits per second, a link is credited with, so that the metric
@@ -98,8 +107,9 @@ class PrbState:
     allocated_prb_slots: int = 0
     planned_slots: int = 0
     #: How many cells the interface schedules, each with its own budget of ``total_prbs`` blocks:
-    #: one, or one per ``Beam`` of a ``Satellite Node`` (ADR-0015, "Beams"), set when the world is
-    #: built. A link's cell is the beam its destination stands in.
+    #: one, or one per ``Beam`` of a ``Satellite Node`` (ADR-0015, "Beams") when its beams serve
+    #: the links the interface carries; set when the world is built. A link's cell is the beam its
+    #: destination stands in, and the interface's first cell for a link the beams do not carry.
     cells: int = 1
 
 
@@ -409,12 +419,15 @@ def granted_node(interface: InterfaceRuntime, link: LogicalLink) -> tuple[str, s
 
 
 def cell_of(world: SimulationWorld, interface: InterfaceRuntime, link: LogicalLink) -> int | None:
-    """The cell a link's blocks come from: the one cell of an interface that has no beams, or, for
-    a ``Satellite Node``, the index of the ``Beam`` its destination stands in — ``None`` when it
-    stands in none, and the link is given no blocks."""
+    """The cell a link's blocks come from: the one cell of an interface that has no beams; for a
+    link the beams do not carry (:data:`LINKS_OUTSIDE_THE_BEAMS`), the interface's first cell; or,
+    for a ``Satellite Node``, the index of the ``Beam`` its destination stands in — ``None`` when
+    it stands in none, and the link is given no blocks."""
     state = interface.prb
     if state is None or state.cells == 1:
         return 0
+    if link.link_role in LINKS_OUTSIDE_THE_BEAMS:
+        return 0  # no beam says where the far end of this link stands
     beam = world.satellites.beam_of(interface.node.node_id, link.dst_node_id, world.now)
     return None if beam is None else beam.index
 

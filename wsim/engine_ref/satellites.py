@@ -25,7 +25,10 @@ What is the engine's own here, and each part kept apart from the adjudication of
   beam a terminal stands in follows from its place, and its passage from one beam to the next is
   a ``Cell Handover`` by beam — counted and traced on its own, apart from a ``Satellite
   Handover``, which a ``Control Policy Plugin`` decides by writing ``routing.next_hop`` on the
-  terminal (:func:`note_route_change` in :mod:`wsim.engine_ref.measurements`).
+  terminal (:func:`note_route_change` in :mod:`wsim.engine_ref.measurements`). An interface of the
+  satellite that schedules ``mac.prb_ofdma.v1`` keeps a budget of ``Physical Resource Block`` s
+  for each beam when its beams serve the links it carries, and the one cell of any interface
+  otherwise (:data:`wsim.engine_ref.prb.LINKS_OUTSIDE_THE_BEAMS`).
 * Whether each terminal had service — a serving satellite it can see, with one of its beams over
   it — is kept over the run, and with the two counts of handovers goes into the run's results
   (:func:`terminal_service_records`).
@@ -108,6 +111,7 @@ from wsim.engine_ref.orbits import (
     one_way_delay_s,
 )
 from wsim.engine_ref.physics import NDArrayF
+from wsim.engine_ref.prb import LINKS_OUTSIDE_THE_BEAMS
 from wsim.engine_ref.primitives import OrbitMobility
 
 if TYPE_CHECKING:
@@ -416,29 +420,29 @@ class SatelliteGeometry:
         #: (node, satellite) pairs have been observed exactly: the two costs of the rule above.
         self.sky_scans = 0
         self.pair_samples = 0
-        # A satellite scheduling ``mac.prb_ofdma.v1`` keeps a budget of blocks for each beam.
-        for satellite_id in self._satellites:
-            for interface in world.nodes[satellite_id].interfaces.values():
-                if interface.prb is not None:
-                    interface.prb.cells = self.beam_count
         self._scans: dict[tuple[int, int], tuple[float, tuple[str, ...]]] = {}
         self._axes: dict[str, tuple[float, tuple[NDArrayF, NDArrayF, NDArrayF]]] = {}
         self._payloads: dict[str, PayloadParameters] = {}
         self._terminal: TerminalParameters | None = None
 
     def _read_links(self) -> None:
-        """Index, by ground node, the links that join it to a satellite."""
+        """Index, by ground node, the links that join it to a satellite, and give each of a
+        satellite's scheduling interfaces its cells: a budget of blocks for each beam when its beams
+        serve the links the interface carries, and the one cell of any interface otherwise."""
         if self._links is not None:
             return
         world = self._world
         links: dict[str, dict[str, SatelliteLink]] = {}
+        served_by_beams: set[tuple[str, str]] = set()
         for link in sorted(world.logical.links.values(), key=lambda item: item.link_id):
-            for ground_id, ground_interface, satellite_id in (
-                (link.src_node_id, link.src_interface_id, link.dst_node_id),
-                (link.dst_node_id, link.dst_interface_id, link.src_node_id),
+            for ground_id, ground_interface, satellite_id, satellite_interface in (
+                (link.src_node_id, link.src_interface_id, link.dst_node_id, link.dst_interface_id),
+                (link.dst_node_id, link.dst_interface_id, link.src_node_id, link.src_interface_id),
             ):
                 if satellite_id not in self._satellites or ground_id in self._satellites:
                     continue
+                if link.link_role not in LINKS_OUTSIDE_THE_BEAMS:
+                    served_by_beams.add((satellite_id, satellite_interface))
                 interface = world.interface((ground_id, ground_interface))
                 links.setdefault(ground_id, {}).setdefault(
                     satellite_id,
@@ -454,6 +458,11 @@ class SatelliteGeometry:
             for node_id, by_id in links.items()
         }
         self._ground_ids = tuple(sorted(links))
+        for satellite_id in self._satellites:
+            for interface in world.nodes[satellite_id].interfaces.values():
+                if interface.prb is not None:
+                    key = (satellite_id, interface.interface_id)
+                    interface.prb.cells = self.beam_count if key in served_by_beams else 1
 
     @property
     def has_satellites(self) -> bool:

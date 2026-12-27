@@ -30,9 +30,10 @@ from test_satellite.support import (
     TEST_CONSTELLATION_REF,
     orbiting_constellation,
     satellite_node,
+    two_satellite_constellation,
 )
 from wsim.compiler import compile_scenario
-from wsim.contracts import LinkRole, NodeRole, ScenarioSpec
+from wsim.contracts import LinkRole, NodeRole, RadioInterfaceSpec, ScenarioSpec
 from wsim.contracts.constellation import Constellation
 from wsim.contracts.models import GroundOrigin
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
@@ -562,6 +563,133 @@ def test_a_terminal_in_no_beam_of_a_satellite_is_granted_none_of_its_blocks() ->
     results = adapter.collect_results()
     delivered = {record.dst_node_id for record in results.packet_records if record.delivered_hop}
     assert delivered == {"ue-east"}
+
+
+# ---------------------------------------------------------------------------
+# A link the beams do not carry
+# ---------------------------------------------------------------------------
+
+#: The feeder band of the test constellation.
+KA_BAND = (20e9, 20e6)
+
+
+def ofdma_interface(
+    interface_id: str, band: tuple[float, float], *, tx_power_dbm: float = 20.0
+) -> RadioInterfaceSpec:
+    """A Radio Interface scheduling ``mac.prb_ofdma.v1`` with a budget of one block to a slot."""
+    return interface(
+        interface_id,
+        band,
+        tx_power_dbm=tx_power_dbm,
+        stack="mac.prb_ofdma.v1",
+        stack_params={"total_prbs": 1},
+    )
+
+
+def grants_by_slot(adapter: ReferenceDiscreteEventAdapter) -> dict[int, dict[str, int]]:
+    """The blocks each slot granted, by the node they were granted to."""
+    by_slot: dict[int, dict[str, int]] = {}
+    for event in adapter.collect_trace_events():
+        if event.event_kind == "prb_allocation":
+            grant = event.payload
+            by_slot.setdefault(grant["slot_index"], {})[grant["node_id"]] = grant["prb_count"]
+    return by_slot
+
+
+def test_a_satellite_grants_blocks_on_its_feeder_link_wherever_its_feeder_station_stands() -> None:
+    """A satellite's beams carry its service links, and say where a terminal stands. Its feeder
+    link is not theirs: the beams are laid out for the service band, and a ``Feeder Station`` may
+    stand far outside them while the satellite is high over it. The station is sent its packets in
+    every slot, as the terminal under the central beam is, though it stands in none of the beams;
+    and the feeder interface, which carries no service link, has the one budget of a cell, which
+    its view counts."""
+    builder = ScenarioBuilder("feeder-cells", duration_s=0.2)
+    builder.with_propagation("prop.log_distance.v1", exponent=1.0)
+    builder.with_profiles(
+        profile("terminal", NodeRole.TERMINAL, interface("rf0", S_BAND)),
+        profile("feeder-station", NodeRole.GATEWAY, interface("rf0", KA_BAND)),
+        profile(
+            "satellite",
+            NodeRole.SATELLITE,
+            ofdma_interface("service", S_BAND),
+            # A feeder link is sent with power to spare: the feeder band loses 20 dB more than
+            # the service band over the same path, and the test is about the blocks, not the
+            # channel.
+            ofdma_interface("feeder", KA_BAND, tx_power_dbm=40.0),
+            mobility="mob.orbit.v1",
+        ),
+    )
+    builder.with_node("ue", "terminal", position=(0.0, 0.0, 1.5))
+    # Three hundred kilometres east of the park: outside every beam of a footprint about a hundred
+    # kilometres across, with the satellite at the zenith of the park.
+    builder.with_node("gateway", "feeder-station", position=(300_000.0, 0.0, 20.0))
+    builder.nodes["sat-1"] = satellite_node()
+    builder.with_link("sat-1", "service", "ue", "rf0", link_id="down-ue", role=LinkRole.SERVICE)
+    builder.with_link(
+        "sat-1", "feeder", "gateway", "rf0", link_id="down-feeder", role=LinkRole.FEEDER
+    )
+    builder.with_flow("to-ue", "sat-1", "ue", rate_pps=1000.0, packet_size_bytes=64, mcs=0)
+    builder.with_flow(
+        "to-gateway", "sat-1", "gateway", rate_pps=1000.0, packet_size_bytes=64, mcs=0
+    )
+    spec = builder.build().model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+    adapter = prepared(spec)
+
+    adapter.step_until(0.2)
+
+    by_slot = grants_by_slot(adapter)
+    assert by_slot[4] == {"ue": 1, "gateway": 1}
+    assert by_slot[6] == {"ue": 1, "gateway": 1}
+    view = adapter.snapshot_views(["iface:sat-1:feeder"])["iface:sat-1:feeder"]
+    assert view.extra["prb_total"] == 1  # one cell: no beam serves the feeder link
+    assert view.extra["prb_used"] == 1
+    results = adapter.collect_results()
+    delivered = {record.dst_node_id for record in results.packet_records if record.delivered_hop}
+    assert delivered == {"ue", "gateway"}
+
+
+def test_a_link_between_two_satellites_is_granted_blocks_from_the_interface_s_own_cell() -> None:
+    """No node on the ground stands at the far end of an ``Inter-Satellite Link``, so no beam says
+    where that end is. The link is granted blocks from the interface's one cell, and the interface
+    counts that one budget."""
+    builder = ScenarioBuilder("inter-satellite-cells", duration_s=0.2)
+    builder.with_propagation("prop.log_distance.v1", exponent=1.0)
+    builder.with_profiles(
+        profile(
+            "satellite",
+            NodeRole.SATELLITE,
+            ofdma_interface("service", S_BAND),
+            mobility="mob.orbit.v1",
+        ),
+    )
+    builder.nodes["sat-1"] = satellite_node("sat-1", shell_id="lead")
+    builder.nodes["sat-2"] = satellite_node("sat-2", shell_id="zenith")
+    builder.with_link(
+        "sat-1",
+        "service",
+        "sat-2",
+        "service",
+        link_id="inter",
+        role=LinkRole.INTER_SATELLITE,
+    )
+    builder.with_flow("to-sat-2", "sat-1", "sat-2", rate_pps=1000.0, packet_size_bytes=64, mcs=0)
+    spec = builder.build().model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+    sky = two_satellite_constellation()
+    plan = compile_scenario(
+        spec,
+        reference_capability_manifest(),
+        constellations={(sky.constellation_id, sky.version): sky},
+    )
+    adapter = ReferenceDiscreteEventAdapter()
+    adapter.prepare(plan, {}, spec.base_seed)
+
+    adapter.step_until(0.2)
+
+    by_slot = grants_by_slot(adapter)
+    assert by_slot[4] == {"sat-2": 1}
+    assert by_slot[6] == {"sat-2": 1}
+    view = adapter.snapshot_views(["iface:sat-1:service"])["iface:sat-1:service"]
+    assert view.extra["prb_total"] == 1
 
 
 # ---------------------------------------------------------------------------
