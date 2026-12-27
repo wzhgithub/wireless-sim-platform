@@ -308,10 +308,10 @@ def test_an_interferer_off_the_air_before_the_wanted_left_is_heard_while_it_stil
 def test_a_talker_in_the_slot_before_is_judged_as_one_on_the_air_with_the_wanted_signal() -> None:
     """What reaches the receiver decides, not when it left its source. A talker 90 km away sends
     in the slot before the wanted one, and a talker 30 km away in the wanted's own slot: their
-    radiation reaches ``b`` over the same 192 µs, from 300 µs on, the second having 9.5 dB less to
-    travel. The talker that has left the air before ``a`` sends is given the same count, the same
-    chunks, the same interference power and the same effective SINR as the one on the air with
-    ``a``."""
+    radiation reaches ``b`` over the same 192 µs, from 300 µs on, and the second transmits 9.5 dB
+    less, so that what reaches ``b`` is the same. The talker that has left the air before ``a``
+    sends is given the same count, the same chunks, the same interference power and the same
+    effective SINR as the one on the air with ``a``."""
     before = prepared(talker_scenario(talker_slot=0, talker_distance_m=90_000.0))
     before.step_until(0.002)
     nearer = 90_000.0 - SLOT_S * SPEED_OF_LIGHT_MPS
