@@ -9,6 +9,7 @@ from wsim.contracts.constellation import (
     FeederStation,
     InterSatelliteLinks,
     OrbitalShell,
+    PayloadKind,
 )
 from wsim.contracts.enums import (
     ApplyBoundary,
@@ -319,6 +320,7 @@ __all__ = [
     "FaultSpec",
     "FeederStation",
     "InterSatelliteLinks",
+    "PayloadKind",
     "ForbiddenError",
     "FrozenModel",
     "GapPolicy",
