@@ -206,7 +206,7 @@ busy about a tenth. Measured over ten seconds of a run at each level:
 
 | Level | Scene | Factor | What the stations are granted | Delivered to the core |
 | --- | --- | --- | --- | --- |
-| within capacity, the default | `campus-binjiang-handover` | 2 | the busiest station a fifth of its blocks, the others a seventh or less; the terminals' queues stay empty between reports | 99% of the packets |
+| within capacity, the default | `campus-binjiang-uplink-grant` | 2 | the busiest station a fifth of its blocks, the others a seventh or less; the terminals' queues stay empty between reports | 99% of the packets |
 | at the edge | `campus-binjiang-handover-at-the-edge` | 5 | the busiest station 94 of every 100 of its blocks, the others about half or fewer; its terminals wait a few slots for a grant, and their queues do not grow | 87% |
 | over it | `campus-binjiang-handover-over-capacity` | 12 | every station at least 94 of every 100 of its blocks, and the terminals' queues grow for as long as the run lasts | 62% |
 
@@ -237,19 +237,22 @@ of what was taken carried a packet through — the two questions Q38 keeps apart
 turned their power down near their station, as a real network's do, would interfere less with the
 cells around them; the engine has no such control yet, and the park's cells are as they stand.
 
-The park is version `2.0.0`, and its three scenes are `campus-binjiang-handover`,
+The park is version `2.0.0`, and its three scenes are `campus-binjiang-uplink-grant`,
 `campus-binjiang-handover-at-the-edge` and `campus-binjiang-handover-over-capacity`. The store
 keeps a version of a venue, and the name of a scene, for the content it was first stored with, so
-a scene of the park that changes has been shipped under a name of its own: the park rebuilt from
-the page, its terminals standing still, is `campus-binjiang-riverfront`, and the park that moves is
-stored beside it in a store seeded before its terminals moved. (The park shipped before the
-rebuild is `campus-binjiang`.) The scene within capacity keeps the name `campus-binjiang-handover`
-that the moving park was first shipped under, although its access and its traffic have changed
-since; where a store already holds another scene under the name of one the platform ships — that
-one, as an earlier build of this line of work shipped it, or a user's — the gateway keeps the scene
-that is there, writes which scene it could not store under that name and whose scene stands in its
-place, and starts all the same.
+a scene of the park that changes has been shipped under a name of its own, named for what happens
+in it: the park rebuilt from the page, its terminals standing still, is
+`campus-binjiang-riverfront`; the park that moves and hands its terminals over, as it was before
+its stations granted the uplink, is `campus-binjiang-handover`; and the park whose stations grant
+the uplink is `campus-binjiang-uplink-grant`, stored beside the other two in a store seeded before
+they did. (The park shipped before the rebuild is `campus-binjiang`.) The scene within capacity is
+named for the uplink the stations grant, as its identifier is, so that the scene picker of a store
+holding the moving park as well tells the two apart. The two scenes at the edge and over capacity
+were first shipped with the uplink granted, and keep their names. Where a store already holds
+another scene under the name of one the platform ships — a user's, say — the gateway keeps the
+scene that is there, writes which scene it could not store under that name and whose scene stands
+in its place, and starts all the same.
 The workbench opens the first scene of its library when its address names none, and in a store
 that holds the earlier park's scene `campus-binjiang` that is the one it opens; until the
-workbench follows the `venue` parameter the overview sends, the park that moves is chosen by name
-in the workbench's scene picker, among its three levels.
+workbench follows the `venue` parameter the overview sends, the park whose stations grant the
+uplink is chosen by name in the workbench's scene picker, among its three levels.

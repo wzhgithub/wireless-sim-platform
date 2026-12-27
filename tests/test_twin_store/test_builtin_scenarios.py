@@ -84,7 +84,7 @@ PRIMITIVES_OF_THE_PYTHON_ENGINE = frozenset(
 )
 
 BUNDLE_IDS = (
-    "campus-binjiang-handover",
+    "campus-binjiang-uplink-grant",
     "campus-binjiang-handover-at-the-edge",
     "campus-binjiang-handover-over-capacity",
     "campus-small-walk",
@@ -593,7 +593,7 @@ def test_the_park_is_built_at_three_load_levels_that_scale_every_terminal_s_traf
     # Within capacity is the default, and each level is shipped as a scene of its own.
     assert build_campus_binjiang_scenario().load_level is LoadLevel.WITHIN_CAPACITY
     assert [bundle.bundle_id for bundle in build_campus_binjiang_bundles()] == [
-        "campus-binjiang-handover",
+        "campus-binjiang-uplink-grant",
         "campus-binjiang-handover-at-the-edge",
         "campus-binjiang-handover-over-capacity",
     ]

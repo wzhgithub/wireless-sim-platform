@@ -184,19 +184,19 @@ def test_a_store_seeded_before_the_park_was_rebuilt_takes_the_rebuilt_park_besid
     rebuilt = twin.get_venue("campus-binjiang", "2.0.0")
     assert rebuilt.name == "滨江科创园" and len(rebuilt.obstacles) == 312
     assert twin.get_scene_bundle("campus-binjiang").venue.version == "1.0.0"
-    assert twin.get_scene_bundle("campus-binjiang-handover").venue == TwinVenueRef(
+    assert twin.get_scene_bundle("campus-binjiang-uplink-grant").venue == TwinVenueRef(
         venue_id="campus-binjiang", version="2.0.0", sha256=sha256_canonical(rebuilt)
     )
 
 
-def test_a_store_seeded_before_the_park_moved_takes_the_moving_park_beside_the_earlier_scene(
+def test_a_store_seeded_before_the_park_moved_takes_the_park_beside_the_earlier_scene(
     twin: TwinStore,
 ) -> None:
     """The park's scene changed after it was shipped from the reference page: its pedestrians and
     vehicles walk and drive its routes now, and are handed from station to station. A scene of the
-    library is kept under its name for the content it was first stored with, so the park that
-    moves is shipped under a name of its own. A store that holds the earlier scene is still
-    seeded, and keeps the earlier scene under the earlier name."""
+    library is kept under its name for the content it was first stored with, so the park is
+    shipped under a name of its own. A store that holds the earlier scene is still seeded, and
+    keeps the earlier scene under the earlier name."""
     rebuilt = build_campus_binjiang_venue()
     twin.save_venue(rebuilt)
     earlier = bundle_of(rebuilt, bundle_id="campus-binjiang-riverfront")
@@ -205,13 +205,47 @@ def test_a_store_seeded_before_the_park_moved_takes_the_moving_park_beside_the_e
     seed_builtin_twin_catalog(twin)
 
     assert twin.get_scene_bundle("campus-binjiang-riverfront") == earlier
-    moving = twin.get_scene_bundle("campus-binjiang-handover")
-    assert moving == next(
+    park = twin.get_scene_bundle("campus-binjiang-uplink-grant")
+    assert park == next(
         bundle
         for bundle in build_builtin_catalog().bundles
         if bundle.venue.venue_id == "campus-binjiang"
     )
-    assert moving.venue == TwinVenueRef(
+    assert park.venue == TwinVenueRef(
         venue_id="campus-binjiang", version="2.0.0", sha256=sha256_canonical(rebuilt)
     )
-    assert "handover" in moving.scenario.plugin_bindings
+    assert "handover" in park.scenario.plugin_bindings
+
+
+def test_a_store_seeded_before_the_uplink_was_granted_takes_that_park_beside_the_moving_one(
+    twin: TwinStore,
+) -> None:
+    """The park's scene changed again once its stations granted the uplink: its access, its
+    backhaul and its traffic are not what the moving park's were. So the park that grants is
+    shipped under a name of its own, as the moving park was. A store that holds the moving park
+    under the name it was first shipped with is still seeded, keeps it under that name, and holds
+    the park that grants beside it, bound to the park's venue by its digest."""
+    rebuilt = build_campus_binjiang_venue()
+    twin.save_venue(rebuilt)
+    moving = bundle_of(rebuilt, bundle_id="campus-binjiang-handover")
+    twin.save_scene_bundle(moving)
+
+    seed_builtin_twin_catalog(twin)
+
+    assert twin.get_scene_bundle("campus-binjiang-handover") == moving
+    granting = twin.get_scene_bundle("campus-binjiang-uplink-grant")
+    assert granting == next(
+        bundle
+        for bundle in build_builtin_catalog().bundles
+        if bundle.bundle_id == "campus-binjiang-uplink-grant"
+    )
+    assert granting.venue == TwinVenueRef(
+        venue_id="campus-binjiang", version="2.0.0", sha256=sha256_canonical(rebuilt)
+    )
+    # It is the park whose stations grant the uplink: the access interface of each of the five
+    # mounts the MAC that grants it.
+    spec = granting.scenario
+    for index in range(5):
+        access, backhaul = spec.node_profiles[spec.nodes[f"bs-{index}"].profile_id].interfaces
+        assert access.protocol_stack.type == "mac.ul_grant.v1"
+        assert backhaul.protocol_stack.type == "mac.tdma.v1"

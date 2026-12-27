@@ -132,12 +132,14 @@ VENUE_NAME = "滨江科创园"
 #: version of its own, and a store that holds the earlier one keeps it.
 VENUE_VERSION = "2.0.0"
 SCENARIO_ID = VENUE_ID
-#: The scene of the park whose terminals move and are handed from station to station. The store
-#: keeps the name of a scene for the content it was first stored with, as it keeps a version of a
-#: venue, so a scene of the park that changes is shipped under a name of its own: the rebuilt park
-#: with its terminals standing still is ``campus-binjiang-riverfront``, and this one is stored
-#: beside it in a store seeded before the park's terminals moved.
-BUNDLE_ID = "campus-binjiang-handover"
+#: The scene of the park whose stations grant the uplink. The store keeps the name of a scene for
+#: the content it was first stored with, as it keeps a version of a venue, so a scene of the park
+#: that changes is shipped under a name of its own, named for what happens in it: the rebuilt park
+#: with its terminals standing still is ``campus-binjiang-riverfront``, the park that moves and
+#: hands its terminals over while they transmit in slots of their own is
+#: ``campus-binjiang-handover``, and this one is stored beside both in a store seeded before its
+#: stations granted the uplink.
+BUNDLE_ID = "campus-binjiang-uplink-grant"
 #: The MAC by which the stations of the park grant the uplink and the terminals wait for grants.
 GRANTED_UPLINK = "mac.ul_grant.v1"
 #: The identifier of the scene of each ``Load Level``.
@@ -907,10 +909,12 @@ def build_campus_binjiang_scenario(
     )
 
 
-#: The scene of each ``Load Level`` of the park, by name: the one within capacity keeps the name
-#: the moving park has been shipped under, and the other two are named for their level.
+#: The scene of each ``Load Level`` of the park, by name. The one within capacity says what happens
+#: in it, as its identifier does, so that a store holding the moving park under its earlier name
+#: tells the two apart in the scene picker; the other two were first shipped with the uplink
+#: granted, and are named for their level.
 SCENE_NAMES: Mapping[LoadLevel, str] = {
-    LoadLevel.WITHIN_CAPACITY: "滨江科创园：行人车辆移动与基站切换",
+    LoadLevel.WITHIN_CAPACITY: "滨江科创园：行人车辆移动与基站切换（上行由基站调度）",
     LoadLevel.AT_THE_EDGE: "滨江科创园：行人车辆移动与基站切换（临界）",
     LoadLevel.OVER_CAPACITY: "滨江科创园：行人车辆移动与基站切换（过载）",
 }
