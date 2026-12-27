@@ -4,10 +4,15 @@
 # pair of profiles. Three of every five uplink slots go to A and two to B, where the alike turn
 # gives them five each in ten.
 #
-# The page offers the two turns side by side ("等权轮询" and "行人优先") and so does the platform:
-# run this document and `campus_walk.yaml` and compare the two reports, flow by flow. While A is
-# behind the central building its uplink rate is higher under this turn than under the other, and
-# B's is lower.
+# The page offers the two turns side by side ("等权轮询" and "行人优先") and so does the platform.
+# Like `campus_walk.yaml`, this run carries the page's law of distance only and no blockage: the
+# engine's own propagation has no blockage in it, and a channel trace cannot yet follow a walking
+# terminal. Its delivery report is therefore one count per flow for the whole run, and compared with
+# the other example it shows the turns alone — A's uplink is 300 packets a second under this turn
+# against 250, and B's 200 against 250, from the first second to the last. The comparison while A is
+# behind the central building, where a channel trace made from the venue's geometry carries the
+# page's 16 dB, is in tests/test_engine_ref_twin/test_campus_walk_stations.py and in the README
+# under `presets_examples/`.
 #
 # Run it from the repository root (the store is where runs are archived):
 #   uv run wsim run scenarios_examples/campus_walk_pedestrian_first.yaml \

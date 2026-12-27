@@ -12,7 +12,7 @@ silently stop working.
 | `red_blue_jamming.yaml` | `ScenarioSpec` | The `wsim.red-blue-jamming` preset bundle: two blue terminals with a flow between them and a red pulsed jammer, whose `jam.reactive` controller stands by until a blue reception is adjudicated |
 | `plain_link_sweep.json` | `ExperimentSpec` | The same scenario swept over the path-loss exponent (2.5, 3.0, 3.5) |
 | `measured_link_replay.yaml` | `ScenarioSpec` | A point-to-point link replayed from an ingested measured loss trace (`MEASURED_LOSS_TRACE`): the trace, not a propagation model, is the only loss authority |
-| `campus_walk.yaml` | `ScenarioSpec` | The `wsim.campus-walk` preset bundle under the turn that treats the terminals alike: the scene of the reference page 课题四 in the venue 步行园区 — one base station, Pedestrian A walking 80 m and Terminal B standing still, each sending uplink — under the page's law of distance, for the page's minute |
+| `campus_walk.yaml` | `ScenarioSpec` | The `wsim.campus-walk` preset bundle under the turn that treats the terminals alike: the scene of the reference page 课题四 in the venue 步行园区 — one base station, Pedestrian A walking 80 m and Terminal B standing still, each sending uplink — under the page's law of distance alone, for 60 s: the page's 50 s walk and ten seconds standing still |
 | `campus_walk_pedestrian_first.yaml` | `ScenarioSpec` | The same scene on the same bundle under the turn that favours the pedestrian: three uplink slots of every five go to A and two to B |
 
 Raw exports and Binding Maps that an example needs are kept under `data/`: the loss trace of
@@ -40,7 +40,7 @@ uv run wsim run scenarios_examples/red_blue_jamming.yaml \
     --preset presets_examples/red_blue_jamming.json
 uv run wsim experiment scenarios_examples/plain_link_sweep.json   # run the whole sweep
 uv run wsim run scenarios_examples/campus_walk.yaml \
-    --preset presets_examples/campus_walk.yaml            # the reference page's scene, minute
+    --preset presets_examples/campus_walk.yaml            # the reference page's scene, for 60 s
 uv run wsim run scenarios_examples/campus_walk_pedestrian_first.yaml \
     --preset presets_examples/campus_walk.yaml            # the same, pedestrian first
 ```
@@ -57,19 +57,25 @@ results; `--seed <n>` runs another seed.
 
 `campus_walk.yaml` is the scene the platform ships for the venue 步行园区, and
 `campus_walk_pedestrian_first.yaml` the same scene under the other turn of the uplink. Each sends
-42,000 packets in a minute and delivers 39,000 under the alike turn, 38,999 under the other: the turns
-carry 650 packets a second, and under the alike turn Pedestrian A asks for a fifth more than its turn
-carries, so 3,000 of its packets are still waiting when the minute is over (under the pedestrian-first
-turn it is Terminal B that asks for more than its smaller turn carries, and one of its last packets is
-on the air as the run ends). The bundle's default analyzer, `analyzer.delivery_stats`, reports each
-flow's own count with the run's results, which the console's page of the run shows.
+42,000 packets in its 60 s — the page's 50 s walk and ten seconds in which Pedestrian A stands still
+— and delivers 39,000 under the alike turn, 38,999 under the other: the turns carry 650 packets a
+second, and under the alike turn Pedestrian A asks for a fifth more than its turn carries, so 3,000
+of its packets are still waiting when the run is over (under the pedestrian-first turn it is
+Terminal B that asks for more than its smaller turn carries, and one of its last packets is on the
+air as the run ends). The bundle's default analyzer, `analyzer.delivery_stats`, reports each flow's
+own count with the run's results, which the console's page of the run shows. Compared flow by flow,
+the two reports show the turns and nothing else: A's uplink is 300 packets a second under the turn
+that favours it and 250 under the other, and B's 200 and 250, for the whole run.
 
-The loss of every link follows the page's law, `43 + 30·log10(d)` dB. The page charges 16 dB more
-behind the central building; that is not in this run, because the engine's own propagation has no
-blockage in it and a channel trace cannot yet follow a walking terminal. The engine's result with the
-blockage, at three stations of the walk, is in `tests/test_engine_ref_twin/test_campus_walk_stations.py`,
-and what the engine approaches of the page's numbers and what it cannot is written under
-`presets_examples/README.md`.
+Neither run carries the blockage. The loss of every link follows the page's law,
+`43 + 30·log10(d)` dB; the 16 dB the page charges behind the central building is not in it, because
+the engine's own propagation has no blockage in it and a channel trace cannot yet follow a walking
+terminal. So A's uplink rate does not fall in the stretch where the page has A behind the building,
+from 15 s to 35 s, and the page's first conclusion is not to be seen in these reports. The engine's
+result with the blockage, at three stations of the walk, is in
+`tests/test_engine_ref_twin/test_campus_walk_stations.py`; what the engine approaches of the page's
+numbers, what it cannot, and what is still to be done before one run carries the walk and the
+blockage together, is written under `presets_examples/README.md`.
 
 ## Replaying measured data
 

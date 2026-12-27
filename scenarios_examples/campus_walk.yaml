@@ -10,9 +10,10 @@
 # The loss of a link is the page's own law of distance, 43 + 30·log10(d) dB: a log-distance model
 # of exponent 3 from one metre, where the loss is 43 dB. The page charges 16 dB more behind the
 # central building; the engine's own propagation has no blockage in it, so that part of the page's
-# settings is not in this run. It is checked by the tests of the preset at three stations of the
-# walk, where a channel trace made from the venue's geometry can carry it (see the README under
-# `presets_examples/`).
+# settings is not in this run, and A's uplink rate does not fall where the page has A behind the
+# building, from 15 s to 35 s. The blockage is checked by the tests of the preset at three stations
+# of the walk, where a channel trace made from the venue's geometry can carry it (see the README
+# under `presets_examples/`).
 #
 # The page has A send six packets a millisecond up and one down, and B five up and two down. The
 # engine sends one packet a turn, so the scene keeps the page's proportions and its load: A asks
