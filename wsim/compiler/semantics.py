@@ -46,8 +46,10 @@ from wsim.contracts.errors import (
 from wsim.contracts.models import (
     CollectedDataAsset,
     DataBindingEntry,
+    LogicalLinkSpec,
     ModelSpecRef,
     NodeProfile,
+    OrbitSlot,
     ScenarioSpec,
     TriggerPolicy,
 )
@@ -312,6 +314,92 @@ def check_satellites(topology: ScenarioTopology, constellation: Constellation | 
                     "dst_node_id": link.dst_node_id,
                 },
             )
+        if link.link_role is LinkRole.INTER_SATELLITE:
+            _check_grid_neighbours(topology, constellation, link_id, link)
+
+    if spec.satellite_routing_interval_s is not None and (
+        constellation is None or not constellation.is_regenerative
+    ):
+        raise SemanticValidationError(
+            "the scenario names satellite_routing_interval_s, which is how often the rule of"
+            " routing of a Constellation with a Regenerative Payload is computed again, but the"
+            " scenario is made with"
+            + (" no constellation" if constellation is None else " a transparent one")
+            + ": a Transparent Payload has no rule of routing",
+            details={
+                "satellite_routing_interval_s": spec.satellite_routing_interval_s,
+                "constellation_ref": None if constellation is None else constellation.ref,
+            },
+        )
+
+
+def _check_grid_neighbours(
+    topology: ScenarioTopology,
+    constellation: Constellation | None,
+    link_id: str,
+    link: LogicalLinkSpec,
+) -> None:
+    """An ``Inter-Satellite Link`` joins two satellites that are neighbours in the grid of the
+    constellation (ADR-0015; Q44): the constellation declares its links, and the two satellites
+    the link joins stand next to one another in the pattern — in one plane of one shell, next to
+    one another round the plane, or in two planes that stand next to one another, at the same
+    place in each. Which pairs those are follows from the ephemerides alone, so the engine can
+    read the pattern of the links from where the satellites are, and a scenario declares no link
+    the pattern does not have."""
+    links = None if constellation is None else constellation.inter_satellite_links
+    if links is None:
+        raise SemanticValidationError(
+            f"logical link '{link_id}' is an inter_satellite link, but the scenario is made with"
+            + (
+                " no constellation: a Constellation with a Regenerative Payload declares its"
+                " Inter-Satellite Links"
+                if constellation is None
+                else f" constellation '{constellation.ref}', which declares no inter_satellite"
+                " links: a Transparent Payload uses none, and a Regenerative Payload declares the"
+                " pattern of its links"
+            ),
+            details={
+                "link_id": link_id,
+                "constellation_ref": None if constellation is None else constellation.ref,
+            },
+        )
+    assert constellation is not None  # a constellation that declares its links, checked above
+    first = topology.spec.nodes[link.src_node_id].orbit
+    second = topology.spec.nodes[link.dst_node_id].orbit
+    assert first is not None and second is not None  # both ends are Satellite Nodes, checked above
+    shell = next((item for item in constellation.shells if item.shell_id == first.shell_id), None)
+    around = 0 if shell is None else shell.satellites_per_plane
+    if not _are_neighbours_in_the_grid(first, second, around=around):
+        raise SemanticValidationError(
+            f"logical link '{link_id}' joins '{link.src_node_id}' (plane {first.plane_index},"
+            f" satellite {first.satellite_index} of '{first.shell_id}') to '{link.dst_node_id}'"
+            f" (plane {second.plane_index}, satellite {second.satellite_index} of"
+            f" '{second.shell_id}'), which are not neighbours in the grid of constellation"
+            f" '{constellation.ref}': a link joins two satellites next to one another in one"
+            " plane, or at one place in two planes that stand next to one another",
+            details={
+                "link_id": link_id,
+                "constellation_ref": constellation.ref,
+                "src_node_id": link.src_node_id,
+                "dst_node_id": link.dst_node_id,
+            },
+        )
+
+
+def _are_neighbours_in_the_grid(first: OrbitSlot, second: OrbitSlot, *, around: int = 0) -> bool:
+    """Whether two satellites stand next to one another in the ``grid`` pattern: in one plane of
+    one shell, next to one another round the plane — whose last satellite stands next to its first
+    — or in two planes that stand next to one another, at the same place in each. ``around`` is
+    how many satellites the plane carries."""
+    if first.shell_id != second.shell_id:
+        return False
+    if first.plane_index == second.plane_index:
+        apart = abs(first.satellite_index - second.satellite_index)
+        return apart == 1 or (around >= 3 and apart == around - 1)
+    return (
+        first.satellite_index == second.satellite_index
+        and abs(first.plane_index - second.plane_index) == 1
+    )
 
 
 def _is_satellite(topology: ScenarioTopology, node_id: str) -> bool:

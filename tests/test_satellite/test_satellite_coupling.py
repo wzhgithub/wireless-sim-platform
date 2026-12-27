@@ -143,6 +143,8 @@ def test_two_satellites_do_not_couple_in_this_tier() -> None:
 
     from wsim.contracts import LinkRole, NodeRole
 
+    # A transparent constellation declares no Inter-Satellite Links, and a scenario under one may
+    # declare none: two of its satellites are no pair, however near they stand.
     sky = orbiting_constellation(plane_count=2, satellites_per_plane=2)
     builder = ScenarioBuilder("two-satellites", duration_s=10.0)
     builder.with_propagation("prop.log_distance.v1", **LOW_LOSS)
@@ -159,9 +161,6 @@ def test_two_satellites_do_not_couple_in_this_tier() -> None:
     for name, plane in (("sat-1", 0), ("sat-2", 1)):
         builder.nodes[name] = satellite_node(name, plane_index=plane)
     builder.with_link("ue", "rf0", "sat-1", "service", link_id="service-up", role=LinkRole.SERVICE)
-    builder.with_link(
-        "sat-1", "service", "sat-2", "service", link_id="isl", role=LinkRole.INTER_SATELLITE
-    )
     spec = builder.build().model_copy(update={"constellation_ref": "test-orbit@1.0.0"})
 
     adapter = prepared(spec, constellation=sky)

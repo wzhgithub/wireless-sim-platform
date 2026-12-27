@@ -146,6 +146,26 @@ def departure_of(
     link = packet.link
     assert link is not None
     next_hop = world.nodes[link.dst_node_id]
+    routing = world.satellite_routing
+    if routing is not None:
+        # A Regenerative Payload judges the packet where it arrives and sends it on. A satellite
+        # that reaches no Feeder Station, directly or over the Inter-Satellite Links, carries
+        # nothing for its terminals (ADR-0015).
+        if (
+            next_hop.regenerative_payload
+            and next_hop.node_id != packet.dst_node_id
+            and not routing.reaches(next_hop.node_id, packet.dst_node_id)
+        ):
+            return FailureReasonCode.LINK_OUTAGE
+        destination = world.interface(link.target)
+        if (is_satellite(next_hop) or is_satellite(interface.node)) and not (
+            world.channel.leg_is_up(RadioLeg(interface, destination), world.now)
+        ):
+            # Every leg with a satellite at an end is asked whether it stands at the departure:
+            # the satellite serves the node on the ground — it stands in one of its beams — or the
+            # Inter-Satellite Link still joins the two. The rule's table was made at its last
+            # update; a link is asked at each departure over it.
+            return FailureReasonCode.LINK_OUTAGE
     if not next_hop.transparent_payload:
         destination = world.interface(link.target)
         return Departure(destination, world.propagation_delay_s(interface, destination))

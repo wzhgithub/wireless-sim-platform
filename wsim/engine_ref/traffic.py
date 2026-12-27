@@ -166,7 +166,21 @@ def route(world: SimulationWorld, node: NodeRuntime, dst_node_id: str) -> Any:
     * ``_LINK_OUTAGE`` — a path exists but one of its ``Logical Links`` is in outage;
     * ``_NO_ROUTE`` — no path over the scenario's ``Logical Links`` exists;
     * ``_UNREGISTERED`` — a ``routing.next_hop`` override names an unlinked neighbour.
+
+    At a ``Satellite Node`` with a ``Regenerative Payload`` the route is the constellation's rule
+    and nothing else's: the next link of the best path over the ``Inter-Satellite Link`` s towards
+    a ``Feeder Station`` (ADR-0015; :mod:`wsim.engine_ref.inter_satellite`). No override comes
+    before it, for a ``Control Policy Plugin`` never routes a packet there. A satellite that
+    reaches no station at this instant stops the packet as a link in outage does when a path is
+    declared from it, and as having no route when none is.
     """
+    routing = world.satellite_routing
+    if routing is not None and node.regenerative_payload:
+        link = routing.next_link(node.node_id, dst_node_id)
+        if link is not None:
+            return link
+        return _LINK_OUTAGE if routing.route_is_declared(node.node_id, dst_node_id) else _NO_ROUTE
+
     # An override for the packet's own destination comes first, then one for every destination.
     for destination in (dst_node_id, ANY_DESTINATION):
         if destination in node.next_hop_overrides:

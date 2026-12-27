@@ -50,6 +50,9 @@ NS3_BASELINE_ID = "wsim-reference-python-1.0.0"
 #: ``Constellation`` a reception begins when its signal arrives, a packet over a ``Transparent
 #: Payload`` is judged once at the ground, and the channel of TR 38.811 judges the links between
 #: the satellites and the ground (ADR-0015). A scenario on the ground gives the results it gave.
+#: The Regenerative Payload and the Inter-Satellite Links (N5) did not raise it: they are read
+#: only for a constellation whose payload is regenerative, and a scenario on the ground or over
+#: a Transparent Payload gives the results and the run ids it gave, which the tests hold.
 ADAPTER_VERSION = "1.2.0"
 #: ``ir_schema_version`` accepted by every reader.
 SUPPORTED_IR_VERSION = "1.0"
@@ -628,6 +631,25 @@ OBSERVABLES: dict[str, dict[str, Any]] = {
         description="In ``extra``: how many Satellite Handovers the node has had — changes of the"
         " Satellite Node that serves it — counted apart from its changes of beam.",
     ),
+    # The Regenerative Payload (ADR-0015): the rule of routing over the Inter-Satellite Links,
+    # read for each satellite the node is linked to, by satellite node id; left out for a
+    # transparent constellation.
+    "satellite_feeder_hops": {
+        "type": "object",
+        "additionalProperties": _integer(minimum=0),
+        "description": "In ``extra``: for each satellite the node is linked to, how many"
+        " Inter-Satellite Links the best route from it to a Feeder Station crosses at this instant"
+        " — nought when it has one in its sight — by the rule of the constellation: the fewest"
+        " hops, and among equal counts the least delay. A satellite that reaches no Feeder Station"
+        " is left out: it carries nothing for the node.",
+    },
+    "satellite_route_delay_s": {
+        "type": "object",
+        "additionalProperties": _number(minimum=0.0),
+        "description": "In ``extra``: for each satellite the node is linked to, the time a signal"
+        " takes from the satellite to the Feeder Station its route heads for, in seconds: the sum"
+        " of the delays of the legs of the route.",
+    },
 }
 
 _NEXT_HOP_VALUE = _object(

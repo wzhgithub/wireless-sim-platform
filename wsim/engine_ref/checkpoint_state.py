@@ -126,7 +126,7 @@ _INTERFACE_EVENTS = frozenset({"csma_attempt", PRB_SLOT_EVENT, PRB_GRANT_EVENT})
 _SLOT_TABLE_EVENTS = frozenset({"tx_opportunity"})  # (interface, slot-table epoch)
 _PENDING_EVENTS = frozenset({"knob_due", "knob_frame"})
 _PLAIN_EVENTS = frozenset(  # no payload
-    {"graph_refresh", "neighbor_measurement", "satellite_geometry"}
+    {"graph_refresh", "neighbor_measurement", "satellite_geometry", "satellite_routing"}
 )
 
 #: Tables of the lineage tracker, by the names it keeps them under. The tracker publishes counts
@@ -158,6 +158,14 @@ def export_state(world: SimulationWorld) -> dict[str, Any]:
         # What the run remembers of each terminal in a satellite network: its service, its beam and
         # its two counts of handovers (wsim.engine_ref.satellites).
         "satellite_service": world.satellites.export_service(),
+        # The instant at which the rule of routing of a Regenerative Payload was last read, written
+        # only where there is one; the table itself is read again there by a run that resumes
+        # (wsim.engine_ref.inter_satellite).
+        **(
+            {"satellite_routing": world.satellite_routing.export_state()}
+            if world.satellite_routing is not None
+            else {}
+        ),
         "nodes": [
             [
                 node.node_id,
@@ -615,6 +623,7 @@ class _Restored:
     evaluations: int
     measurements: MeasurementRun
     satellite_service: dict[str, Any] | None
+    satellite_routing: dict[str, Any] | None
 
 
 def check_state_header(state: dict[str, Any], *, sim_time_s: float) -> None:
@@ -751,6 +760,9 @@ def _read_state(state: dict[str, Any], world: SimulationWorld, sim_time_s: float
         # Written since the beams and the handover between satellites; absent before, and then the
         # resumed run starts its measures of service afresh.
         satellite_service=_field(state, "satellite_service", optional=True),
+        # Written since the Regenerative Payload; absent before and for a transparent
+        # constellation, whose rule of routing is not read.
+        satellite_routing=_field(state, "satellite_routing", optional=True),
     )
 
 
@@ -1378,6 +1390,10 @@ def _install(world: SimulationWorld, restored: _Restored) -> None:
     world.logical.recomputations = restored.logical_recomputations
     if restored.satellite_service is not None:
         world.satellites.import_service(restored.satellite_service)
+    if restored.satellite_routing is not None:
+        if world.satellite_routing is None:
+            raise _invalid("satellite_routing is written, but the plan has no Regenerative Payload")
+        world.satellite_routing.restore_state(restored.satellite_routing)
 
     world.active = restored.transmissions[: restored.on_air]
     world.receptions = restored.receptions[: restored.in_flight]

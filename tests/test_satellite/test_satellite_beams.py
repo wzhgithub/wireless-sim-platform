@@ -42,7 +42,6 @@ from test_satellite.support import (
     orbiting_constellation,
     satellite_node,
     single_pass_scenario,
-    two_satellite_constellation,
 )
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
@@ -71,6 +70,8 @@ from wsim.engine_ref.ntn_channel import (
 from wsim.engine_ref.orbits import ground_position_m, local_axes, satellite_state, to_local_frame
 from wsim.engine_ref.physics import SPEED_OF_LIGHT_MPS
 from wsim.runtime.checkpoint import read_checkpoint
+
+from .regen_support import grid_constellation
 
 SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"
 OVERHEAD_PHASE_DEG = 30.0
@@ -753,7 +754,11 @@ def test_a_satellite_grants_blocks_on_its_feeder_link_wherever_its_feeder_statio
 def test_a_link_between_two_satellites_is_granted_blocks_from_the_interface_s_own_cell() -> None:
     """No node on the ground stands at the far end of an ``Inter-Satellite Link``, so no beam says
     where that end is. The link is granted blocks from the interface's one cell, and the interface
-    counts that one budget."""
+    counts that one budget.
+
+    The link is one of the grid (ADR-0015; Q44): the constellation is regenerative and declares its
+    links, and the two satellites are neighbours in one plane of its shell, in sight of one
+    another."""
     builder = ScenarioBuilder("inter-satellite-cells", duration_s=0.2)
     builder.with_propagation("prop.log_distance.v1", exponent=1.0)
     builder.with_profiles(
@@ -764,8 +769,8 @@ def test_a_link_between_two_satellites_is_granted_blocks_from_the_interface_s_ow
             mobility="mob.orbit.v1",
         ),
     )
-    builder.nodes["sat-1"] = satellite_node("sat-1", shell_id="lead")
-    builder.nodes["sat-2"] = satellite_node("sat-2", shell_id="zenith")
+    builder.nodes["sat-1"] = satellite_node("sat-1", satellite_index=0)
+    builder.nodes["sat-2"] = satellite_node("sat-2", satellite_index=1)
     builder.with_link(
         "sat-1",
         "service",
@@ -776,7 +781,7 @@ def test_a_link_between_two_satellites_is_granted_blocks_from_the_interface_s_ow
     )
     builder.with_flow("to-sat-2", "sat-1", "sat-2", rate_pps=1000.0, packet_size_bytes=64, mcs=0)
     spec = builder.build().model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
-    sky = two_satellite_constellation()
+    sky = grid_constellation(satellites_per_plane=22)
     plan = compile_scenario(
         spec,
         reference_capability_manifest(),

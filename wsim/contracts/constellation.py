@@ -24,9 +24,17 @@ only where a caller remembers to check.
 from __future__ import annotations
 
 import math
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
-from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, model_validator
+from pydantic import (
+    Field,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from wsim.contracts.twin import TwinFrozenModel
 
@@ -70,6 +78,23 @@ DEFAULT_TERMINAL_BY_BAND: dict[str, TerminalKind] = {
 #: The count of beams a satellite has when the constellation names none: 19, as in the evaluation
 #: of TR 38.821 and by the decision of ADR-0015 ("Beams").
 DEFAULT_BEAM_COUNT = 19
+
+#: The pattern the ``Inter-Satellite Link`` s of a constellation form: the grid the owner chose
+#: (Q44) — a link to each of a satellite's two neighbours in its own orbital plane and to one in
+#: each adjacent plane.
+InterSatellitePattern = Literal["grid"]
+
+#: How far apart two satellites may stand for an ``Inter-Satellite Link`` to join them, in
+#: kilometres, when the constellation names no limit: the range from horizon to horizon of a low
+#: orbit, about 5,400 km at 550 km. An assumption — the range of the links of a constellation in
+#: service is not public — and a parameter of the constellation (the convention of the record's
+#: fourth round).
+DEFAULT_INTER_SATELLITE_RANGE_LIMIT_KM = 5000.0
+
+#: The gain of the antenna at each end of an ``Inter-Satellite Link``, in dBi, when the
+#: constellation names none. An assumption: a steerable aperture that closes the link over the
+#: ranges of the grid, as the links are ideal — no fading — by the same convention.
+DEFAULT_INTER_SATELLITE_ANTENNA_GAIN_DB = 40.0
 
 
 def _is_a_hexagonal_count(count: int) -> bool:
@@ -147,6 +172,29 @@ PARK_FEEDER_STATION = FeederStation(
 )
 
 
+class InterSatelliteLinks(ConstellationFrozenModel):
+    """The ``Inter-Satellite Link`` s of a ``Constellation`` whose payload is regenerative: the
+    pattern they form and what each link is (ADR-0015, "Inter-satellite links and their routing";
+    Q44; the convention of the record's fourth round).
+
+    A ``Regenerative Payload`` uses the links and a ``Transparent Payload`` does not, so a
+    constellation declares them only with the former. In the ``grid`` pattern a satellite is
+    joined to its two neighbours in its own orbital plane and to one in each adjacent plane, and a
+    link stands only while the two satellites can see each other — the Earth is not between them
+    — and lie within ``range_limit_km``. The links are ideal: no fading, the delay of their range,
+    and the free space loss of TR 38.811 in ``band``; ``antenna_gain_db`` is the gain of the
+    antenna at each end, pointed at the other. The capacity of a link is the bandwidth of the
+    Radio Interface that carries it, as for any link of the platform.
+    """
+
+    pattern: InterSatellitePattern = "grid"
+    band: FrequencyBand = "Ka"
+    range_limit_km: PositiveFloat = DEFAULT_INTER_SATELLITE_RANGE_LIMIT_KM
+    antenna_gain_db: float = Field(
+        default=DEFAULT_INTER_SATELLITE_ANTENNA_GAIN_DB, ge=0.0, allow_inf_nan=False
+    )
+
+
 class Constellation(ConstellationFrozenModel):
     """A named set of ``Satellite Node`` s in one or more ``Orbital Shell`` s, defined apart from
     the ``ScenarioSpec`` that says what communicates through it.
@@ -169,6 +217,10 @@ class Constellation(ConstellationFrozenModel):
     satellite (ADR-0015, "Beams"; Q51). The terminals its ``Service Link`` s serve are of the kind
     ``terminal_kind``; when the constellation names none, each band has the terminal the report
     serves it with — the handheld in S and L band, the VSAT in Ku and Ka band.
+
+    ``inter_satellite_links`` declares the ``Inter-Satellite Link`` s of a ``Regenerative
+    Payload``; ``None`` declares none, and is then left out of what the constellation writes, so
+    that a constellation written before the links keeps the digest it had.
     """
 
     constellation_id: str = Field(min_length=1)
@@ -185,6 +237,16 @@ class Constellation(ConstellationFrozenModel):
     antenna_parameter_set: AntennaParameterSet = "set_1"
     antenna_orbit: AntennaOrbit | None = None
     terminal_kind: TerminalKind | None = None
+    inter_satellite_links: InterSatelliteLinks | None = None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_the_links_it_does_not_declare(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> Any:
+        written = handler(self)
+        if self.inter_satellite_links is None and isinstance(written, dict):
+            written.pop("inter_satellite_links", None)
+        return written
 
     def terminal_in(self, band: FrequencyBand) -> TerminalKind:
         """The kind of terminal a ``Service Link`` of the constellation uses in ``band``."""
@@ -208,6 +270,21 @@ class Constellation(ConstellationFrozenModel):
         return sum(shell.satellite_count for shell in self.shells)
 
     @property
+    def is_regenerative(self) -> bool:
+        """Whether the constellation's satellites carry a ``Regenerative Payload``."""
+        return self.payload == "regenerative"
+
+    @model_validator(mode="after")
+    def _its_inter_satellite_links_need_a_regenerative_payload(self) -> Self:
+        if self.inter_satellite_links is not None and not self.is_regenerative:
+            raise ValueError(
+                "a Constellation declares inter_satellite_links only with a Regenerative Payload:"
+                " a Transparent Payload only amplifies and forwards what it receives, to the"
+                " ground, and uses no Inter-Satellite Link"
+            )
+        return self
+
+    @property
     def ref(self) -> str:
         """The constellation as a run names it: ``constellation_id@version``."""
         return f"{self.constellation_id}@{self.version}"
@@ -227,9 +304,11 @@ class Constellation(ConstellationFrozenModel):
         return self
 
 
-# A ``BuildPlan`` carries the ``Constellation`` a scenario named, and names it as a string: the
-# models of the twin import those of the platform, and this module theirs, so the plan could not
-# name the class when it was defined. It is bound here, once the class exists.
-from wsim.contracts.models import BuildPlan  # noqa: E402
+# A ``BuildPlan`` carries the ``Constellation`` a scenario named, and a ``RunManifest`` names the
+# payload of its satellites, and both name them as strings: the models of the twin import those of
+# the platform, and this module theirs, so neither could name the class when it was defined. They
+# are bound here, once the classes exist.
+from wsim.contracts.models import BuildPlan, RunManifest  # noqa: E402
 
 BuildPlan.model_rebuild(_types_namespace={"Constellation": Constellation})
+RunManifest.model_rebuild(_types_namespace={"PayloadKind": PayloadKind})

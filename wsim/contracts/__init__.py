@@ -7,6 +7,7 @@ from wsim.contracts.constellation import (
     Constellation,
     ConstellationFrozenModel,
     FeederStation,
+    InterSatelliteLinks,
     OrbitalShell,
 )
 from wsim.contracts.enums import (
@@ -317,6 +318,7 @@ __all__ = [
     "FailureReasonCode",
     "FaultSpec",
     "FeederStation",
+    "InterSatelliteLinks",
     "ForbiddenError",
     "FrozenModel",
     "GapPolicy",

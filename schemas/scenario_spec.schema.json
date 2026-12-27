@@ -951,6 +951,19 @@
       "title": "Requires Sionna Rt",
       "type": "boolean"
     },
+    "satellite_routing_interval_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Satellite Routing Interval S"
+    },
     "scenario_id": {
       "minLength": 1,
       "title": "Scenario Id",

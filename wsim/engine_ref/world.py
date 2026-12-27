@@ -23,7 +23,7 @@ import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -86,6 +86,9 @@ from wsim.engine_ref.primitives import (
 from wsim.runtime.lineage import PacketLineageTracker
 from wsim.runtime.trace import TraceEvent, packet_record_order
 from wsim.store.rng import SeededRng
+
+if TYPE_CHECKING:
+    from wsim.engine_ref import inter_satellite
 
 NDArrayF = npt.NDArray[np.float64]
 
@@ -301,10 +304,17 @@ class NodeRuntime:
     #: ``True`` for a ``Satellite Node`` of a constellation whose payload is transparent: it
     #: forwards a packet to the ground without judging it, and a route may pass through it.
     transparent_payload: bool = False
+    #: ``True`` for a ``Satellite Node`` of a constellation whose payload is regenerative: it
+    #: carries the ``Base Station`` on board, judges a packet where it arrives and forwards it
+    #: on to its next leg by the rule of the constellation (ADR-0015;
+    #: :mod:`wsim.engine_ref.inter_satellite`).
+    regenerative_payload: bool = False
 
     @property
     def forwards(self) -> bool:
-        return self.role in FORWARDING_ROLES
+        # A Regenerative Payload is a Base Station: it forwards a packet between its Radio
+        # Interfaces, judging a hop at each, as a relay on the ground does.
+        return self.role in FORWARDING_ROLES or self.regenerative_payload
 
     @property
     def is_satellite(self) -> bool:
@@ -458,6 +468,10 @@ class SimulationWorld:
         #: The ``Satellite Node`` s of the world and what the ground observes of them (see
         #: :mod:`wsim.engine_ref.satellites`); empty for a scenario on the ground.
         self.satellites: satellites.SatelliteGeometry
+        #: The rule of routing over the ``Inter-Satellite Link`` s of a ``Regenerative Payload``
+        #: (:mod:`wsim.engine_ref.inter_satellite`); ``None`` for a transparent constellation and
+        #: for a scenario on the ground.
+        self.satellite_routing: inter_satellite.InterSatelliteRouting | None = None
         self.irs = irs
         self._queue: list[tuple[float, int, int, str, Any]] = []
         self._sequence = 0
@@ -490,6 +504,7 @@ class SimulationWorld:
                     self.seed, f"csma/{interface.node.node_id}/{interface.interface_id}"
                 )
         self._build_links()
+        self._build_routing()
         self._assign_tdma_slots()
         faults.build_jammers(self)
         traffic.build_flows(self)
@@ -539,6 +554,11 @@ class SimulationWorld:
                     profile.role is NodeRole.SATELLITE
                     and self.plan.constellation is not None
                     and self.plan.constellation.payload == "transparent"
+                ),
+                regenerative_payload=(
+                    profile.role is NodeRole.SATELLITE
+                    and self.plan.constellation is not None
+                    and self.plan.constellation.is_regenerative
                 ),
             )
             self.nodes[node_id] = node
@@ -609,6 +629,33 @@ class SimulationWorld:
             interface.may_transmit = bool(
                 self.logical.outgoing_from((interface.node.node_id, interface.interface_id))
             )
+
+    def _build_routing(self) -> None:
+        """Read the rule of routing of a ``Regenerative Payload`` for this world, and its table
+        at the start of the run; arm the cadence the scenario names.
+
+        The table is the rule read at an instant — a function of the ephemerides, the links the
+        scenario declares and the time — so it is state of this run alone and a run that resumes
+        reads it again where the checkpoint stood (ADR-0015, "Inter-satellite links and their
+        routing")."""
+        from wsim.engine_ref.inter_satellite import (
+            SATELLITE_ROUTING_EVENT,
+            InterSatelliteRouting,
+            next_routing_instant,
+        )
+
+        constellation = self.plan.constellation
+        if constellation is None or not constellation.is_regenerative:
+            return
+        routing = InterSatelliteRouting(self)
+        routing.update(self.now)
+        self.satellite_routing = routing
+        self.schedule(
+            next_routing_instant(self.now, routing.interval_s),
+            PRIORITY_STATE,
+            SATELLITE_ROUTING_EVENT,
+            None,
+        )
 
     def _assign_tdma_slots(self) -> None:
         """Automatic TX slots: each TDMA Radio Interface takes its rank modulo the frame."""
@@ -919,7 +966,7 @@ class SimulationWorld:
 
 def _handlers() -> dict[str, Callable[[SimulationWorld, Any], None]]:
     """Event kind -> handler, resolved lazily to keep module imports acyclic."""
-    from wsim.engine_ref import faults, interference, knob_runtime, mac, traffic
+    from wsim.engine_ref import faults, inter_satellite, interference, knob_runtime, mac, traffic
 
     return {
         "tx_end": mac.on_tx_end,
@@ -936,6 +983,7 @@ def _handlers() -> dict[str, Callable[[SimulationWorld, Any], None]]:
         "graph_refresh": interference.on_graph_refresh,
         measurements.MEASUREMENT_EVENT: measurements.on_measure,
         satellites.GEOMETRY_EVENT: satellites.on_geometry_sample,
+        inter_satellite.SATELLITE_ROUTING_EVENT: inter_satellite.on_routing_update,
         prb.SLOT_EVENT: prb.on_prb_slot,
         prb.GRANT_EVENT: prb.on_prb_grant,
     }

@@ -92,6 +92,10 @@ NEW_OBSERVABLES = {
     "serving_satellite_node_id",
     "beam_handover_count",
     "satellite_handover_count",
+    # The Regenerative Payload (ADR-0015, "Inter-satellite links and their routing"): the rule's
+    # route from each satellite the node is linked to to a Feeder Station.
+    "satellite_feeder_hops",
+    "satellite_route_delay_s",
 }
 
 LEGACY_KNOBS = {
