@@ -29,6 +29,7 @@ import type {
   CoverageCalibrationJson,
   CoverageFieldResponseJson,
   LiveEditPatchJson,
+  PrecomputedFieldRefJson,
   TwinSceneBundleJson,
   TwinVenueJson,
   TwinVenueRefJson,
@@ -79,6 +80,8 @@ export interface StandInOptions {
   readonly venue?: TwinVenueJson
   /** The venue ships the laboratory's eleven ray fields and three walks, made as synthetic reference data. */
   readonly labFields?: boolean
+  /** With `labFields`: the walks were recorded by a campaign, as a measured venue's are — a walk's `method` is empty, and a Calibration says its readings are `recorded`. */
+  readonly recordedWalks?: boolean
   /** The host has Sionna RT, so a field asked of it is traced by it; without this, asking for it is answered by the built-in caster. */
   readonly sionnaInstalled?: boolean
   /** Other scenes the library holds besides the first. */
@@ -184,6 +187,10 @@ const lockedRefusal = (venue: TwinVenueJson, violation: string): FakeAnswer =>
     violations: [violation],
   })
 
+/** A walk a campaign recorded, where the laboratory's fixture ships one made as synthetic reference data: nobody computed a recorded walk, so its `method` is empty. */
+const recordedWalk = (field: PrecomputedFieldRefJson): PrecomputedFieldRefJson =>
+  field.kind === "measured_walk" ? { ...field, method: "", source_note: "实测步行：外场采集记录的一次步行读数。" } : field
+
 /** A digest-shaped word for bytes the stand-in stores: the stand-in computes no digest, and a test reads only its shape. */
 function digestOf(bytes: Uint8Array): string {
   let hash = 0x811c9dc5
@@ -279,9 +286,10 @@ export class WorkbenchStandIn {
     this.options = options
     this.library = options.bundle ?? workbenchBundleFixture()
     const shipped = options.venue ?? workbenchVenueFixture()
+    const labFields = options.recordedWalks === true ? labFieldRefsFixture().map(recordedWalk) : labFieldRefsFixture()
     const venue =
       options.labFields === true
-        ? { ...shipped, precomputed_fields: labFieldRefsFixture(), routes: [...shipped.routes, ...walkRoutesFixture()] }
+        ? { ...shipped, precomputed_fields: labFields, routes: [...shipped.routes, ...walkRoutesFixture()] }
         : shipped
     this.storedVenues.set(`${venue.venue_id}@${venue.version}`, { venue, sha256: "d".repeat(64), platform: true })
     for (const other of options.otherVenues ?? []) {
@@ -1164,7 +1172,14 @@ export class WorkbenchStandIn {
         fit: null,
       } satisfies CoverageCalibrationJson)
     }
-    return answer(200, calibrationFixture(fieldId, { venue_id: venueId, venue_version: stored.venue.version }))
+    // As the gateway does: the readings are recorded only when every walk was, and otherwise are synthetic reference data.
+    const of = { venue_id: venueId, venue_version: stored.venue.version }
+    return answer(
+      200,
+      walks.every((walk) => walk.method === "")
+        ? calibrationFixture(fieldId, { ...of, measurement_kind: "recorded", measurement_origin: { kind: "collected_data", computed_by: "measurement", asked_of: null, is_estimate: false, note: "" } })
+        : calibrationFixture(fieldId, { ...of, measurement_kind: "synthetic_reference" }),
+    )
   }
 
   private kept(fieldId: unknown): FieldRecord | FakeAnswer {

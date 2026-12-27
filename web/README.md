@@ -353,7 +353,14 @@ scene or the plan at once.
   The panel, the legend in the dock and the drawer of the data origin all take their words from
   `coverageOriginWords` (`src/twin/shared/coverageSource.ts`), and say beside every field that it
   is an estimate — a link budget, not a run of the engine. A field asked of Sionna RT on a host
-  without it is answered by the built-in ray caster, and the console says both.
+  without it is answered by the built-in ray caster, and the console says both. The drawer of the
+  data origin says of the field shown how far it may be trusted, and of that field alone: the
+  boundary of its own confidence level (`confidenceBoundary`) — of the field as computed, that the
+  model's numbers were not calibrated against any measurement — and, while the calibrated field is
+  shown, what its Calibration was made against (`calibratedFieldBoundary`). Walks a campaign
+  recorded make it trustworthy near the measured points; walks made as synthetic reference data
+  bring nothing measured, and the drawer says so — it never calls a calibrated field uncalibrated,
+  nor one fitted to program-made walks calibrated against a measurement.
 - **The console names no tracer until a person chooses one.** The grid of a request for a coverage
   field carries `method` only where the 射线追踪方法 control names a tracer; otherwise the gateway
   traces the field with the best one the host has — Sionna RT where it is installed (ADR-0016) —

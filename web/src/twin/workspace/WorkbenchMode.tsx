@@ -70,7 +70,7 @@ import type { ActionRequest } from "../workbench/ActionDirector"
 import { StrategyComparePanel } from "../workbench/StrategyComparePanel"
 import { StationRecommenderPanel } from "../workbench/StationRecommenderPanel"
 import { SceneLibraryPanel } from "../workbench/SceneLibraryPanel"
-import { CoveragePanel, CoverageLayerChoice } from "../workbench/CoveragePanel"
+import { calibratedFieldBoundary, calibrationBasisWord, CoveragePanel, CoverageLayerChoice } from "../workbench/CoveragePanel"
 import { jammerIsEmittingAt, nearestJammerOf, prbInterfacesOf, stationInService } from "../workbench/liveEditModel"
 import type { PrbScheduler } from "../workbench/liveEditModel"
 import { useCoverageField } from "../workbench/useCoverageField"
@@ -1131,6 +1131,18 @@ function DataOriginDrawer({
   const { t } = useTerminology()
   const field = coverage.field
   const fields = venue?.precomputed_fields ?? []
+  // How far the field shown may be trusted, said of that field and of no other: the boundary of its
+  // own confidence level, save that a calibrated field is trusted for what its Calibration was made
+  // against — a measurement, or walks a program made — which its level's sentence alone cannot say.
+  const calibration = coverage.calibration
+  const fieldBoundary =
+    field === null
+      ? null
+      : field.source !== "measured_calibrated"
+        ? confidenceBoundary(field.confidence_level)
+        : calibration !== null && calibration.calibrated
+          ? `${calibrationBasisWord(calibration)} · ${calibratedFieldBoundary(calibration)}`
+          : calibratedFieldBoundary(null)
   return (
     <WorkspaceDrawer title="数据来源" description="画面上的每个数字来自哪里，可以信到哪里；覆盖场由谁追踪，场所随附了哪些数据。" onClose={onClose}>
       <Panel label="数据来源与适用范围">
@@ -1160,7 +1172,11 @@ function DataOriginDrawer({
         {field !== null && coverageOriginWords(field.source, field.grid.method).sentence !== "" && (
           <p className="text-xs leading-5 text-muted-foreground">{coverageOriginWords(field.source, field.grid.method).sentence}</p>
         )}
-        <p className="text-xs leading-5 text-muted-foreground">{confidenceBoundary("model_assumption")}</p>
+        {fieldBoundary !== null && (
+          <p role="status" aria-label="覆盖场的可信范围" className="text-xs leading-5 text-muted-foreground">
+            {fieldBoundary}
+          </p>
+        )}
       </Panel>
       <Panel label="场所随附的数据" description={rayFieldIdsOf(venue).length > 0 ? `这个场所随附 ${rayFieldIdsOf(venue).length} 个预计算射线场。` : undefined}>
         {fields.length === 0 ? (

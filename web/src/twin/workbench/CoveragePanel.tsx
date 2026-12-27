@@ -29,6 +29,7 @@ import { confidenceLevelLabel } from "../../results/runData"
 import type { BiasRegressionResponseJson, CoverageCalibrationJson, TwinVenueJson } from "../api/types"
 import { notCalibratedWord, rayFieldIdsOf } from "./useCoverageField"
 import type { CoverageController, CoverageLayer, RayMethod } from "./useCoverageField"
+import { confidenceBoundary } from "../shared/ConfidenceBadge"
 import { coverageOriginWords } from "../shared/coverageSource"
 
 export interface CoveragePanelProps {
@@ -103,6 +104,29 @@ export function CalibrationErrors({ calibration }: { readonly calibration: Cover
 /** What the calibration was made against, in a word: a measurement, or synthetic reference data. */
 export const calibrationBasisWord = (calibration: CoverageCalibrationJson): string =>
   calibration.measurement_kind === "synthetic_reference" ? "合成参考数据（未接入实测）" : "实测步行"
+
+/** The boundary of a field calibrated against a measurement: the glossary's `hybrid_calibrated`, as `confidenceBoundary` words it. */
+const CALIBRATED_AGAINST_A_MEASUREMENT = confidenceBoundary("hybrid_calibrated")
+
+/** The boundary of a field calibrated against walks a program made from the venue's geometry, which brought nothing measured. */
+const CALIBRATED_AGAINST_SYNTHETIC_REFERENCE =
+  "模型按合成参考数据校准，未接入实测：这些步行由程序生成，不是测量，校准后的场仍只说明模型自身的结论。"
+
+/** What the gateway says of a Calibration that is still being read: nothing of what it was made against is known yet. */
+const CALIBRATION_NOT_READ = "校准场按场所随附的步行校准；它所依据的数据正在读取。"
+
+/**
+ * What a calibrated field may be trusted for, by what its Calibration was made against. Only walks
+ * a campaign recorded make the field trustworthy near measured points; walks made as synthetic
+ * reference data correct the model with the model's own geometry, and the field still says no more
+ * than the model does. Until the Calibration is read, nothing is said of either.
+ */
+export function calibratedFieldBoundary(calibration: CoverageCalibrationJson | null): string {
+  if (calibration === null) {
+    return CALIBRATION_NOT_READ
+  }
+  return calibration.measurement_kind === "synthetic_reference" ? CALIBRATED_AGAINST_SYNTHETIC_REFERENCE : CALIBRATED_AGAINST_A_MEASUREMENT
+}
 
 /** The coverage of the place: its numbers, its source, its calibration and the way to trace it again or compare it. */
 export function CoveragePanel({ coverage, venue, kpis, hoveredDbm, hoveredDeltaDb }: CoveragePanelProps): ReactElement {

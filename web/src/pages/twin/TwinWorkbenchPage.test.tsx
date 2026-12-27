@@ -733,6 +733,12 @@ describe("the coverage of the place", () => {
     await waitFor(() => expect(calibrations(gateway)).toHaveLength(1))
     await waitFor(() => expect(screen.getAllByText("内置射线投射器").length).toBeGreaterThan(0))
 
+    // The drawer of the data origin says of the field shown how far it may be trusted: of the field
+    // as computed, that the model's numbers were not calibrated against any measurement.
+    openDrawer("数据来源")
+    const fieldOrigin = (): string => textOf(screen.getByRole("region", { name: "覆盖场的来源" }))
+    expect(fieldOrigin()).toContain("未经实测校准")
+
     // The switch reaches the request: the same field is asked for with its Calibration applied.
     await user.click(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))
     await waitFor(() => expect(calibratedAsks(gateway).length).toBeGreaterThan(0))
@@ -743,11 +749,36 @@ describe("the coverage of the place", () => {
     })
     expect(textOf(origin)).toContain("内置射线投射器")
     expect(screen.getAllByText("混合校准（HYBRID_CALIBRATED）").length).toBeGreaterThan(0)
+    // The field shown is now the calibrated one, and the drawer says so of it: it no longer calls it
+    // uncalibrated, and — the laboratory's walks being synthetic reference data — it does not call
+    // it calibrated against a measurement either, but names what the Calibration was made against.
+    await waitFor(() => expect(fieldOrigin()).toContain("校准场"))
+    expect(fieldOrigin()).not.toContain("未经实测校准")
+    expect(fieldOrigin()).not.toContain("已用实测数据校准")
+    expect(fieldOrigin()).toContain("合成参考数据（未接入实测）")
 
     // Switched off, the field is asked for as computed again, and the legend names the tracer.
     await user.click(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))
     await waitFor(() => expect(coverageAsks(gateway).at(-1)?.path ?? "").not.toContain("calibrated"))
     await waitFor(() => expect(within(screen.getByRole("complementary", { name: /面板$/ })).getByText("来源：内置射线投射器 · 估算", { exact: false })).toBeDefined())
+    // And the drawer's sentence is the uncalibrated field's again.
+    await waitFor(() => expect(fieldOrigin()).toContain("未经实测校准"))
+  })
+
+  it("says of a field calibrated against recorded walks that a measurement calibrated it", async () => {
+    // The walks the Calibration was fitted on were recorded by a campaign: a walk's `method` is empty, and the answer says its readings are recorded.
+    const gateway = serveWorkbench({ labFields: true, recordedWalks: true })
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
+    const user = userEvent.setup()
+    await waitFor(() => expect(calibrations(gateway)).toHaveLength(1))
+
+    openDrawer("数据来源")
+    await user.click(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))
+    const fieldOrigin = (): string => textOf(screen.getByRole("region", { name: "覆盖场的来源" }))
+    await waitFor(() => expect(fieldOrigin()).toContain("实测步行"))
+    expect(fieldOrigin()).toContain("模型已用实测数据校准")
+    expect(fieldOrigin()).not.toContain("未经实测校准")
+    expect(fieldOrigin()).not.toContain("合成参考数据")
   })
 
   it("keeps the Calibration of a field the gateway answers again: after a retrace and after each turn of the switch, its Hold-out Error stays on show and the switch stays enabled", async () => {
