@@ -84,6 +84,14 @@ NEW_OBSERVABLES = {
     "satellite_carrier_doppler_shift_hz",
     "satellite_carrier_doppler_residual_hz",
     "satellite_visible",
+    # The beams and the handover between satellites (ADR-0015, "Beams"; Q32, Q51): the power
+    # received from each satellite observed, the beam the node stands in, the satellite that
+    # serves it, and its two counts of handovers kept apart.
+    "satellite_rx_power_dbm",
+    "satellite_beam_index",
+    "serving_satellite_node_id",
+    "beam_handover_count",
+    "satellite_handover_count",
 }
 
 LEGACY_KNOBS = {

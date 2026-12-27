@@ -155,6 +155,9 @@ def export_state(world: SimulationWorld) -> dict[str, Any]:
         "measurement_interval_s": world.measurement_interval_s,
         "tally": _tally(world),
         "tracker": _tracker_state(world),
+        # What the run remembers of each terminal in a satellite network: its service, its beam and
+        # its two counts of handovers (wsim.engine_ref.satellites).
+        "satellite_service": world.satellites.export_service(),
         "nodes": [
             [
                 node.node_id,
@@ -611,6 +614,7 @@ class _Restored:
     coupling: list[CouplingEdge]
     evaluations: int
     measurements: MeasurementRun
+    satellite_service: dict[str, Any] | None
 
 
 def check_state_header(state: dict[str, Any], *, sim_time_s: float) -> None:
@@ -744,6 +748,9 @@ def _read_state(state: dict[str, Any], world: SimulationWorld, sim_time_s: float
         measurements=_read_measurements(
             _table(_field(state, "measurements"), "measurements"), nodes
         ),
+        # Written since the beams and the handover between satellites; absent before, and then the
+        # resumed run starts its measures of service afresh.
+        satellite_service=_field(state, "satellite_service", optional=True),
     )
 
 
@@ -1369,6 +1376,8 @@ def _install(world: SimulationWorld, restored: _Restored) -> None:
         world.logical.links[link_id].outage = True
     world.logical.mark_dirty()
     world.logical.recomputations = restored.logical_recomputations
+    if restored.satellite_service is not None:
+        world.satellites.import_service(restored.satellite_service)
 
     world.active = restored.transmissions[: restored.on_air]
     world.receptions = restored.receptions[: restored.in_flight]
@@ -1449,6 +1458,11 @@ def _give_interface(
     interface.adjudicated = int(values["adjudicated"])
     interface.failed_adjudications = int(values["failed_adjudications"])
     interface.mac = state.mac
+    if state.prb is not None and interface.prb is not None:
+        # How many cells an interface schedules is a property of the plan — one, or one per beam
+        # of a satellite (ADR-0015, "Beams") — set when the world is built; the checkpoint does not
+        # carry it, so the scheduler's state put back keeps the count the plan gives.
+        state.prb.cells = interface.prb.cells
     interface.prb = state.prb
 
 

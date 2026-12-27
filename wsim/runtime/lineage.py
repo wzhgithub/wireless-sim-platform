@@ -25,6 +25,13 @@ def format_transmission_id(flow_packet_id: str, hop_id: int) -> str:
     return f"{flow_packet_id}.h{hop_id}"
 
 
+def _flow_id_of(flow_packet_id: str) -> str:
+    """The flow a packet id names: everything before the ``#`` and the six digits that
+    :func:`format_flow_packet_id` ends it with. A flow id may itself hold a ``#``, so the last one
+    is the one that divides."""
+    return flow_packet_id.rsplit("#", 1)[0]
+
+
 class PacketLineageTracker:
     """Assigns and deduplicates ``PacketLineage`` for one simulation run.
 
@@ -116,3 +123,13 @@ class PacketLineageTracker:
             for flow_packet_id in self._delivered_at
         )
         return float(1000.0 * sum(delays) / len(self._delivered_at))
+
+    def outcomes_of_flows(self, flow_ids: frozenset[str]) -> tuple[tuple[float, float | None], ...]:
+        """``(generated at, delivered at or ``None``)`` of every flow packet of the flows named,
+        in the order they were generated. A caller measuring one node's traffic names the flows it
+        is an end of and reads their packets from here."""
+        return tuple(
+            (self._generated_at[flow_packet_id], self._delivered_at.get(flow_packet_id))
+            for flow_packet_id, generated_at in self._generated_at.items()
+            if _flow_id_of(flow_packet_id) in flow_ids
+        )

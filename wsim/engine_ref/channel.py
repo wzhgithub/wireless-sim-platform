@@ -215,18 +215,7 @@ class ChannelAuthority:
             ground, satellite = leg.transmitter, leg.receiver
         if self._ntn is not None:
             return self._ntn.serves(ground, satellite, at_s)
-        from wsim.engine_ref.satellites import SatelliteLink
-
-        observed = self._world.satellites.observe(
-            SatelliteLink(
-                ground_node_id=ground.node.node_id,
-                ground_interface_id=ground.interface_id,
-                satellite_node_id=satellite.node.node_id,
-                carrier_hz=ground.center_freq_hz,
-            ),
-            at_s,
-        )
-        return bool(observed["visible"])
+        return self._world.satellites.is_visible(ground.node.node_id, satellite.node.node_id, at_s)
 
     def relative_doppler_hz(
         self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float

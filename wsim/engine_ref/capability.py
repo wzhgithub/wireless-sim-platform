@@ -543,32 +543,33 @@ OBSERVABLES: dict[str, dict[str, Any]] = {
         **_vector3(),
         "description": "In ``extra``: how the node moves, as [vx, vy, vz] in metres per second.",
     },
-    # Satellites (ADR-0015): what a node on the ground observes of each Satellite Node its Logical
-    # Links reach, by satellite node id. The Carrier Doppler Shift is signed and apart from the
-    # Doppler Spread of fast fading, which ``neighbor_doppler_hz`` carries as it always did.
+    # Satellites (ADR-0015): what a node on the ground observes of each Satellite Node it is
+    # linked to and of each one visible from it, by satellite node id. The Carrier Doppler Shift
+    # is signed and apart from the Doppler Spread of fast fading, which ``neighbor_doppler_hz``
+    # carries as it always did.
     "satellite_elevation_deg": {
         "type": "object",
         "additionalProperties": _number(minimum=-90.0, maximum=90.0),
-        "description": "In ``extra``: the elevation of each satellite the node is linked to, in"
+        "description": "In ``extra``: the elevation of each satellite the node observes, in"
         " degrees above its horizon; negative while the satellite is below it.",
     },
     "satellite_slant_range_m": {
         "type": "object",
         "additionalProperties": _number(minimum=0.0),
         "description": "In ``extra``: the length of the line of sight from the node to each"
-        " satellite it is linked to, in metres.",
+        " satellite it observes, in metres.",
     },
     "satellite_one_way_delay_s": {
         "type": "object",
         "additionalProperties": _number(minimum=0.0),
-        "description": "In ``extra``: the time a signal takes from the node to each satellite it is"
-        " linked to, in seconds: the slant range over the speed of light.",
+        "description": "In ``extra``: the time a signal takes from the node to each satellite it"
+        " observes, in seconds: the slant range over the speed of light.",
     },
     "satellite_carrier_doppler_shift_hz": {
         "type": "object",
         "additionalProperties": _number(),
         "description": "In ``extra``: the Carrier Doppler Shift of the link to each satellite the"
-        " node is linked to, in hertz, for the carrier of the node's own Radio Interface on that"
+        " node observes, in hertz, for the carrier of the node's Radio Interface on its service"
         " link: positive while the range closes, negative while it opens.",
     },
     "satellite_carrier_doppler_residual_hz": {
@@ -583,9 +584,50 @@ OBSERVABLES: dict[str, dict[str, Any]] = {
     "satellite_visible": {
         "type": "object",
         "additionalProperties": {"type": "boolean"},
-        "description": "In ``extra``: whether the node sees each satellite it is linked to — at or"
+        "description": "In ``extra``: whether the node sees each satellite it observes — at or"
         " above the constellation's minimum elevation, with the Earth not between them.",
     },
+    # The satellites a node observes are those it is linked to and those visible from it (the
+    # engine's rule for which are sampled is in wsim.engine_ref.satellites).
+    "satellite_rx_power_dbm": {
+        "type": "object",
+        "additionalProperties": _number(),
+        "description": "In ``extra``: the power, in dBm, the node receives on the downlink from"
+        " each satellite it observes, under a clear sky in line of sight, by the channel and the"
+        " link"
+        " budget of TR 38.811 and TR 38.821 for the constellation's band: the satellite's EIRP"
+        " density over the node's channel — which holds the gain of the satellite's antenna — the"
+        " gain of the beam the node stands in about that gain, the free space"
+        " loss, the gases and the scintillations, and the gain of the terminal's antenna. A"
+        " satellite in no beam of which the node stands is left out.",
+    },
+    "satellite_beam_index": {
+        "type": "object",
+        "additionalProperties": _integer(minimum=0),
+        "description": "In ``extra``: the Beam of each satellite the node observes whose cell holds"
+        " the node, the central beam being 0. A satellite in no beam of which the node stands is"
+        " left out.",
+    },
+    "serving_satellite_node_id": _nullable(
+        {
+            "type": "string",
+            "minLength": 1,
+            "description": "In ``extra``: the Satellite Node that serves the node — the one a"
+            " routing.next_hop override names and a Logical Link joins it to, or else the first"
+            " satellite its links name — or null when none does.",
+        }
+    ),
+    "beam_handover_count": _integer(
+        minimum=0,
+        description="In ``extra``: how many Cell Handovers by beam the node has had — passages"
+        " from one Beam of its serving satellite to the next, as the beams sweep over it — counted"
+        " apart from its Satellite Handovers.",
+    ),
+    "satellite_handover_count": _integer(
+        minimum=0,
+        description="In ``extra``: how many Satellite Handovers the node has had — changes of the"
+        " Satellite Node that serves it — counted apart from its changes of beam.",
+    ),
 }
 
 _NEXT_HOP_VALUE = _object(

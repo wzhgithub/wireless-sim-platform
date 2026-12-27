@@ -25,6 +25,11 @@ The interface that mounts the MAC schedules its own transmit queue: a station mo
 schedules its downlink, a terminal its uplink. That queue is kept per link (:class:`LinkQueues`):
 planning a slot walks the links that have packets waiting, never the packets themselves, so a
 backlog of any size costs a slot the same.
+
+In a scenario with satellites a link between a satellite and a node on the ground is carried by
+the ``Beam`` of the satellite that holds the node (ADR-0015, "Beams"): whichever end schedules
+the link, its blocks come from that beam's budget, and a node standing in none of the satellite's
+beams is granted nothing and keeps its packets waiting (:func:`cell_of`).
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from wsim.contracts import LinkRole, NodeRole
 from wsim.contracts.twin import PrbAllocationEntry
 from wsim.engine_ref.measurements import BASE_STATION_ROLES
 from wsim.engine_ref.primitives import PrbOfdmaParams
@@ -50,6 +56,15 @@ SLOT_EVENT = "prb_slot"
 GRANT_EVENT = "prb_grant"
 #: ``event_kind`` of the engine event that records one grant, as a ``PrbAllocationEntry``.
 ALLOCATION_EVENT = "prb_allocation"
+#: The links the beams of a ``Satellite Node`` do not carry (ADR-0015, "Beams"). Its beams are
+#: laid out for the service band and say where a node on the ground served by them stands: a
+#: ``Feeder Link`` reaches a ``Feeder Station`` that may stand far outside them while the satellite
+#: is high over it, and an ``Inter-Satellite Link`` reaches no node on the ground at all. A link of
+#: either kind takes its interface's first cell, and an interface that carries none but such links
+#: has that one cell.
+LINKS_OUTSIDE_THE_BEAMS: frozenset[LinkRole] = frozenset(
+    {LinkRole.FEEDER, LinkRole.INTER_SATELLITE}
+)
 #: Slots the proportional-fair throughput average reaches over.
 PF_WINDOW_SLOTS = 20
 #: Smallest average throughput, in bits per second, a link is credited with, so that the metric
@@ -96,6 +111,11 @@ class PrbState:
     #: Blocks allocated over the run so far, and slots in which a plan was made.
     allocated_prb_slots: int = 0
     planned_slots: int = 0
+    #: How many cells the interface schedules, each with its own budget of ``total_prbs`` blocks:
+    #: one, or one per ``Beam`` of a ``Satellite Node`` (ADR-0015, "Beams") when its beams serve
+    #: the links the interface carries; set when the world is built. Which cell a link's blocks
+    #: come from is :func:`cell_of`'s to say.
+    cells: int = 1
 
 
 class LinkQueues:
@@ -216,6 +236,7 @@ def next_slot_start(now_s: float, slot_s: float) -> float:
 def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     """A scheduling slot opened. The interface plans its grants when it is free to send."""
     from wsim.engine_ref import traffic
+    from wsim.engine_ref.world import PRIORITY_START
 
     interface.opportunity_pending = False
     if interface.busy:
@@ -223,6 +244,24 @@ def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
         traffic.schedule_next(world, interface)
         return
     plan_slot(world, interface)
+    state = interface.prb
+    assert state is not None
+    if not state.grants and interface.queue:
+        # Something waits that cannot be sent in this slot — a service link whose node on the
+        # ground stands in no beam of the satellite. The next slot is looked at when it opens, and
+        # not this one again. An empty queue plans no further slot: the packet it waited for left
+        # the queue before the slot, and the chain ends here as it did before packets could wait
+        # for a beam (traffic.schedule_next returns at once).
+        params = interface.mac
+        assert isinstance(params, PrbOfdmaParams)
+        world.schedule(
+            next_slot_start(world.now + params.slot_duration_s / 2.0, params.slot_duration_s),
+            PRIORITY_START,
+            SLOT_EVENT,
+            interface,
+        )
+        interface.opportunity_pending = True
+        return
     traffic.schedule_next(world, interface)
 
 
@@ -279,6 +318,8 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
         history.granted_bits = 0
 
     total = params.total_prbs
+    # Each cell — the interface's one, or each beam of a satellite — has its own budget of blocks.
+    used_in_cell: dict[int, int] = {}
     used = 0
     grants: list[PrbGrant] = []
     granted: dict[str, int] = {}  # packets granted so far, per link, in this slot
@@ -293,11 +334,18 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
             # ``count``-th of its line; the first is asked for directly.
             packet = queued_lines.packet(destination, count)
             assert packet.link is not None
+            cell = cell_of(world, interface, packet.link)
+            if cell is None:
+                # No beam of the satellite holds the node on the ground: nothing carries the link.
+                continue
             demand = demand_prbs(world, interface, packet)
-            if used + demand > total:
-                continue  # not enough blocks are left for a whole packet: the link waits
+            if used_in_cell.get(cell, 0) + demand > total:
+                continue  # not enough blocks left in the cell for a whole packet: the link waits
             node_id, direction = granted_node(interface, packet.link)
-            grants.append(PrbGrant(destination, node_id, direction, demand, used))
+            grants.append(
+                PrbGrant(destination, node_id, direction, demand, used_in_cell.get(cell, 0))
+            )
+            used_in_cell[cell] = used_in_cell.get(cell, 0) + demand
             used += demand
             granted[destination] = count + 1
             history = state.history.setdefault(destination, LinkHistory())
@@ -371,20 +419,55 @@ def demand_prbs(world: SimulationWorld, interface: InterfaceRuntime, packet: Que
 def granted_node(interface: InterfaceRuntime, link: LogicalLink) -> tuple[str, str]:
     """The node a grant is given to, and the direction it is sent in.
 
-    A ``Base Station`` sends downlink, to the packet's destination. Anything else sends uplink,
+    A ``Base Station`` sends downlink, to the packet's destination, and so does a ``Satellite
+    Node``, whose beams carry its downlink to the terminals in them. Anything else sends uplink,
     and the blocks are its own.
     """
-    if interface.node.role in BASE_STATION_ROLES:
+    if interface.node.role in BASE_STATION_ROLES or interface.node.role is NodeRole.SATELLITE:
         return link.dst_node_id, "downlink"
     return interface.node.node_id, "uplink"
 
 
+def cell_of(world: SimulationWorld, interface: InterfaceRuntime, link: LogicalLink) -> int | None:
+    """The cell a link's blocks come from, or ``None`` when the link is given no blocks.
+
+    A link the beams do not carry (:data:`LINKS_OUTSIDE_THE_BEAMS`) takes the interface's first
+    cell, and so does a link that does not join a satellite to a node on the ground. One that does
+    takes the ``Beam`` of the satellite that holds the node on the ground, at whichever end the
+    link is scheduled: the satellite sends downlink from the budget of that beam, and the node's
+    own interface — which has the one cell of any interface on the ground — is granted blocks for
+    its uplink only while a beam holds it. A node standing in none of the satellite's beams is
+    given no block in either direction, and its packets wait for one.
+
+    A terminal whose Radio Interface transmits in slots of its own (``mac.tdma.v1``,
+    ``mac.csma.v1``) is not asked: it sends as its slots say, and its packets are judged by the
+    Unified Per-Packet Adjudication Chain at the satellite.
+    """
+    state = interface.prb
+    if state is None:
+        return 0
+    if link.link_role in LINKS_OUTSIDE_THE_BEAMS:
+        return 0  # no beam says where the far end of this link stands
+    sender, receiver = interface.node, world.nodes[link.dst_node_id]
+    if sender.role is NodeRole.SATELLITE and receiver.role is not NodeRole.SATELLITE:
+        satellite_id, ground_node_id = sender.node_id, receiver.node_id
+    elif receiver.role is NodeRole.SATELLITE and sender.role is not NodeRole.SATELLITE:
+        satellite_id, ground_node_id = receiver.node_id, sender.node_id
+    else:
+        return 0  # the link does not join a satellite to a node on the ground
+    beam = world.satellites.beam_of(satellite_id, ground_node_id, world.now)
+    return None if beam is None else beam.index
+
+
 def utilization(interfaces: list[InterfaceRuntime]) -> tuple[int, int, float]:
     """``(blocks used, blocks there are, share used)`` of the slot each PRB interface planned
-    last, summed over the PRB interfaces of a view."""
+    last, summed over the PRB interfaces of a view. A satellite's blocks are those of all its
+    beams."""
     used = sum(item.prb.used_prbs for item in interfaces if item.prb is not None)
-    params = [item.mac for item in interfaces if isinstance(item.mac, PrbOfdmaParams)]
-    total = sum(item.total_prbs for item in params)
+    total = 0
+    for item in interfaces:
+        if isinstance(item.mac, PrbOfdmaParams) and item.prb is not None:
+            total += item.mac.total_prbs * item.prb.cells
     return used, total, used / total if total else 0.0
 
 

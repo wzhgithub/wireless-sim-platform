@@ -49,6 +49,8 @@ from plugins_examples.geometry_propagation import PLUGIN_ID as GEOMETRY_PROPAGAT
 from plugins_examples.geometry_propagation import GeometryPropagationMaterializer
 from plugins_examples.handover_a3 import PLUGIN_ID as HANDOVER_A3
 from plugins_examples.handover_a3 import HandoverA3Policy
+from plugins_examples.handover_satellite import PLUGIN_ID as SATELLITE_HANDOVER
+from plugins_examples.handover_satellite import SatelliteHandoverPolicy
 from plugins_examples.measured_replay import MEASURED_REPLAY, MeasuredReplayPlugin
 from plugins_examples.patch_antenna import DirectionalPatchAntennaPlugin
 from plugins_examples.sionna_rt_adapter import PLUGIN_ID as SIONNA_RT_CHANNEL
@@ -131,6 +133,9 @@ def official_plugins() -> PluginCatalog:
             # fallbacks; the batches are computed by the pool's own instances, built from
             # ``pool_policies`` below.
             (TRAINED_MCS, version): TrainedMcsPolicy,
+            # For a constellation (ADR-0015): its manifest is among ``official_manifests()``, and
+            # the implementation here is what lets a run, an experiment and the gateway drive it.
+            (SATELLITE_HANDOVER, version): SatelliteHandoverPolicy,
         },
         pool_policies={
             (PER_TARGET_MARL_POWER, version): PerTargetMarlPowerPolicy,

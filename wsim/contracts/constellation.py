@@ -23,6 +23,7 @@ only where a caller remembers to check.
 
 from __future__ import annotations
 
+import math
 from typing import Literal, Self
 
 from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, model_validator
@@ -43,6 +44,38 @@ PayloadKind = Literal["transparent", "regenerative"]
 #: The bands a link of a constellation may use. 3GPP gives channel parameters for S and Ka only:
 #: Ku is interpolated between them and L is extrapolated, and a result in either of the two says so.
 FrequencyBand = Literal["L", "S", "Ku", "Ka"]
+
+#: The two sets of satellite parameters of TR 38.821 (Tables 6.1.1.1-1 and 6.1.1.1-2), by the
+#: aperture, the greatest gain and the width of the beam each gives a satellite.
+AntennaParameterSet = Literal["set_1", "set_2"]
+
+#: The three orbits TR 38.821 tabulates the satellite parameters for, and so the width of a beam
+#: at each: the antenna a constellation takes is read at one of them.
+AntennaOrbit = Literal["GEO", "LEO-1200", "LEO-600"]
+
+#: The two terminals of TR 38.821 Table 6.1.1.1-3: the handheld, with one omni-directional
+#: element, and the very small aperture terminal (VSAT) with an antenna of 60 cm.
+TerminalKind = Literal["handheld", "vsat"]
+
+#: The terminal a ``Service Link`` uses in each band when the constellation names none: the
+#: handheld in S band and the VSAT in Ka band, as Table 6.1.1.1-3 serves them; in L band the
+#: handheld and in Ku band the VSAT, the report naming a terminal for S band and Ka band only.
+DEFAULT_TERMINAL_BY_BAND: dict[str, TerminalKind] = {
+    "L": "handheld",
+    "S": "handheld",
+    "Ku": "vsat",
+    "Ka": "vsat",
+}
+
+#: The count of beams a satellite has when the constellation names none: 19, as in the evaluation
+#: of TR 38.821 and by the decision of ADR-0015 ("Beams").
+DEFAULT_BEAM_COUNT = 19
+
+
+def _is_a_hexagonal_count(count: int) -> bool:
+    """Whether ``count`` beams make whole tiers about a central beam: ``1 + 3·t·(t + 1)``."""
+    tiers = round((math.sqrt(12.0 * count - 3.0) - 3.0) / 6.0) if count >= 1 else 0
+    return count >= 1 and count == 1 + 3 * tiers * (tiers + 1)
 
 
 class ConstellationFrozenModel(TwinFrozenModel):
@@ -127,6 +160,15 @@ class Constellation(ConstellationFrozenModel):
     A station on the ground sees a satellite of the constellation while it stands at least
     ``min_elevation_deg`` above the station's horizon: 10°, the lowest elevation TR 38.811
     evaluates a terminal at.
+
+    A satellite has ``beam_count`` ``Beam`` s — 19 by default, in whole tiers about a central beam
+    as TR 38.821 lays them out — and each beam is a cell with its own ``Physical Resource Block``
+    s. The antenna they come from is the set of TR 38.821 ``antenna_parameter_set`` names, read at
+    the orbit ``antenna_orbit`` names; when the constellation names no orbit, it is the one the
+    report tabulates nearest to each ``Orbital Shell``'s altitude. The beams move with the
+    satellite (ADR-0015, "Beams"; Q51). The terminals its ``Service Link`` s serve are of the kind
+    ``terminal_kind``; when the constellation names none, each band has the terminal the report
+    serves it with — the handheld in S and L band, the VSAT in Ku and Ka band.
     """
 
     constellation_id: str = Field(min_length=1)
@@ -139,6 +181,26 @@ class Constellation(ConstellationFrozenModel):
     shells: tuple[OrbitalShell, ...] = Field(min_length=1)
     feeder_stations: tuple[FeederStation, ...] = (PARK_FEEDER_STATION,)
     min_elevation_deg: float = Field(default=10.0, ge=0.0, lt=90.0)
+    beam_count: int = Field(default=DEFAULT_BEAM_COUNT, ge=1)
+    antenna_parameter_set: AntennaParameterSet = "set_1"
+    antenna_orbit: AntennaOrbit | None = None
+    terminal_kind: TerminalKind | None = None
+
+    def terminal_in(self, band: FrequencyBand) -> TerminalKind:
+        """The kind of terminal a ``Service Link`` of the constellation uses in ``band``."""
+        if self.terminal_kind is not None:
+            return self.terminal_kind
+        return DEFAULT_TERMINAL_BY_BAND[band]
+
+    @model_validator(mode="after")
+    def _its_beams_make_whole_tiers_about_a_centre(self) -> Self:
+        if not _is_a_hexagonal_count(self.beam_count):
+            raise ValueError(
+                f"{self.beam_count} beams do not make whole tiers about a centre: a satellite's"
+                " beams are laid out as TR 38.821 Table 6.1.1.1-4 lays them, 1 + 3·t·(t + 1) of"
+                " them — 1, 7, 19, 37 and so on"
+            )
+        return self
 
     @property
     def satellite_count(self) -> int:

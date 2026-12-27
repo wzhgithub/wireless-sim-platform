@@ -53,6 +53,7 @@ from wsim.engine_ref.ir_readers import (
     load_ir,
 )
 from wsim.engine_ref.knob_runtime import schedule_knob_commit
+from wsim.engine_ref.satellites import SamplingBudget
 from wsim.engine_ref.world import LoadedIrs, SimulationWorld
 from wsim.runtime.checkpoint import Checkpoint, read_checkpoint, write_checkpoint
 from wsim.runtime.trace import TraceEvent
@@ -238,6 +239,13 @@ class ReferenceDiscreteEventAdapter:
     def handovers(self) -> tuple[HandoverEventRecord, ...]:
         """Every ``Cell Handover`` since the run started or was resumed, in virtual-time order."""
         return tuple(self._require_world().handovers)
+
+    def satellite_sampling_budget(self) -> SamplingBudget:
+        """What the run has spent on observing the satellites since it started or was resumed, by
+        the rule of :mod:`wsim.engine_ref.satellites`: the satellite elevations the scans of the
+        sky have computed, and the (node, satellite) pairs observed exactly. Both are zero for a
+        run on the ground."""
+        return self._require_world().satellites.sampling_budget()
 
     # -- internals ------------------------------------------------------------------
 

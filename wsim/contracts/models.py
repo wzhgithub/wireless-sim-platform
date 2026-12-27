@@ -604,12 +604,54 @@ class SimulationMetricsSummary(FrozenModel):
     control_fallback_count: int = 0
 
 
+class TerminalServiceRecord(FrozenModel):
+    """The measures of one ``Terminal Node`` in a run over a ``Constellation`` (ADR-0015,
+    "Consequences").
+
+    A terminal has service while the ``Satellite Node`` that serves it is in sight of it — at or
+    above the constellation's minimum elevation, with the Earth not between them — and one of its
+    ``Beam`` s holds the terminal. That is when the satellite grants the terminal ``Physical
+    Resource Block`` s and the terminal receives its power; a satellite in sight of a terminal
+    that stands in none of its beams gives it neither, and the terminal has no service. The beams
+    govern what the terminal is granted in both directions: an interface that schedules
+    ``mac.prb_ofdma.v1``, the satellite's or the terminal's own, is given no block for a
+    ``Service Link`` while no beam holds the terminal, and the terminal's packets wait for one. A
+    terminal that transmits in slots of its own sends as its slots say, and the ``Unified
+    Per-Packet Adjudication Chain`` judges its packets. Each beam
+    covers a few tens of kilometres and moves with its satellite, so a terminal is held by a
+    satellite's beams for seconds of a pass that lasts minutes. ``service_share`` is the share of
+    the run's time it had service, ``served_s`` and ``no_service_s`` the seconds on each side,
+    which add up to the run's duration. Its ``Cell Handover`` s by beam — passages from one
+    ``Beam`` of its satellite to the next, as the beams sweep over it — and its ``Satellite
+    Handover`` s are counted apart, in ``beam_handover_count`` and ``satellite_handover_count``.
+    Its traffic is counted over the flows it is an end of: the packets sent, those that arrived
+    intact at their final destination, the share lost, the rate at which the intact ones arrived
+    (the ``Effective Throughput``) and their mean delay from generation to delivery.
+    """
+
+    node_id: str = Field(min_length=1)
+    service_share: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
+    served_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    no_service_s: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    beam_handover_count: int = Field(default=0, ge=0)
+    satellite_handover_count: int = Field(default=0, ge=0)
+    packets_sent: int = Field(default=0, ge=0)
+    packets_delivered: int = Field(default=0, ge=0)
+    loss_ratio: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
+    throughput_bps: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    mean_delay_ms: float | None = Field(default=None, allow_inf_nan=False)
+
+
 class SimulationRunOutput(FrozenModel):
     metrics_summary: SimulationMetricsSummary
     packet_records: tuple[PacketEventRecord, ...] = ()
     control_replay_entries: tuple[ControlReplayEntry, ...] = ()
     termination_reason: str = "completed"
     warnings: tuple[str, ...] = ()
+    # Non-Terrestrial Networks (ADR-0015). Empty for a scenario on the ground, so that a run's
+    # results are as they were.
+    terminal_service: tuple[TerminalServiceRecord, ...] = ()
+    """The measures of each terminal linked to a satellite, by node id."""
 
 
 Tracer = Literal["sionna_rt", "builtin_ray_caster", "measured", "estimate"]
@@ -673,15 +715,25 @@ class RunManifest(FrozenModel):
     """
     window_ms: int = Field(default=100, gt=0)
     """Length of the statistics windows the playback aggregates a run into, in milliseconds."""
-    # Non-Terrestrial Networks (ADR-0015). While it is ``None`` the field is left out of what the
-    # manifest writes — by the serializer below, and not by ``Field(exclude_if=...)``, which only
-    # pydantic 2.12 and later understand where the project declares 2.10 — so that a manifest
-    # recorded before satellites is written back as it was.
+    # Non-Terrestrial Networks (ADR-0015). While a field here is empty — ``None`` or ``()`` — it
+    # is left out of what the manifest writes: by the serializer below, and not by
+    # ``Field(exclude_if=...)``, which only pydantic 2.12 and later understand where the project
+    # declares 2.10. So a manifest recorded before satellites, or before the measures of service,
+    # is written back as it was.
     constellation_ref: str | None = Field(default=None, pattern=r"\S")
     """The ``Constellation`` the run was made with, as ``constellation_id@version``.
 
     ``None`` for a run on the ground. The constellation itself is a document apart from the
     scenario, as a ``Twin Venue`` is, and is not written into the manifest.
+    """
+    terminal_service: tuple[TerminalServiceRecord, ...] = ()
+    """The measures of each terminal linked to a satellite in the run (ADR-0015, "Consequences"):
+    its share of time with service, its seconds without, its changes of beam and of satellite kept
+    apart, and its throughput, delay and loss.
+
+    Empty for a run on the ground, and then left out of what the manifest writes — as a
+    constellation the run does not name is — so that a manifest recorded before the measures
+    existed is written back as it was.
     """
     # Data Origin (ADR-0016). Every field below has a default, so that a manifest recorded
     # before it existed reads as it always did.
@@ -710,12 +762,13 @@ class RunManifest(FrozenModel):
     """
 
     @model_serializer(mode="wrap")
-    def _leave_out_a_constellation_the_run_does_not_name(
-        self, handler: SerializerFunctionWrapHandler
-    ) -> Any:
+    def _leave_out_what_the_run_does_not_have(self, handler: SerializerFunctionWrapHandler) -> Any:
         written = handler(self)
-        if self.constellation_ref is None and isinstance(written, dict):
-            written.pop("constellation_ref", None)
+        if isinstance(written, dict):
+            if self.constellation_ref is None:
+                written.pop("constellation_ref", None)
+            if not self.terminal_service:
+                written.pop("terminal_service", None)
         return written
 
 

@@ -16,9 +16,11 @@ from test_engine_and_golden_phy.support import (
     profile,
 )
 
-from wsim.contracts import LinkRole, NodeProfile, NodeRole, ScenarioSpec
+from wsim.contracts import LinkRole, NodeProfile, NodeRole, RadioInterfaceSpec, ScenarioSpec
 from wsim.contracts.constellation import Constellation, OrbitalShell
 from wsim.contracts.models import HeterogeneousNodeSpec, OrbitSlot
+from wsim.engine_ref.beams import layout_of, satellite_axes, uv_coordinates
+from wsim.engine_ref.orbits import satellite_state
 
 #: ``(center_hz, bandwidth_hz)`` of the service link the tests use: S band, where the figures
 #: of 3GPP are.
@@ -30,6 +32,16 @@ KA_BAND = (20e9, 100e6)
 NTN_PROPAGATION = "prop.ntn_38_811.v1"
 #: The test constellation, as a run names it.
 TEST_CONSTELLATION_REF = "test-orbit@1.0.0"
+
+#: The service band and the powers with which a terminal's uplink closes over a ``Transparent
+#: Payload`` under the channel of TR 38.811: 2 MHz, a terminal sending at 30 dBm and a satellite
+#: feeding at 30 dBm. The handheld of TR 38.821 is budgeted over a fraction of a megahertz, and
+#: the path is judged once at the gateway, from both links.
+NARROW_SERVICE_BAND = (2e9, 2e6)
+BENT_PIPE_POWER_DBM = 30.0
+#: The antenna a gateway mounts to hear the feeder link of a satellite over the park: a dish
+#: pointed at the zenith, wide enough to hold a satellite that stands high over the park.
+GATEWAY_DISH = {"max_gain_db": 40.0, "beamwidth_3db_deg": 60.0, "pointing_el_deg": 90.0}
 
 #: Where the first satellite of the test constellation stands at the start, over the park.
 OVERHEAD_PHASE_DEG = 30.0
@@ -67,6 +79,61 @@ def orbiting_constellation(
     )
 
 
+def two_satellite_constellation() -> Constellation:
+    """Two satellites over the park at the start, in two shells of one satellite each on the park's
+    meridian: ``sat-1`` half a degree of phase behind the zenith, about 55 km south of it, and
+    ``sat-2`` at the zenith. Both are in sight of the park."""
+    return Constellation.model_validate(
+        {
+            "constellation_id": "test-orbit",
+            "version": "1.0.0",
+            "name": "测试星座",
+            "service_band": "S",
+            "feeder_band": "Ka",
+            "shells": [
+                {
+                    "shell_id": "lead",
+                    "altitude_km": 550.0,
+                    "inclination_deg": 90.0,
+                    "plane_count": 1,
+                    "satellites_per_plane": 1,
+                    "raan_offset_deg": 120.0,
+                    "phase_offset_deg": 29.5,
+                },
+                {
+                    "shell_id": "zenith",
+                    "altitude_km": 550.0,
+                    "inclination_deg": 90.0,
+                    "plane_count": 1,
+                    "satellites_per_plane": 1,
+                    "raan_offset_deg": 120.0,
+                    "phase_offset_deg": 30.0,
+                },
+            ],
+        }
+    )
+
+
+def beam_index_by_the_orbits(
+    constellation: Constellation,
+    shell_id: str,
+    plane_index: int,
+    satellite_index: int,
+    place_m: Any,
+    at_s: float,
+) -> int | None:
+    """Which ``Beam`` of one satellite holds the place ``place_m`` — in metres in the frame fixed
+    to the Earth, a place the satellite can see — at ``at_s``, or ``None`` when the place stands in
+    none: by the mathematics of orbits and by the layout of the beams of TR 38.821, and by nothing
+    of the engine."""
+    shell = next(item for item in constellation.shells if item.shell_id == shell_id)
+    state = satellite_state(shell, plane_index, satellite_index, at_s)
+    layout = layout_of(constellation, shell.altitude_km, band=constellation.service_band)
+    u, v = uv_coordinates(state.position_m, satellite_axes(state), place_m)
+    beam = layout.beam_at(float(u), float(v))
+    return None if beam is None else beam.index
+
+
 def satellite_profile(
     profile_id: str = "satellite",
     *,
@@ -98,6 +165,44 @@ def satellite_node(
         orbit=OrbitSlot(
             shell_id=shell_id, plane_index=plane_index, satellite_index=satellite_index
         ),
+    )
+
+
+def feeder_interface(interface_id: str = "feeder") -> RadioInterfaceSpec:
+    """A satellite's Radio Interface on its ``Feeder Link``, in Ka band, feeding at the power with
+    which the bent pipe closes (:data:`BENT_PIPE_POWER_DBM`)."""
+    return interface(interface_id, KA_BAND, tx_power_dbm=BENT_PIPE_POWER_DBM)
+
+
+def gateway_with_a_dish(profile_id: str = "gateway", *, interface_id: str = "rf0") -> NodeProfile:
+    """A gateway on the ground that hears a satellite's feeder link on a dish
+    (:data:`GATEWAY_DISH`)."""
+    mounted = interface(interface_id, KA_BAND)
+    dish = mounted.model_copy(
+        update={
+            "antenna": mounted.antenna.model_copy(
+                update={"type": "ant.directional.v1", "params": dict(GATEWAY_DISH)}
+            )
+        }
+    )
+    return profile(profile_id, NodeRole.GATEWAY, dish)
+
+
+def feeder_downlink(
+    builder: ScenarioBuilder, satellite_id: str = "sat-1", *, gateway_id: str = "gw"
+) -> None:
+    """Give ``builder`` a gateway ``gateway_id`` at the park, mounted by
+    :func:`gateway_with_a_dish`, and the ``Feeder Link`` from ``satellite_id``'s ``feeder``
+    interface down to it.
+
+    A satellite carries a ``Transparent Payload``, which is no destination: a terminal's traffic
+    goes on over this link to the gateway and is judged there, once, with the delay of the two
+    legs (ADR-0015, "Delay and Doppler"). The satellite's profile mounts
+    :func:`feeder_interface`."""
+    builder.with_profiles(gateway_with_a_dish())
+    builder.with_node(gateway_id, "gateway", position=(0.0, 0.0, 20.0))
+    builder.with_link(
+        satellite_id, "feeder", gateway_id, "rf0", link_id="feeder-down", role=LinkRole.FEEDER
     )
 
 
@@ -290,15 +395,23 @@ def park_link_scenario(
 
 __all__ = [
     "ANTIPODE_PHASE_DEG",
+    "BENT_PIPE_POWER_DBM",
+    "GATEWAY_DISH",
     "KA_BAND",
+    "NARROW_SERVICE_BAND",
     "NTN_PROPAGATION",
-    "OVERHEAD_PHASE_DEG",
-    "S_BAND",
-    "TEST_CONSTELLATION_REF",
+    "beam_index_by_the_orbits",
     "bent_pipe_scenario",
+    "feeder_downlink",
+    "feeder_interface",
+    "gateway_with_a_dish",
     "orbiting_constellation",
+    "OVERHEAD_PHASE_DEG",
     "park_link_scenario",
+    "S_BAND",
     "satellite_node",
     "satellite_profile",
     "single_pass_scenario",
+    "TEST_CONSTELLATION_REF",
+    "two_satellite_constellation",
 ]
