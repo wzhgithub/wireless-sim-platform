@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
 
+from plugins_examples.geometry_propagation import PLUGIN_ID as GEOMETRY
+from plugins_examples.geometry_propagation import geometry_propagation_manifest
+from plugins_examples.sionna_rt_adapter import PLUGIN_ID as SIONNA_RT
+from plugins_examples.sionna_rt_adapter import sionna_rt_manifest
 from wsim.compiler import compile_scenario
+from wsim.compiler.semantics import CHANNEL_TRACER_PLUGIN_IDS
 from wsim.contracts import (
     BuildPlan,
     ChannelAuthorityConflictError,
     ChannelAuthorityMode,
+    CollectedDataAsset,
+    ConfidenceLevel,
     InterferencePruningPolicy,
     LogicalLinkSpec,
+    MaterializedIrKind,
+    PluginBinding,
+    PluginManifest,
     ResourceNotFoundError,
     ScenarioSpec,
     SchemaValidationError,
@@ -23,9 +34,12 @@ from .support import (
     BACKHAUL_BAND,
     PASSTHROUGH,
     SYNTHETIC,
+    GridMaterializedPlugin,
+    RecordingMaterializer,
     assert_error,
     engine_manifest,
     link_replay_scenario,
+    materialized_manifest,
     terminal_profile,
     trace_asset,
     trace_binding,
@@ -33,6 +47,9 @@ from .support import (
 
 MEASURED_LOSS = ChannelAuthorityMode.MEASURED_LOSS_TRACE
 MEASURED_SINR = ChannelAuthorityMode.MEASURED_SINR_TRACE
+#: The two tracers the platform ships: the built-in ray caster and the Sionna RT adapter.
+GEOMETRY_MANIFEST = geometry_propagation_manifest()
+TRACERS = [GEOMETRY_MANIFEST, sionna_rt_manifest()]
 
 
 def compile_replay(*, mode: ChannelAuthorityMode, propagation: Any, **scenario: Any) -> BuildPlan:
@@ -295,3 +312,174 @@ def test_declared_but_unmounted_measured_profile_does_not_restrict_the_environme
     plan = compile_scenario(spec, engine_manifest(), assets=assets)
 
     assert set(plan.expanded_scenario.node_profiles) == {"measured", "physical", "unused-measured"}
+
+
+# --------------------------------------------------------------------------
+# A traced Radio Interface may be covered by a bound channel tracer
+# --------------------------------------------------------------------------
+
+
+def tracer_binding(
+    manifest: PluginManifest, *into: tuple[str, str], instance_id: str = "tracer"
+) -> PluginBinding:
+    """A binding of the channel tracer ``manifest`` that traces a link from ``a`` to each
+    ``(node, interface)`` of ``into``, as the two tracers the platform ships take their links."""
+    return PluginBinding(
+        instance_id=instance_id,
+        plugin_id=manifest.plugin_id,
+        plugin_version=manifest.version,
+        params={
+            "frequency_hz": 2.4e9,
+            "sample_times_s": [0.0],
+            "links": [
+                {
+                    "src_node_id": "a",
+                    "src_interface_id": "rf0",
+                    "dst_node_id": node_id,
+                    "dst_interface_id": interface_id,
+                    "src_position_m": [0.0, 0.0, 1.5],
+                    "dst_position_m": [100.0, 0.0, 1.5],
+                }
+                for node_id, interface_id in into
+            ],
+        },
+    )
+
+
+def compile_traced(
+    spec: ScenarioSpec,
+    *bindings: PluginBinding,
+    assets: Sequence[CollectedDataAsset] = (),
+) -> BuildPlan:
+    """Compile a scenario that binds channel tracers, with every tracer's implementation."""
+    manifests = {manifest.plugin_id: manifest for manifest in TRACERS}
+    used = [manifests[binding.plugin_id] for binding in bindings]
+    return compile_scenario(
+        spec,
+        engine_manifest(),
+        assets={(asset.asset_id, asset.version): asset for asset in assets},
+        plugins={(manifest.plugin_id, manifest.version): manifest for manifest in used},
+        materializer=RecordingMaterializer(),
+        materialized_plugins={
+            (manifest.plugin_id, manifest.version): GridMaterializedPlugin() for manifest in used
+        },
+    )
+
+
+def traced_spec(
+    binding: PluginBinding,
+    mode: ChannelAuthorityMode = MEASURED_LOSS,
+    propagation: Any = PASSTHROUGH,
+    *,
+    measured: bool = False,
+) -> tuple[ScenarioSpec, dict[tuple[str, str], CollectedDataAsset]]:
+    """The measured link ``a → b`` under ``binding``, with the asset the builder binds removed
+    unless ``measured`` keeps it; the assets are returned beside the scenario either way."""
+    spec, assets = link_replay_scenario(mode=mode, propagation=propagation)
+    return spec.model_copy(
+        update={
+            "data_bindings": spec.data_bindings if measured else (),
+            "plugin_bindings": {binding.instance_id: binding},
+        }
+    ), assets
+
+
+@pytest.mark.parametrize("tracer", TRACERS, ids=lambda manifest: manifest.plugin_id)
+def test_an_interface_a_bound_tracer_traces_a_link_to_is_covered_without_a_measured_asset(
+    tracer: PluginManifest,
+) -> None:
+    """A trace a channel tracer computes is not a measurement (the record's Q23): binding the
+    tracer to trace a link into a ``MEASURED_LOSS_TRACE`` interface is what covers it, and nothing
+    measured stands behind the run."""
+    binding = tracer_binding(tracer, ("a", "rf0"), ("b", "rf0"))
+    spec, _ = traced_spec(binding)
+
+    plan = compile_traced(spec, binding)
+
+    assert plan.resolved_assets == ()
+    assert plan.confidence_level is ConfidenceLevel.MODEL_ASSUMPTION
+
+
+def test_a_tracer_that_traces_no_link_into_an_interface_does_not_cover_it() -> None:
+    binding = tracer_binding(GEOMETRY_MANIFEST, ("b", "rf0"))  # a link into b alone
+    spec, _ = traced_spec(binding)
+
+    with pytest.raises(ChannelAuthorityConflictError) as exc_info:
+        compile_traced(spec, binding)
+
+    error = assert_error(exc_info, "CHANNEL_AUTHORITY_CONFLICT", 422)
+    assert "a/rf0" in error.message and "b/rf0" not in error.message
+    assert error.details["interfaces"] == ["a/rf0"]
+    assert "channel tracer" in error.message
+
+
+def test_a_traced_link_with_no_interface_named_covers_every_interface_of_its_node() -> None:
+    """As the engine reads a trace, an empty interface id is a wildcard for that end's
+    interfaces."""
+    binding = tracer_binding(GEOMETRY_MANIFEST, ("a", ""), ("b", ""))
+    spec, _ = traced_spec(binding)
+
+    plan = compile_traced(spec, binding)
+
+    assert plan.confidence_level is ConfidenceLevel.MODEL_ASSUMPTION
+
+
+def test_an_interface_under_a_tracer_still_takes_its_loss_from_the_trace_alone() -> None:
+    """The trace a tracer computes is the only loss authority on the link, as a measured one is:
+    a synthetic propagation model beside it would attenuate the link twice."""
+    binding = tracer_binding(GEOMETRY_MANIFEST, ("a", "rf0"), ("b", "rf0"))
+    spec, _ = traced_spec(binding, propagation=SYNTHETIC)
+
+    with pytest.raises(ChannelAuthorityConflictError) as exc_info:
+        compile_traced(spec, binding)
+
+    error = assert_error(exc_info, "CHANNEL_AUTHORITY_CONFLICT", 422)
+    assert error.details["propagation_model"] == "prop.log_distance.v1"
+
+
+def test_a_tracer_does_not_cover_an_interface_under_a_measured_sinr_trace() -> None:
+    """The tracer writes a path loss; a ``MEASURED_SINR_TRACE`` interface needs a SINR, which
+    only a measured asset can stand behind."""
+    binding = tracer_binding(GEOMETRY_MANIFEST, ("a", "rf0"), ("b", "rf0"))
+    spec, _ = traced_spec(binding, mode=MEASURED_SINR)
+
+    with pytest.raises(ChannelAuthorityConflictError) as exc_info:
+        compile_traced(spec, binding)
+
+    assert_error(exc_info, "CHANNEL_AUTHORITY_CONFLICT", 422)
+
+
+def test_an_interface_a_measurement_and_a_tracer_both_cover_is_graded_on_the_measurement() -> None:
+    binding = tracer_binding(GEOMETRY_MANIFEST, ("a", "rf0"), ("b", "rf0"))
+    spec, assets = traced_spec(binding, measured=True)
+
+    plan = compile_traced(spec, binding, assets=tuple(assets.values()))
+
+    assert plan.confidence_level is ConfidenceLevel.HYBRID_CALIBRATED
+
+
+def test_a_binding_of_a_plugin_that_is_no_channel_tracer_covers_nothing() -> None:
+    """Only the two tracers the platform ships compute a channel trace; a binding of any other
+    plugin, with the same parameters, leaves a measured interface unbacked."""
+    other = materialized_manifest(
+        "ant.some_other_plugin",
+        kind=MaterializedIrKind.CHANNEL_TRACE_TENSOR,
+        config_schema={"type": "object"},
+    )
+    binding = tracer_binding(other, ("a", "rf0"), ("b", "rf0"))
+    spec, _ = traced_spec(binding)
+
+    with pytest.raises(ChannelAuthorityConflictError) as exc_info:
+        compile_scenario(
+            spec,
+            engine_manifest(),
+            plugins={(other.plugin_id, other.version): other},
+            materializer=RecordingMaterializer(),
+            materialized_plugins={(other.plugin_id, other.version): GridMaterializedPlugin()},
+        )
+
+    assert_error(exc_info, "CHANNEL_AUTHORITY_CONFLICT", 422)
+
+
+def test_the_tracers_the_compiler_knows_are_the_two_the_platform_ships() -> None:
+    assert CHANNEL_TRACER_PLUGIN_IDS == (GEOMETRY, SIONNA_RT)

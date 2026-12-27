@@ -2,11 +2,13 @@
 blockage given to the engine as a channel trace (seams S1 and S2).
 
 The engine's own propagation carries the page's law of distance but no blockage. A building's
-cost reaches the engine only as a ``CHANNEL_TRACE_TENSOR`` made before the run, and the trace the
-platform makes today is cast once per link, at fixed ends. So the walk is checked where it can
-be: Pedestrian A standing before the central building, behind it and past it, each under the two
-turns of the ``Scenario Preset`` ``wsim.campus-walk``. The trace is the platform's own geometry
-plugin's — the built-in ray caster over the venue's obstacles, under the page's law.
+cost reaches the engine only as a ``CHANNEL_TRACE_TENSOR`` made before the run. Here the walk is
+checked where the pedestrian stands still: Pedestrian A before the central building, behind it
+and past it, each under the two turns of the ``Scenario Preset`` ``wsim.campus-walk``. The trace is
+the platform's own geometry plugin's — the built-in ray caster over the venue's obstacles, under
+the page's law — and nothing measured stands behind it: the compiler takes the plugin's binding
+as what covers a traced Radio Interface, and grades the run as a model's. The walk itself, with
+the trace following the pedestrian, is ``test_campus_walk_blockage.py`` beside this module.
 
 The four conclusions of the page, which the engine is to reach (the record's Q25):
 
@@ -39,11 +41,8 @@ from plugins_examples.geometry_propagation import (
 from presets_examples.venues import campus_walk as walk
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
-    BindingMap,
     ChannelAuthorityMode,
-    CollectedDataAsset,
-    DataAssetKind,
-    DataBindingEntry,
+    ConfidenceLevel,
     MaterializedIrKind,
     ModelSpecRef,
     PacketEventRecord,
@@ -75,17 +74,6 @@ FREQUENCY_HZ = 3.5e9
 #: the carrier, which stands in for the page's 43 dB and is a third of a decibel from it.
 REFERENCE_LOSS_DB = 20.0 * math.log10(4.0 * math.pi * FREQUENCY_HZ / 299_792_458.0)
 
-#: The record the compiler requires of every measured Radio Interface: a ``LINK_LOSS_OR_SNR``
-#: asset that covers it. The trace itself is the geometry plugin's, and the record stands for the
-#: site, as it does in the platform's own tests of that plugin.
-SITE_ASSET = CollectedDataAsset(
-    asset_id="campus-walk-site",
-    version="1.0.0",
-    kind=DataAssetKind.LINK_LOSS_OR_SNR,
-    uri="memory://campus-walk-site",
-    sha256="0" * 64,
-)
-
 TURNS = ("alike", "pedestrian_first")
 
 
@@ -115,7 +103,9 @@ def station_scenario(x_m: float, turn: str) -> ScenarioSpec:
     turns — with three things changed, as a scenario that traces its channel must change them: the
     pedestrian stands still where the trace is cast, every Radio Interface takes its loss from the
     trace (``MEASURED_LOSS_TRACE``), and the environment is passthrough, carrying the page's law
-    only for the interference coupling between the terminals that the trace does not cover.
+    only for the interference coupling between the terminals that the trace does not cover. No
+    ``Collected Data Asset`` is bound: the trace is computed from the venue's geometry, and the
+    binding of the geometry plugin is what covers every traced Radio Interface.
     """
     spec = walk.build_campus_walk_scenario(turn)
     standing = (x_m, *walk.WALK_START[1:])
@@ -172,13 +162,6 @@ def station_scenario(x_m: float, turn: str) -> ScenarioSpec:
             "node_profiles": profiles,
             "nodes": nodes,
             "environment": spec.environment.model_copy(update={"propagation": passthrough}),
-            "data_bindings": (
-                DataBindingEntry(
-                    asset_id=SITE_ASSET.asset_id,
-                    asset_version=SITE_ASSET.version,
-                    binding_map=BindingMap(raw_to_node_id={node_id: node_id for node_id in nodes}),
-                ),
-            ),
             "plugin_bindings": {
                 "geometry": PluginBinding(
                     instance_id="geometry",
@@ -204,15 +187,15 @@ def station_scenario(x_m: float, turn: str) -> ScenarioSpec:
 
 
 def run_station(store: SqliteArtifactStore, work_dir: Path, spec: ScenarioSpec) -> Station:
-    """Compile ``spec`` through the real compiler with the geometry plugin's manifest and instance,
-    then run it on the reference engine for the station's whole duration."""
+    """Compile ``spec`` through the real compiler with the geometry plugin's manifest and instance
+    and nothing else behind the trace, then run it on the reference engine for the station's whole
+    duration."""
     manifest = geometry_propagation_manifest()
     work_dir.mkdir(parents=True, exist_ok=True)
     plan = compile_scenario(
         spec,
         reference_capability_manifest(),
         plugins={(manifest.plugin_id, manifest.version): manifest},
-        assets={(SITE_ASSET.asset_id, SITE_ASSET.version): SITE_ASSET},
         materialized_plugins={
             (manifest.plugin_id, manifest.version): GeometryPropagationMaterializer()
         },
@@ -409,9 +392,9 @@ def test_every_station_ran_the_page_s_network_with_the_two_turns(
 ) -> None:
     """Each station ran under its turn's slot table, and the building's blockage reached it as a
     channel trace that is the only loss authority of the run: the plan materialized one
-    ``CHANNEL_TRACE_TENSOR`` and every Radio Interface takes its loss from it. The plan's
-    ``Confidence Level`` is not asserted: it is graded on the site record bound above, which
-    stands for the site, while the trace itself is cast from the venue's geometry."""
+    ``CHANNEL_TRACE_TENSOR`` and every Radio Interface takes its loss from it. Nothing measured
+    stands behind the run, and its ``Confidence Level`` says so: the trace is cast from the
+    venue's geometry, which is a model's estimate."""
     for (station, turn), run in runs.items():
         slots = (
             run.plan.expanded_scenario.node_profiles[
@@ -437,3 +420,5 @@ def test_every_station_ran_the_page_s_network_with_the_two_turns(
             interface.channel_mode is ChannelAuthorityMode.MEASURED_LOSS_TRACE
             for interface in interfaces
         ), (station, turn)
+        assert run.plan.resolved_assets == (), (station, turn)
+        assert run.plan.confidence_level is ConfidenceLevel.MODEL_ASSUMPTION, (station, turn)

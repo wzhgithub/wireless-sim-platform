@@ -1,7 +1,9 @@
 """Physics / topology semantics checked before any simulation compute starts.
 
 * structural invariants of nodes, interfaces, links, flows, jammers and faults;
-* the mutually exclusive ``ChannelAuthorityMode`` contract and the ``ΔPSD`` math guard;
+* the mutually exclusive ``ChannelAuthorityMode`` contract and the ``ΔPSD`` math guard — a
+  traced Radio Interface is covered by a measured asset or by a bound channel tracer, and a
+  trace a tracer computes is graded as a model's, never as a measurement;
 * the low-frequency ``TriggerPolicy`` whitelist;
 * minimum ``confidence_level`` grading across all inputs.
 """
@@ -72,10 +74,30 @@ class BoundAsset:
 
 @dataclass(frozen=True)
 class ChannelEvidence:
-    """How many receiving Radio Interfaces adjudicate via measured traces vs. a physical model."""
+    """How many receiving Radio Interfaces adjudicate from each source of a channel.
+
+    A receiver under a measured trace is counted as measured where a bound ``Collected Data Asset``
+    stands behind it, and as computed where only a channel tracer's binding does: the trace is
+    then cast from a scene, which is a model's estimate and not a measurement. The rest adjudicate
+    from the environment's physical propagation model.
+    """
 
     measured_receivers: int
     physical_receivers: int
+    computed_receivers: int = 0
+    """Receiving Radio Interfaces whose trace a bound channel tracer computes, with nothing
+    measured behind them."""
+
+
+#: The ``Materialized Plugin`` s that compute a ``CHANNEL_TRACE_TENSOR`` from a scene: the built-in
+#: ray caster and the Sionna RT adapter. A ``MEASURED_LOSS_TRACE`` Radio Interface that a binding of
+#: one of them traces a link to is covered by that binding. Its trace is computed and not measured
+#: (the record's Q23: nothing is passed off as a measurement), so it needs no ``Collected Data
+#: Asset`` behind it; the run's ``Data Origin`` names the tracer.
+CHANNEL_TRACER_PLUGIN_IDS: tuple[str, ...] = (
+    "plugins_examples.geometry_propagation",
+    "plugins_examples.sionna_rt_channel",
+)
 
 
 def binding_covers(binding: DataBindingEntry, node_id: str, interface_id: str) -> bool:
@@ -89,6 +111,50 @@ def binding_covers(binding: DataBindingEntry, node_id: str, interface_id: str) -
     mapped_interfaces = set(binding_map.raw_to_interface_id.values())
     return (not mapped_nodes or node_id in mapped_nodes) and (
         not mapped_interfaces or interface_id in mapped_interfaces
+    )
+
+
+def traced_links(spec: ScenarioSpec) -> tuple[Mapping[str, Any], ...]:
+    """Every link the scenario's bound channel tracers trace, in binding and link order.
+
+    The parameters of every binding of a plugin of :data:`CHANNEL_TRACER_PLUGIN_IDS` are read as
+    the tracers' shared schema writes them: a ``links`` list whose entries name a source and a
+    destination Radio Interface. Through ``compile_scenario`` they have been validated against
+    the plugin's schema by the time this is read.
+    """
+    return tuple(
+        link
+        for _, binding in sorted(spec.plugin_bindings.items())
+        if binding.plugin_id in CHANNEL_TRACER_PLUGIN_IDS
+        for link in _as_links(binding.params.get("links"))
+    )
+
+
+def _as_links(value: Any) -> list[Mapping[str, Any]]:
+    """A tracer's ``links`` as the mappings among them; what is no mapping is not a link."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [item for item in value if isinstance(item, Mapping)]
+
+
+def trace_covers(link: Mapping[str, Any], node_id: str, interface_id: str) -> bool:
+    """True when a traced link ends at the Radio Interface ``(node_id, interface_id)``.
+
+    A trace is read by its receiver's ``ChannelAuthorityMode``, so a link covers an interface as
+    its destination. An empty interface id in the link is a wildcard for that node's interfaces,
+    as it is where the engine reads the trace.
+    """
+    destination_interface = link.get("dst_interface_id", "")
+    if not isinstance(destination_interface, str):
+        return False
+    return str(link.get("dst_node_id")) == node_id and destination_interface in ("", interface_id)
+
+
+def channel_traced(links: Sequence[Mapping[str, Any]], mount: MountedInterface) -> bool:
+    """Whether a channel tracer traces a link to ``mount``, so that its loss is a computed
+    trace's."""
+    return mount.spec.channel_mode is ChannelAuthorityMode.MEASURED_LOSS_TRACE and any(
+        trace_covers(link, mount.node_id, mount.interface_id) for link in links
     )
 
 
@@ -446,8 +512,15 @@ def check_channel_authority(
       must carry the ``ΔPSD`` inputs — reference signal power ``S(t)`` and either the
       noise-plus-interference floor or the full PSD (ADR-0006).
 
-    Returns how many *receiving* interfaces adjudicate through measured traces versus a physical
-    model, which is the channel evidence used to grade ``confidence_level``.
+    A Radio Interface under a measured mode must have a trace behind it. A measured one stands
+    behind it as a bound ``LINK_LOSS_OR_SNR`` ``Collected Data Asset`` that covers it. A computed
+    one stands behind a ``MEASURED_LOSS_TRACE`` interface as a binding of a channel tracer
+    (:data:`CHANNEL_TRACER_PLUGIN_IDS`) that traces a link to it: the trace is then cast from a
+    scene, is an estimate and not a measurement, and is graded so.
+
+    Returns how many *receiving* interfaces adjudicate through measured traces, through computed
+    ones and through a physical model, which is the channel evidence used to grade
+    ``confidence_level``.
     """
 
     def covering(mount: MountedInterface, kind: DataAssetKind) -> list[BoundAsset]:
@@ -461,18 +534,22 @@ def check_channel_authority(
     def labels(mounts: Sequence[MountedInterface]) -> str:
         return ", ".join(f"'{mount.node_id}/{mount.interface_id}'" for mount in mounts)
 
+    traced = traced_links(topology.spec)
     measured_mounts = [
         mount
         for mount in topology.all_mounts()
         if mount.spec.channel_mode is not ChannelAuthorityMode.PHYSICAL_MODEL
     ]
     unbacked = [
-        mount for mount in measured_mounts if not covering(mount, DataAssetKind.LINK_LOSS_OR_SNR)
+        mount
+        for mount in measured_mounts
+        if not covering(mount, DataAssetKind.LINK_LOSS_OR_SNR) and not channel_traced(traced, mount)
     ]
     if unbacked:
         raise ChannelAuthorityConflictError(
             f"Radio Interface(s) {labels(unbacked)} use a measured ChannelAuthorityMode but no "
-            "bound LINK_LOSS_OR_SNR Collected Data Asset covers them",
+            "bound LINK_LOSS_OR_SNR Collected Data Asset covers them, and no binding of a channel "
+            f"tracer ({', '.join(CHANNEL_TRACER_PLUGIN_IDS)}) traces a link to them",
             details={"interfaces": [f"{m.node_id}/{m.interface_id}" for m in unbacked]},
         )
 
@@ -528,13 +605,19 @@ def check_channel_authority(
             )
 
     receivers = [mount for mount in topology.all_mounts() if topology.is_receiver(mount)]
+
+    def measured_by_an_asset(mount: MountedInterface) -> bool:
+        return mount.spec.channel_mode is not ChannelAuthorityMode.PHYSICAL_MODEL and bool(
+            covering(mount, DataAssetKind.LINK_LOSS_OR_SNR)
+        )
+
     return ChannelEvidence(
-        measured_receivers=sum(
-            mount.spec.channel_mode is not ChannelAuthorityMode.PHYSICAL_MODEL
-            for mount in receivers
-        ),
+        measured_receivers=sum(measured_by_an_asset(mount) for mount in receivers),
         physical_receivers=sum(
             mount.spec.channel_mode is ChannelAuthorityMode.PHYSICAL_MODEL for mount in receivers
+        ),
+        computed_receivers=sum(
+            channel_traced(traced, mount) and not measured_by_an_asset(mount) for mount in receivers
         ),
     )
 
@@ -616,8 +699,8 @@ def grade_confidence(
 
     * ``EXTRAPOLATED_OR_FALLBACK`` — any binding may hold, model or clamp its way past a gap;
     * ``HYBRID_CALIBRATED`` — measured evidence is mixed with modelled evidence (a physical
-      propagation receiver, a model-only Materialized IR) or comes through a plugin calibrated
-      from measured assets;
+      propagation receiver, a trace a channel tracer computed, a model-only Materialized IR) or
+      comes through a plugin calibrated from measured assets;
     * ``MEASURED_REPLAY`` — every receiving interface adjudicates from a measured trace;
     * ``MODEL_ASSUMPTION`` — nothing measured contributes to the physics.
     """
@@ -626,7 +709,7 @@ def grade_confidence(
     if calibrated_irs > 0:
         return ConfidenceLevel.HYBRID_CALIBRATED
     measured = evidence.measured_receivers > 0
-    modelled = evidence.physical_receivers > 0 or model_irs > 0
+    modelled = evidence.physical_receivers > 0 or evidence.computed_receivers > 0 or model_irs > 0
     if measured:
         return ConfidenceLevel.HYBRID_CALIBRATED if modelled else ConfidenceLevel.MEASURED_REPLAY
     return ConfidenceLevel.MODEL_ASSUMPTION
