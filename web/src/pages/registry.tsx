@@ -7,6 +7,10 @@
  * reached by following a link to that record and has nothing to show without
  * one. `adminOnly` keeps a page out of an ordinary user's navigation and shows
  * a plain notice instead of its content if it is opened anyway.
+ *
+ * The Digital Twin is one workspace (ADR-0014), and the console opens on it. The
+ * addresses of the nine pages it gathered are kept: each opens the workspace on
+ * the part that page held, and none of them is listed in the navigation.
  */
 
 import type { ReactElement } from "react"
@@ -21,30 +25,14 @@ import { ScenarioPage } from "./scenarios/ScenarioPage"
 import { ExperimentsPage } from "./experiments/ExperimentsPage"
 import { ExperimentDetailPage } from "./experiments/ExperimentDetailPage"
 import { MeasuredDataPage } from "./measured-data/MeasuredDataPage"
-import { HighSpeedHeteroPage } from "./twin/HighSpeedHeteroPage"
-import { TwinOverviewPage } from "./twin/TwinOverviewPage"
-import { TwinPlaybackPage } from "./twin/TwinPlaybackPage"
+import { TwinWorkspace } from "../twin/workspace/TwinWorkspace"
+import { WORKSPACE_PART_PATH } from "../twin/workspace/workspaceRoutes"
+import { WORKSPACE_PART_TITLE } from "../twin/workspace/workspaceRoutes"
+import type { WorkspacePart } from "../twin/workspace/workspaceRoutes"
 import {
-  TwinAlgorithmsPage,
-  TwinDataCenterPage,
-  TwinDemosPage,
-  TwinPipelinePage,
-  TwinRealtimePage,
-} from "./twin/TwinSubpages"
-import { TwinWorkbenchPage } from "./twin/TwinWorkbenchPage"
-import {
-  TWIN_ALGORITHMS_PATH,
-  TWIN_DATACENTER_PATH,
-  TWIN_HIGH_SPEED_PATH,
-  TWIN_OVERVIEW_PATH,
-  TWIN_PIPELINE_PATH,
-  TWIN_PLAYBACK_PATH,
-  TWIN_REALTIME_PATH,
-  TWIN_WORKBENCH_PATH,
-} from "../twin/architecture/twinRoutes"
-
-/** The library of the factory's demonstrations: the one twin route `twinRoutes` does not name. */
-const TWIN_DEMOS_PATH = "/twin/demos"
+  CONSTELLATION_VIEW_PATH,
+  ConstellationPage,
+} from "../twin/constellation/ConstellationPage"
 
 export interface ConsolePage {
   /** The route path under the console; also the address the navigation links to. */
@@ -59,7 +47,35 @@ export interface ConsolePage {
   readonly element: ReactElement
 }
 
+/** The parts of the Digital Twin's workspace the registry mounts an address for, its opening view first. */
+const WORKSPACE_PARTS: readonly WorkspacePart[] = [
+  "overview",
+  "workbench",
+  "playback",
+  "high-speed",
+  "algorithms",
+  "pipeline",
+  "datacenter",
+  "realtime",
+  "demos",
+]
+
+/** One address of the twin workspace: the part of it that opens, and whether the navigation lists it. */
+function workspacePage(part: WorkspacePart): ConsolePage {
+  return {
+    path: WORKSPACE_PART_PATH[part],
+    title: WORKSPACE_PART_TITLE[part],
+    adminOnly: false,
+    // The opening view is the way to the twin from the navigation; the other addresses are reached
+    // by links written before the workspace existed, and by bookmarks.
+    inNavigation: part === "overview",
+    element: <TwinWorkspace />,
+  }
+}
+
 export const CONSOLE_PAGES: readonly ConsolePage[] = [
+  // The Digital Twin's workspace: the first page, which the console opens on.
+  workspacePage("overview"),
   { path: "/scenarios", title: "场景", adminOnly: false, inNavigation: true, element: <ScenarioPage /> },
   {
     path: "/experiments",
@@ -107,72 +123,17 @@ export const CONSOLE_PAGES: readonly ConsolePage[] = [
     inNavigation: true,
     element: <AccessTokensPage />,
   },
-  // The Digital Twin and the High-Speed Heterogeneous Network Simulation beside it: the
-  // overview is the door to the rest, and every other twin page is a page of the console in
-  // its own right. Their routes are the twin's own constants, so a link a twin page makes and
-  // the route it lands on are spelled in one place.
+  // The addresses of the nine pages the workspace gathered: each opens the workspace on the part
+  // that page held, and none is listed in the navigation.
+  ...WORKSPACE_PARTS.filter((part) => part !== "overview").map(workspacePage),
+  // The Constellation View stands at an address of its own and is in no navigation: it is reached
+  // by that address, and the Twin Workspace takes it in at the merge of the satellite line.
   {
-    path: TWIN_OVERVIEW_PATH,
-    title: "数字孪生",
+    path: CONSTELLATION_VIEW_PATH,
+    title: "星座视图",
     adminOnly: false,
-    inNavigation: true,
-    element: <TwinOverviewPage />,
-  },
-  {
-    path: TWIN_WORKBENCH_PATH,
-    title: "孪生工作台",
-    adminOnly: false,
-    inNavigation: true,
-    element: <TwinWorkbenchPage />,
-  },
-  {
-    path: TWIN_PLAYBACK_PATH,
-    title: "运行回放",
-    adminOnly: false,
-    inNavigation: true,
-    element: <TwinPlaybackPage />,
-  },
-  {
-    path: TWIN_HIGH_SPEED_PATH,
-    title: "高速异构仿真",
-    adminOnly: false,
-    inNavigation: true,
-    element: <HighSpeedHeteroPage />,
-  },
-  {
-    path: TWIN_ALGORITHMS_PATH,
-    title: "算法引擎对比",
-    adminOnly: false,
-    inNavigation: true,
-    element: <TwinAlgorithmsPage />,
-  },
-  {
-    path: TWIN_PIPELINE_PATH,
-    title: "作业链路编排",
-    adminOnly: false,
-    inNavigation: true,
-    element: <TwinPipelinePage />,
-  },
-  {
-    path: TWIN_DATACENTER_PATH,
-    title: "运行数据中心",
-    adminOnly: false,
-    inNavigation: true,
-    element: <TwinDataCenterPage />,
-  },
-  {
-    path: TWIN_REALTIME_PATH,
-    title: "实时数据接入",
-    adminOnly: false,
-    inNavigation: true,
-    element: <TwinRealtimePage />,
-  },
-  {
-    path: TWIN_DEMOS_PATH,
-    title: "演示实验库",
-    adminOnly: false,
-    inNavigation: true,
-    element: <TwinDemosPage />,
+    inNavigation: false,
+    element: <ConstellationPage />,
   },
 ]
 

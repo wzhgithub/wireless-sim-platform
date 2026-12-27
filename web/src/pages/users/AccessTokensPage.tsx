@@ -9,6 +9,9 @@ import "./users.css"
  * user manages their own access tokens for the command line (the 用户 page,
  * being an administrator's, would never show it). It manages the signed-in
  * user's own tokens alone — nobody else's, whatever role they hold.
+ *
+ * The page leads with the list of the user's tokens; the offer that creates one
+ * stands beside it on a wide window, and under it on a narrow one.
  */
 export function AccessTokensPage(): ReactElement {
   const { user } = useSession()
@@ -27,7 +30,7 @@ export function AccessTokensPage(): ReactElement {
         title="访问令牌"
         description={`这里管理你自己（${user.username}）的访问令牌。命令行通过环境变量 WSIM_GATEWAY_TOKEN 提供令牌；命令行提交的作业归你所有，在网页上也能看到。`}
       />
-      <UserTokens key={user.user_id} userId={user.user_id} />
+      <UserTokens key={user.user_id} userId={user.user_id} beside />
     </section>
   )
 }

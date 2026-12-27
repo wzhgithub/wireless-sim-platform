@@ -16,7 +16,8 @@ Layout
 ``world``          the discrete-event kernel: isolated run state and the event loop
 ``traffic``        flow packets, routing over the ``Logical Link`` graph, lineage accounting
 ``mac``            TDMA / CSMA transmit opportunities and transmission completion
-``prb``            PRB / OFDMA scheduling: ``mac.prb_ofdma.v1`` transmit opportunities
+``prb``            scheduling in slots of blocks: ``mac.prb_ofdma.v1`` transmit opportunities and
+                   the ``mac.ul_grant.v1`` uplink a station grants its terminals
 ``channel``        channel authority: wanted signals, coupling losses, data policies (ADR-0006)
 ``measurements``   what a node hears of the stations around it, and which of them serves it
 ``adjudication``   the Unified Per-Packet Adjudication Chain
@@ -29,6 +30,8 @@ Layout
 ``checkpoint_state``  the run state of the world as a checkpoint writes and reads it
 ``primitives``     the ``Engine Primitive`` implementations
 ``physics``        pure PHY mathematics
+``orbits``        pure mathematics of orbits: where a satellite is and what a place sees of it
+``satellites``    the Satellite Nodes of a world: built from the constellation, observed, coupled
 """
 
 from wsim.engine_ref.adapter import ReferenceDiscreteEventAdapter

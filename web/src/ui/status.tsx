@@ -1,6 +1,10 @@
 /**
- * The state of a thing in a word: a tag on a soft ground of the colour that state has, with a dot
- * of the same colour, so that the colour is never the only sign of it.
+ * The state of a thing in a word: a tag on the tint of the colour that state has, with a dot of
+ * the same colour and the word in the colour's step for text, so that the colour is never the
+ * only sign of it — the word is.
+ *
+ * Each state keeps the colour the reference pages give its meaning: what runs and what went
+ * right is teal, a warning is orange, what went wrong is red, and what is still going is blue.
  */
 
 import type { ReactElement, ReactNode } from "react"
@@ -8,16 +12,13 @@ import { cn } from "../lib/utils"
 
 export type Tone = "success" | "error" | "warning" | "processing" | "neutral"
 
+/** A state's tint and its word's colour, by the state. */
 const toneClasses: Record<Tone, string> = {
-  success:
-    "bg-success/10 text-success-text ring-success/25",
-  error: "bg-destructive/10 text-destructive-text ring-destructive/25",
-  warning:
-    "bg-warning/10 text-warning-text ring-warning/30",
-  processing:
-    "bg-info/10 text-info-text ring-info/25",
-  neutral:
-    "bg-muted text-secondary-foreground ring-border",
+  success: "bg-teal-soft text-teal-text",
+  error: "bg-red-soft text-red-text",
+  warning: "bg-orange-soft text-orange-text",
+  processing: "bg-blue-soft text-blue-text",
+  neutral: "bg-secondary text-secondary-foreground",
 }
 
 /** The dot of a state that is still going: it breathes, where a state that has ended is still. */
@@ -29,12 +30,12 @@ export interface StatusTagProps {
   readonly children: ReactNode
 }
 
-/** The state of a thing — a job, a user — in a word on a ground of its colour. */
+/** The state of a thing — a job, a user — in a word on the tint of its colour. */
 export function StatusTag({ tone, className, children }: StatusTagProps): ReactElement {
   return (
     <span
       className={cn(
-        "inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-xs leading-5 font-medium whitespace-nowrap ring-1 ring-inset",
+        "inline-flex max-w-full items-center gap-1.5 rounded-tag px-2 py-0.5 text-xs leading-5 font-medium whitespace-nowrap",
         toneClasses[tone],
         className,
       )}
@@ -55,12 +56,12 @@ export interface BadgeProps {
   readonly children: ReactNode
 }
 
-/** A word that sorts a thing, on a ground quieter than a state's. */
+/** A word that sorts a thing, quieter than a state: white with a hairline, or on a chip's ground. */
 export function Badge({ tone = "outline", className, children }: BadgeProps): ReactElement {
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-md border px-1.5 py-0.5 text-xs leading-5 font-medium whitespace-nowrap",
+        "inline-flex items-center rounded-tag border px-2 py-0.5 text-xs leading-5 font-medium whitespace-nowrap",
         tone === "outline"
           ? "border-border bg-card text-muted-foreground"
           : "border-transparent bg-secondary text-secondary-foreground",

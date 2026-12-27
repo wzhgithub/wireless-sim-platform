@@ -22,14 +22,22 @@ from wsim.contracts import (
     PrimitiveCategory,
     SchemaValidationError,
 )
+from wsim.contracts.constellation import OrbitalShell
 from wsim.engine_ref import physics
 from wsim.engine_ref.capability import (
     CONTROL_FRAME_DURATION_S,
     DEFAULT_FADING_EXPONENT,
     DEFAULT_WAYPOINT_SPEED_MPS,
+    NTN_DEFAULT_ENVIRONMENT,
+    NTN_ENVIRONMENTS,
+    NTN_PROPAGATION,
+    ORBIT_MOBILITY,
     PRB_SCHEDULERS,
+    UL_GRANT_MAC,
+    UL_GRANT_SCHEDULERS,
 )
 from wsim.engine_ref.ir_readers import AntennaGainGrid
+from wsim.engine_ref.orbits import SatelliteState, local_axes, satellite_state, to_local_frame
 
 NDArrayF = npt.NDArray[np.float64]
 
@@ -116,6 +124,74 @@ class PrbOfdmaParams:
         """The control frame in whole slots: ten 1 ms slots at the default slot length."""
         slots = max(1, int(CONTROL_FRAME_DURATION_S / self.slot_duration_s + 1e-9))
         return slots * self.slot_duration_s
+
+
+#: Defaults of ``mac.ul_grant.v1``: a 1 ms slot of 50 Physical Resource Blocks, granted in turn.
+UL_GRANT_SLOT_S = 0.001
+UL_GRANT_TOTAL_PRBS = 50
+UL_GRANT_SCHEDULER = "rr"
+
+
+def orders_of(params: Any) -> tuple[str, ...] | None:
+    """The orders a MAC schedules its slots by, by name; ``None`` for a MAC that schedules no
+    slots of blocks."""
+    if isinstance(params, PrbOfdmaParams):
+        return PRB_SCHEDULERS
+    if isinstance(params, UlGrantParams):
+        return UL_GRANT_SCHEDULERS
+    return None
+
+
+@dataclass(frozen=True)
+class UlGrantParams:
+    """``mac.ul_grant.v1``: an uplink the station grants, slot by slot.
+
+    A ``Base Station`` that mounts it divides each slot of ``slot_duration_s`` into
+    ``total_prbs`` blocks and grants them to the terminals attached to it that have something to
+    send, in the order ``scheduler`` puts them: ``rr`` in turn, each terminal as often as every
+    other, or ``pf`` by proportional fairness. Its slots open at ``slot_offset_s`` and then once
+    every slot. A terminal that mounts it puts nothing on the uplink without a grant, and keeps
+    no slot of its own: the station's parameters are the cell's, and the terminal's are read only
+    for ``max_tx_attempts``. A frame, at whose boundary ``mac.prb_scheduler`` takes effect, is the
+    control frame cut down to whole slots.
+    """
+
+    slot_duration_s: float = UL_GRANT_SLOT_S
+    total_prbs: int = UL_GRANT_TOTAL_PRBS
+    scheduler: str = UL_GRANT_SCHEDULER
+    max_tx_attempts: int = MAX_TX_ATTEMPTS
+    slot_offset_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        _checked(self.slot_duration_s, "slot_duration_s", at_least=PRB_MIN_SLOT_S)
+        if not 0.0 <= self.slot_offset_s < self.slot_duration_s:
+            raise _refusal(
+                "slot_offset_s", self.slot_offset_s, "must lie within the slot it offsets"
+            )
+        if self.total_prbs < 1:
+            raise _refusal("total_prbs", self.total_prbs, "must be at least 1")
+        if self.max_tx_attempts < 1:
+            raise _refusal("max_tx_attempts", self.max_tx_attempts, "must be at least 1")
+        if self.scheduler not in UL_GRANT_SCHEDULERS:
+            raise CapabilityMismatchError(
+                f"mac.ul_grant.v1 names an unknown scheduler '{self.scheduler}'; a station grants"
+                f" its uplink by {', '.join(UL_GRANT_SCHEDULERS)}",
+                details={
+                    "scheduler": self.scheduler,
+                    "known_schedulers": list(UL_GRANT_SCHEDULERS),
+                },
+            )
+
+    @property
+    def frame_duration_s(self) -> float:
+        """The control frame in whole slots: ten 1 ms slots at the default slot length."""
+        slots = max(1, int(CONTROL_FRAME_DURATION_S / self.slot_duration_s + 1e-9))
+        return slots * self.slot_duration_s
+
+
+#: A MAC that schedules slots of blocks: the slot, its blocks and the order it grants in are
+#: read alike from both.
+SlotParams = PrbOfdmaParams | UlGrantParams
 
 
 @dataclass(frozen=True)
@@ -220,11 +296,68 @@ class PassthroughPropagation:
         return np.zeros(shape, dtype=np.float64)
 
 
+@dataclass(frozen=True)
+class NtnPropagation:
+    """``prop.ntn_38_811.v1``: the channel of TR 38.811 between a satellite and the ground.
+
+    A link with a ``Satellite Node`` at one end takes the loss of the report — the free space loss
+    at the slant range, the shadowing and the clutter of its state of line of sight, and the
+    attenuation of the gases; the rain and the scintillations where the scenario switches them on
+    — and the satellite's antenna gives the gain of the beam that serves the ground node. The
+    band, the antenna and the count of beams are those the constellation's preset names for the
+    link; the engine reads them, with the geometry, in :mod:`wsim.engine_ref.ntn_link`.
+
+    A link between two nodes on the ground keeps a log-distance model, with the parameters named
+    ``terrestrial_*`` here: a scenario with the park's own stations on as well as the satellites
+    has both.
+
+    Nothing here judges a packet and nothing is drawn: the state of line of sight and the shadowing
+    are drawn per link from a ``DeterministicRng`` of the run, by the engine.
+    """
+
+    environment: str = NTN_DEFAULT_ENVIRONMENT
+    rain_rate_mm_h: float = 0.0
+    scintillation: bool = False
+    terrestrial_exponent: float = 3.0
+    terrestrial_reference_distance_m: float = 1.0
+    terrestrial_reference_loss_db: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.environment not in NTN_ENVIRONMENTS:
+            raise _refusal(
+                "environment", self.environment, f"must be one of {', '.join(NTN_ENVIRONMENTS)}"
+            )
+        _checked(self.rain_rate_mm_h, "rain_rate_mm_h", at_least=0.0)
+        if not isinstance(self.scintillation, bool):
+            raise _refusal("scintillation", self.scintillation, "must be true or false")
+        _checked(self.terrestrial_exponent, "terrestrial_exponent", at_least=1.0, at_most=6.0)
+        _checked(
+            self.terrestrial_reference_distance_m, "terrestrial_reference_distance_m", above=0.0
+        )
+        if self.terrestrial_reference_loss_db is not None:
+            _checked(self.terrestrial_reference_loss_db, "terrestrial_reference_loss_db")
+
+    @property
+    def terrestrial(self) -> LogDistancePropagation:
+        """The model of a link between two nodes on the ground."""
+        return LogDistancePropagation(
+            exponent=self.terrestrial_exponent,
+            reference_distance_m=self.terrestrial_reference_distance_m,
+            reference_loss_db=self.terrestrial_reference_loss_db,
+        )
+
+    def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
+        """The loss of a link between two nodes on the ground; a link with a satellite at an end
+        is read from the geometry by :mod:`wsim.engine_ref.ntn_link` instead."""
+        return self.terrestrial.path_loss_db(distance_m, frequency_hz)
+
+
 PropagationModel = (
     FreeSpacePropagation
     | LogDistancePropagation
     | PassthroughPropagation
     | DopplerFastFadingPropagation
+    | NtnPropagation
 )
 
 
@@ -380,7 +513,44 @@ class WaypointMobility:
         return np.array(corners[legs % count], dtype=np.float64), still
 
 
-MobilityModel = StaticMobility | LinearMobility | WaypointMobility
+@dataclass(frozen=True)
+class OrbitMobility:
+    """``mob.orbit.v1``: a satellite on its ``Orbit``, where the constellation's shell puts it.
+
+    The satellite is the one at ``satellite_index`` of plane ``plane_index`` of ``shell``. Its
+    place at a simulation time is the closed form of :mod:`wsim.engine_ref.orbits` — nothing is
+    integrated from one instant to the next — given in the frame of the place at ``latitude_deg``
+    and ``longitude_deg``: metres east, north and up, which is the frame the engine reads a node's
+    ``position_m`` in. That place is the origin of the scenario's positions, not the satellite's
+    own: ``origin_m`` is not read, because a satellite has no place of its own to start from.
+    """
+
+    shell: OrbitalShell
+    plane_index: int
+    satellite_index: int
+    latitude_deg: float
+    longitude_deg: float
+
+    def state_at(self, sim_time_s: float) -> SatelliteState:
+        """The satellite in the frame fixed to the Earth at ``sim_time_s``."""
+        return satellite_state(self.shell, self.plane_index, self.satellite_index, sim_time_s)
+
+    def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        del origin_m
+        return to_local_frame(
+            self.state_at(sim_time_s).position_m, self.latitude_deg, self.longitude_deg
+        )
+
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        """The satellite's velocity in the frame fixed to the Earth, read in the frame of the
+        place: east, north and up."""
+        del origin_m
+        east, north, up = local_axes(self.latitude_deg, self.longitude_deg)
+        velocity = self.state_at(sim_time_s).velocity_mps
+        return np.array([velocity @ east, velocity @ north, velocity @ up], dtype=np.float64)
+
+
+MobilityModel = StaticMobility | LinearMobility | WaypointMobility | OrbitMobility
 
 
 # --- Traffic -------------------------------------------------------------------
@@ -580,6 +750,27 @@ def build_propagation(ref: ModelSpecRef) -> PropagationModel:
             k_factor_db=_checked_parameter(params, "k_factor_db", 6.0),
             coherence_scale=_checked_parameter(params, "coherence_scale", 1.0, above=0.0),
         )
+    if ref.type == NTN_PROPAGATION:
+        scintillation = params.get("scintillation", False)
+        if not isinstance(scintillation, bool):
+            raise _refusal("scintillation", scintillation, "must be true or false")
+        reference_loss = params.get("terrestrial_reference_loss_db")
+        return NtnPropagation(
+            environment=str(params.get("environment", NTN_DEFAULT_ENVIRONMENT)),
+            rain_rate_mm_h=_checked_parameter(params, "rain_rate_mm_h", 0.0, at_least=0.0),
+            scintillation=scintillation,
+            terrestrial_exponent=_checked_parameter(
+                params, "terrestrial_exponent", 3.0, at_least=1.0, at_most=6.0
+            ),
+            terrestrial_reference_distance_m=_checked_parameter(
+                params, "terrestrial_reference_distance_m", 1.0, above=0.0
+            ),
+            terrestrial_reference_loss_db=(
+                None
+                if reference_loss is None
+                else _checked_parameter(params, "terrestrial_reference_loss_db")
+            ),
+        )
     raise _unknown(ref, PrimitiveCategory.CHANNEL)
 
 
@@ -630,10 +821,19 @@ def build_mobility(ref: ModelSpecRef) -> MobilityModel:
             closed_loop=bool(params.get("closed_loop", False)),
             dwell_s=_checked_parameter(params, "dwell_s", 0.0, at_least=0.0),
         )
+    if ref.type == ORBIT_MOBILITY:
+        raise CapabilityMismatchError(
+            f"'{ORBIT_MOBILITY}' is the mobility of a Satellite Node, which the engine builds for"
+            " each node from the constellation it claims a satellite of, and not from a Node"
+            " Profile alone",
+            details={"model_type": ref.type, "model_version": ref.version},
+        )
     raise _unknown(ref, PrimitiveCategory.MOBILITY)
 
 
-def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams:
+def build_mac(
+    ref: ModelSpecRef,
+) -> TdmaParams | CsmaParams | TxOnlyParams | PrbOfdmaParams | UlGrantParams:
     """Build the MAC primitive of a Radio Interface's ``protocol_stack``."""
     _require(ref, PrimitiveCategory.MAC)
     params = ref.params
@@ -674,6 +874,26 @@ def build_mac(ref: ModelSpecRef) -> TdmaParams | CsmaParams | TxOnlyParams | Prb
             scheduler=str(scheduler),
             priority_node_ids=tuple(str(node) for node in params.get("priority_node_ids", ())),
             max_tx_attempts=_checked_count(params, "max_tx_attempts", MAX_TX_ATTEMPTS, at_least=1),
+        )
+    if ref.type == UL_GRANT_MAC:
+        scheduler = params.get("scheduler", UL_GRANT_SCHEDULER)
+        if scheduler not in UL_GRANT_SCHEDULERS:
+            raise CapabilityMismatchError(
+                f"mac.ul_grant.v1 names an unknown scheduler {scheduler!r}; a station grants its"
+                f" uplink by {', '.join(UL_GRANT_SCHEDULERS)}",
+                details={
+                    "scheduler": str(scheduler),
+                    "known_schedulers": list(UL_GRANT_SCHEDULERS),
+                },
+            )
+        return UlGrantParams(
+            slot_duration_s=_checked_parameter(
+                params, "slot_duration_s", UL_GRANT_SLOT_S, at_least=PRB_MIN_SLOT_S
+            ),
+            total_prbs=_checked_count(params, "total_prbs", UL_GRANT_TOTAL_PRBS, at_least=1),
+            scheduler=str(scheduler),
+            max_tx_attempts=_checked_count(params, "max_tx_attempts", MAX_TX_ATTEMPTS, at_least=1),
+            slot_offset_s=_checked_parameter(params, "slot_offset_s", 0.0, at_least=0.0),
         )
     raise _unknown(ref, PrimitiveCategory.MAC)
 

@@ -9,6 +9,7 @@ import type { FakeAuditRecord } from "../../testing/fakeIdentityGateway"
 import { SessionProvider } from "../../session/SessionContext"
 import { ConsoleLayout } from "../../layout/ConsoleLayout"
 import { SignInPage } from "../SignInPage"
+import { Card } from "../../ui/kit"
 import { AuditPage } from "./AuditPage"
 import { formatTimestamp } from "./timeFormat"
 
@@ -261,5 +262,36 @@ describe("the audit page", () => {
     }
     expect(screen.queryByRole("button", { name: "导出" })).toBeNull()
     expect(document.querySelector("a[download]")).toBeNull()
+  })
+})
+
+describe("the audit page's layout", () => {
+  it("sets its filters over the records, in the same card, with the way to reload at the end of the line", async () => {
+    const { identity } = identityWith()
+    renderAudit(identity)
+
+    const table = await screen.findByRole("table", { name: "审计记录" })
+    const card = table.closest(".shadow-card")
+    expect(card).not.toBeNull()
+    expect(card!.contains(screen.getByLabelText("操作人"))).toBe(true)
+    expect(card!.contains(screen.getByLabelText("操作类型"))).toBe(true)
+    expect(card!.contains(screen.getByRole("button", { name: "重新加载" }))).toBe(true)
+  })
+
+  it("holds them in the console's own card, the one the kit gives a page, and not in a card built beside it", async () => {
+    const { identity } = identityWith()
+    renderAudit(identity)
+
+    const table = await screen.findByRole("table", { name: "审计记录" })
+    const card = table.closest(".shadow-card")!
+    // Everything the kit's Card gives a card, the page's card carries: a page takes its parts
+    // from the kit, so the console keeps one card — one edge, one shadow — everywhere.
+    const kitCard = render(<Card />)
+    const given = Array.from(kitCard.container.firstElementChild!.classList)
+    kitCard.unmount()
+    expect(given.length).toBeGreaterThan(0)
+    for (const name of given) {
+      expect(card.classList.contains(name), name).toBe(true)
+    }
   })
 })

@@ -19,6 +19,7 @@ dependencies = [
   "pydantic>=2.10.0",
   "python-multipart>=0.0.37",
   "pyyaml>=6.0.2",
+  "sgp4>=2.27",
   "typer>=0.15.0",
   "uvicorn>=0.32.0",
   "websockets>=14.0",
@@ -32,6 +33,11 @@ wsim = "wsim.cli.main:app"
 # materializer that uses it falls back to the built-in 3D ray caster wherever it is absent.
 [project.optional-dependencies]
 sionna = ["sionna>=2.0.0"]
+# The PyTorch a Control Policy Plugin that computes with a model evaluates its batch with
+# (ADR-0016): on CUDA where the host has one, on the CPU elsewhere. Optional like `sionna` and
+# likewise never a dependency of the core — nothing in the platform imports it when it is not
+# installed, and such a policy then computes on the CPU with NumPy. `uv sync --extra torch`.
+torch = ["torch>=2.5.0"]
 
 [dependency-groups]
 dev = [
@@ -63,7 +69,7 @@ warn_unused_ignores = true
 disallow_any_generics = true
 
 [[tool.mypy.overrides]]
-module = ["pyarrow", "pyarrow.*"]
+module = ["pyarrow", "pyarrow.*", "sgp4", "sgp4.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

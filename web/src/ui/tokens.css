@@ -1,0 +1,213 @@
+/*
+ * The console's tokens: every value its look is made of, named once.
+ *
+ * The manner is that of the reference pages (docs/adr/0014, and the stylesheet of
+ * docs/reference/twin-console/课题四_三维园区行人与虚拟终端业务孪生.html): a pale blue-grey
+ * ground, deep navy ink, white panels set off by a hairline, and a few colours that each mean one
+ * thing. The values are taken from that page, not from an impression of it.
+ *
+ * The light scheme is the root and the default. The dark scheme is a choice: the same roles, on
+ * deep blue-grey grounds and with the same accents lightened for contrast. It holds wherever the
+ * page's root carries the class `dark`, and only on a screen — a page on paper takes the light
+ * values above, whatever scheme it was shown in.
+ *
+ * A colour that means something is named by what it means, and comes in three steps:
+ *   --blue         a mark: a line of a chart, a dot of a state, the fill of what leads (3 to 1
+ *                  against the grounds it stands on);
+ *   --blue-text    the same role as text (4.5 to 1);
+ *   --blue-soft    its tint, a ground for a number or a state of that meaning.
+ * The names the pages were first written against — `--primary`, `--accent`, `--success`, `--ring`,
+ * the side panel's — are kept, and each is one of the roles above.
+ *
+ * `src/ui/tokens.ts` reads this file as text and gives the chart theme its colours from it, so a
+ * figure and a card never disagree. A value a chart takes must therefore be a plain colour.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Grounds and ink. */
+  --background: #f1f5fa;
+  --foreground: #142844;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --muted: #f0f4f9;
+  --muted-foreground: #5d7089;
+  --idle: #8091a6;
+
+  /* Hairlines, the edge of a control, and the ring of the keyboard's way through a page. */
+  --border: #e2e9f1;
+  --input: #d7e0ed;
+  --input-hover: #9eb8e6;
+  --ring: #418aff;
+
+  /* Quiet grounds: what a thing takes when the pointer is on it, and a word that sorts a thing. */
+  --accent: #edf3fc;
+  --accent-foreground: #142844;
+  --secondary: #f0f4f9;
+  --secondary-foreground: #44586f;
+
+  /* The accents, each with one meaning. Blue leads: the action a page mainly offers, the active
+   * page, the uplink, what is still going. Teal is what is running and what went right. Purple is
+   * the downlink. Orange is a warning. Red is what went wrong and what takes something away. */
+  --blue: #235eea;
+  --blue-hover: #1d4ccd;
+  --blue-text: #174dc1;
+  --blue-soft: #eff5ff;
+  --teal: #009b83;
+  --teal-text: #057a62;
+  --teal-soft: #eaf9f4;
+  --purple: #8350d9;
+  --purple-text: #8350d9;
+  --purple-soft: #f5f1ff;
+  --orange: #bd5b10;
+  --orange-text: #a8500d;
+  --orange-soft: #fdf3e8;
+  --red: #c0392b;
+  --red-text: #b02a1d;
+  --red-soft: #fef0f0;
+
+  /* What leads, what takes something away, where a link leads, and the browser's own controls. */
+  --primary: var(--blue);
+  --primary-hover: var(--blue-hover);
+  --primary-foreground: #ffffff;
+  --destructive: var(--red);
+  --destructive-foreground: #ffffff;
+  --destructive-text: var(--red-text);
+  --link: var(--blue);
+  --link-soft: var(--blue-soft);
+  --control: var(--blue);
+
+  /* A state in a word. */
+  --success: var(--teal);
+  --success-text: var(--teal-text);
+  --warning: var(--orange);
+  --warning-text: var(--orange-text);
+  --info: var(--blue);
+  --info-text: var(--blue-text);
+
+  /* The side panel. Its active page sits in the accent's tint. */
+  --sidebar: #ffffff;
+  --sidebar-foreground: #465a74;
+  --sidebar-accent: var(--blue-soft);
+  --sidebar-accent-foreground: var(--blue-text);
+  --sidebar-border: var(--border);
+
+  /* What a chart is drawn with: the same roles, named for a chart. A series takes the palette in
+   * order — blue, teal, purple, orange, rose, and the quiet grey-blue of what is idle — and each
+   * reads as a mark on the surface a chart draws on. */
+  --chart-surface: var(--card);
+  --chart-text: var(--foreground);
+  --chart-muted-text: var(--muted-foreground);
+  --chart-grid: var(--border);
+  --chart-tooltip: var(--card);
+  --chart-tooltip-border: var(--border);
+  --chart-1: var(--blue);
+  --chart-2: var(--teal);
+  --chart-3: var(--purple);
+  --chart-4: var(--orange);
+  --chart-5: #c2417a;
+  --chart-6: var(--idle);
+  --chart-error: var(--red);
+  --chart-error-text: var(--red-text);
+  --chart-success: var(--teal);
+  --chart-success-text: var(--teal-text);
+  --chart-pending: var(--blue);
+
+  /* Corners: a chip, a tag, a control, a small tile, the brand mark and the small view, a panel,
+   * a dialog. (The stylesheet tool owns the name `--radius-*`; these are read as `rounded-*`.) */
+  --corner-chip: 6px;
+  --corner-tag: 7px;
+  --corner-control: 9px;
+  --corner-tile: 11px;
+  --corner-mark: 13px;
+  --corner-panel: 17px;
+  --corner-dialog: 18px;
+  --radius: var(--corner-control);
+
+  /* The brand mark: a rounded tile in the accent's gradient, from its lighter blue to its deep
+   * one, with a white mark on it. */
+  --brand-gradient: linear-gradient(150deg, #4187ff, #1b46d6);
+
+  /* Type. Latin text is Inter, shipped with the build; Chinese is the system's own font. The
+   * body is 14px on a line of 1.45 with figures that keep their width; a control and a table's
+   * cell are 13px, and what a reader need not read is 12px. A heading is 21, 17, 15 or 14px on a
+   * line of 1.38, at a weight between semibold and bold. A number a page leads with is 28px, and
+   * 35px where the window has room. */
+  --size-control: 13px;
+  --size-h3: 15px;
+  --size-h2: 17px;
+  --size-h1: 21px;
+  --size-figure: 28px;
+  --size-figure-lg: 35px;
+  --leading-body: 1.45;
+  --leading-heading: 1.38;
+  --weight-heading: 660;
+
+  /* Elevation: a soft shadow in the ink's own hue for each thing that stands up from the page —
+   * a button, a panel, a tile that floats over a scene, the small view, the brand mark, a dialog.
+   * (Read as `shadow-*`.) */
+  --elevation-button: 0 1px 2px 0 rgb(21 42 69 / 0.063);
+  --elevation-panel: 0 3px 13px 0 rgb(34 54 83 / 0.031), 0 1px 2px 0 rgb(34 54 83 / 0.016);
+  --elevation-tile: 0 3px 13px 0 rgb(16 40 69 / 0.153);
+  --elevation-float: 0 4px 16px 0 rgb(20 46 78 / 0.204);
+  --elevation-mark: 0 4px 12px 0 rgb(51 98 180 / 0.141);
+  --elevation-dialog: 0 22px 100px 0 rgb(9 28 62 / 0.322);
+}
+
+/* The dark scheme's own values, for a screen only. */
+@media screen {
+  .dark {
+    color-scheme: dark;
+
+    --background: #0e1828;
+    --card: #152134;
+    --muted: #1c2b43;
+    --foreground: #e7edf7;
+    --muted-foreground: #a4b3c9;
+    --idle: #5f7691;
+
+    --border: #2a3b55;
+    --input: #3b4d6b;
+    --input-hover: #6f8fc9;
+    --ring: #8ab0ff;
+
+    --accent: #1e2f4a;
+    --accent-foreground: #e7edf7;
+    --secondary: #22334e;
+    --secondary-foreground: #c5d1e3;
+
+    --blue: #8ab0ff;
+    --blue-hover: #a9c3ff;
+    --blue-text: #a9c3ff;
+    --blue-soft: #22355c;
+    --teal: #3fd6ba;
+    --teal-text: #74e4cf;
+    --teal-soft: #153f41;
+    --purple: #c3a6ff;
+    --purple-text: #d3bdff;
+    --purple-soft: #312e55;
+    --orange: #ffab6b;
+    --orange-text: #ffc393;
+    --orange-soft: #453526;
+    --red: #ff8f86;
+    --red-text: #ffb3ab;
+    --red-soft: #452b34;
+
+    /* A lightened accent does not carry white: what sits on it is the dark scheme's own ink. */
+    --primary-foreground: #0e1828;
+    --destructive-foreground: #2a0d0f;
+
+    --sidebar: #132034;
+    --sidebar-foreground: #a4b3c9;
+
+    --chart-5: #f78fb4;
+
+    /* On a dark ground a shadow is the dark itself, deeper. */
+    --elevation-button: 0 1px 2px 0 rgb(0 0 0 / 0.5);
+    --elevation-panel: 0 3px 13px 0 rgb(0 0 0 / 0.35), 0 1px 2px 0 rgb(0 0 0 / 0.45);
+    --elevation-tile: 0 3px 13px 0 rgb(0 0 0 / 0.5);
+    --elevation-float: 0 4px 16px 0 rgb(0 0 0 / 0.55);
+    --elevation-dialog: 0 22px 100px 0 rgb(0 0 0 / 0.65);
+  }
+}

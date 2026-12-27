@@ -18,7 +18,7 @@ import { cn } from "../../lib/utils"
 import type { ConfidenceLevel } from "../api/types"
 import { confidenceLevelLabel } from "../../results/runData"
 
-export type LegendScale = "rsrp" | "sinr" | "prb" | "delta" | "confidence"
+export type LegendScale = "rsrp" | "sinr" | "prb" | "throughput" | "delta" | "confidence"
 
 interface Tick {
   /** Where the tick stands along the bar. */
@@ -35,7 +35,7 @@ interface ValueScale {
   readonly ticks: readonly Tick[]
 }
 
-const VALUE_SCALES: Readonly<Record<Exclude<LegendScale, "confidence">, ValueScale>> = {
+const VALUE_SCALES: Readonly<Record<Exclude<LegendScale, "confidence" | "throughput">, ValueScale>> = {
   rsrp: {
     name: "RSRP 色标（dBm）",
     kind: "sequential",
@@ -89,13 +89,18 @@ const CONFIDENCE_ORDER: readonly ConfidenceLevel[] = [
   "extrapolated_or_fallback",
 ]
 
+/** The scale of a throughput field: one hue from nothing to the top a page gives, 100 Mbit/s where it gives none. */
+export const DEFAULT_MOST_MBPS = 100
+
 export interface LegendColorbarProps {
   readonly scale: LegendScale
+  /** The top of the scale of a throughput field, in Mbit/s; the other scales have ends of their own. */
+  readonly maxMbps?: number
   readonly className?: string
 }
 
 /** What a colour says on a scale, from one end of it to the other. */
-export function LegendColorbar({ scale, className }: LegendColorbarProps): ReactElement {
+export function LegendColorbar({ scale, className, maxMbps = DEFAULT_MOST_MBPS }: LegendColorbarProps): ReactElement {
   const theme = useChartTheme()
 
   if (scale === "confidence") {
@@ -114,7 +119,18 @@ export function LegendColorbar({ scale, className }: LegendColorbarProps): React
     )
   }
 
-  const definition = VALUE_SCALES[scale]
+  const definition: ValueScale =
+    scale === "throughput"
+      ? {
+          name: "吞吐量色标（Mbit/s）",
+          kind: "sequential",
+          ticks: [
+            { at: "0%", word: "低", value: "0" },
+            { at: "50%", value: String(maxMbps / 2) },
+            { at: "100%", value: String(maxMbps), word: "高" },
+          ],
+        }
+      : VALUE_SCALES[scale]
   return (
     <div role="group" aria-label={definition.name} className={cn("flex min-w-0 flex-col gap-1.5 text-xs leading-5", className)}>
       <div

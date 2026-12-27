@@ -14,9 +14,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from wsim.compiler._naming import (
+    ORBIT_MOBILITY,
+    STATION_GRANTED_UPLINK_MAC,
+    is_orbit_mobility,
     is_passthrough_propagation_model,
     is_raw_per_packet_trigger,
     is_rx_capable_mac,
+    is_station_granted_uplink_mac,
 )
 from wsim.compiler._topology import (
     MountedInterface,
@@ -24,11 +28,13 @@ from wsim.compiler._topology import (
     require_interface,
     require_node,
 )
+from wsim.contracts.constellation import Constellation
 from wsim.contracts.enums import (
     ChannelAuthorityMode,
     ConfidenceLevel,
     DataAssetKind,
     GapPolicy,
+    LinkRole,
     NodeRole,
     OutOfRangePolicy,
     PrimitiveCategory,
@@ -52,6 +58,8 @@ from wsim.contracts.models import (
 _FALLBACK_GAP_POLICIES = (GapPolicy.FALLBACK_MODEL, GapPolicy.HOLD_LAST)
 # A node that forwards between several subnets needs one Radio Interface per subnet.
 _MULTI_SUBNET_FORWARDING_ROLES = (NodeRole.GATEWAY, NodeRole.RELAY)
+#: The roles through which a node grants the uplink of a cell.
+_STATION_ROLES = (NodeRole.GATEWAY, NodeRole.RELAY)
 
 
 @dataclass(frozen=True)
@@ -173,6 +181,148 @@ def _check_profile_interfaces(profile_id: str, profile: NodeProfile) -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# Satellites (ADR-0015)
+# ---------------------------------------------------------------------------
+
+#: For each link role that joins a ``Satellite Node``, the ends it may have, as ``(its source is a
+#: satellite, its destination is a satellite)``. A `Service Link` and a `Feeder Link` join a
+#: satellite to a node on the ground, in either direction; an `Inter-Satellite Link` joins two
+#: satellites.
+_SATELLITE_LINK_ROLES: dict[LinkRole, tuple[tuple[bool, bool], ...]] = {
+    LinkRole.SERVICE: ((True, False), (False, True)),
+    LinkRole.FEEDER: ((True, False), (False, True)),
+    LinkRole.INTER_SATELLITE: ((True, True),),
+}
+
+
+def check_satellites(topology: ScenarioTopology, constellation: Constellation | None) -> None:
+    """Check what must hold of the ``Satellite Node`` s of a scenario and of their links.
+
+    A satellite's place is not its own to give (ADR-0015): it is the satellite of the
+    ``Constellation`` the node claims, so the claim must name a shell the constellation has and a
+    plane and a place in it that exist, and no two nodes may claim one satellite. A ``Satellite
+    Node`` is the only node that mounts the mobility of an orbit and the only one that claims a
+    satellite, and it gives itself no ``position_m``. The links of the roles a satellite has —
+    ``SERVICE``, ``FEEDER`` and ``INTER_SATELLITE`` — reach a satellite at the right end. A link of
+    any other role is checked as it always was, whatever nodes it joins.
+    """
+    spec = topology.spec
+    for profile_id, profile in sorted(spec.node_profiles.items()):
+        is_satellite = profile.role is NodeRole.SATELLITE
+        if is_satellite != is_orbit_mobility(profile.mobility.type):
+            raise SemanticValidationError(
+                f"Node Profile '{profile_id}' has role {profile.role.value} but mounts mobility"
+                f" '{profile.mobility.type}': a Satellite Node mounts {ORBIT_MOBILITY}, the"
+                " mobility of an orbit, and no other node does",
+                details={
+                    "profile_id": profile_id,
+                    "role": profile.role.value,
+                    "mobility": profile.mobility.type,
+                },
+            )
+
+    shells = {shell.shell_id: shell for shell in constellation.shells} if constellation else {}
+    claimed: dict[tuple[str, int, int], str] = {}
+    for node_id in topology.node_ids:
+        node = spec.nodes[node_id]
+        node_profile = topology.profile_of(node_id)
+        if node_profile is None:
+            continue  # an unknown profile is reported by check_structure
+        if node.orbit is None:
+            if node_profile.role is NodeRole.SATELLITE:
+                raise SemanticValidationError(
+                    f"node '{node_id}' is a Satellite Node and claims no satellite of a"
+                    " constellation: give it an orbit",
+                    details={"node_id": node_id},
+                )
+            continue
+        if node_profile.role is not NodeRole.SATELLITE:
+            raise SemanticValidationError(
+                f"node '{node_id}' is a {node_profile.role.value} and claims a satellite: only a"
+                " Satellite Node has an orbit",
+                details={"node_id": node_id, "role": node_profile.role.value},
+            )
+        if any(coordinate != 0.0 for coordinate in node.position_m):
+            raise SemanticValidationError(
+                f"node '{node_id}' is a Satellite Node and gives itself position_m"
+                f" {list(node.position_m)}: a satellite's place is its orbit's, and position_m"
+                " stays at the origin",
+                details={"node_id": node_id, "position_m": list(node.position_m)},
+            )
+        if constellation is None:
+            raise SemanticValidationError(
+                f"node '{node_id}' is a Satellite Node, but the scenario names no constellation:"
+                " give it a constellation_ref",
+                details={"node_id": node_id, "constellation_ref": None},
+            )
+        orbit = node.orbit
+        shell = shells.get(orbit.shell_id)
+        if shell is None:
+            raise SemanticValidationError(
+                f"node '{node_id}' claims a satellite of orbital shell '{orbit.shell_id}', which"
+                f" constellation '{constellation.ref}' does not have: its shells are"
+                f" {', '.join(sorted(shells))}",
+                details={
+                    "node_id": node_id,
+                    "shell_id": orbit.shell_id,
+                    "constellation_ref": constellation.ref,
+                },
+            )
+        if orbit.plane_index >= shell.plane_count or orbit.satellite_index >= (
+            shell.satellites_per_plane
+        ):
+            raise SemanticValidationError(
+                f"node '{node_id}' claims plane {orbit.plane_index} satellite"
+                f" {orbit.satellite_index} of orbital shell '{shell.shell_id}', which has planes"
+                f" 0 to {shell.plane_count - 1} of satellites 0 to"
+                f" {shell.satellites_per_plane - 1}",
+                details={
+                    "node_id": node_id,
+                    "shell_id": shell.shell_id,
+                    "plane_index": orbit.plane_index,
+                    "satellite_index": orbit.satellite_index,
+                },
+            )
+        key = (orbit.shell_id, orbit.plane_index, orbit.satellite_index)
+        other = claimed.setdefault(key, node_id)
+        if other != node_id:
+            raise SemanticValidationError(
+                f"nodes '{other}' and '{node_id}' claim one satellite: plane {orbit.plane_index}"
+                f" satellite {orbit.satellite_index} of orbital shell '{orbit.shell_id}'",
+                details={
+                    "node_ids": sorted((other, node_id)),
+                    "shell_id": orbit.shell_id,
+                    "plane_index": orbit.plane_index,
+                    "satellite_index": orbit.satellite_index,
+                },
+            )
+
+    for link_id, link in sorted(spec.logical_links.items()):
+        if link.link_role not in _SATELLITE_LINK_ROLES:
+            continue
+        ends = tuple(
+            _is_satellite(topology, node_id) for node_id in (link.src_node_id, link.dst_node_id)
+        )
+        if ends not in _SATELLITE_LINK_ROLES[link.link_role]:
+            raise SemanticValidationError(
+                f"logical link '{link_id}' is a {link.link_role.value} link, which joins a"
+                f" Satellite Node to a node on the ground, but it joins '{link.src_node_id}' to"
+                f" '{link.dst_node_id}'",
+                details={
+                    "link_id": link_id,
+                    "link_role": link.link_role.value,
+                    "src_node_id": link.src_node_id,
+                    "dst_node_id": link.dst_node_id,
+                },
+            )
+
+
+def _is_satellite(topology: ScenarioTopology, node_id: str) -> bool:
+    profile = topology.profile_of(node_id)
+    return profile is not None and profile.role is NodeRole.SATELLITE
+
+
 def check_protocol_stacks(
     profiles: Sequence[tuple[str, NodeProfile]],
     category_of: Callable[[ModelSpecRef], PrimitiveCategory | None],
@@ -207,6 +357,49 @@ def check_protocol_stacks(
                             "mac_primitives": receiving,
                         },
                     )
+
+
+def check_station_granted_uplink(topology: ScenarioTopology) -> None:
+    """``mac.ul_grant.v1`` is mounted at both ends of every link, or at neither.
+
+    A terminal that mounts the MAC transmits only with a grant of its station, so a link from it
+    must end at a ``Base Station`` that mounts the MAC too — otherwise it would wait for ever; and
+    a station that grants the uplink must receive only from terminals that mount it, since one
+    that transmits by its own schedule would speak over the grants.
+    """
+    for link_id, link in sorted(topology.spec.logical_links.items()):
+        source = topology.mount(link.src_node_id, link.src_interface_id)
+        target = topology.mount(link.dst_node_id, link.dst_interface_id)
+        if source is None or target is None:
+            continue  # a dangling end is reported by check_structure
+        source_grants = is_station_granted_uplink_mac(source.spec.protocol_stack.type)
+        target_grants = is_station_granted_uplink_mac(target.spec.protocol_stack.type)
+        source_role = topology.profile_of(source.node_id)
+        target_role = topology.profile_of(target.node_id)
+        terminal_waits = (
+            source_grants
+            and source_role is not None
+            and source_role.role is NodeRole.TERMINAL
+            and (target_role is None or target_role.role not in _STATION_ROLES)
+        )
+        if source_grants == target_grants and not terminal_waits:
+            continue
+        raise SemanticValidationError(
+            f"logical link '{link_id}' joins Radio Interface"
+            f" '{source.node_id}/{source.interface_id}', which mounts"
+            f" {source.spec.protocol_stack.type}, to Radio Interface"
+            f" '{target.node_id}/{target.interface_id}', which mounts"
+            f" {target.spec.protocol_stack.type}: {STATION_GRANTED_UPLINK_MAC} is mounted at both"
+            " ends of a link, by a station that grants the uplink and a terminal that waits for"
+            " its grants, or at neither",
+            details={
+                "link_id": link_id,
+                "source": source.target_id,
+                "source_mac": source.spec.protocol_stack.type,
+                "target": target.target_id,
+                "target_mac": target.spec.protocol_stack.type,
+            },
+        )
 
 
 def co_channel_interferers(

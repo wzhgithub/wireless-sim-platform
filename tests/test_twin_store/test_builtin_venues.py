@@ -27,6 +27,8 @@ from presets_examples.venues import (
     live_site_default_state,
     store_lab_fields,
 )
+from presets_examples.venues.campus_binjiang import reference_document
+from presets_examples.venues.lab_studio import VENUE_VERSION as LAB_VERSION
 from wsim.contracts import (
     ArtifactIntegrityError,
     CoverageFieldResponse,
@@ -76,7 +78,11 @@ def test_the_platform_ships_four_twin_venues_and_the_corridor_of_the_high_speed_
         "厂房",
         "高速异构走廊",
     ]
-    assert all(venue.version == "1.0.0" for venue in venues)
+    # The park was rebuilt from the reference page after it was first shipped, and the
+    # laboratory's walks were marked as synthetic reference data after it was first shipped. A
+    # stored version of a venue keeps the content it was first stored with, so each is a version
+    # of its own.
+    assert [venue.version for venue in venues] == ["2.0.0", "1.0.0", LAB_VERSION, "1.0.0", "1.0.0"]
 
 
 @pytest.mark.parametrize("venue_id", list(VENUE_BUILDERS))
@@ -141,46 +147,211 @@ def binjiang() -> TwinVenue:
     return build_campus_binjiang_venue()
 
 
-def test_binjiang_holds_312_buildings_beside_roads_a_river_and_trees(binjiang: TwinVenue) -> None:
-    assert len(binjiang.obstacles) == 312
-    assert len({obstacle.obstacle_id for obstacle in binjiang.obstacles}) == 312
+#: The core of the district as the reference page bounds it: x from -400 to 400 and z from -288
+#: to 288, which is y from -288 to 288 in the venue's frame.
+CORE_OF_THE_REFERENCE_M = (-400.0, 400.0, -288.0, 288.0)
+
+
+def test_binjiang_holds_the_63_core_buildings_and_the_249_backdrop_buildings_of_the_reference(
+    binjiang: TwinVenue,
+) -> None:
+    """The reference page holds 63 buildings in the core of its district and 249 more as the
+    backdrop around it. They stand where the page places them, with its footprints and heights.
+
+    The page's frame has X east and Z south; the venue's has x east and y north. A building's y is
+    therefore the negative of its z on the page.
+    """
+    document = reference_document()
+    core = [record for record in document["buildings"] if record["core"]]
+    backdrop = [record for record in document["buildings"] if not record["core"]]
+    by_id = {obstacle.obstacle_id: obstacle for obstacle in binjiang.obstacles}
+
+    assert (len(core), len(backdrop)) == (63, 249)
+    assert len(by_id) == 312
     assert all(obstacle.shape == "box" for obstacle in binjiang.obstacles)
     assert all(obstacle.editable and not obstacle.site_locked for obstacle in binjiang.obstacles)
     assert all(obstacle.attenuation_db > 0 for obstacle in binjiang.obstacles)
-    assert len({obstacle.size_m[2] for obstacle in binjiang.obstacles}) > 50
 
-    drawn = Counter(item.kind for item in binjiang.scenery)
-    assert drawn["road"] >= 40
-    assert drawn["river"] == 1
-    assert drawn["tree"] >= 50
-    assert drawn["green"] >= 4
-    assert drawn["label"] >= 1
+    for record in core:
+        obstacle = by_id[record["id"]]
+        assert obstacle.position_m == (record["x"], -record["z"], record["h"] / 2)
+        assert obstacle.size_m == (record["w"], record["d"], record["h"])
+    for record in backdrop:
+        obstacle = by_id[record["id"]]
+        assert obstacle.position_m == (record["x"], -record["z"], record["h"] / 2)
+        assert obstacle.size_m == (record["w"], record["d"], record["h"])
+
+    # Three of the page's buildings by the page's own numbers: its first core building, which
+    # carries the north-western site; the first of the backdrop; and its last building.
+    assert by_id["BLD-001"].position_m == (-349.0, 239.0, 39.0)
+    assert by_id["BLD-001"].size_m == (49.0, 42.0, 78.0)
+    assert by_id["BLD-064"].position_m == (-832.0, 672.0, 12.5)
+    assert by_id["BLD-064"].size_m == (37.0, 31.0, 25.0)
+    assert by_id["BLD-312"].position_m == (672.0, -672.0, 18.0)
+    assert by_id["BLD-312"].size_m == (43.0, 40.0, 36.0)
+
+    # Every core building lies whole inside the core, and no backdrop building stands in it.
+    min_x, max_x, min_y, max_y = CORE_OF_THE_REFERENCE_M
+    for record in core:
+        assert min_x <= record["x"] - record["w"] / 2, record["id"]
+        assert record["x"] + record["w"] / 2 <= max_x, record["id"]
+        assert min_y <= -record["z"] - record["d"] / 2, record["id"]
+        assert -record["z"] + record["d"] / 2 <= max_y, record["id"]
+    for record in backdrop:
+        inside_core = (
+            record["x"] - record["w"] / 2 < max_x
+            and record["x"] + record["w"] / 2 > min_x
+            and -record["z"] - record["d"] / 2 < max_y
+            and -record["z"] + record["d"] / 2 > min_y
+        )
+        assert not inside_core, record["id"]
 
 
-def test_binjiang_keeps_closed_loops_for_its_pedestrians_and_its_vehicles(
+#: The east-west street the page paints through its north backdrop, between the rows of backdrop
+#: buildings it places at z = -480 and z = -384. It is not in the page's document: measured in the
+#: page's ground texture, which draws four pixels to the metre, its two carriageways run from
+#: z = -439.5 to -424, so its centre is 431.75 m north of the origin.
+NORTH_BACKDROP_STREET_Y_M = 431.75
+
+
+def test_binjiang_draws_the_streets_parks_river_and_trees_of_the_reference(
     binjiang: TwinVenue,
 ) -> None:
-    loops = {venue_route.route_id: venue_route for venue_route in binjiang.routes}
+    """The page draws its streets as a grid of five lines across and six down, one more across its
+    north backdrop, its river along the south with two bridges over it, three parks and 1,474 trees.
+    The streets are the 19 m carriageways of its ground; the sidewalks beside them have no kind a
+    venue holds."""
+    document = reference_document()
+    drawn = Counter(item.kind for item in binjiang.scenery)
+    assert drawn == Counter({"tree": 1474, "road": 16, "green": 4, "river": 1})
 
-    assert sorted(loops) == [
-        "ped-loop-0",
-        "ped-loop-1",
-        "ped-loop-2",
-        "ped-loop-3",
-        "ped-loop-4",
-        "ped-loop-5",
-        "vehicle-ring-inner",
-        "vehicle-ring-outer",
+    roads = [item for item in binjiang.scenery if item.kind == "road"]
+    east_west = [item for item in roads if item.size_m[0] > item.size_m[1]]
+    north_south = [item for item in roads if item.size_m[1] > item.size_m[0]]
+    assert sorted(item.position_m[1] for item in east_west) == sorted(
+        [-float(z) for z in document["streetsZ"]] + [NORTH_BACKDROP_STREET_Y_M]
+    )
+    assert all(item.size_m == (1792.0, 19.0, 0.0) for item in east_west)
+    assert sorted({item.position_m[0] for item in north_south}) == [
+        float(x) for x in document["streetsX"]
     ]
-    assert all(venue_route.closed_loop for venue_route in loops.values())
-    assert all(len(venue_route.waypoints_m) >= 3 for venue_route in loops.values())
-    assert loops["vehicle-ring-inner"].default_speed_mps > loops["ped-loop-0"].default_speed_mps
+    assert all(item.size_m[0] in (19.0, 24.0) for item in north_south)
+
+    # The street of the north backdrop by the page's own measure, across the whole width of the
+    # venue like the avenues of the core. No building stands on it, as on no other street: it runs
+    # between the two rows of the backdrop.
+    [backdrop_street] = [
+        item for item in east_west if item.position_m[1] == NORTH_BACKDROP_STREET_Y_M
+    ]
+    assert backdrop_street.scenery_id == "road-north-backdrop"
+    assert backdrop_street.position_m == (0.0, 431.75, 0.0)
+    for item in roads:
+        for obstacle in binjiang.obstacles:
+            across = (item.size_m[0] + obstacle.size_m[0]) / 2
+            along = (item.size_m[1] + obstacle.size_m[1]) / 2
+            over_building = (
+                abs(item.position_m[0] - obstacle.position_m[0]) < across
+                and abs(item.position_m[1] - obstacle.position_m[1]) < along
+            )
+            assert not over_building, (item.scenery_id, obstacle.obstacle_id)
+
+    # The river: 177 m of water from y = -496.5 to -319.5, across the whole venue; and the two
+    # bridges that carry the streets at x = -240 and x = 240 over it.
+    [river] = [item for item in binjiang.scenery if item.kind == "river"]
+    assert river.position_m == (0.0, -408.0, 0.0)
+    assert river.size_m == (1792.0, 177.0, 0.0)
+    bridges = [item for item in north_south if item.size_m[0] == 24.0]
+    assert sorted(item.position_m[0] for item in bridges) == [-240.0, 240.0]
+    assert all(
+        item.position_m[1] == -408.0 and item.size_m == (24.0, 177.0, 0.0) for item in bridges
+    )
+
+    # The three parks take whole blocks — a block is 160 m by 144 m between the streets' lines,
+    # and a park's lawn is what remains inside the 16 m sidewalks — and a green strip runs along
+    # the river's north bank.
+    greens = sorted(
+        (item.position_m[:2], item.size_m[:2]) for item in binjiang.scenery if item.kind == "green"
+    )
+    assert greens == [
+        ((-160.0, 72.0), (128.0, 112.0)),
+        ((0.0, -304.0), (1792.0, 13.0)),
+        ((0.0, -72.0), (128.0, 112.0)),
+        ((320.0, 72.0), (128.0, 112.0)),
+    ]
+
+    trees = [item for item in binjiang.scenery if item.kind == "tree"]
+    assert len(trees) == len(document["trees"])
+    for tree, (x, z, height, _kind) in zip(trees, document["trees"], strict=True):
+        assert tree.position_m == (x, -z, 0.0)
+        assert tree.size_m[2] == height
 
 
-def test_binjiang_is_a_campus_one_kilometre_wide(binjiang: TwinVenue) -> None:
-    assert binjiang.bounds_m == (0.0, 1000.0, 0.0, 600.0, 0.0, 120.0)
+def test_binjiang_keeps_the_32_loops_of_the_reference_as_routes(binjiang: TwinVenue) -> None:
+    """The page lays 24 loops a walker goes around a block on and 8 loops a car drives on the
+    streets. Each is kept as a closed route through the page's own points."""
+    document = reference_document()
+    routes = {venue_route.route_id: venue_route for venue_route in binjiang.routes}
+
+    assert sorted(routes) == sorted(record["id"] for record in document["routes"])
+    assert len(routes) == 32
+    for record in document["routes"]:
+        venue_route = routes[record["id"]]
+        assert venue_route.closed_loop
+        assert len(venue_route.waypoints_m) == len(record["points"]) == 28
+        assert venue_route.waypoints_m == tuple((x, -z, 0.0) for x, z in record["points"])
+
+    # The first walking loop, by the page's numbers: it rounds the corners of the block between
+    # x = -400 and -240 and z = -288 and -144, 13 m inside the streets' lines.
+    assert routes["walk-00"].waypoints_m[0] == (-256.5, 275.0, 0.0)
+    assert routes["walk-00"].waypoints_m[-1] == (-383.5, 275.0, 0.0)
+    assert routes["road-00"].waypoints_m[0] == (390.0, 290.2, 0.0)
+
+    walking = [venue_route for key, venue_route in routes.items() if key.startswith("walk-")]
+    driving = [venue_route for key, venue_route in routes.items() if key.startswith("road-")]
+    assert (len(walking), len(driving)) == (24, 8)
+    assert min(venue_route.default_speed_mps for venue_route in driving) > max(
+        venue_route.default_speed_mps for venue_route in walking
+    )
+    assert all(1.0 < venue_route.default_speed_mps < 2.0 for venue_route in walking)
+
+
+def test_binjiang_is_bounded_so_that_it_holds_the_backdrop_around_its_core(
+    binjiang: TwinVenue,
+) -> None:
+    """The core of the page is 800 m by 576 m about the origin, as its bounds say. The backdrop
+    buildings stand well outside the core, so the venue's bounds reach beyond them: on each axis
+    as far from the centre as the farthest building or tree of the page, rounded up to a multiple
+    of 64 m, and the same on both sides of the centre."""
+    assert binjiang.bounds_m == (-896.0, 896.0, -768.0, 768.0, 0.0, 128.0)
     assert binjiang.kind is VenueKind.CAMPUS_3D
     assert binjiang.site_boundary == SiteBoundaryConfig()
+    assert binjiang.seed == 261218
+    assert "centre" in binjiang.coordinate_system.origin_note
+
+    min_x, max_x, min_y, max_y, min_z, max_z = binjiang.bounds_m
+    assert (-min_x, max_x, -min_y, max_y) == (896.0, 896.0, 768.0, 768.0)
+    assert min_x < -400.0 and max_x > 400.0 and min_y < -288.0 and max_y > 288.0
+
+    reached_x = [
+        obstacle.position_m[0] + side * obstacle.size_m[0] / 2
+        for obstacle in binjiang.obstacles
+        for side in (-1.0, 1.0)
+    ] + [item.position_m[0] for item in binjiang.scenery if item.kind == "tree"]
+    reached_y = [
+        obstacle.position_m[1] + side * obstacle.size_m[1] / 2
+        for obstacle in binjiang.obstacles
+        for side in (-1.0, 1.0)
+    ] + [item.position_m[1] for item in binjiang.scenery if item.kind == "tree"]
+    assert all(min_x <= value <= max_x for value in reached_x)
+    assert all(min_y <= value <= max_y for value in reached_y)
+    # Nothing reaches the next 64 m out on either axis, and the rectangle 64 m nearer the centre
+    # would leave something outside.
+    assert 832.0 <= max(abs(value) for value in reached_x) < 896.0
+    assert 704.0 <= max(abs(value) for value in reached_y) < 768.0
+    assert min_z == 0.0
+    assert max_z >= max(
+        obstacle.position_m[2] + obstacle.size_m[2] / 2 for obstacle in binjiang.obstacles
+    )
 
 
 # -- 小园区 -------------------------------------------------------------------

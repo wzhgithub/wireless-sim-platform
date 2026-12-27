@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from wsim.contracts.enums import (
     ApplyBoundary,
@@ -24,6 +24,7 @@ from wsim.contracts.enums import (
     JobStatus,
     KnobTargetLevel,
     LinkRole,
+    LoadLevel,
     MaterializedIrKind,
     NodeRole,
     OutOfRangePolicy,
@@ -35,6 +36,12 @@ from wsim.contracts.enums import (
     RunnerState,
     TriggerKind,
 )
+
+if TYPE_CHECKING:
+    # A ``Constellation`` is a document apart from the ``ScenarioSpec`` (ADR-0015) and is defined
+    # beside the models of the twin, which import this module: it is named here as a string and
+    # bound to the ``BuildPlan`` at the foot of ``wsim.contracts.constellation``.
+    from wsim.contracts.constellation import Constellation
 
 
 class FrozenModel(BaseModel):
@@ -138,12 +145,42 @@ class NodeProfile(FrozenModel):
     interfaces: tuple[RadioInterfaceSpec, ...] = Field(min_length=1)
 
 
+class OrbitSlot(FrozenModel):
+    """Which ``Satellite Node`` of a ``Constellation`` a node is: its place in an ``Orbital Shell``.
+
+    The shell is named by ``shell_id``, and the satellite by its plane and its place in that plane,
+    both counted from zero. Where that satellite is at each simulation time follows from the
+    shell's own numbers and nothing else (ADR-0015, "Ephemerides").
+    """
+
+    shell_id: str = Field(min_length=1)
+    plane_index: int = Field(ge=0)
+    satellite_index: int = Field(ge=0)
+
+
 class HeterogeneousNodeSpec(FrozenModel):
     node_id: str = Field(min_length=1)
     profile_id: str = Field(min_length=1)
     subnet_ids: tuple[str, ...] = ()
     position_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
     metadata: dict[str, str] = Field(default_factory=dict)
+    # Non-Terrestrial Networks (ADR-0015). While it is ``None`` the field is left out of what the
+    # node writes, so that a node written before satellites keeps its digest.
+    orbit: OrbitSlot | None = None
+    """The satellite of the scenario's ``Constellation`` this node is.
+
+    ``None`` for a node on the ground. A node that claims a satellite has no place of its own: its
+    ``position_m`` stays at the origin and the engine takes its place from its ``Orbit``.
+    """
+
+    @model_serializer(mode="wrap")
+    def _leave_out_an_orbit_the_node_does_not_claim(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> Any:
+        written = handler(self)
+        if self.orbit is None and isinstance(written, dict):
+            written.pop("orbit", None)
+        return written
 
 
 class LogicalLinkSpec(FrozenModel):
@@ -343,6 +380,18 @@ class ScenarioPreset(FrozenModel):
     remove_ids: dict[str, tuple[str, ...]] = Field(default_factory=dict)
 
 
+class GroundOrigin(FrozenModel):
+    """Where the origin of a scenario's positions stands on Earth.
+
+    The engine reads a node's ``position_m`` in the frame of a place — metres from the origin,
+    ``x`` to the east, ``y`` to the north and ``z`` up — and this says which place. The Earth is a
+    sphere of 6,371 km, as in TR 38.811.
+    """
+
+    latitude_deg: float = Field(ge=-90.0, le=90.0)
+    longitude_deg: float = Field(ge=-180.0, le=180.0)
+
+
 class ScenarioSpec(FrozenModel):
     scenario_id: str = Field(min_length=1)
     version: str = "1.0.0"
@@ -363,6 +412,71 @@ class ScenarioSpec(FrozenModel):
     remove_ids: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     output_level: OutputLevel = OutputLevel.SAMPLED_TRACE
     base_seed: int = 42
+    # Data Origin (ADR-0016). The field has a default, and is left out of what a scenario writes
+    # while it is ``False`` (by the serializer below), so that a scenario written before it reads
+    # as it did and keeps the digest it had.
+    requires_sionna_rt: bool = False
+    """Whether the scenario requires Sionna RT to compute its channel.
+
+    ``False`` unless set: the scenario compiles on every host, and each of its channel traces is
+    computed by the tracer its binding names. ``True`` says the scenario requires Sionna RT. The
+    compiler then checks that the host has it, as it checks the primitives the scenario requires,
+    and refuses the scenario where Sionna RT is absent; nothing of it falls back to the built-in
+    ray caster there. On a host that has Sionna RT nothing is rewritten either: a trace is
+    computed by the tracer the scenario binds, and the Sionna RT adapter traces with Sionna RT by
+    its own default.
+    """
+    # Non-Terrestrial Networks (ADR-0015). The fields are left out of what a scenario writes while
+    # they are ``None``, as the run manifest leaves out its ``constellation_ref``, so that a
+    # scenario written before satellites keeps the digest it had.
+    constellation_ref: str | None = Field(default=None, pattern=r"\S")
+    """The ``Constellation`` the scenario was made with, as ``constellation_id@version``.
+
+    ``None`` for a scenario on the ground. The constellation is a document apart from the scenario,
+    as a ``Twin Venue`` is; the compiler resolves the reference and writes the document on the
+    ``BuildPlan``. A scenario that declares a ``Satellite Node`` must name one.
+    """
+    ground_origin: GroundOrigin | None = None
+    """Where the origin of the scenario's ``position_m`` stands on Earth.
+
+    ``None`` stands for the assumed place of the park — near 30° north and 120° east — which is
+    where the venues of the twin are taken to stand (ADR-0015, "The ground"). A satellite scenario
+    says so when it uses another place.
+    """
+    doppler_residual_hz: float | None = Field(default=None, allow_inf_nan=False)
+    """What remains of the ``Carrier Doppler Shift`` on a ``Service Link`` after the terminal has
+    compensated it, in hertz.
+
+    ``None`` is zero: the terminal compensates the shift exactly. The value is a quantity a
+    ``Control Policy Plugin`` reads beside the shift itself, as the observable
+    ``satellite_carrier_doppler_residual_hz`` (ADR-0015, "Delay and Doppler"); it changes nothing
+    the engine computes.
+    """
+    # The Load Level (Q37). The field has a default, and is left out of what a scenario writes
+    # while it is ``None`` (by the serializer below), so that a scenario written before it reads
+    # as it did and keeps the digest it had.
+    load_level: LoadLevel | None = None
+    """The ``Load Level`` the scenario's traffic was built for, when it states one (Q37); ``None``
+    when it does not. The engine does not read it: it scales nothing, and a preset that offers
+    several levels builds a scenario for each."""
+
+    @model_serializer(mode="wrap")
+    def _leave_out_what_a_scenario_does_not_name(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> Any:
+        written = handler(self)
+        if isinstance(written, dict):
+            if not self.requires_sionna_rt:
+                written.pop("requires_sionna_rt", None)
+            if self.constellation_ref is None:
+                written.pop("constellation_ref", None)
+            if self.ground_origin is None:
+                written.pop("ground_origin", None)
+            if self.doppler_residual_hz is None:
+                written.pop("doppler_residual_hz", None)
+            if self.load_level is None:
+                written.pop("load_level", None)
+        return written
 
 
 class ExperimentSpec(FrozenModel):
@@ -396,6 +510,24 @@ class BuildPlan(FrozenModel):
     scoped_knob_owners: dict[str, str] = Field(default_factory=dict)
     scoped_blackboard_owners: dict[str, str] = Field(default_factory=dict)
     confidence_level: ConfidenceLevel = ConfidenceLevel.MODEL_ASSUMPTION
+    # Non-Terrestrial Networks (ADR-0015). Left out of what a plan writes while it is ``None``.
+    constellation: Constellation | None = None
+    """The ``Constellation`` the scenario named, as the compiler resolved it.
+
+    ``None`` for a plan made on the ground. A plan carries the whole document and not only its
+    reference, so that a run made from the plan — or reproduced from it — is made under the sky
+    it was compiled under, whatever a preset says later. The constellation does not widen the
+    ``ScenarioSpec``: it is a document apart, and this is where the two meet.
+    """
+
+    @model_serializer(mode="wrap")
+    def _leave_out_a_constellation_the_plan_does_not_carry(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> Any:
+        written = handler(self)
+        if self.constellation is None and isinstance(written, dict):
+            written.pop("constellation", None)
+        return written
 
 
 # ---------------------------------------------------------------------------
@@ -490,6 +622,27 @@ class SimulationRunOutput(FrozenModel):
     warnings: tuple[str, ...] = ()
 
 
+Tracer = Literal["sionna_rt", "builtin_ray_caster", "measured", "estimate"]
+"""Who computed a channel trace or a ``Coverage Field`` — its ``Data Origin`` (ADR-0016): Sionna
+RT, the built-in ray caster, a measurement, or an estimate by a model."""
+
+
+class PolicyModelRecord(FrozenModel):
+    """The device a ``Control Policy Plugin`` that computes with a model ran on (ADR-0016).
+
+    A policy says it computes with a model by offering ``bind_device``; the platform then hands it
+    the device the host has — CUDA where PyTorch reports it, the CPU elsewhere — and records here
+    what it handed.
+    """
+
+    device: str = Field(min_length=1)
+    """Where the policy's batch was computed: ``cuda:0`` or ``cpu``."""
+    backend: str = Field(min_length=1)
+    """What computed it there: ``torch-cuda``, ``torch-cpu`` or ``numpy``."""
+    model_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    """The content digest of the weights the policy computed with, when it declares one."""
+
+
 class RunManifest(FrozenModel):
     run_id: str = Field(min_length=1)
     scenario_id: str = Field(min_length=1)
@@ -530,6 +683,50 @@ class RunManifest(FrozenModel):
     """
     window_ms: int = Field(default=100, gt=0)
     """Length of the statistics windows the playback aggregates a run into, in milliseconds."""
+    # Non-Terrestrial Networks (ADR-0015). While it is ``None`` the field is left out of what the
+    # manifest writes — by the serializer below, and not by ``Field(exclude_if=...)``, which only
+    # pydantic 2.12 and later understand where the project declares 2.10 — so that a manifest
+    # recorded before satellites is written back as it was.
+    constellation_ref: str | None = Field(default=None, pattern=r"\S")
+    """The ``Constellation`` the run was made with, as ``constellation_id@version``.
+
+    ``None`` for a run on the ground. The constellation itself is a document apart from the
+    scenario, as a ``Twin Venue`` is, and is not written into the manifest.
+    """
+    # Data Origin (ADR-0016). Every field below has a default, so that a manifest recorded
+    # before it existed reads as it always did.
+    tracers: tuple[Tracer, ...] = ()
+    """Who computed the channel traces the run used, each once, in alphabetical order.
+
+    A run that used no channel trace computes its channel from its propagation model, and
+    says ``estimate``. Empty only on a manifest recorded before this was written, or on that of
+    a failed run whose traces could not be read, which the run's error says.
+    """
+    tracer_fallback_reasons: tuple[str, ...] = ()
+    """Why a trace the scenario asked of Sionna RT was computed by the built-in ray caster
+    instead, each reason once, in alphabetical order; empty when no trace fell back.
+
+    The reasons are those of ``plugins_examples.sionna_rt_adapter``: Sionna RT not installed on
+    the host, unable to trace the scene, or finding no path for a link of it. An invocation that
+    switched Sionna RT off asked for the built-in ray caster, and is not a fallback.
+    """
+    # Batched AI inference (ADR-0016). Added with a default, so that a manifest recorded before it
+    # existed reads as a run that scheduled no such policy.
+    model_policies: dict[str, PolicyModelRecord] = Field(default_factory=dict)
+    """``"plugin_id@version"`` -> the device each ``Control Policy Plugin`` that computes with a
+    model ran on, and the digest of the weights it ran.
+
+    Empty for a run that scheduled none.
+    """
+
+    @model_serializer(mode="wrap")
+    def _leave_out_a_constellation_the_run_does_not_name(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> Any:
+        written = handler(self)
+        if self.constellation_ref is None and isinstance(written, dict):
+            written.pop("constellation_ref", None)
+        return written
 
 
 class JobRecord(FrozenModel):

@@ -1,7 +1,7 @@
 """Where the ``ns-3 + 5G-LENA`` engine runs, and how it is invoked.
 
 The engine is one program, ``wsim-lena-runner``, and speaks the same control protocol wherever
-it runs; only the command that starts it differs.
+it runs; only the way it is reached differs.
 
 * **Binary mode** runs a ``wsim-lena-runner`` installed on this host.
 * **Docker mode** runs an image pinned by digest through ``docker run``. The container gets no
@@ -9,6 +9,11 @@ it runs; only the command that starts it differs.
   run's input directory, read-only, and its output directory, writable. It is never pulled: an
   image reference that is not present on the host is reported as unavailable, so a run cannot
   change with a registry.
+* **Service mode** starts nothing. It reaches the engine service (ADR-0016), which runs beside the
+  gateway and serves many runs at once, each in a runner process of its own, over a socket file
+  in a work directory that the gateway and the service both mount. :mod:`wsim.engine_lena.service`
+  is the gateway's side of that conversation. A run's directory is made under that work directory,
+  where the service reads it.
 
 Commands are always built as argument lists and started without a shell, so no path, node id or
 plan content can ever be interpreted as shell syntax. A path that reaches a command line may
@@ -54,6 +59,10 @@ CONTAINER_RUNNER_PATH = "/usr/local/bin/wsim-lena-runner"
 
 #: Every container the adapter starts is named with this prefix and the run's id.
 CONTAINER_NAME_PREFIX = "wsim-lena-"
+
+#: Where, under the work directory of the engine service, the run directories are made in
+#: service mode.
+SERVICE_RUNS_DIR_NAME = "runs"
 
 #: The two architectures the engine image is built for.
 SUPPORTED_PLATFORMS: frozenset[str] = frozenset({"linux/amd64", "linux/arm64"})
@@ -142,8 +151,9 @@ def container_name(run_id: str) -> str:
 class LenaBackendConfig:
     """How the ``ns-3 + 5G-LENA`` engine is reached, and how long it may take to answer.
 
-    Build one with :meth:`binary` or :meth:`docker`. Every field is validated when the object is
-    created; the first problem raises :class:`SchemaValidationError`. Instances are immutable.
+    Build one with :meth:`binary`, :meth:`docker` or :meth:`service`: exactly one of the three ways.
+    Every field is validated when the object is created; the first problem raises
+    :class:`SchemaValidationError`. Instances are immutable.
 
     Whether the engine *is* installed is not checked here: a configuration may be built before
     the engine is, and :func:`probe_lena_backend` is what reports whether a host can run it.
@@ -153,6 +163,11 @@ class LenaBackendConfig:
     binary_path: Path | None = None
     #: Digest-pinned image reference, ``name[:tag]@sha256:<64 hex>`` (Docker mode).
     image_ref: str | None = None
+    #: The socket file of the engine service, an absolute path (service mode).
+    service_socket: Path | None = None
+    #: The work directory the gateway and the engine service both mount, an absolute path on this
+    #: host, which is the same path inside the service (service mode).
+    service_work_dir: Path | None = None
     #: Image platform to run; one of the two architectures the image is built for.
     platform: str = DEFAULT_PLATFORM
     #: The ``docker`` client executable.
@@ -169,12 +184,23 @@ class LenaBackendConfig:
     command_timeouts: Mapping[str, float] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
-        if (self.binary_path is None) == (self.image_ref is None):
+        ways = [
+            name
+            for name, given in (
+                ("binary_path", self.binary_path is not None),
+                ("image_ref", self.image_ref is not None),
+                ("service_socket", self.service_socket is not None),
+            )
+            if given
+        ]
+        if len(ways) != 1:
             raise _invalid(
-                "binary_path",
-                "give exactly one of binary_path and image_ref"
-                if self.binary_path is None
-                else "binary_path and image_ref are mutually exclusive",
+                ways[0] if ways else "binary_path",
+                "give exactly one of binary_path, image_ref and service_socket: the engine is"
+                " reached in one way"
+                if not ways
+                else " and ".join(ways)
+                + " name the engine at once: the engine is reached in one way",
             )
         if self.image_ref is not None and _IMAGE_REFERENCE.fullmatch(self.image_ref) is None:
             raise _invalid(
@@ -194,9 +220,45 @@ class LenaBackendConfig:
         _check_path("docker_path", self.docker_path)
         if self.workspace_root is not None:
             _check_path("workspace_root", self.workspace_root, absolute=True)
+        if self.service_socket is not None:
+            self._check_service()
+        elif self.service_work_dir is not None:
+            raise _invalid(
+                "service_work_dir",
+                "service_work_dir is given with service_socket: it is the work directory the"
+                " gateway and the engine service both mount",
+            )
         _check_duration("timeout_s", self.timeout_s)
         _check_duration("terminate_grace_s", self.terminate_grace_s, allow_zero=True)
         self._check_command_timeouts()
+
+    def _check_service(self) -> None:
+        """The engine service is named by its socket and by the work directory both mount."""
+        _check_path("service_socket", self.service_socket, absolute=True)
+        if self.service_work_dir is None:
+            raise _invalid(
+                "service_work_dir",
+                "the engine service is named by its socket and by the work directory the gateway"
+                " and the service both mount",
+            )
+        _check_path("service_work_dir", self.service_work_dir, absolute=True)
+        work_dir = self.service_work_dir.resolve()
+        if self.workspace_root is None:
+            # The run directories have to be where the service reads them.
+            object.__setattr__(
+                self, "workspace_root", self.service_work_dir / SERVICE_RUNS_DIR_NAME
+            )
+            return
+        if not self.workspace_root.resolve().is_relative_to(work_dir) or (
+            self.workspace_root.resolve() == work_dir
+        ):
+            raise _invalid(
+                "workspace_root",
+                "the run directories of the engine service are made inside its work directory",
+                workspace_root=str(self.workspace_root),
+                service_work_dir=str(self.service_work_dir),
+            )
+        object.__setattr__(self, "workspace_root", self.workspace_root.resolve())
 
     def _check_command_timeouts(self) -> None:
         if not isinstance(self.command_timeouts, Mapping):
@@ -224,9 +286,24 @@ class LenaBackendConfig:
         """Run an engine image that is pinned by digest and already present on the host."""
         return cls(image_ref=image_ref, platform=platform, **overrides)
 
+    @classmethod
+    def service(
+        cls, socket: Path | str, work_dir: Path | str, **overrides: Any
+    ) -> LenaBackendConfig:
+        """Reach the engine service on its ``socket``, over the work directory ``work_dir``.
+
+        ``work_dir`` is the directory the gateway and the engine service both mount (ADR-0016).
+        The run directories are made under it, in a directory named ``runs``, unless
+        ``workspace_root`` names another directory inside it.
+        """
+        return cls(service_socket=Path(socket), service_work_dir=Path(work_dir), **overrides)
+
     @property
     def mode(self) -> str:
-        """Which of the two modes this configuration selects: ``"docker"`` or ``"binary"``."""
+        """Which of the three ways this configuration selects: ``"service"``, ``"docker"`` or
+        ``"binary"``."""
+        if self.service_socket is not None:
+            return "service"
         return "docker" if self.image_ref is not None else "binary"
 
     def timeout_for(self, command: str) -> float:
@@ -334,10 +411,18 @@ def engine_digest(config: LenaBackendConfig) -> str:
     """What identifies the engine build a run of ``config`` uses, as ``sha256:<hex>``.
 
     In Docker mode it is the digest the image reference is pinned by; in binary mode it is the
-    digest of the executable's content.
+    digest of the executable's content; in service mode it is the digest of the engine program
+    the service starts every run from, which the service reports when it is asked what it is.
 
-    @raises EngineUnavailableError: in binary mode, when the executable cannot be read.
+    @raises EngineUnavailableError: in binary mode, when the executable cannot be read; in service
+        mode, when the service cannot be reached or cannot read its engine program.
     """
+    if config.service_socket is not None:
+        # The ping is built on the configuration, so it is imported here and not at the top.
+        from wsim.engine_lena.service import ping_engine_service
+
+        assert config.service_socket is not None  # a validated configuration has it in this mode
+        return ping_engine_service(config.service_socket).engine_digest
     if config.image_ref is not None:
         return _SHA256_PREFIX + config.image_ref.rsplit("@", 1)[1].removeprefix(_SHA256_PREFIX)
     binary = config.binary_path
@@ -399,6 +484,8 @@ def _static_status(config: LenaBackendConfig) -> EngineBackendStatus | None:
     ``None`` when nothing visible keeps it from running; whether it then answers is for the
     handshake to say.
     """
+    if config.service_socket is not None:
+        return _service_status(config)
     if config.binary_path is not None:
         binary = config.binary_path
         if not binary.exists():
@@ -421,6 +508,20 @@ def _static_status(config: LenaBackendConfig) -> EngineBackendStatus | None:
         if _DOCKER_DAEMON_SILENT in stderr:
             return _unavailable(config, "docker_daemon_unreachable")
         return _unavailable(config, "docker_image_not_found")
+    return None
+
+
+def _service_status(config: LenaBackendConfig) -> EngineBackendStatus | None:
+    """Why the engine service of ``config`` cannot be reached, when nothing is started.
+
+    The service is asked what it is, which starts no run: a backend is reported available only
+    when the engine service answers.
+    """
+    assert config.service_socket is not None  # a validated configuration has it in this mode
+    try:
+        engine_digest(config)  # which asks the service what it is
+    except EngineUnavailableError as error:
+        return _unavailable(config, str(error.details.get("reason", "engine_service_unreachable")))
     return None
 
 
@@ -524,6 +625,7 @@ __all__ = [
     "DOCKER_CLI_TIMEOUT_S",
     "SEED_HIGHEST",
     "SEED_LOWEST",
+    "SERVICE_RUNS_DIR_NAME",
     "SUPPORTED_PLATFORMS",
     "LenaBackendConfig",
     "build_binary_command",

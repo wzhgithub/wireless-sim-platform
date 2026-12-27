@@ -90,6 +90,21 @@ describe("the host page", () => {
     ])
   })
 
+  it("sets its three short blocks side by side, inside one card", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveHostStatus(gateway)
+    renderHostPage(gateway)
+
+    await waitFor(() => expect(statValue("排队中的作业")).toBe("2"))
+    // One card holds what the host is, what it is doing and what it allows at once: three short
+    // blocks do not ask for three cards.
+    const cardOf = (label: string): Element | null => screen.getByText(label).closest("section")!.closest(".shadow-card")
+    const card = cardOf("主机架构")
+    expect(card).not.toBeNull()
+    expect(cardOf("排队中的作业")).toBe(card)
+    expect(cardOf("同时执行的作业数上限")).toBe(card)
+  })
+
   it("says it is loading before the first answer arrives", async () => {
     const gateway = new FakeGateway(fakeUser())
     serveHostStatus(gateway)

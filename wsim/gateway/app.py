@@ -30,6 +30,7 @@ gateway contract::
     GET  /api/v1/runs/{run_id}/packet-trace         one page of the run's packet records
     GET  /api/v1/runs/{run_id}/charts               the two charts' data, computed on the host
     GET  /api/v1/runs/{run_id}/control-decisions    the control policies' decisions, paged
+    GET  /api/v1/runs/{run_id}/satellite-curves     the curves of its satellite passes (ADR-0015)
     GET  /api/v1/runs/{run_id}/files/{artifact}     a raw file of the run (ETag = its checksum)
     GET  /api/v1/host/status                how busy the host is, for any signed-in user
     POST /api/v1/assets                     upload and ingest a raw export (201; multipart)
@@ -46,7 +47,9 @@ The routes of the Digital Twin (ADR-0013) are in three modules of their own, eac
 its routes: the twin's venues, scenes, sessions, live edits, playback and analyses
 (``wsim.gateway.twin_routes``, under ``/api/v1/twin``); the Realtime Ingest over HTTP and
 WebSocket (``wsim.gateway.realtime_routes``, under ``/api/v1/realtime``); and the administrator's
-control of the job scheduler (``wsim.gateway.scheduler_routes``, under ``/api/v1/admin``).
+control of the job scheduler (``wsim.gateway.scheduler_routes``, under ``/api/v1/admin``). The
+Constellation View's data (ADR-0015) is in a module of its own too
+(``wsim.gateway.constellation_routes``, under ``/api/v1/constellations``).
 
 Credentials
 -----------
@@ -85,7 +88,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -136,9 +139,11 @@ from wsim.contracts.gateway_api import (
     RunChartsResponse,
     RunSummary,
 )
+from wsim.engine_lena import LenaBackendConfig
 from wsim.gateway import identity, listings, results
 from wsim.gateway.assets import DEFAULT_MAX_UPLOAD_BYTES, assets_router
 from wsim.gateway.console import add_console, add_security_headers, default_console_directory
+from wsim.gateway.constellation_routes import constellation_router
 from wsim.gateway.realtime_routes import realtime_router
 from wsim.gateway.scheduler_routes import scheduler_router
 from wsim.gateway.service import GatewayService
@@ -256,6 +261,8 @@ def create_gateway_app(
     max_job_workers: int = 2,
     console_dir: Path | str | None = None,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+    lena_config: LenaBackendConfig | None = None,
+    lena_engine_factory: Callable[[], Any] | None = None,
 ) -> FastAPI:
     """Build the Remote Job Gateway application.
 
@@ -263,7 +270,10 @@ def create_gateway_app(
     ``None`` for the host's default (``$WSIM_STORE_ROOT``, else ``./wsim-store``). A complete
     ``service`` may be supplied instead; the application then serves it but does not close it.
     The remaining arguments describe the compute host to remote clients (see
-    :class:`~wsim.gateway.GatewayService`). ``console_dir`` is the directory the Web Console's
+    :class:`~wsim.gateway.GatewayService`). ``lena_config`` and ``lena_engine_factory`` say how
+    the containerized ``ns-3 + 5G-LENA`` engine is reached on this host, and reach the service
+    the application builds itself; neither applies to a ``service`` supplied. ``console_dir`` is
+    the directory the Web Console's
     build products live in (:data:`~wsim.gateway.console.CONSOLE_DIRECTORY_NAME`'s ``web/`` next
     to the ``wsim`` package when not given): when it exists the application serves it at the root
     (see :mod:`wsim.gateway.console`), and when it does not the application serves no front end.
@@ -279,6 +289,8 @@ def create_gateway_app(
             gpu_worker_slots=gpu_worker_slots,
             gpu_model=gpu_model,
             max_job_workers=max_job_workers,
+            lena_config=lena_config,
+            lena_engine_factory=lena_engine_factory,
         )
 
     @asynccontextmanager
@@ -313,6 +325,9 @@ def create_gateway_app(
     app.include_router(
         scheduler_router(service, resolve_user=resolve_user, bearer_token=_bearer_token)
     )
+    # The Constellation View (ADR-0015): the places of a constellation's satellites over a span of
+    # time, from the engine's own mathematics of orbits.
+    app.include_router(constellation_router(resolve_user=resolve_user, bearer_token=_bearer_token))
     _guard_documentation(app, service)
     add_security_headers(app)
     add_console(app, default_console_directory() if console_dir is None else Path(console_dir))
@@ -545,6 +560,18 @@ def _router(service: GatewayService) -> APIRouter:
         browser never loads the trace itself."""
         _visible_run(service, actor, run_id)
         return results.charts(service.store, service.store.get_run_manifest(run_id))
+
+    @router.get(
+        "/runs/{run_id}/satellite-curves",
+        response_model=results.SatelliteCurvesResponse,
+        summary="The curves of a run's satellite passes, read from its event trace",
+    )
+    def get_satellite_curves(run_id: str, actor: IdentifiedUser) -> results.SatelliteCurvesResponse:
+        """What each node on the ground traced of each satellite it was linked to, at every
+        refresh of the engine's coupling: one series per pair, in time order. A run on the ground
+        traced none, and this is a 404."""
+        _visible_run(service, actor, run_id)
+        return results.satellite_curves(service.store, service.store.get_run_manifest(run_id))
 
     @router.get(
         "/runs/{run_id}/control-decisions",

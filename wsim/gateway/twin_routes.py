@@ -40,9 +40,14 @@ Routes
     GET    /api/v1/twin/runs/{run_id}/playback/meta      the first tier of the playback
     GET    /api/v1/twin/runs/{run_id}/playback/frames    the second tier, one page
     GET    /api/v1/twin/runs/{run_id}/playback/detail    the third tier, one node in one window
+    GET    /api/v1/twin/runs/{run_id}/resources          each station's granted and carried
+                                                          blocks over the run, and its handovers
     GET    /api/v1/twin/runs/{run_id}/export?format=csv|json
     GET    /api/v1/twin/runs/{run_id}/correlation
-    POST   /api/v1/twin/coverage  ·  /coverage/delta  ·  /coverage/bias-regression
+    POST   /api/v1/twin/coverage[?calibrated=true]     a field, as computed or calibrated
+    POST   /api/v1/twin/coverage/delta
+    POST   /api/v1/twin/coverage/bias-regression        fit a field to one walk the venue ships
+    POST   /api/v1/twin/coverage/calibration            calibrate a field against every walk
     POST   /api/v1/twin/compare  ·  /recommend-stations
     GET    /api/v1/twin/algorithms
     POST   /api/v1/twin/algorithms/run  ·  /algorithms/compare  ·  /algorithms/register
@@ -50,6 +55,7 @@ Routes
     GET    /api/v1/twin/terminology  ·  POST the same
     GET    /api/v1/twin/terminology/{profile_id}?version=…
     GET    /api/v1/twin/engines
+    GET    /api/v1/twin/tracers                       this host's tracers and coverage default
     GET    /api/v1/twin/pipeline/events?job_id=…&run_id=…&trace_id=…
     GET    /api/v1/twin/pipeline/events/export?format=csv|json[&job_id=…&run_id=…&trace_id=…]
 """
@@ -66,6 +72,7 @@ from pydantic import Field
 from wsim.contracts import (
     JobResponse,
     PluginManifest,
+    ResourceNotFoundError,
 )
 from wsim.contracts.enums import VenueKind
 from wsim.contracts.errors import SchemaValidationError
@@ -99,6 +106,7 @@ from wsim.contracts.twin import (
     CorrelationAnalysisResponse,
     CoverageDeltaResponse,
     CoverageFieldResponse,
+    CoverageMethod,
     JobStageEvent,
     PlaybackDetailResponse,
     PlaybackFramesPage,
@@ -116,13 +124,21 @@ from wsim.gateway.twin import TwinEstimateResponse, TwinRestoreSiteResponse
 from wsim.gateway.twin_analysis import CompareRunsRequest, CoverageDeltaRequest
 from wsim.store.identity import UserRecord
 from wsim.twin.compare import CompareRunsResponse
+from wsim.twin.coverage import CoverageCalibration
 from wsim.twin.pipeline import DataDictionary
-from wsim.twin.replay import MAX_WINDOW_MS
+from wsim.twin.replay import (
+    MAX_WINDOW_MS,
+    RunResourcesResponse,
+    StationResourcesResponse,
+)
 
 __all__ = [
     "AlgorithmCompareRequest",
     "AlgorithmRegisterRequest",
     "GltfUploadResponse",
+    "HostTracersResponse",
+    "RunResourcesResponse",
+    "StationResourcesResponse",
     "twin_router",
 ]
 
@@ -145,12 +161,39 @@ class AlgorithmCompareRequest(TwinFrozenModel):
     """One set of parameters, given to every algorithm."""
 
 
+class CoverageCalibrationRequest(TwinFrozenModel):
+    """A request for the ``Calibration`` of a coverage field against every walk its venue ships."""
+
+    venue_id: str = Field(min_length=1)
+    venue_version: str = Field(min_length=1)
+    """The version of the venue whose walks calibrate the field."""
+    field_id: str = Field(min_length=1)
+    """A field the gateway computed and keeps, or a ray field the venue ships."""
+
+
 class AlgorithmRegisterRequest(TwinFrozenModel):
     """A request to register an algorithm while the platform runs: its manifest, and where its
     plugin class is found as ``module:Class`` when the manifest's entrypoint does not say."""
 
     manifest: PluginManifest
     entrypoint: str = ""
+
+
+class HostTracersResponse(TwinFrozenModel):
+    """What this host computes a channel or a ``Coverage Field`` with (Data Origin, ADR-0016).
+
+    The console reads it to say, beside a field or a run, whether Sionna RT was to be had on the
+    host, and what a request that names no tracer is answered by.
+    """
+
+    tracers: tuple[CoverageMethod, ...]
+    """The tracers installed here, in alphabetical order; the built-in ray caster is always one."""
+    default_coverage_method: CoverageMethod
+    """Who traces a ``Coverage Field`` whose request names no tracer on this host."""
+    gpu_model: str | None = None
+    """The GPU PyTorch reports on this host, as the health answer names it; ``None`` without one."""
+    cuda_version: str | None = None
+    """The CUDA version PyTorch reports; ``None`` without one."""
 
 
 def twin_router(
@@ -430,6 +473,29 @@ def twin_router(
             actor, run_id, window_idx=window_idx, node_id=node_id, window_ms=window_ms
         )
 
+    @router.get(
+        "/runs/{run_id}/resources",
+        response_model=RunResourcesResponse,
+        summary="What each station of a run was granted and carried, and the run's handovers",
+    )
+    def run_resources(run_id: str, actor: Actor) -> RunResourcesResponse:
+        folded = analyses.folded(run_id, analyses.visible_run(actor, run_id))
+        return RunResourcesResponse(
+            run_id=run_id,
+            handover_count=len(folded.handovers),
+            stations=tuple(
+                StationResourcesResponse(
+                    node_id=station.node_id,
+                    prb_granted=station.prb_granted,
+                    prb_available=station.prb_available,
+                    resource_utilisation=min(station.resource_utilisation, 1.0),
+                    payload_delivered_bytes=station.payload_delivered_bytes,
+                    carrying_efficiency_bytes_per_prb=station.carrying_efficiency_bytes_per_prb,
+                )
+                for station in folded.resources()
+            ),
+        )
+
     @router.get("/runs/{run_id}/export", summary="A run's playback as CSV or JSON")
     def export_run(
         run_id: str,
@@ -474,13 +540,51 @@ def twin_router(
         body: CoverageRecomputeRequest,
         session_id: str | None = Query(default=None, min_length=1),
         bundle_id: str | None = Query(default=None, min_length=1),
+        calibrated: bool = Query(default=False),
     ) -> CoverageFieldResponse:
         """The reference-signal power over a grid, from the stations of one of the venue's scenes
         (named by ``?session_id=`` or ``?bundle_id=``; else the first the platform ships). An
-        estimate by a link budget, labelled with who traced it."""
-        return analyses.coverage_field(
+        estimate by a link budget, labelled with who traced it.
+
+        With ``?calibrated=true`` the field is answered with its ``Calibration`` against the
+        venue's walks applied — fitted now if the gateway holds none for it yet, and otherwise the
+        one it holds, so that switching the calibration on and off fits nothing again. The field
+        says which it is in ``source``. A venue that has not been measured cannot be asked for a
+        calibrated field: the refusal says the venue is not calibrated.
+        """
+        field = analyses.coverage_field(
             actor, body.venue_id, body.grid, session_id=session_id, bundle_id=bundle_id
         )
+        if not calibrated:
+            return field
+        venue = twin.get_venue(actor, field.venue_id, field.venue_version).venue
+        return analyses.coverage.calibrated_field(field, venue, _document_reader(service))
+
+    @router.post(
+        "/coverage/calibration",
+        response_model=CoverageCalibration,
+        summary="The Calibration of a coverage field against its venue's walks",
+    )
+    def coverage_calibration(actor: Actor, body: CoverageCalibrationRequest) -> CoverageCalibration:
+        """Calibrate a field against every walk the venue ships, all but the last of them fitted
+        on and the last held out, and say what the calibration is: the fit with the error before
+        it, its error on the readings it was fitted on and its ``Hold-out Error``; what stands
+        behind the field and behind the readings; and whether the readings are a measurement or
+        synthetic reference data. A venue that ships no walk is answered as not calibrated. The
+        field must be the venue's own: the walks of one venue are not fitted to a field of
+        another, and such a request is not found, as a session of another venue is."""
+        venue = twin.get_venue(actor, body.venue_id, body.venue_version).venue
+        read = _document_reader(service)
+        field = analyses.coverage.field_of(body.field_id)
+        if field is None:
+            field = analyses.coverage.shipped_field_of(venue, body.field_id, read)
+        if field is None:
+            raise ResourceNotFoundError(
+                f"coverage field field_id={body.field_id!r} is not registered",
+                details={"field_id": body.field_id},
+            )
+        _refuse_a_field_of_another_venue(field, body.venue_id)
+        return analyses.coverage.calibrate(field, venue, read)
 
     @router.post(
         "/coverage/delta",
@@ -493,9 +597,20 @@ def twin_router(
     @router.post(
         "/coverage/bias-regression",
         response_model=BiasRegressionResponse,
-        summary="Fit a field to a measured walk and correct it by the fit",
+        summary="Fit a field to one walk the venue ships and correct it by the fit",
     )
     def bias_regression(actor: Actor, body: BiasRegressionRequest) -> BiasRegressionResponse:
+        """One named walk against the field: the last third of its readings is held out of the
+        fit, and the answer carries the errors before and after it on them. To calibrate a field
+        against every walk the venue ships, walk by walk, ask ``/coverage/calibration``.
+
+        The field must be the venue's own, as for the calibration against every walk: the walk
+        of one venue is not fitted to a field the gateway keeps of another venue, and such a
+        request is not found. A field the venue ships is read from the venue's own documents, so
+        it is the venue's by construction."""
+        kept = analyses.coverage.field_of(body.field_id)
+        if kept is not None:
+            _refuse_a_field_of_another_venue(kept, body.venue_id)
         return analyses.fit_measured_bias(actor, body)
 
     @router.post(
@@ -611,6 +726,19 @@ def twin_router(
         return EngineBackendListResponse(backends=service.engine_backends())
 
     @router.get(
+        "/tracers",
+        response_model=HostTracersResponse,
+        summary="Tracers of this host, and its default for a coverage field",
+    )
+    def tracers(_: Actor) -> HostTracersResponse:
+        return HostTracersResponse(
+            tracers=service.tracers,
+            default_coverage_method=service.default_coverage_method,
+            gpu_model=service.health().gpu_model,
+            cuda_version=service.cuda_version,
+        )
+
+    @router.get(
         "/pipeline/events",
         response_model=list[JobStageEvent],
         summary="Call records of the job pipeline",
@@ -647,6 +775,23 @@ def twin_router(
 # ---------------------------------------------------------------------------
 # Pieces of the routes
 # ---------------------------------------------------------------------------
+
+
+def _refuse_a_field_of_another_venue(field: CoverageFieldResponse, venue_id: str) -> None:
+    """Refuse a field that is not of ``venue_id``: a venue's walks are fitted to a field of that
+    venue alone, and a request that names another venue's field is not found, as a session of
+    another venue is."""
+    if field.venue_id != venue_id:
+        raise ResourceNotFoundError(
+            f"coverage field field_id={field.field_id!r} is not in venue {venue_id!r}",
+            details={"field_id": field.field_id, "venue_id": venue_id},
+        )
+
+
+def _document_reader(service: GatewayService) -> Callable[[str, str], bytes]:
+    """How the routes read a document a venue names: the bytes at its address, once they have been
+    found to hash to the digest the venue records for it."""
+    return lambda uri, sha256: service.store.verify_file_sha256(uri, sha256).read_bytes()
 
 
 def _of_session(session_id: str, edit: TwinLiveEditRequest) -> TwinLiveEditRequest:

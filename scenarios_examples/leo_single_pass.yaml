@@ -1,0 +1,121 @@
+# The first validation experiment of the satellite line (ADR-0015, "Three milestones and four
+# experiments"): one terminal at the park, and one pass of a satellite of the shell at 550 km.
+#
+# What it shows: the curves of elevation, slant range, one-way delay and Carrier Doppler Shift
+# against time, for the terminal's service link to the satellite, from before the satellite rises
+# to after it sets. The engine traces them at every refresh of its coupling (every 0.1 s of
+# simulation time) as `satellite_geometry` events in the run's event trace; the gateway serves
+# them as the curves of the run (GET /api/v1/runs/{run_id}/satellite-curves).
+#
+# What is assumed, and used (Q50):
+#   - the park stands at 30 degrees north and 120 degrees east, stated in ground_origin;
+#   - the constellation is the first generation of Starlink as authorised (starlink-gen1@1.0.0),
+#     whose one Feeder Station stands in the park's city; this experiment carries no traffic, so
+#     the station is named and never used;
+#   - the satellite is plane 66, satellite 5 of the first orbital shell (shell-550-53: 550 km,
+#     53 degrees). With the phases the preset gives the shell at the start of the simulation, it
+#     rises over the park at about 562 s, passes closest at about 943 s at 88 degrees of elevation,
+#     and sets at about 1324 s.
+#
+# Nothing is transmitted: the experiment is the geometry alone. How a packet is judged over a
+# satellite link — the channel of TR 38.811, the satellite's antenna, the delay of propagation and
+# the Transparent Payload — is the second scenario of the line, leo_bent_pipe.yaml. The service
+# link is in Ku band, the band the preset serves in, so the Carrier Doppler Shift is that of a
+# 12 GHz carrier.
+#
+# Budget (Round 5): a run of this scenario takes at most 60 s of wall time and 1 GB of memory on
+# the machine it was written on; see scenarios_examples/README.md for what was measured.
+#
+# Run it from the repository root (the store is where runs are archived):
+#   uv run wsim run scenarios_examples/leo_single_pass.yaml --store-root <a directory outside the repo>
+#
+# Field reference: schemas/scenario_spec.schema.json
+scenario_id: leo-single-pass
+version: 1.0.0
+duration_s: 1400.0
+constellation_ref: starlink-gen1@1.0.0
+ground_origin:
+  latitude_deg: 30.0
+  longitude_deg: 120.0
+environment:
+  propagation:
+    type: prop.free_space.v1
+    version: "1.0.0"
+    params: {}
+node_profiles:
+  terminal:
+    profile_id: terminal
+    role: terminal
+    mobility:
+      type: mob.static.v1
+      version: "1.0.0"
+      params: {}
+    interfaces:
+      - interface_id: rf0
+        band_center_hz: 12000000000.0
+        bandwidth_hz: 250000000.0
+        tx_power_dbm: 30.0
+        antenna:
+          type: ant.isotropic.v1
+          version: "1.0.0"
+          params: {}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.05
+            slots_per_frame: 10
+            tx_slots: [0]
+        channel_mode: physical_model
+  satellite:
+    profile_id: satellite
+    role: satellite
+    mobility:
+      type: mob.orbit.v1
+      version: "1.0.0"
+      params: {}
+    interfaces:
+      - interface_id: service
+        band_center_hz: 12000000000.0
+        bandwidth_hz: 250000000.0
+        tx_power_dbm: 30.0
+        antenna:
+          type: ant.isotropic.v1
+          version: "1.0.0"
+          params: {}
+        protocol_stack:
+          type: mac.tdma.v1
+          version: "1.0.0"
+          params:
+            frame_duration_s: 0.05
+            slots_per_frame: 10
+            tx_slots: [5]
+        channel_mode: physical_model
+nodes:
+  ue:
+    node_id: ue
+    profile_id: terminal
+    position_m: [0.0, 0.0, 1.5]
+  sat-1:
+    node_id: sat-1
+    profile_id: satellite
+    orbit:
+      shell_id: shell-550-53
+      plane_index: 66
+      satellite_index: 5
+logical_links:
+  service-up:
+    link_id: service-up
+    src_node_id: ue
+    src_interface_id: rf0
+    dst_node_id: sat-1
+    dst_interface_id: service
+    link_role: service
+  service-down:
+    link_id: service-down
+    src_node_id: sat-1
+    src_interface_id: service
+    dst_node_id: ue
+    dst_interface_id: rf0
+    link_role: service
+base_seed: 42

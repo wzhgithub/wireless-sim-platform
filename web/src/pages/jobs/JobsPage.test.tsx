@@ -7,6 +7,7 @@ import { experimentResultFixture, jobFixture, runResultFixture } from "../../tes
 import type { JobResource } from "./jobsApi"
 import { JOBS_PAGE_SIZE } from "./JobsPage"
 import { renderPageAt } from "./testRoutes"
+import { stylesheetRule } from "../../testing/stylesheet"
 
 // The page tests render into the simulated browser while this machine serves
 // other work: five seconds is not always enough for one test.
@@ -267,5 +268,55 @@ describe("the 作业 page's states", () => {
     expect(screen.queryByRole("status")).toBeNull()
     expect(screen.queryByText("无法连接网关，请检查网络后重试。")).toBeNull()
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull()
+  })
+})
+
+describe("the 作业 page's layout", () => {
+  it("leads with the list: its numbers are one compact row under the heading, and the list follows them", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveJobs(gateway).answerWith([aFinishedSingleRun("job-a", "run-9", "scenario-p2p")])
+    renderPageAt(gateway, "/jobs")
+
+    const table = await screen.findByRole("table", { name: "作业" })
+    // The row of numbers is found by the one name nothing else on the page has: the name's run, its
+    // line, then the card; its cards are the row's own children, each with the number's name first.
+    const row = screen.getByText("运行中").parentElement!.parentElement!.parentElement!
+    const cards = Array.from(row.children) as HTMLElement[]
+    expect(cards.map((card) => card.firstElementChild?.textContent)).toEqual(["运行中", "排队中", "已完成", "失败"])
+    // Each number stands at the end of its name's line: a tally, not a tall card.
+    for (const card of cards) {
+      expect(card.className.split(" ")).toEqual(expect.arrayContaining(["items-center", "justify-between"]))
+    }
+    // The heading comes before the row and the list after it, and nothing else stands between the
+    // row and the list.
+    const heading = screen.getByRole("heading", { level: 1, name: "作业" })
+    expect(heading.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(row.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(row.parentElement!.nextElementSibling?.contains(table) ?? false).toBe(true)
+  })
+
+  it("keeps its list as wide as its panel: a long scenario's name breaks inside its column, and every other column is only as wide as its value", async () => {
+    const gateway = new FakeGateway(fakeUser())
+    serveJobs(gateway).answerWith([
+      aFinishedSingleRun("job-a", "run-9", "binjiang-park-evening-rush-hour-with-pedestrians-and-vehicles-and-a-machine-dog"),
+    ])
+    renderPageAt(gateway, "/jobs")
+
+    const table = await screen.findByRole("table", { name: "作业" })
+    const name = within(table).getByText("binjiang-park-evening-rush-hour-with-pedestrians-and-vehicles-and-a-machine-dog")
+    // The name is one a machine gave: its cell is the one that gives way — it breaks where it must,
+    // instead of making the table wider than its panel, which pushed the row's status and its way
+    // to the job out of view on a narrow window.
+    expect(name.closest("td")!.className.split(" ")).toContain("cell-name")
+    const sheet = await stylesheetRule("src/pages/jobs/jobs.css", ".jobs-table td.cell-name")
+    expect(sheet).toMatch(/white-space:\s*normal/)
+    expect(sheet).toMatch(/overflow-wrap:\s*anywhere/)
+    // The table has no rule of its own — none that could give it a least width wider than a
+    // narrow panel.
+    await expect(stylesheetRule("src/pages/jobs/jobs.css", ".jobs-table")).rejects.toThrow(/has no rule/)
+    // The other four columns hold one value each, kept on one line, and take no more room than it.
+    for (const label of ["类型", "状态", "提交时间", "操作"]) {
+      expect(within(table).getByRole("columnheader", { name: label }).className.split(" ")).toContain("w-px")
+    }
   })
 })

@@ -245,12 +245,23 @@ export function buildExperimentSpec(draft: SweepSpecDraft): SpecBuildResult {
 
 // -- the comparison views' shared values ----------------------------------------
 
+/** The ends a metric's axis is drawn between, where the metric has ends of its own. */
+export interface ComparisonAxis {
+  readonly min: number
+  readonly max: number
+}
+
 /** One metric the comparison table and the line chart can show, and its formatting. */
 export interface ComparisonMetric {
   /** The field of the run's metrics summary. */
   readonly key: string
   /** The metric's Chinese name. */
   readonly label: string
+  /**
+   * The ends its axis is drawn between, where the metric has them: a share of the whole is between
+   * none of it and all of it. A metric without ends has its axis start where its numbers are.
+   */
+  readonly axis?: ComparisonAxis
   format(value: number): string
 }
 
@@ -261,7 +272,7 @@ function formatDelayMs(value: number): string {
 
 /** The metrics the experiment page offers, in the order the select lists them. */
 export const COMPARISON_METRICS: readonly ComparisonMetric[] = [
-  { key: "e2e_delivery_ratio", label: "端到端送达率", format: formatRatio },
+  { key: "e2e_delivery_ratio", label: "端到端送达率", format: formatRatio, axis: { min: 0, max: 1 } },
   { key: "total_e2e_packets_delivered", label: "送达包数", format: formatCount },
   { key: "total_e2e_packets_sent", label: "发送包数", format: formatCount },
   { key: "mean_sinr_db", label: "平均 SINR", format: (value) => formatDb(value) },
@@ -271,6 +282,17 @@ export const COMPARISON_METRICS: readonly ComparisonMetric[] = [
 /** The metric with one key, or the first one when the key is unknown. */
 export function comparisonMetricOf(key: string): ComparisonMetric {
   return COMPARISON_METRICS.find((metric) => metric.key === key) ?? COMPARISON_METRICS[0]!
+}
+
+/**
+ * The ends the chart's axis of one metric is drawn between, or null where the metric has none: a
+ * delivery ratio is a share of the whole, so its axis runs from none to all of it — drawn from
+ * where its numbers alone are, a run that delivered everything stood on an axis that read on past
+ * the whole. A count, a level or a delay has no whole to be a share of, and its axis starts where
+ * its numbers are.
+ */
+export function comparisonAxisOf(key: string): ComparisonAxis | null {
+  return comparisonMetricOf(key).axis ?? null
 }
 
 /** The swept parameters' paths, in the order they first appear across the variants. */

@@ -182,9 +182,24 @@ class TwinAnalyses:
         Which scene is named by a session or a saved scene; without either, the first scene the
         platform ships for the venue. A venue with no scene at all has no stations to compute a
         field from, and that is refused.
+
+        A grid that names no tracer is traced by the best one this host has: Sionna RT where it
+        is installed, the built-in ray caster elsewhere (ADR-0016). One that names a tracer keeps
+        it, so that a field of Sionna RT can be set against one of the built-in caster.
         """
         venue, scenario = self._scene_for(venue_id, actor, session_id, bundle_id)
-        return self.coverage.field(venue, grid, scenario)
+        return self.coverage.field(venue, self._traced_by_the_host(grid), scenario)
+
+    def _traced_by_the_host(self, grid: CoverageGridSpec) -> CoverageGridSpec:
+        """``grid`` with the host's tracer where the request left the method to the host.
+
+        The contract's default names the built-in ray caster because every host has it; a request
+        that writes no method is leaving the choice to the host, and is answered as this host
+        computes by default.
+        """
+        if "method" in grid.model_fields_set:
+            return grid
+        return grid.model_copy(update={"method": self._service.default_coverage_method})
 
     def _scene_for(
         self, venue_id: str, actor: UserRecord, session_id: str | None, bundle_id: str | None

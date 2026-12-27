@@ -10,7 +10,8 @@ The measurement is one function, :func:`measure_scene`, so that a test and the c
 read the same numbers. From the repository's root::
 
     uv run python -m tests.test_e2e_twin.benchmark                     # both scenes, 60 s
-    uv run python -m tests.test_e2e_twin.benchmark --scenes campus-binjiang --duration-s 5
+    uv run python -m tests.test_e2e_twin.benchmark --scenes campus-binjiang-uplink-grant \
+        --duration-s 5
     uv run python -m tests.test_e2e_twin.benchmark --trace-memory --json scale.json
 
 The command line stands on the platform's own packages alone, as a deployment does: it takes
@@ -57,7 +58,7 @@ if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 
 #: The scene of the campus (滨江科创园) and the preset of the high-speed corridor, by bundle id.
-CAMPUS_SCENE = "campus-binjiang"
+CAMPUS_SCENE = "campus-binjiang-uplink-grant"
 HIGH_SPEED_SCENE = "high-speed-hetero"
 SCALE_SCENES = (CAMPUS_SCENE, HIGH_SPEED_SCENE)
 
@@ -92,7 +93,8 @@ class ScaleBenchmark:
     duration_s: float
     nodes: int
     base_stations: int
-    """The nodes whose profile is a base station's."""
+    """The nodes whose profile is a base station's, a gateway's or a relay's (GLOSSARY.md): a
+    gateway that terminals send to directly, and a relay that carries a cell for them."""
     terminals: int
     """The nodes whose profile is a terminal's; a scene's other nodes are neither."""
     window_ms: int
@@ -313,7 +315,8 @@ def measure_scene(
             venue_id=scene.venue.venue_id,
             duration_s=scene.scenario.duration_s,
             nodes=len(scene.scenario.nodes),
-            base_stations=_nodes_with_role(scene, NodeRole.GATEWAY),
+            base_stations=_nodes_with_role(scene, NodeRole.GATEWAY)
+            + _nodes_with_role(scene, NodeRole.RELAY),
             terminals=_nodes_with_role(scene, NodeRole.TERMINAL),
             window_ms=window_ms,
             frames=int(meta.json()["frame_count"]),

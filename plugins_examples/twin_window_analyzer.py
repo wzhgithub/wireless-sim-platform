@@ -93,6 +93,7 @@ def window_report(run: AggregatedRun) -> dict[str, Any]:
         range(len(run.terminals)),
         key=lambda column: (-lost[column + len(run.stations)], run.terminals[column]),
     )[:TOP_LOSERS]
+    resources = run.resources()
     return {
         "schema": REPORT_SCHEMA,
         "plugin_id": PLUGIN_ID,
@@ -138,6 +139,15 @@ def window_report(run: AggregatedRun) -> dict[str, Any]:
                 "uplink_throughput_mbps": _mbps(c["uplink_bytes"][:, column].sum(), run.duration_s),
                 "mean_prb_utilization": float(c["prb_utilization"][:, column].mean()),
                 "mean_load": float(c["load"][:, column].mean()),
+                # What the station was granted and carried over the whole run (Q38): its
+                # ``Resource Utilisation`` and its ``Carrying Efficiency``.
+                "prb_granted": resources[column].prb_granted,
+                "prb_available": resources[column].prb_available,
+                "resource_utilisation": resources[column].resource_utilisation,
+                "payload_delivered_bytes": resources[column].payload_delivered_bytes,
+                "carrying_efficiency_bytes_per_prb": resources[
+                    column
+                ].carrying_efficiency_bytes_per_prb,
             }
             for column, node_id in enumerate(run.stations)
         ],

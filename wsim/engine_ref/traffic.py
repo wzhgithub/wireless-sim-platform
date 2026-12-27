@@ -25,6 +25,7 @@ from wsim.contracts import (
     PacketLineage,
     SemanticValidationError,
 )
+from wsim.engine_ref import prb
 from wsim.engine_ref.adjudication import ChainVerdict
 from wsim.engine_ref.dual_graph import LogicalLink
 from wsim.engine_ref.primitives import (
@@ -34,6 +35,7 @@ from wsim.engine_ref.primitives import (
     PrbOfdmaParams,
     TdmaParams,
     TxOnlyParams,
+    UlGrantParams,
     build_traffic,
 )
 from wsim.engine_ref.world import (
@@ -154,6 +156,9 @@ def enqueue(world: SimulationWorld, node: NodeRuntime, packet: QueuedPacket) -> 
         )
         return
     source.queue.append(queued)
+    if prb.waits_for_grant(source):
+        # The terminal transmits only with a grant: it asks the station for blocks instead.
+        prb.uplink_waiting(world, source, next_link)
     schedule_next(world, source)
 
 
@@ -177,7 +182,10 @@ def route(world: SimulationWorld, node: NodeRuntime, dst_node_id: str) -> Any:
             break
 
     def can_forward(node_id: str) -> bool:
-        return world.nodes[node_id].forwards and world.nodes[node_id].in_service
+        # A Transparent Payload forwards a packet to the ground without judging it, so a route
+        # may pass through its satellite; the packet is judged once, where it arrives.
+        node = world.nodes[node_id]
+        return (node.forwards or node.transparent_payload) and node.in_service
 
     def is_active(node_id: str) -> bool:
         return world.nodes[node_id].in_service
@@ -192,6 +200,24 @@ def route(world: SimulationWorld, node: NodeRuntime, dst_node_id: str) -> Any:
         can_forward=can_forward, is_active=is_active, respect_outages=False
     ).get(key)
     return _LINK_OUTAGE if unblocked is not None else _NO_ROUTE
+
+
+def route_or_reason(world: SimulationWorld, node: NodeRuntime, dst_node_id: str) -> Any:
+    """:func:`route` with what blocks the packet named as the failure code its record carries.
+
+    The ``Logical Link`` to go by, or ``NO_ROUTE``, ``UNREGISTERED``, ``NODE_FAILED`` or
+    ``LINK_OUTAGE``.
+    """
+    chosen = route(world, node, dst_node_id)
+    for blocked, reason in (
+        (_NO_ROUTE, FailureReasonCode.NO_ROUTE),
+        (_UNREGISTERED, FailureReasonCode.UNREGISTERED),
+        (_NODE_FAILED, FailureReasonCode.NODE_FAILED),
+        (_LINK_OUTAGE, FailureReasonCode.LINK_OUTAGE),
+    ):
+        if chosen is blocked:
+            return reason
+    return chosen
 
 
 def reroute_queued(world: SimulationWorld, node: NodeRuntime) -> None:
@@ -209,10 +235,18 @@ def reroute_queued(world: SimulationWorld, node: NodeRuntime) -> None:
 
 
 def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
-    """Arm the next transmit opportunity of a Radio Interface that has packets waiting."""
-    if interface.busy or not interface.queue or interface.opportunity_pending:
+    """Arm the next transmit opportunity of a Radio Interface that has packets waiting.
+
+    A Radio Interface that schedules slots of blocks — one mounting ``mac.prb_ofdma.v1``, or a
+    station mounting ``mac.ul_grant.v1`` — is armed while it has packets of its own or terminals
+    that have asked for uplink blocks; a terminal mounting ``mac.ul_grant.v1`` arms nothing, since
+    it transmits only when its station hands it a grant.
+    """
+    if interface.busy or interface.opportunity_pending:
         return
     if isinstance(interface.mac, TdmaParams):
+        if not interface.queue:
+            return
         if not interface.tx_slots:
             while interface.queue:
                 queued = interface.queue.pop(0)
@@ -232,16 +266,19 @@ def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
             when, PRIORITY_START, "tx_opportunity", (interface, interface.slot_table_epoch)
         )
     elif isinstance(interface.mac, CsmaParams):
+        if not interface.queue:
+            return
         assert interface.rng is not None
         slots = interface.rng.integers(0, interface.mac.contention_window_slots + 1)
         interface.busy_wait_s = 0.0
         world.schedule(
             world.now + slots * interface.mac.slot_s, PRIORITY_START, "csma_attempt", interface
         )
-    elif isinstance(interface.mac, PrbOfdmaParams):
-        from wsim.engine_ref import prb
-
-        prb.schedule_next(world, interface)
+    elif isinstance(interface.mac, (PrbOfdmaParams, UlGrantParams)):
+        if prb.has_work(interface):
+            prb.schedule_next(world, interface)
+        else:
+            return
     else:
         return
     interface.opportunity_pending = True

@@ -28,6 +28,7 @@ from wsim.adapters import (
     InterferencePsdAdapter,
     LinkLossOrSnrAdapter,
     PerBlerTableAdapter,
+    TleEphemerisAdapter,
     TrajectoryAttitudeAdapter,
     ingest_asset,
 )
@@ -87,15 +88,23 @@ app.add_typer(
 )
 
 #: The platform's own data adapters, by ``DataAssetKind``: what ``wsim ingest --adapter`` names.
+#: An ephemeris is imported from a snapshot of two-line element sets (ADR-0015); the kind also
+#: names it in ``wsim.adapters.ADAPTERS_BY_KIND``, which a gateway's upload reads.
 BUILTIN_ADAPTERS: dict[str, type[DataAdapterPlugin]] = {
     DataAssetKind.TRAJECTORY_ATTITUDE.value: TrajectoryAttitudeAdapter,
     DataAssetKind.LINK_LOSS_OR_SNR.value: LinkLossOrSnrAdapter,
     DataAssetKind.INTERFERENCE_PSD.value: InterferencePsdAdapter,
     DataAssetKind.PER_BLER_TABLE.value: PerBlerTableAdapter,
+    DataAssetKind.EPHEMERIS.value: TleEphemerisAdapter,
 }
 
 # Options and arguments of single commands. One object per flag, defined once.
-RAW_URI: Path = typer.Argument(help="Raw field export to ingest (CSV, JSON or Parquet).")
+RAW_URI: Path = typer.Argument(
+    help=(
+        "Raw field export to ingest (CSV, JSON or Parquet); for an ephemeris, a text file of"
+        " two-line element sets."
+    )
+)
 ADAPTER: str = typer.Option(
     ...,
     "--adapter",

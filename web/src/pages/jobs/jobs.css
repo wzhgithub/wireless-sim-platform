@@ -1,32 +1,39 @@
 /*
  * The 作业 pages' own styles: the way the listing's failed row carries its
- * reason under its state. The pages themselves are built from the console's
- * parts (src/ui/kit.tsx), which carry their own styles; the shared result
- * views' styles live beside the views in src/results/results.css.
+ * reason under its state, and the listing's one column that gives way — the
+ * scenario's — so the table is never wider than its panel. The pages themselves
+ * are built from the console's parts (src/ui/kit.tsx), which carry their own
+ * styles; the shared result views' styles live beside the views in
+ * src/results/results.css.
  */
 
 /* A failed job's reason, set under its state in the listing. Its cell keeps its words
  * one line, so the reason is told to wrap: it belongs to the row, and its column must
- * not grow to the width of the gateway's longest sentence — nor shrink below the width
- * a reason reads at. */
+ * not grow to the width of the gateway's longest sentence. The reason reads well across
+ * between ten and thirty rem; the lesser bound is what the column may not shrink below,
+ * and keeps the row's other cells in view on a narrow window. */
 .job-row-error {
   margin: 6px 0 0;
   font-size: 12px;
   line-height: 18px;
   white-space: normal;
-  min-width: 16rem;
+  min-width: 10rem;
   max-width: 30rem;
 }
 
-/* Every column keeps its word whole: the scenario's name is the row's main one and reads
- * as one word, and when the five together outgrow the card, the card scrolls the table
- * sideways rather than crushing any column or breaking a name mid-token. */
-.jobs-table {
-  min-width: 46rem;
-}
-
+/* Every column keeps its word whole but the scenario's: the page sets the header of each of the
+ * other four to `w-px`, so each is only as wide as the one value it holds. The scenario's name has
+ * the room the panel has left; a name too long for that room breaks wherever it must rather than
+ * make the table wider than its panel — wider, the row's status and its way to the job were
+ * pushed out of view on a narrow window. */
 .jobs-table td {
   white-space: nowrap;
+}
+
+.jobs-table td.cell-name {
+  min-width: 8rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .job-row-error code {

@@ -14,7 +14,8 @@ import { memo, useMemo } from "react"
 import type { ReactElement } from "react"
 import { useChartTheme } from "../../ui/chartTheme"
 import type { BiasRegressionResponseJson, CoverageDeltaResponseJson, CoverageFieldResponseJson } from "../api/types"
-import { calibratedValues, cellsOf, coverageColour, deltaColour } from "./coverageMath"
+import { coverageColour, deltaColour } from "../shared/coverageColours"
+import { calibratedValues, cellsOf } from "./coverageMath"
 import type { CoverageLayer } from "./useCoverageField"
 
 export interface CoverageOverlayProps {

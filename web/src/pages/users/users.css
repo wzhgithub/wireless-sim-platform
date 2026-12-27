@@ -78,17 +78,36 @@
   white-space: nowrap;
 }
 
+/* A token's name is not an account's username: it is a few words a person typed, and a long one
+ * folds inside its column rather than making the table wider than its panel — which pushed the
+ * row's 撤销 out of view. It folds only where its column has no room for it. */
+.token-name {
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
 .user-created {
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
+/* Below a wide window a time breaks after its date, on two lines, and keeps the width of its date,
+ * so a row's actions keep more room beside the three short columns on a window of 720px. */
+@media (max-width: 47.99rem) {
+  .user-created {
+    min-width: 7.5rem;
+    white-space: normal;
+  }
+}
+
 .user-actions {
   display: flex;
-  /* One row of quiet actions: the nowrap buttons size their column, and they do
-   * not fold into a second row at any width the console is looked at. */
-  flex-wrap: nowrap;
+  /* One row of quiet actions where the row has room for them on one line. Where it has not — a
+   * window of 720px, with the four together wider than the cell — they fold onto a second line
+   * rather than making the table wider than its panel, which left the last of them out of view. */
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -133,9 +152,9 @@
 
 /* -- the create-user form -----------------------------------------------------------
  *
- * Under the table it lays its short fields side by side and puts the way on at the
- * end of the line; in its own column on a wide window it stacks them and the way on
- * takes the column's width. */
+ * Under the table it lays its short fields side by side; in its own column on a wide window it
+ * stacks them. In both the form's main action stands at the foot, on the right (the kit's
+ * FormActions), as every form's does. */
 
 .user-create-fields {
   display: flex;
@@ -149,10 +168,6 @@
   max-width: 260px;
 }
 
-.user-create-submit {
-  margin-left: auto;
-}
-
 @media (min-width: 1440px) {
   .user-create-fields {
     flex-direction: column;
@@ -162,11 +177,6 @@
   .user-create-field {
     flex: none;
     max-width: none;
-  }
-
-  .user-create-submit {
-    width: 100%;
-    margin-left: 0;
   }
 }
 
@@ -182,57 +192,18 @@
   flex: 1 1 100%;
 }
 
-/* -- the token panel ----------------------------------------------------------------- */
+/* -- the token panel -----------------------------------------------------------------
+ *
+ * The offer that creates a token and the list of tokens are the kit's panels: under an account's
+ * row they are quiet ones above the list; on the page of one's own tokens the list is the wide
+ * column and the offer stands beside it. Only the one-time box a fresh token is shown in, and
+ * the confirmation a 撤销 opens, are drawn here. */
 
 .user-tokens {
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
-}
-
-.access-tokens-page .user-tokens {
-  gap: 16px;
-}
-
-/* -- the offer that creates a token --------------------------------------------------- */
-
-.token-create {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
-
-.token-create-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 20px;
-}
-
-.token-create-note {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 20px;
-}
-
-.token-create-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 12px 16px;
-  margin-top: 4px;
-}
-
-.token-create-field {
-  flex: 1 1 240px;
-  max-width: 360px;
 }
 
 /* -- the one-time box a fresh token is shown in ---------------------------------------- */

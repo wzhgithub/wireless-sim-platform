@@ -1,11 +1,17 @@
-# The image of the containerized ns-3 + 5G-LENA engine (ADR-0013).
+# The image of the containerized ns-3 + 5G-LENA engine (ADR-0013, ADR-0016).
 #
 # This is a second image, beside the image of the gateway, which holds Python packages only. It
 # is built in two stages: ns-3 and 5G-LENA are compiled in a builder image, and the image the
-# platform runs holds the runner, the shared libraries of ns-3 it links and the C++ runtime, and
-# nothing else. The platform starts one container from it for each run, with no network, a
-# read-only root filesystem, no capabilities, and the run's directory mounted
-# (wsim/engine_lena/backend.py).
+# platform runs holds the runner, the shared libraries of ns-3 it links, the C++ runtime and the
+# engine service, and nothing else.
+#
+# The image's entry point is the engine service (engine_lena/src/wsim_lena_supervisor.py). Where
+# the engine is installed as a service of its own beside the gateway, the container is started
+# with `serve --work-dir <directory>`: it then serves many runs at once over a socket file in
+# that directory, which the gateway mounts too, and needs no network. Started with any other
+# arguments, the entry point becomes the runner itself, which serves one run over its standard
+# input and output: that is how the platform starts one container from this image for each run
+# when no service is installed (wsim/engine_lena/backend.py).
 #
 # Build it from the root of the repository, which is the context of the build:
 #
@@ -16,8 +22,8 @@
 #     docker build -f deploy/Dockerfile.ns3-lena --build-arg TARGETARCH=amd64 -t wsim/ns3-lena:5.4 .
 #
 # ns-3 and 5G-LENA are both under the GNU General Public License, version 2. The process boundary
-# keeps that license out of the platform, which talks to the engine over a pipe and shares files
-# with it (ADR-0013).
+# keeps that license out of the platform, which talks to the engine over a pipe or over the
+# service's socket, and shares files with it (ADR-0013, ADR-0016).
 
 FROM ubuntu:24.04 AS build
 
@@ -71,16 +77,22 @@ LABEL org.opencontainers.image.title="wsim ns-3 + 5G-LENA engine" \
       org.opencontainers.image.description="The containerized ns-3 + 5G-LENA engine of the wireless simulation platform" \
       org.opencontainers.image.licenses="GPL-2.0-only"
 
-# The C++ runtime the runner needs, and a user that is not root to run it. No build tool, no
+# The C++ runtime the runner needs, and Python for the engine service, which is written in
+# Python on its standard library alone. A user that is not root runs both. No build tool, no
 # package cache and nothing of ns-3's source comes into this image: the platform starts the
-# runner directly, through the entry point below, and never through a shell.
+# entry point below directly, and never through a shell.
+#
+# /work is where a container started for one run has that run's directory mounted. /var/lib/
+# wsim-engine is the work directory the engine service and the gateway both mount (ADR-0016). It
+# is the user's own, so that a volume mounted over it starts out writable: a new volume takes the
+# ownership of the directory it is mounted over. The service's socket file is made in it.
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libstdc++6 \
+ && apt-get install -y --no-install-recommends libstdc++6 python3 \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin wsim \
- && mkdir -p /work/in /work/out \
- && chown -R wsim:wsim /work
+ && mkdir -p /work/in /work/out /var/lib/wsim-engine \
+ && chown -R wsim:wsim /work /var/lib/wsim-engine
 
 # The runner, and the shared libraries of ns-3 and 5G-LENA it links. The build system of ns-3
 # names a program it builds after its own release: the target scratch_wsim-lena-runner_wsim-lena-runner
@@ -92,8 +104,14 @@ COPY --from=build /opt/ns-3/build/wsim-lena-runner/ns3.49-wsim-lena-runner /usr/
 COPY --from=build /opt/ns-3/build/lib/ /opt/ns-3/build/lib/
 ENV LD_LIBRARY_PATH=/opt/ns-3/build/lib
 
+# The engine service: the entry point of the image, which starts the runner for the arguments the
+# platform gives it (wsim/engine_lena/backend.py), and serves runs when asked to with `serve`.
+COPY engine_lena/src/wsim_lena_supervisor.py /usr/local/lib/wsim/wsim_lena_supervisor.py
+
 USER wsim
 WORKDIR /work
 
-# The platform gives the runner its arguments after the image: --serve --work-dir /work --seed <n>.
-ENTRYPOINT ["/usr/local/bin/wsim-lena-runner"]
+# With the runner's arguments after the image (--serve --work-dir /work --seed <n>) the entry
+# point becomes the runner, in one container for one run. With `serve --work-dir <directory>` it
+# is the engine service. Python runs isolated: nothing it loads comes from the work directory.
+ENTRYPOINT ["python3", "-I", "/usr/local/lib/wsim/wsim_lena_supervisor.py"]

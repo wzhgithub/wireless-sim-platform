@@ -16,28 +16,30 @@
  * submitted, has the gateway validate the scenario first, and submits it. A
  * refusal shows its reason; a success takes the user to the experiment's page.
  *
- * The page is built from the console's shared parts: a header, a table of the
- * records, and two named panels for the two ways of submitting. The panel with
- * a mark before its name is built here of the kit's card, for the kit's panel
- * carries no mark of its own.
+ * The page is built from the console's shared parts: a heading, a table of the
+ * records, and two named panels for the two ways of submitting, each with its
+ * mark before its name; what each form offers at its foot is placed by the
+ * kit's own part for a form's actions, as every form's is.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactElement } from "react"
 import { useNavigate } from "react-router-dom"
 import { FileText, FlaskConical, Plus, Activity, CircleCheck, CircleX, Trash2 } from "lucide-react"
-import { Input, TextArea } from "../../ui/kit"
 import { dump, load } from "js-yaml"
 import {
   Button,
   DataTable,
   FileField,
+  FormActions,
+  Input,
   LabeledField,
   PageHeader,
   Panel,
   StatCard,
   StatGrid,
   StatusTag,
+  TextArea,
   TextLink,
 } from "../../ui/kit"
 import type { DataTableColumnLike } from "../../ui/kit"
@@ -66,19 +68,24 @@ export const EXPERIMENTS_PAGE_SIZE = 50
 /** How often the page asks again while an experiment is still running. */
 export const EXPERIMENTS_REFRESH_INTERVAL_MS = 2000
 
-/** The listing's columns, in the order the rows give their cells; the widths keep the
- * times and the counts the room they need instead of stretching every column alike. */
+/** The listing's columns, in the order the rows give their cells. The six that hold one short value
+ * are only as wide as it (`w-px` on the header, the value kept on one line); the experiment's
+ * number has the room the panel has left, and breaks wherever it must when that is not enough for
+ * it on one line — so the table is never wider than its panel, and the row's way to the
+ * experiment stays in view on a narrow window. */
 const EXPERIMENT_COLUMNS: readonly DataTableColumnLike[] = [
   { label: "编号" },
-  { label: "状态", className: "w-28" },
-  { label: "运行数", className: "w-20 text-right" },
-  { label: "成功数", className: "w-20 text-right" },
-  { label: "创建时间", className: "w-44" },
-  { label: "结束时间", className: "w-44" },
-  { label: "操作", className: "w-20" },
+  { label: "状态", className: "w-px" },
+  { label: "运行数", className: "w-px text-right" },
+  { label: "成功数", className: "w-px text-right" },
+  { label: "创建时间", className: "w-px" },
+  { label: "结束时间", className: "w-px" },
+  { label: "操作", className: "w-px" },
 ]
 
-/** The numbers the page leads with: the states the loaded listing's experiments are in. The
+/** The numbers the page counts, in one compact row between its heading and the list: the states
+ * the loaded listing's experiments are in. The list is what a person comes for, and stays the first
+ * block under the heading. The
  * listing comes back a page at a time, so the page leads with the states alone — a total of the
  * user's experiments is a number the gateway does not hand over, and a count of the loaded pages
  * would read as one and grow as older pages load. */
@@ -94,9 +101,9 @@ function ExperimentStats({ experiments }: { experiments: ExperimentSummaryJson[]
   }, [experiments])
   return (
     <StatGrid className="grid-cols-1 sm:grid-cols-3 md:grid-cols-3" note="统计范围为已加载的试验。">
-      <StatCard label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
-      <StatCard label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
-      <StatCard label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
+      <StatCard inline label="运行中" value={formatCount(counts.running)} icon={<Activity />} tone="processing" />
+      <StatCard inline label="已完成" value={formatCount(counts.succeeded)} icon={<CircleCheck />} tone="success" />
+      <StatCard inline label="失败" value={formatCount(counts.failed)} icon={<CircleX />} tone="error" />
     </StatGrid>
   )
 }
@@ -177,12 +184,16 @@ export function ExperimentsPage(): ReactElement {
       )}
       {experiments !== null && experiments.length > 0 && (
         <>
-          <ExperimentStats experiments={experiments} />
-          <DataTable caption="试验" columns={EXPERIMENT_COLUMNS} className="experiments-table">
-            {experiments.map((experiment) => (
-              <ExperimentRow key={experiment.experiment_id} experiment={experiment} />
-            ))}
-          </DataTable>
+          {/* The counts and the list are one block: a tally of what the list holds, and the list
+              itself a step under it. */}
+          <div className="flex min-w-0 flex-col gap-4">
+            <ExperimentStats experiments={experiments} />
+            <DataTable caption="试验" columns={EXPERIMENT_COLUMNS} className="experiments-table">
+              {experiments.map((experiment) => (
+                <ExperimentRow key={experiment.experiment_id} experiment={experiment} />
+              ))}
+            </DataTable>
+          </div>
         </>
       )}
       {hasMore && (
@@ -324,11 +335,12 @@ function ExperimentDocumentCard(): ReactElement {
       </LabeledField>
       {parseError !== null && <p className="form-error">{parseError}</p>}
       {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
-      <div className="form-actions">
+      {/* The form's main action is at its foot, on the right, as every form's is. */}
+      <FormActions>
         <Button loading={submitting} onClick={() => void submit()}>
           提交试验文档
         </Button>
-      </div>
+      </FormActions>
     </Panel>
   )
 }
@@ -568,11 +580,12 @@ function ScenarioSweepCard(): ReactElement {
         </section>
       )}
       {submitError !== null && <ErrorNotice error={submitError} headline="试验没有被提交：" onRetry={() => void submit()} />}
-      <div className="form-actions">
+      {/* The form's main action is at its foot, on the right, as every form's is. */}
+      <FormActions>
         <Button loading={submitting} onClick={() => void submit()}>
           提交试验
         </Button>
-      </div>
+      </FormActions>
     </Panel>
   )
 }

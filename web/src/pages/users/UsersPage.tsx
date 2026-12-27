@@ -10,6 +10,7 @@ import {
   Button,
   CheckField,
   DataTable,
+  FormActions,
   LabeledField,
   PageHeader,
   Panel,
@@ -29,7 +30,8 @@ import "./users.css"
  * actions that reset a password, deactivate or reactivate, grant or revoke the administrator
  * role — each one behind a confirmation that says what it will also do, since
  * resetting a password or deactivating ends that user's sessions and revokes their tokens —
- * and, beneath a row, the account's access tokens. The gateway refuses an
+ * and, beneath a row, the account's access tokens; the form's main action sits
+ * at its foot, on the right. The gateway refuses an
  * administrator who would remove their own role; the page shows that refusal
  * and keeps the account as it was.
  */
@@ -152,11 +154,13 @@ export function UsersPage(): ReactElement {
           {users !== null && (
             <DataTable
               caption="用户"
+              // The three short columns are only as wide as the value they hold (`w-px` on the
+              // header): the room they leave goes to the name and to the row's actions.
               columns={[
                 { label: "用户名" },
-                { label: "管理员", className: "w-20" },
-                { label: "状态", className: "w-24" },
-                { label: "创建时间", className: "w-44" },
+                { label: "管理员", className: "w-px" },
+                { label: "状态", className: "w-px" },
+                { label: "创建时间", className: "w-px" },
                 { label: "操作" },
               ]}
             >
@@ -202,15 +206,18 @@ export function UsersPage(): ReactElement {
               onChange={setIsAdmin}
               disabled={creating}
             />
-            <Button type="submit" disabled={creating} className="user-create-submit">
-              {creating ? "正在创建…" : "创建用户"}
-            </Button>
             {formError !== null && (
               <p role="alert" className="form-error">
                 {formError.text}
                 {formError.detail !== null && <span className="error-detail">{formError.detail}</span>}
               </p>
             )}
+            {/* The form's main action is at its foot, on the right. */}
+            <FormActions>
+              <Button type="submit" disabled={creating}>
+                {creating ? "正在创建…" : "创建用户"}
+              </Button>
+            </FormActions>
           </form>
         </Panel>
       </div>

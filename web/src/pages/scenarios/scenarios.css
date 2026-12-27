@@ -77,26 +77,22 @@
   }
 }
 
-/* -- the editor: the top row and the three parts -------------------------------- */
-
-/* The basics, the validation and the submission, side by side. Each sizes to what it carries —
- * no card stretches to a taller sibling's height, so one that says little carries no empty half. */
-.scenario-toprow {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-  gap: 24px;
-  align-items: start;
+/* On a wide window the generator's card is wide enough for its eight fields in two rows of four. */
+@media (min-width: 64rem) {
+  .scenario-generator-fields {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
-/*
- * The editor's three parts: the canvas and the whole document as text in one
- * column, and the panels in a column of a fixed width on the right. The rail's
- * panels fold (FoldCard in controls.tsx), so the rail starts one screen tall
- * and grows only when the reader unfolds a panel. On a wide window the canvas
- * and the text card stand side by side in the left column; below that they
- * stack, and the panels keep the right of the page. The two cards share one
- * column rather than two grid rows beside the panels, so that an unfolded rail
- * never drags the text card away from the canvas across a stretch of page.
+/* -- the editor: the two columns --------------------------------------------------
+ *
+ * The page's heading carries the validation and the submission (see the page), so the editor's
+ * body is two columns: the canvas and the whole document as text in the wide one, and the panels
+ * in a column of a fixed width on the right. The canvas takes the whole width of the wide column,
+ * with the text card under it — the canvas is the page's one drawing, and its names are legible
+ * in proportion to its width. The rail's panels fold (FoldCard in controls.tsx), so the rail
+ * starts one screen tall and grows only when the reader unfolds a panel. Below a wide window the
+ * panels follow the canvas and the text card.
  */
 .scenario-editor-grid {
   display: grid;
@@ -131,13 +127,6 @@
   align-content: start;
 }
 
-@media (min-width: 80rem) {
-  .scenario-editor-left {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-  }
-}
-
 .scenario-editor-canvas {
   min-width: 0;
 }
@@ -164,18 +153,18 @@
   min-height: 26rem;
 }
 
-/* On a wide window the canvas is the page's one drawing and takes the height
- * the folded rail leaves it; the text view answers with the same height, so
- * the two cards of the left column read as one row. */
+/* On a wide window the canvas is the page's one drawing: as wide as its column and a little
+ * taller than below it. The text view under it starts at half that height and grows as the
+ * document does. */
 @media (min-width: 64rem) {
   .scenario-canvas {
-    height: 30rem;
+    height: 32rem;
   }
   .scenario-canvas-empty {
-    min-height: 30rem;
+    min-height: 32rem;
   }
   textarea.scenario-text {
-    min-height: 30rem;
+    min-height: 18rem;
   }
 }
 

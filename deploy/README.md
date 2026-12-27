@@ -1,6 +1,6 @@
 # 部署
 
-把无线仿真平台安装到服务器上，只需要一条命令：`deploy/install.sh`。它面向一台 x86_64、带 NVIDIA GPU、运行 Kubernetes 的服务器；没有 Kubernetes 的服务器，它改用 Docker Compose，用的是同一个镜像和同一份设置。镜像有两个变体：不带 GPU 依赖，或者带 GPU 依赖，见[镜像](#镜像)。安装程序按服务器上有没有 GPU 选择其中一个。
+把无线仿真平台安装到服务器上，只需要一条命令：`deploy/install.sh`。它面向一台 x86_64、带 NVIDIA GPU、运行 Kubernetes 的服务器；没有 Kubernetes 的服务器，它改用 Docker Compose，用的是同一个镜像和同一份设置。镜像有两个变体：不带 GPU 依赖，或者带 GPU 依赖，见[镜像](#镜像)。安装程序按服务器上有没有 GPU 选择其中一个。仿真默认由平台自带的 Python 仿真引擎运行，它是网关的一部分。作业也可以指定使用第二个引擎（ns-3 + 5G-LENA），它是另一个镜像，作为独立的服务运行在网关旁边，是否安装由部署时决定，见[第二个引擎](#第二个引擎)。
 
 - [一条命令](#一条命令)
 - [安装之前](#安装之前)
@@ -169,8 +169,8 @@ bash precheck.sh --registry https://registry.example.com:5000 > precheck-report.
 
 | 变体 | `WSIM_VARIANT` | 镜像名 | 内容 |
 | --- | --- | --- | --- |
-| 不带 GPU 依赖 | `cpu`（默认，不写这个参数时就是它） | `wsim-gateway:local` | 平台运行所需的 Python 依赖，按锁文件固定的版本安装。不含开发工具（pytest、mypy、ruff），也不含 Sionna RT，覆盖场和信道追踪由内置的射线投射器计算。 |
-| 带 GPU 依赖 | `gpu` | `wsim-gateway:gpu` | 不带 GPU 依赖的变体的全部内容，再加上 Sionna RT、Mitsuba、Dr.Jit、PyTorch 及其 CUDA 库，以及 Dr.Jit 需要的两个 Debian 系统库：它在处理器上计算时加载的 LLVM 库（`libllvm15`），和它的线程库所链接的 `libatomic1`。在有 NVIDIA GPU 的服务器上，覆盖场和信道追踪由 Sionna RT 计算。 |
+| 不带 GPU 依赖 | `cpu`（默认，不写这个参数时就是它） | `wsim-gateway:local` | 平台运行所需的 Python 依赖，按锁文件固定的版本安装。不含开发工具（pytest、mypy、ruff），也不含 Sionna RT。请求里不写计算方法的覆盖场由内置的射线投射器计算；仿真运行里的信道追踪由场景绑定的追踪插件计算，绑定 Sionna RT 适配器的场景在这类主机上由内置的射线投射器代算。 |
+| 带 GPU 依赖 | `gpu` | `wsim-gateway:gpu` | 不带 GPU 依赖的变体的全部内容，再加上 Sionna RT、Mitsuba、Dr.Jit、PyTorch 及其 CUDA 库，以及 Dr.Jit 需要的两个 Debian 系统库：它在处理器上计算时加载的 LLVM 库（`libllvm15`），和它的线程库所链接的 `libatomic1`。请求里不写计算方法的覆盖场由 Sionna RT 计算；仿真运行里的信道追踪仍由场景绑定的追踪插件计算，其中 Sionna RT 适配器默认使用 Sionna RT。 |
 
 两个变体都不需要在镜像里编译任何东西，只需要安装依赖。带 GPU 依赖的变体比另一个多下载约 3.3 GB，构建时间也更长。
 
@@ -224,7 +224,7 @@ docker build -f deploy/Dockerfile.ns3-lena \
   -t wsim/ns3-lena:5.4 .
 ```
 
-这个镜像只包括引擎的运行器和它链接的库，不含编译工具。安装程序要求它的镜像名带有构建时的摘要（`@sha256:…`），并把摘要写进安装记录，见[第二个引擎](#第二个引擎)。设置了 `REGISTRY` 时，安装程序在它的名字前面同样加上仓库的地址（例如 `registry.internal:5000/wsim/ns3-lena:5.4@sha256:…`），由节点从仓库获取它，和网关的镜像一样。
+这个镜像只包含引擎的运行器、它链接的库，以及引擎服务（镜像的入口程序），不含编译工具。安装程序要求它的镜像名带有构建时的摘要（`@sha256:…`），并把摘要写进安装记录，见[第二个引擎](#第二个引擎)。设置了 `REGISTRY` 时，安装程序在它的名字前面同样加上仓库的地址（例如 `registry.internal:5000/wsim/ns3-lena:5.4@sha256:…`），由节点从仓库获取它，和网关的镜像一样。
 
 ## 离线包
 
@@ -508,9 +508,17 @@ docker compose -f wsim-install/compose.yaml cp gateway:/var/lib/wsim/tls/cert.pe
 
 ## 第二个引擎
 
-容器化的 ns-3 + 5G-LENA 引擎是安装时可以选择的项。**这一部分还在实现中**：安装程序已经能写出它的部署，但引擎作为常驻服务运行、以及网关连接它的设置还在开发。在它们完成之前，请让 `ENGINE_IMAGE` 留空。
+容器化的 ns-3 + 5G-LENA 引擎是安装时可以选择的项。它不随网关的镜像一起运行，而是作为独立的服务运行在网关旁边：在 Kubernetes 里是单独的一个部署，在 Docker Compose 里是一个不开放端口的服务。两者之间只共享一个工作目录：
 
-设置好之后，在设置文件里写下带有摘要的镜像名：
+- 网关把每次运行的输入文件写进工作目录，并通过工作目录里的一个套接字文件（`engine.sock`）告诉引擎服务这次运行的目录和随机种子。
+- 引擎服务为每次运行启动一个自己的引擎进程，各个运行的目录、状态和随机数流互相隔离。它可以同时接待多次运行，数量由网关的同时作业数上限决定。
+- 引擎服务不连接任何网络，也不开放端口。网关不需要控制服务器上的容器。
+
+网关和引擎服务必须以同一个用户身份运行，并且把工作目录挂载在相同的路径上，套接字文件就在这个目录里。套接字文件的路径有长度上限（Linux 上 108 字节），所以工作目录的路径要短。
+
+**安装程序还没有接上它。** 引擎服务，以及网关连接它的设置（`wsim gateway serve` 的 `--lena-socket` 和 `--lena-work-dir` 两个选项），已经在平台上；安装程序写给网关和引擎的启动参数还是早先的名字，与它们不一致，这样安装出来的第二个引擎无法启动。在安装程序接上之前，请让 `ENGINE_IMAGE` 留空。下面说明安装程序为它写出什么。
+
+在设置文件里写下带有摘要的镜像名：
 
 ```
 ENGINE_IMAGE=wsim/ns3-lena:5.4@sha256:<64 位十六进制>
@@ -543,7 +551,7 @@ ENGINE_IMAGE=wsim/ns3-lena:5.4@sha256:<64 位十六进制>
 
 ### 用 Docker Compose 部署
 
-需要 Docker 和 Docker Compose（v2）。
+需要 Docker 和 Docker Compose。Compose 需要 2.20 或更新的版本：网关对引擎服务的依赖写成了可选，更早的版本不认识这种写法。
 
 1. 把 `.env.example` 复制为 `.env`，按服务器的情况修改：
 
@@ -555,7 +563,7 @@ ENGINE_IMAGE=wsim/ns3-lena:5.4@sha256:<64 位十六进制>
 
    | 设置 | 默认值 | 含义 |
    | --- | --- | --- |
-   | `COMPOSE_PROFILES` | `cpu` | 运行哪个变体的镜像：`cpu` 是不带 GPU 依赖的变体，`gpu` 是带 GPU 依赖的变体。服务器有 NVIDIA GPU 并装好了 NVIDIA 容器工具包时，把它改为 `gpu` |
+   | `COMPOSE_PROFILES` | `cpu` | 运行哪些服务：`cpu` 是不带 GPU 依赖的变体，`gpu` 是带 GPU 依赖的变体，两者选其一；`engine` 是第二个引擎的服务，需要时加上，用逗号分隔，例如 `cpu,engine`。服务器有 NVIDIA GPU 并装好了 NVIDIA 容器工具包时，把 `cpu` 改为 `gpu` |
    | `WSIM_IMAGE` | 不设置 | 要运行的镜像。不设置时，运行所选变体的镜像（`wsim-gateway:local` 或 `wsim-gateway:gpu`）。只有在使用另一个名字的镜像时才需要设置，例如推送到自己的镜像仓库的镜像；它必须是所选变体的镜像 |
    | `WSIM_PORT` | `8443` | 网页控制台使用的端口 |
    | `WSIM_CONTAINER_NAME` | `wsim-gateway` | 容器在服务器上的名称 |
@@ -563,10 +571,15 @@ ENGINE_IMAGE=wsim/ns3-lena:5.4@sha256:<64 位十六进制>
    | `WSIM_GPU_WORKER_SLOTS` | `1` | 作业之间共享的 GPU 推理槽位数 |
    | `WSIM_LOG_LEVEL` | `info` | 日志的详细程度 |
    | `WSIM_STORE_VOLUME` | `wsim-store` | 保存数据的数据卷名称 |
+   | `WSIM_ENGINE_IMAGE` | 不设置 | 第二个引擎的镜像。不设置时为 `wsim/ns3-lena:5.4`，即上面构建的镜像。可以写成带摘要的完整引用，例如 `registry.example.com/wsim/ns3-lena:5.4@sha256:...` |
+   | `WSIM_ENGINE_CONTAINER_NAME` | `wsim-engine` | 第二个引擎的容器在服务器上的名称 |
+   | `WSIM_ENGINE_WORK_VOLUME` | `wsim-engine-work` | 网关与第二个引擎交换运行文件的数据卷名称。其中没有需要长期保存的数据 |
 
-   `COMPOSE_PROFILES` 决定 `deploy/compose.yaml` 启动两个服务中的哪一个，两者只差在镜像和 GPU 上：`gateway` 运行不带 GPU 依赖的镜像，不占用任何设备；`gateway-gpu` 运行带 GPU 依赖的镜像，并向服务器申请一块 NVIDIA GPU。没有 `.env` 文件时，Compose 不知道该启动哪一个，会提示 `no service selected`。
+   `COMPOSE_PROFILES` 决定 `deploy/compose.yaml` 启动网关的两个变体中的哪一个，两者只差在镜像和 GPU 上：`gateway` 运行不带 GPU 依赖的镜像，不占用任何设备；`gateway-gpu` 运行带 GPU 依赖的镜像，并向服务器申请一块 NVIDIA GPU。没有 `.env` 文件时，Compose 不知道该启动哪一个，会提示 `no service selected`。
 
    选择带 GPU 依赖的变体时，下面各条命令里的 `gateway` 都要换成 `gateway-gpu`。也可以不给 `.env` 里的 `COMPOSE_PROFILES` 改值，而在单条命令上加 `--profile gpu`（或 `--profile cpu`），它只对这一条命令生效。
+
+   第二个引擎的服务由名为 `engine` 的 profile 选择。不选它，这个服务不会启动，网关照常工作，只有指定第二个引擎的作业会被拒绝（`ENGINE_UNAVAILABLE`）。要启用它，在 `.env` 中把 `engine` 加进 `COMPOSE_PROFILES`，例如 `COMPOSE_PROFILES=cpu,engine`；或者在单条命令上加 `--profile engine`。
 
 2. 启动（镜像已经构建好或者导入时，不要加 `--build`）：
 
@@ -597,7 +610,7 @@ docker compose -f deploy/compose.yaml down -v       # 停止，并删除全部�
 
 ### 用 Kubernetes 部署
 
-**推荐用安装程序**：它根据设置文件生成全部对象，其中包括 GPU 的申请、镜像仓库、存储类别和管理员的密钥。`deploy/kubernetes/gateway.yaml` 是安装程序出现之前的配置文件，它没有申请 GPU，也**从来没有在真实的集群里运行过**，现在只作为参考保留在仓库里。
+**推荐用安装程序**：它根据设置文件生成全部对象，其中包括 GPU 的申请、镜像仓库、存储类别和管理员的密钥。`deploy/kubernetes/gateway.yaml` 是安装程序出现之前的配置文件，它没有申请 GPU，也没有指定第二个引擎服务的两个参数（见[第二个引擎](#第二个引擎)），更**从来没有在真实的集群里运行过**，现在只作为参考保留在仓库里。
 
 如果要手工使用它：
 
@@ -653,6 +666,40 @@ kubectl -n wsim exec -it deploy/wsim-gateway -- wsim gateway create-administrato
 ## 信任证书
 
 见[证书](#证书)。
+
+## 数据来源：每个数由谁计算
+
+追踪射线的方法有两种：Sionna RT 和平台内置的射线投射器。同一份场景由哪一种计算，可能得出不同的数字。为了让结果可以判断，平台记录每个数的来源（见 ADR-0016）。
+
+**覆盖场。** 请求里不写计算方法时，由所在主机决定：装有 Sionna RT 的主机（带 GPU 依赖的变体）上由 Sionna RT 计算，其余主机上由内置的射线投射器计算。请求里明确写了方法时，按请求的来，这样可以把 Sionna RT 的结果和内置射线投射器的结果放在一起比较。主机缺少 Sionna RT 而请求要求用它时，内置的射线投射器代为计算，返回的覆盖场在 `source` 里如实写明是内置射线投射器算的，不会冒充 Sionna RT 的结果。
+
+**信道追踪。** 仿真运行里的信道追踪由场景自己决定，在哪台主机上都一样：场景绑定哪一个追踪插件，就由那一个计算，主机不改写场景的绑定。原因是，同一个绑定如果在两台主机上含义不同，同一份场景的结果就会取决于它在哪台主机上运行。
+
+- 绑定 Sionna RT 适配器（`plugins_examples.sionna_rt_channel`）的场景，在装有 Sionna RT 的主机上由 Sionna RT 计算，因为适配器默认使用 Sionna RT（参数 `use_sionna_rt` 默认为 `true`）；带 GPU 依赖的变体里就是这样。在没有 Sionna RT 的主机上，适配器由内置的射线投射器代算，原因写进运行清单的 `tracer_fallback_reasons`。
+- 绑定内置射线投射器（`plugins_examples.geometry_propagation`）的场景，在任何主机上都由内置的射线投射器计算。即使主机装有 Sionna RT，也不会改由 Sionna RT 计算。要让信道追踪用上 Sionna RT，场景需要绑定 Sionna RT 适配器。
+
+**要求使用 Sionna RT。** 场景可以在场景规格（`ScenarioSpec`）里把 `requires_sionna_rt` 设为 `true`，声明它必须由 Sionna RT 计算。不写时为 `false`，之前写好的场景照旧运行。设为 `true` 之后：
+
+- 主机上没有 Sionna RT 时，编译器拒绝这个场景，错误码是 `CAPABILITY_MISMATCH`（HTTP 422），原因写明缺少 Sionna RT。拒绝发生在计算任何信道追踪之前，所以场景不会有任何部分由内置的射线投射器代算。通过网关提交这样的场景时，网关在编译之前就拒绝作业：接口返回这个错误，作业记为已取消，不产生运行。
+- 主机上有 Sionna RT 时，场景照常编译和运行。绑定 Sionna RT 适配器的信道追踪由 Sionna RT 计算，运行清单的 `tracers` 里是 `sionna_rt`，`tracer_fallback_reasons` 为空。主机同样不改写场景的绑定。这项要求保证的是主机上装有 Sionna RT；装了却算不了某个场景时（例如对某条链路找不到路径），适配器仍由内置的射线投射器代算，原因照常写进 `tracer_fallback_reasons`。
+
+**每一次运行。** 运行清单（`RunManifest`）记录下面几项，都带默认值，旧记录照常可读。其中 `tracers` 和 `tracer_fallback_reasons` 是新增的字段；`gpu_model` 和 `cuda_version` 原来就有，现在由运行填入：
+
+| 字段 | 内容 |
+| --- | --- |
+| `gpu_model`、`cuda_version` | 运行这次仿真时主机上的 GPU 型号和 CUDA 版本，由 PyTorch 报告；主机没有 GPU 时为空，运行照常进行。这两项只说明这次运行是在哪台机器上做的，不说明它计算了什么 |
+| `tracers` | 这次运行用到的信道追踪由谁计算：`sionna_rt`（Sionna RT）、`builtin_ray_caster`（内置射线投射器）、`measured`（实测数据）、`estimate`（由模型估算：没有信道追踪时由传播模型估算，或者信道追踪里有些采样没有实测值、由模型补上）。用到几种就列出几种；一份信道追踪里既有实测采样又有模型补上的采样时，`measured` 和 `estimate` 都列出 |
+| `tracer_fallback_reasons` | 场景要求用 Sionna RT、而实际由内置射线投射器代算时的原因，例如 `sionna_rt_not_installed` 表示主机上没有安装 Sionna RT。场景自己把 Sionna RT 关掉（`use_sionna_rt` 为 `false`）不算代算，这里不会写 |
+
+这些内容保存在数据目录的 `authority.sqlite3` 中，每次运行的 `runs` 表里既有完整的运行清单，也有 `gpu_model`、`cuda_version`、`tracers` 几列。升级平台后第一次打开数据目录时，会自动补上新增的列。
+
+一个已经成功的运行，如果带着同一个运行编号再次提交，而其余内容与已保存的记录不同，存储会拒绝覆盖它（`succeeded_run_immutable`），因为运行编号对应一个结果。比较时不看 `gpu_model` 和 `cuda_version`：同一个运行在另一台 GPU 或另一版 CUDA 的主机上再次提交，算出的仍是同一个结果，记录里保留的是第一次运行所在的机器。
+
+**查看方法。** 网关提供下面两个接口：`GET /api/v1/runs/{run_id}` 返回完整的运行清单；`GET /api/v1/twin/tracers` 返回当前主机有哪些计算者、覆盖场默认由谁计算，以及 GPU 型号和 CUDA 版本。网页控制台据此在每个数旁边标注来源，这部分由外观线完成，目前还没有接上。
+
+目前，覆盖场是这样计算的：网页控制台的覆盖场面板默认选中内置射线投射器，发出的请求也就写明用它；在面板里改选 Sionna RT 之后，请求才写明用 Sionna RT，此时主机装有 Sionna RT 就由它计算。因此，在装有 Sionna RT 的主机上，只有改选之后的覆盖场由 Sionna RT 计算，留在默认选项上的覆盖场仍由内置射线投射器计算；上面说的“请求里不写计算方法时由主机决定”，对这样的覆盖场不起作用。
+
+控制台需要这样改：只有在使用者选择了计算方法时，请求里才写计算方法（`method`）；使用者没有选择时不写，交给主机决定。这样，没有选择时的覆盖场在装有 Sionna RT 的主机上由 Sionna RT 计算，在其他主机上由内置的射线投射器计算。这项改动在 `web/` 里，属于外观线。
 
 ## 数据保存在哪里
 
@@ -716,6 +763,22 @@ kubectl -n wsim exec -it deploy/wsim-gateway -- wsim gateway create-administrato
 **作业显示“因重启中断”**
 
 网关停止时（升级、节点断电、Pod 被驱逐）正在运行的作业，在网关重新启动后被标记为失败，原因代码是 `RESTART_INTERRUPTED`。这些作业不会自己继续运行：请在控制台里重新提交，或者在提交时选择从最近的检查点恢复。等待中的作业不受影响。
+
+**提交到第二个引擎的作业被拒绝（`ENGINE_UNAVAILABLE`）**
+
+网关没有连上第二个引擎的服务。用安装程序安装时，先确认设置文件里写了 `ENGINE_IMAGE`：没有安装第二个引擎时，这个拒绝是正常的，作业不会被改放到 Python 引擎上运行。写了它而作业仍被拒绝时，运行 `bash install.sh selfcheck`，它确认第二个引擎在运行；没有在运行时，按它写明的下一步处理，并用 `kubectl -n wsim describe pod <Pod 的名字>` 看引擎的 Pod 为什么没有启动（Kubernetes 上），或者用 `docker compose -f wsim-install/compose.yaml logs engine` 看它的日志（Docker Compose 上）。手工用 Docker Compose 部署时，确认启动时选择了 `engine` 这个 profile，并用 `docker compose -f deploy/compose.yaml ps` 确认 `engine` 容器的状态为 `healthy`。
+
+**来源显示为内置射线投射器，但服务器装有 Sionna RT**
+
+如果是覆盖场，有三种可能：请求里明确写了用内置射线投射器（网页控制台的覆盖场面板默认选中它，不改选时发出的请求就是这样写的）；Sionna RT 虽然装了，但在这台机器上无法启动（显卡驱动或 CUDA 的版本不满足要求）；或者 Sionna RT 对场景里的某条链路找不到路径。无论哪一种，返回的覆盖场都会在 `source` 里写明实际的计算者，不会把内置射线投射器的结果标成 Sionna RT 的。
+
+如果是某次运行的信道追踪，说明场景绑定的是内置射线投射器的插件，或者绑定的是 Sionna RT 适配器而它代算了，具体原因见这次运行的运行清单里的 `tracer_fallback_reasons`。场景绑定内置射线投射器时，即使服务器装有 Sionna RT，也由内置的射线投射器计算：主机不改写场景的绑定。要让信道追踪用上 Sionna RT，场景需要绑定 Sionna RT 适配器。
+
+想确认主机上是否有 Sionna RT，可以查看 `GET /api/v1/twin/tracers` 的返回。
+
+**要求使用 Sionna RT 的场景被拒绝（`CAPABILITY_MISMATCH`）**
+
+场景把 `requires_sionna_rt` 设为了 `true`，而网关所在的主机上没有安装 Sionna RT。带 GPU 依赖的变体装有它，不带 GPU 依赖的变体没有。换到装有 Sionna RT 的主机上运行，或者去掉场景里的这项要求；去掉之后，绑定 Sionna RT 适配器的信道追踪在没有 Sionna RT 的主机上会由内置的射线投射器代算，运行清单会如实记录。
 
 **浏览器提示连接不安全**
 

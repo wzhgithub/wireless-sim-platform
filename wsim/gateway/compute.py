@@ -28,7 +28,12 @@ from wsim.contracts import GpuPoolStats
 from wsim.contracts.errors import ControlTimeoutError
 from wsim.contracts.ipc import TickBatchRequest, TickBatchResponse
 from wsim.contracts.protocols import GpuInferencePool
-from wsim.gpu_pool import ComputeDevice, PolicyFactory, SharedGpuInferencePool
+from wsim.gpu_pool import (
+    ComputeDevice,
+    ModelPolicyBinding,
+    PolicyFactory,
+    SharedGpuInferencePool,
+)
 
 __all__ = ["HostGpuSlots", "HostMultiplexedPool"]
 
@@ -107,6 +112,17 @@ class HostMultiplexedPool:
 
     def stats(self) -> GpuPoolStats:
         return self._pool.stats()
+
+    def model_policies(self) -> dict[tuple[str, str], ModelPolicyBinding]:
+        """What the pool served here handed each policy that computes with a model: the device and
+        the digest of the weights, by ``(plugin_id, plugin_version)``.
+
+        A run's manifest records this (``RunManifest.model_policies``), read through the control
+        bridge after the run. Forwarded, the record names the device the pool actually computed
+        the batches on — the device the gateway built this host's pools on, slot by slot; without
+        it, the bridge would have to infer the device from what it sees of the host.
+        """
+        return self._pool.model_policies()
 
     def close(self) -> None:
         self._pool.close()

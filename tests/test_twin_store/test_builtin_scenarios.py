@@ -1,17 +1,20 @@
 """Seam S1 — the scenes the platform ships, compiled for the Python engine as it is today.
 
 Every built-in scene is compiled with ``compile_scenario`` against the reference engine's
-capability manifest, with no plugin and no materializer injected: nothing the platform ships
-may need a primitive that does not exist yet. The structure of each network is written out
-here from the design — what it holds, what moves, and that no ``Logical Link`` joins a Radio
-Interface to itself.
+capability manifest, with the platform's own plugin registry and no materializer injected:
+nothing the platform ships may need a primitive or a plugin that does not exist yet. The
+structure of each network is written out here from the design — what it holds, what moves, which
+station serves a terminal, and that no ``Logical Link`` joins a Radio Interface to itself.
 """
 
 from __future__ import annotations
 
+import math
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from typing import Any
 
+import numpy as np
 import pytest
 
 from presets_examples.high_speed_heterogeneous import (
@@ -30,30 +33,43 @@ from presets_examples.high_speed_heterogeneous import (
 from presets_examples.venues import (
     build_all_builtin_bundles,
     build_all_builtin_venues,
+    build_campus_binjiang_bundles,
     build_campus_binjiang_scenario,
     build_campus_small_scenario,
     build_lab_scenario,
 )
+from presets_examples.venues.campus_binjiang import (
+    LOAD_FACTOR,
+    reference_document,
+    station_profile_id,
+)
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
+    LinkRole,
     ModelSpecRef,
     NodeRole,
     ScenarioSpec,
     TrafficFlowSpec,
+    TriggerKind,
     TwinSceneBundle,
     TwinVenue,
     sha256_canonical,
 )
+from wsim.contracts.enums import LoadLevel
 from wsim.engine_ref import reference_capability_manifest
+from wsim.engine_ref.primitives import build_mobility
+from wsim.scheduler.official import official_plugins
 
 #: The ``Engine Primitive``s the Python engine provides in the wave these scenes are written.
 PRIMITIVES_OF_THE_PYTHON_ENGINE = frozenset(
     {
         "mob.static.v1",
         "mob.linear.v1",
+        "mob.waypoints.v1",
         "mac.tdma.v1",
         "mac.csma.v1",
         "mac.tx_only.v1",
+        "mac.ul_grant.v1",
         "prop.log_distance.v1",
         "prop.free_space.v1",
         "ant.isotropic.v1",
@@ -68,7 +84,9 @@ PRIMITIVES_OF_THE_PYTHON_ENGINE = frozenset(
 )
 
 BUNDLE_IDS = (
-    "campus-binjiang",
+    "campus-binjiang-uplink-grant",
+    "campus-binjiang-handover-at-the-edge",
+    "campus-binjiang-handover-over-capacity",
     "campus-small-walk",
     "lab-studio-patrol",
     "factory-demo-agv-inspection",
@@ -79,7 +97,7 @@ BUNDLE_IDS = (
     "high-speed-hetero",
 )
 
-FACTORY_DEMONSTRATIONS = BUNDLE_IDS[3:8]
+FACTORY_DEMONSTRATIONS = BUNDLE_IDS[5:10]
 
 
 @pytest.fixture(scope="module")
@@ -151,12 +169,14 @@ def uplinks(spec: ScenarioSpec, terminal_id: str, stations: set[str]) -> list[st
 # -- every scene -----------------------------------------------------------
 
 
-def test_nine_scenes_are_shipped_for_the_five_venues(
+def test_eleven_scenes_are_shipped_for_the_five_venues(
     bundles: Mapping[str, TwinSceneBundle],
 ) -> None:
+    """The park ships at each of its three ``Load Level`` s, within capacity first; every other
+    venue ships one scene, or the demonstrations it is made of."""
     assert list(bundles) == list(BUNDLE_IDS)
     assert [bundle.venue.venue_id for bundle in bundles.values()] == [
-        "campus-binjiang",
+        *["campus-binjiang"] * 3,
         "campus-small",
         "lab-studio",
         *["factory-demo"] * 5,
@@ -170,7 +190,9 @@ def test_every_builtin_scene_compiles_for_the_python_engine(
 ) -> None:
     scene = bundles[bundle_id]
 
-    plan = compile_scenario(scene.scenario, reference_capability_manifest())
+    plan = compile_scenario(
+        scene.scenario, reference_capability_manifest(), plugins=official_plugins().manifests
+    )
 
     assert plan.expanded_scenario == scene.scenario
     assert plan.scenario_canonical_digest == sha256_canonical(scene.scenario)
@@ -203,7 +225,9 @@ def test_every_builtin_scene_names_only_primitives_the_python_engine_provides(
     for scene in bundles.values():
         slots = model_slots(scene.scenario)
 
+        provided = {item.primitive_id for item in reference_capability_manifest().primitives}
         assert {slot.type for slot in slots} <= PRIMITIVES_OF_THE_PYTHON_ENGINE, scene.bundle_id
+        assert {slot.type for slot in slots} <= provided, scene.bundle_id
         assert {slot.version for slot in slots} == {"1.0.0"}
 
 
@@ -241,58 +265,351 @@ def test_a_scene_built_twice_has_one_digest() -> None:
 # -- 滨江科创园 -------------------------------------------------------------
 
 
-def test_binjiang_has_five_rooftop_base_stations_and_200_terminals_of_three_kinds(
+def test_binjiang_has_five_rooftop_base_stations_a_core_and_200_terminals_of_three_kinds(
     venues: Mapping[str, TwinVenue],
 ) -> None:
+    """The park's network is five base stations on the reference page's five sites, a core gateway
+    on the roof of the central site, and 200 terminals. The stations carry the park's cells and
+    hand what they receive to the core."""
     spec = build_campus_binjiang_scenario()
     by_role = roles(spec)
 
-    assert len(by_role[NodeRole.GATEWAY]) == 5
+    assert by_role[NodeRole.RELAY] == [f"bs-{index}" for index in range(5)]
+    assert by_role[NodeRole.GATEWAY] == ["core"]
     assert len(by_role[NodeRole.TERMINAL]) == 200
     assert types(spec) == Counter(
-        {"pedestrian": 144, "vehicle": 32, "fixed_camera": 24, "base_station": 5}
+        {"pedestrian": 144, "vehicle": 32, "fixed_camera": 24, "base_station": 5, "core_gateway": 1}
     )
-    rooftops = [
-        (
-            obstacle.position_m[0],
-            obstacle.position_m[1],
-            obstacle.position_m[2] + obstacle.size_m[2] / 2,
-        )
-        for obstacle in venues["campus-binjiang"].obstacles
-    ]
-    for station in by_role[NodeRole.GATEWAY]:
-        x, y, z = spec.nodes[station].position_m
-        assert any(
-            abs(roof_x - x) < 1e-6 and abs(roof_y - y) < 1e-6 and 0 < z - roof < 6.0
-            for roof_x, roof_y, roof in rooftops
-        ), station
+
+    # Each station stands on one of the reference page's five sites: at the site's own place over
+    # the footprint of the core building the site names, on a mast 4 m above that roof.
+    document = reference_document()
+    roofs = {obstacle.obstacle_id: obstacle for obstacle in venues["campus-binjiang"].obstacles}
+    for index, site in enumerate(document["sites"]):
+        station = spec.nodes[f"bs-{index}"]
+        roof = roofs[site["roof"]]
+        x, y, z = station.position_m
+        assert (x, y) == (float(site["x"]), float(-site["z"]))
+        assert abs(roof.position_m[0] - x) <= roof.size_m[0] / 2, site["id"]
+        assert abs(roof.position_m[1] - y) <= roof.size_m[1] / 2, site["id"]
+        roof_top = roof.position_m[2] + roof.size_m[2] / 2
+        assert abs(z - roof_top - 4.0) < 1e-9, site["id"]
+        assert station.metadata == {"terminal_type": "base_station", "district": site["district"]}
+
+    # The core stands on the roof of the central site, under the mast of the station there.
+    core, central = spec.nodes["core"], spec.nodes["bs-2"]
+    assert core.metadata == {"terminal_type": "core_gateway", "district": "中央创新区"}
+    assert core.position_m[:2] == central.position_m[:2]
+    assert central.metadata["district"] == "中央创新区"
+    assert abs(core.position_m[2] - (central.position_m[2] - 4.0)) < 1e-9
 
 
-def test_binjiang_moves_its_vehicles_along_its_avenues_and_keeps_every_node_in_the_park(
+def point_along(waypoints: Sequence[tuple[float, float, float]], share: float) -> tuple[float, ...]:
+    """The point ``share`` of the way round a closed path, measured the way the reference page
+    measures it: along its points in order and back to the first."""
+    corners = [*waypoints, waypoints[0]]
+    total = sum(math.dist(start, end) for start, end in zip(corners, corners[1:], strict=False))
+    remaining = share * total
+    for start, end in zip(corners, corners[1:], strict=False):
+        length = math.dist(start, end)
+        if remaining <= length:
+            return tuple(
+                start[axis] + (end[axis] - start[axis]) * remaining / length for axis in range(3)
+            )
+        remaining -= length
+    return tuple(corners[-1])
+
+
+def test_binjiang_places_its_terminals_where_the_reference_page_starts_them(
     venues: Mapping[str, TwinVenue],
 ) -> None:
+    """The page starts a walker or a car at its phase of the way round its route and a camera at
+    its fixed point. The page measures the antenna of a walker or a car at 1.5 m and of a camera
+    at 4.4 m. Each terminal keeps its route, its phase on it and its own speed in its
+    ``metadata``, and a mover follows its route from where the page starts it."""
+    document = reference_document()
+    spec = build_campus_binjiang_scenario()
+    routes = {venue_route.route_id: venue_route for venue_route in venues["campus-binjiang"].routes}
+    prefixes = {"walk": "ped", "car": "veh", "cam": "cam"}
+    numbered: Counter[str] = Counter()
+
+    for user in document["users"]:
+        kind = user["kind"]
+        width = 3 if kind == "walk" else 2
+        terminal_id = f"{prefixes[kind]}-{numbered[kind]:0{width}d}"
+        numbered[kind] += 1
+        terminal = spec.nodes[terminal_id]
+
+        if kind == "cam":
+            assert terminal.profile_id == "bj-camera"
+            assert terminal.position_m == (float(user["xy"][0]), float(-user["xy"][1]), 4.4)
+            assert terminal.metadata == {"terminal_type": "fixed_camera"}
+            continue
+
+        route_id = document["routes"][user["route"]]["id"]
+        expected = point_along(routes[route_id].waypoints_m, user["phase"])
+        assert all(
+            abs(got - want) < 1e-3
+            for got, want in zip(terminal.position_m[:2], expected[:2], strict=True)
+        ), terminal_id
+        assert terminal.position_m[2] == 1.5
+        assert terminal.metadata["route_id"] == route_id
+        assert terminal.metadata["route_phase"] == str(user["phase"])
+        assert terminal.metadata["speed_mps"] == str(user["speed"])
+        assert terminal.metadata["terminal_type"] == ("pedestrian" if kind == "walk" else "vehicle")
+        # A mover follows its route on a profile of its own, named for it.
+        own = "pedestrian" if kind == "walk" else "vehicle"
+        assert terminal.profile_id == f"bj-{own}-{terminal_id.split('-', 1)[1]}", terminal_id
+
+    # Three terminals by the page's own numbers: its first walker, its first car and its first
+    # camera.
+    assert spec.nodes["ped-000"].position_m[:2] == (-253.0, 244.926)
+    assert spec.nodes["veh-00"].position_m[:2] == (402.2, 165.099)
+    assert spec.nodes["cam-00"].position_m == (-378.0, 273.0, 4.4)
+    assert spec.nodes["cam-23"].position_m == (203.0, -273.0, 4.4)
+    assert (numbered["walk"], numbered["car"], numbered["cam"]) == (144, 32, 24)
+
+
+def mobility_of(spec: ScenarioSpec, terminal_id: str) -> Any:
+    """The engine's mobility of one terminal, built from its profile as the engine builds it."""
+    profile = spec.node_profiles[spec.nodes[terminal_id].profile_id]
+    return build_mobility(profile.mobility)
+
+
+def places_over_run(spec: ScenarioSpec, terminal_id: str, samples: int) -> list[tuple[float, ...]]:
+    """Where a terminal stands at ``samples`` instants spread evenly over the run, its last
+    included, by the engine's own mobility."""
+    origin = np.asarray(spec.nodes[terminal_id].position_m, dtype=np.float64)
+    mobility = mobility_of(spec, terminal_id)
+    return [
+        tuple(
+            float(value) for value in mobility.position_m(origin, spec.duration_s * step / samples)
+        )
+        for step in range(samples + 1)
+    ]
+
+
+def distance_to_route(place: Sequence[float], waypoints: Sequence[Sequence[float]]) -> float:
+    """How far a point stands from the closed path through ``waypoints``, in metres."""
+    corners = [*waypoints, waypoints[0]]
+    px, py = place[0], place[1]
+    distances = []
+    for start, end in zip(corners, corners[1:], strict=False):
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        squared = dx * dx + dy * dy
+        share = (
+            0.0
+            if squared == 0
+            else max(0.0, min(1.0, ((px - start[0]) * dx + (py - start[1]) * dy) / squared))
+        )
+        distances.append(math.hypot(px - (start[0] + share * dx), py - (start[1] + share * dy)))
+    return min(distances)
+
+
+def test_binjiang_pedestrians_and_vehicles_go_round_the_page_s_routes_at_their_own_speeds(
+    venues: Mapping[str, TwinVenue],
+) -> None:
+    """Every pedestrian walks its loop and every vehicle drives its ring by the engine's waypoint
+    mobility: a closed loop that starts where the page starts the terminal, travelled at the
+    speed the page gives it. Each mover stays on its route, at the height the page measures it,
+    and comes back to where it began after one turn of its loop."""
+    document = reference_document()
+    spec = build_campus_binjiang_scenario()
+    routes = {
+        venue_route.route_id: venue_route.waypoints_m
+        for venue_route in venues["campus-binjiang"].routes
+    }
+
+    walkers = sorted(
+        node_id
+        for node_id in spec.nodes
+        if spec.nodes[node_id].metadata["terminal_type"] == "pedestrian"
+    )
+    cars = sorted(
+        node_id
+        for node_id in spec.nodes
+        if spec.nodes[node_id].metadata["terminal_type"] == "vehicle"
+    )
+    for terminal_id in (*walkers, *cars):
+        mobility = spec.node_profiles[spec.nodes[terminal_id].profile_id].mobility
+        assert mobility.type == "mob.waypoints.v1", terminal_id
+        assert mobility.params["closed_loop"] is True, terminal_id
+
+    # The speed of each mover is the page's own, by the page's order of its walkers and its cars.
+    page_speeds = {
+        kind: [float(user["speed"]) for user in document["users"] if user["kind"] == kind]
+        for kind in ("walk", "car")
+    }
+    assert [mobility_of(spec, node_id).speed_mps for node_id in walkers] == page_speeds["walk"]
+    assert [mobility_of(spec, node_id).speed_mps for node_id in cars] == page_speeds["car"]
+
+    for terminal_id in (*walkers, *cars):
+        node = spec.nodes[terminal_id]
+        corners = np.asarray(spec.node_profiles[node.profile_id].mobility.params["waypoints_m"])
+        legs = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
+        turn_s = float(legs.sum()) / mobility_of(spec, terminal_id).speed_mps
+        origin = np.asarray(node.position_m, dtype=np.float64)
+        mobility = mobility_of(spec, terminal_id)
+        back = mobility.position_m(origin, turn_s)
+        assert np.linalg.norm(back - origin) < 1e-6, terminal_id
+        for place in places_over_run(spec, terminal_id, 24):
+            assert place[2] == 1.5, terminal_id
+            assert distance_to_route(place, routes[node.metadata["route_id"]]) < 1e-3, terminal_id
+
+
+def test_every_binjiang_terminal_starts_inside_the_park_and_stays_in_it(
+    venues: Mapping[str, TwinVenue],
+) -> None:
+    """Every terminal stands inside the venue where the page starts it, and a pedestrian or a
+    vehicle is inside it at every instant sampled over the run too. Each walker keeps its loop in
+    its ``metadata``."""
     venue = venues["campus-binjiang"]
     spec = build_campus_binjiang_scenario()
+    route_ids = {venue_route.route_id for venue_route in venue.routes}
 
     for node_id, node in spec.nodes.items():
         assert inside(venue, node.position_m), node_id
-        mobility = spec.node_profiles[node.profile_id].mobility.type
-        if node.metadata["terminal_type"] == "vehicle":
-            assert mobility == "mob.linear.v1", node_id
-            assert inside(venue, moves_to(spec, node_id, 60.0)), node_id
-            assert node.metadata["route_id"] in {r.route_id for r in venue.routes}
+        mobility = spec.node_profiles[node.profile_id].mobility
+        if node.metadata["terminal_type"] in ("vehicle", "pedestrian"):
+            assert node.metadata["route_id"] in route_ids, node_id
+            assert mobility.type == "mob.waypoints.v1", node_id
+            assert all(inside(venue, place) for place in places_over_run(spec, node_id, 32)), (
+                node_id
+            )
         else:
-            assert mobility == "mob.static.v1", node_id
+            assert mobility.type == "mob.static.v1", node_id
 
 
-def test_every_binjiang_terminal_sends_its_traffic_to_one_base_station() -> None:
+def test_a_binjiang_vehicle_is_on_a_street_of_the_park_at_every_moment_of_the_run(
+    venues: Mapping[str, TwinVenue],
+) -> None:
+    """A vehicle drives on the streets of the park and nowhere else: from the first second of the
+    run to its last, each one stands over one of the venue's roads, so none of them crosses a
+    block or passes through a building."""
+    venue = venues["campus-binjiang"]
     spec = build_campus_binjiang_scenario()
-    stations = set(roles(spec)[NodeRole.GATEWAY])
+    roads = [item for item in venue.scenery if item.kind == "road"]
+
+    for terminal_id, terminal in spec.nodes.items():
+        if terminal.metadata["terminal_type"] != "vehicle":
+            continue
+        for place in places_over_run(spec, terminal_id, 120):
+            assert any(
+                abs(place[0] - road.position_m[0]) <= road.size_m[0] / 2 + 1e-6
+                and abs(place[1] - road.position_m[1]) <= road.size_m[1] / 2 + 1e-6
+                for road in roads
+            ), (terminal_id, place)
+
+
+def test_a_binjiang_terminal_starts_with_its_nearest_station_and_may_be_handed_to_any_other() -> (
+    None
+):
+    """A terminal's traffic ends at the park's core, and it reaches the core through whichever
+    station serves it at the time. A camera is linked to the base station nearest to where it
+    stands. A pedestrian or a vehicle is linked to all five stations, the one nearest to where the
+    page starts it first — the engine takes the first of a terminal's links as the station that
+    serves it when the run begins — so that the handover policy may move it to any other. Every
+    station is joined to the core."""
+    spec = build_campus_binjiang_scenario()
+    stations = roles(spec)[NodeRole.RELAY]
+    where = {station_id: spec.nodes[station_id].position_m for station_id in stations}
+    backbones = {
+        (link.src_node_id, link.dst_node_id)
+        for link in spec.logical_links.values()
+        if link.link_role is LinkRole.BACKBONE
+    }
+    assert backbones == {(station_id, "core") for station_id in stations}
 
     for terminal_id in roles(spec)[NodeRole.TERMINAL]:
+        terminal = spec.nodes[terminal_id]
+        own = sorted(uplinks(spec, terminal_id, set(stations)))
+        nearest = min(
+            stations,
+            key=lambda station_id: (
+                math.dist(terminal.position_m[:2], where[station_id][:2]),
+                station_id,
+            ),
+        )
+        assert spec.logical_links[own[0]].dst_node_id == nearest, terminal_id
+        moves = terminal.metadata["terminal_type"] != "fixed_camera"
+        linked = {spec.logical_links[link_id].dst_node_id for link_id in own}
+        assert linked == (set(stations) if moves else {nearest}), terminal_id
         flows = [flow for flow in spec.traffic_flows.values() if flow.src_node_id == terminal_id]
-        assert len(flows) == 1 and flows[0].dst_node_id in stations, terminal_id
-        assert len(uplinks(spec, terminal_id, stations)) == 1, terminal_id
+        assert len(flows) == 1 and flows[0].dst_node_id == "core", terminal_id
+
+
+def test_the_park_s_stations_grant_its_uplink_in_slots_of_fifty_blocks() -> None:
+    """The access of the park is an uplink the stations grant: every station's access Radio
+    Interface and every terminal's mount ``mac.ul_grant.v1``, the stations in slots of 5 ms and 50
+    blocks, granted in turn, with the grids of the five stations staggered by a millisecond each.
+    Each backhaul has a channel of its own into the core, which listens on five Radio Interfaces."""
+    spec = build_campus_binjiang_scenario()
+    stations = [f"bs-{index}" for index in range(5)]
+
+    channels = set()
+    for index, station in enumerate(stations):
+        access, backhaul = spec.node_profiles[station_profile_id(index)].interfaces
+        assert access.protocol_stack.type == "mac.ul_grant.v1"
+        assert access.protocol_stack.params == {
+            "slot_duration_s": 0.005,
+            "total_prbs": 50,
+            "scheduler": "rr",
+            "slot_offset_s": index * 0.001,
+        }
+        assert (backhaul.interface_id, backhaul.protocol_stack.type) == ("rf1", "mac.tdma.v1")
+        assert backhaul.protocol_stack.params["tx_slots"] == [0]
+        assert backhaul.bandwidth_hz == 20e6
+        channels.add(backhaul.band_center_hz)
+        (link,) = [link for link in spec.logical_links.values() if link.src_node_id == station]
+        assert link.dst_interface_id == f"rf{index}"
+    assert len(channels) == 5
+    core = spec.node_profiles["bj-core"].interfaces
+    assert [interface.interface_id for interface in core] == [f"rf{index}" for index in range(5)]
+    assert {interface.band_center_hz for interface in core} == channels
+    assert all(interface.protocol_stack.params["tx_slots"] == [] for interface in core)
+    for node_id, node in spec.nodes.items():
+        if spec.node_profiles[node.profile_id].role is NodeRole.TERMINAL:
+            (interface,) = spec.node_profiles[node.profile_id].interfaces
+            assert interface.protocol_stack.type == "mac.ul_grant.v1", node_id
+            assert interface.protocol_stack.params == {}, node_id
+
+
+def test_the_park_is_built_at_three_load_levels_that_scale_every_terminal_s_traffic() -> None:
+    """Each ``Load Level`` scales what every terminal sends by the park's factor for it, and the
+    scenario states its level. The factors are chosen against the blocks the stations have: a
+    station grants at most six packets in a slot of 5 ms."""
+    rates = {"pedestrian": 1.0, "vehicle": 3.0, "fixed_camera": 4.0}
+    for level in (LoadLevel.WITHIN_CAPACITY, LoadLevel.AT_THE_EDGE, LoadLevel.OVER_CAPACITY):
+        spec = build_campus_binjiang_scenario(level)
+        factor = LOAD_FACTOR[level]
+
+        assert spec.load_level is level
+        for flow in spec.traffic_flows.values():
+            terminal = spec.nodes[flow.src_node_id]
+            assert (
+                flow.model.params["rate_pps"] == rates[terminal.metadata["terminal_type"]] * factor
+            )
+    assert set(LOAD_FACTOR.values()) == {2.0, 5.0, 12.0}
+    # Within capacity is the default, and each level is shipped as a scene of its own.
+    assert build_campus_binjiang_scenario().load_level is LoadLevel.WITHIN_CAPACITY
+    assert [bundle.bundle_id for bundle in build_campus_binjiang_bundles()] == [
+        "campus-binjiang-uplink-grant",
+        "campus-binjiang-handover-at-the-edge",
+        "campus-binjiang-handover-over-capacity",
+    ]
+
+
+def test_the_park_binds_the_a3_handover_policy_over_its_terminals() -> None:
+    """Which station serves a terminal is decided while the run lasts: the park binds the engine's
+    A3 policy, asked every 200 ms about every terminal of the park from its own measurements."""
+    spec = build_campus_binjiang_scenario()
+
+    (binding,) = spec.plugin_bindings.values()
+    assert binding.plugin_id == "plugins_examples.handover_a3"
+    assert binding.scope.roles == (NodeRole.TERMINAL,)
+    assert binding.trigger is not None
+    assert binding.trigger.kind is TriggerKind.PERIODIC
+    assert binding.trigger.interval_ms == 200.0
 
 
 # -- 小园区 -------------------------------------------------------------------

@@ -11,6 +11,7 @@
     "lint": "eslint src"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^6.0.0",
     "@tailwindcss/vite": "^4.3.5",
     "@xyflow/react": "^13.1.0",
     "class-variance-authority": "^0.7.1",
