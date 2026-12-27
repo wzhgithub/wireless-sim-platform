@@ -4,9 +4,15 @@ One directory holds everything the platform treats as authoritative::
 
     <root>/authority.sqlite3        metadata: the tables of ``wsim/contracts/db_schema.sql``
     <root>/objects/<category>/…     immutable bytes addressed by their sha256
+    <root>/written-by-wsim.txt      the mark of the version that wrote the store
 
 Semantics relied upon by the compiler, runner, scheduler, and gateway
 ---------------------------------------------------------------------
+The store carries the mark of the version that wrote it
+    ``written-by-wsim.txt`` in the root names the newest version that wrote the store. A
+    gateway refuses to open a store a newer version wrote (:class:`~wsim.store.NewerStoreError`),
+    before the database is touched; a store without the mark is taken to be of the version
+    that finds it, which marks it as its own (ADR-0016).
 Catalog entities are immutable versions
     ``assets``, ``presets``, and ``plugins`` are keyed by ``(id, version)``. Registering a
     version again with identical content is an idempotent no-op; registering the same
@@ -45,6 +51,7 @@ from typing import Any, Concatenate, NamedTuple
 
 from pydantic import BaseModel, ValidationError
 
+import wsim
 from wsim.contracts import (
     DB_SCHEMA_PATH,
     ArtifactIntegrityError,
@@ -80,6 +87,7 @@ from wsim.store.identity import (
     SessionRecord,
     UserRecord,
 )
+from wsim.store.version import mark_written_by, refuse_newer_store
 
 DB_FILENAME = "authority.sqlite3"
 _BUSY_TIMEOUT_S = 30.0
@@ -88,6 +96,11 @@ _SQL_VARIABLE_CHUNK = 500
 
 #: ``error_code`` of a job cancelled because a later edit of its twin session superseded it.
 SUPERSEDED_EDIT = "EDIT_SUPERSEDED"
+
+#: ``error_code`` of a job that was running when the gateway running it stopped, as the gateway
+#: that started after it recorded it (ADR-0016). The job has ended; it may be submitted again, or
+#: resumed from the last checkpoint.
+RESTART_INTERRUPTED = "RESTART_INTERRUPTED"
 
 #: Columns the Digital Twin (ADR-0013) gave a job, with the default each takes when it is added
 #: to the table of a database from an earlier schema release. They are the defaults of the
@@ -192,9 +205,13 @@ class SqliteArtifactStore(ArtifactStore):
     def __init__(self, root: Path | str) -> None:
         self._root = Path(root).expanduser().resolve()
         self._root.mkdir(parents=True, exist_ok=True)
+        # Before the database is touched: a store a newer version wrote is left as it is.
+        refuse_newer_store(self._root)
         self._objects = ContentAddressedFiles(self._root)
         self._lock = threading.RLock()
         self._conn = self._open(self.db_path)
+        # From here on this version writes the store, so it is the version that wrote it.
+        mark_written_by(self._root, wsim.__version__)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -1308,6 +1325,45 @@ class SqliteArtifactStore(ArtifactStore):
                 ),
             )
             return changed.rowcount == 1
+
+    @_guarded
+    def interrupt_running_jobs(self) -> list[JobRecord]:
+        """Record that the gateway running every job still marked running has stopped.
+
+        Called once as a gateway starts, before it admits a job: a job recorded as running then
+        was running when the gateway before it stopped, and nothing is left to end it. Each is
+        marked ``failed`` with the ``error_code`` :data:`RESTART_INTERRUPTED` in one transaction;
+        the rest of its record is left as it was. The job has ended, so it may be submitted again,
+        or resumed from the last checkpoint. A job that is pending, or that already ended, is not
+        touched. An experiment whose job is marked here is marked ``failed`` too, in the same
+        transaction, as it would have been had its job ended as failed.
+
+        Returns the jobs as they stand after the mark.
+        """
+        with self._write() as conn:
+            running = conn.execute(
+                "SELECT job_id FROM jobs WHERE status=?", (JobStatus.RUNNING.value,)
+            ).fetchall()
+            if not running:
+                return []
+            # The experiment's lifecycle is ``running`` until its job ends it (see
+            # ``wsim.scheduler``): an experiment whose job is marked here ended as failed.
+            conn.execute(
+                f"""UPDATE experiments SET status='failed', updated_at={NOW_SQL}
+                    WHERE status='running' AND experiment_id IN
+                        (SELECT target_ref_id FROM jobs WHERE status=? AND job_kind=?)""",
+                (JobStatus.RUNNING.value, JobKind.EXPERIMENT.value),
+            )
+            conn.execute(
+                f"""UPDATE jobs SET status=?, error_code=?, updated_at={NOW_SQL}
+                    WHERE status=?""",
+                (JobStatus.FAILED.value, RESTART_INTERRUPTED, JobStatus.RUNNING.value),
+            )
+            marked = [
+                conn.execute("SELECT * FROM jobs WHERE job_id=?", (row["job_id"],)).fetchone()
+                for row in running
+            ]
+        return [_job_from_row(row) for row in marked]
 
     @_guarded
     def count_jobs(self, *, status: JobStatus | None = None, user_id: str | None = None) -> int:

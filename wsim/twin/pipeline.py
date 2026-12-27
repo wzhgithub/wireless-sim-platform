@@ -2,11 +2,20 @@
 
 **The field dictionary.** The Run Data Center explains every field of every kind of data a run
 leaves — what the engine's manifest declares, what a packet record and an engine event hold, what
-a window of the playback shows, and what a realtime event carries. :class:`DataDictionaryService`
-builds that explanation by reflection, from the models and the trace schemas themselves, each time
-it is asked. Nothing in it is written by hand, so it cannot fall behind a contract that changed:
-a field added to a model appears in the dictionary with the next request, and one renamed there is
-renamed here.
+a window of the playback shows, and what a realtime event carries — and of every answer the twin's
+analyses give that holds a quantity: a coverage field, the difference of two, the fit that
+calibrates one, a station recommendation, runs side by side, what a run's stations were granted,
+and why a metric moved. :class:`DataDictionaryService` builds that explanation by reflection, from
+the models and the trace schemas themselves, each time it is asked. Nothing in it is written by
+hand, so it cannot fall behind a contract that changed: a field added to a model appears in the
+dictionary with the next request, and one renamed there is renamed here.
+
+Every field says also what stands behind it, in the words of the glossary's ``Data Origin``
+(:mod:`wsim.twin.origin`): whether it is a configuration, a derivation from geometry, a
+``Simulation Engine`` statistic, a derivation from a ``Collected Data Asset`` or a network
+identity or event; who computed it; and whether it is an estimate. A number's origin is thus
+looked up by where the number lies, and is not left to a reader to infer. An identifier, a digest,
+a unit or a statement of confidence is not a quantity and has none.
 
 **The export.** A run's playback leaves as one document in CSV or in JSON
 (:func:`export_run`), and either says what it is: the ``ConfidenceLevel`` of the run and the
@@ -27,10 +36,20 @@ import pyarrow as pa
 from wsim.contracts import EngineCapabilityManifest, RunManifest, sha256_bytes, sha256_canonical
 from wsim.contracts.enums import MaterializedIrKind
 from wsim.contracts.realtime import RealtimeEventBatch
-from wsim.contracts.twin import PlaybackFrame, TwinFrozenModel
+from wsim.contracts.twin import (
+    BiasRegressionResponse,
+    CorrelationAnalysisResponse,
+    CoverageDeltaResponse,
+    CoverageFieldResponse,
+    PlaybackFrame,
+    StationRecommendationResponse,
+    TwinFrozenModel,
+)
 from wsim.runtime.trace import event_trace_table, packet_trace_schema
 from wsim.scheduler.pipeline import ExportDocument, spreadsheet_safe
-from wsim.twin.replay import AggregatedRun
+from wsim.twin.compare import CompareRunsResponse
+from wsim.twin.origin import DataOrigin, origin_of
+from wsim.twin.replay import AggregatedRun, RunResourcesResponse
 
 __all__ = [
     "CSV_COLUMNS",
@@ -39,6 +58,7 @@ __all__ = [
     "DataDictionaryField",
     "DataDictionaryService",
     "DataDictionarySource",
+    "ANSWER_SOURCES",
     "export_run",
 ]
 
@@ -54,7 +74,8 @@ class DataDictionarySource(TwinFrozenModel):
 
 
 class DataDictionaryField(TwinFrozenModel):
-    """One field of one kind of data: where it lies, what it holds, and an example of it."""
+    """One field of one kind of data: where it lies, what it holds, what stands behind it, and an
+    example of it."""
 
     source_id: str
     path: str
@@ -63,6 +84,10 @@ class DataDictionaryField(TwinFrozenModel):
     unit: str | None = None
     description: str = ""
     sample: Any = None
+    origin: DataOrigin | None
+    """What stands behind the field, in the words of the glossary's ``Data Origin``; ``None`` for
+    a field that is not a quantity — an identifier, a digest, a unit or a statement of
+    confidence."""
 
 
 class DataDictionary(TwinFrozenModel):
@@ -116,6 +141,7 @@ class DataDictionaryService:
                     unit=unit,
                     description=description,
                     sample=sample,
+                    origin=origin_of(source_id, path),
                 )
                 for path, kind, unit, description, sample in rows
             )
@@ -157,6 +183,14 @@ class DataDictionaryService:
             RealtimeEventBatch.model_json_schema(),
             _model_fields(RealtimeEventBatch),
         )
+        for source_id, title, model in ANSWER_SOURCES:
+            add(
+                source_id,
+                title,
+                type(model).__name__,
+                model.model_json_schema(),
+                _model_fields(model),
+            )
         return DataDictionary(
             sources=tuple(sources),
             fields=tuple(fields),
@@ -164,6 +198,20 @@ class DataDictionaryService:
             if capability is not None
             else None,
         )
+
+
+#: The answers of the twin's analyses that hold quantities, which the dictionary explains beside
+#: what a run leaves: each by the id its fields are known under, a title, and the model the
+#: answer is read from.
+ANSWER_SOURCES: tuple[tuple[str, str, type[TwinFrozenModel]], ...] = (
+    ("coverage_field", "Coverage field", CoverageFieldResponse),
+    ("coverage_delta", "Coverage difference", CoverageDeltaResponse),
+    ("bias_regression", "Coverage calibration: the fit", BiasRegressionResponse),
+    ("station_recommendation", "Station recommendation", StationRecommendationResponse),
+    ("run_comparison", "Runs side by side", CompareRunsResponse),
+    ("run_resources", "A run's stations' resources", RunResourcesResponse),
+    ("correlation", "Why a metric moved", CorrelationAnalysisResponse),
+)
 
 
 def _plain(value: Any) -> Any:
@@ -312,8 +360,12 @@ def _json_rows(
 
 def _json_type(schema: Mapping[str, Any]) -> str:
     for option in schema.get("anyOf", []):
-        if isinstance(option, Mapping) and option.get("type") != "null":
+        if not isinstance(option, Mapping) or option.get("type") == "null":
+            continue
+        if "type" in option:
             return str(option["type"])
+        if "$ref" in option:  # a model that may be absent: the model's name, as a direct one gives
+            return str(option["$ref"]).rpartition("/")[2]
     kind = schema.get("type")
     if isinstance(kind, list):
         return " | ".join(str(item) for item in kind if item != "null") or "null"

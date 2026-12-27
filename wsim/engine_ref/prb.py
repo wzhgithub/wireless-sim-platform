@@ -1,4 +1,5 @@
-"""PRB / OFDMA scheduling: the ``mac.prb_ofdma.v1`` transmit opportunities.
+"""Scheduling in slots of ``Physical Resource Blocks``: the ``mac.prb_ofdma.v1`` transmit
+opportunities, and the uplink a station grants by ``mac.ul_grant.v1``.
 
 An interface that mounts ``mac.prb_ofdma.v1`` sends in slots of ``slot_duration_s``. At the start
 of a slot it divides the slot's ``total_prbs`` ``Physical Resource Blocks`` among the links that
@@ -7,29 +8,49 @@ are then transmitted one after another, each a transmission like any other: it g
 is adjudicated at its receiver by the Unified Per-Packet Adjudication Chain. Nothing is dropped or
 delivered here.
 
+A ``Base Station`` that mounts ``mac.ul_grant.v1`` plans its slots the same way, with one budget
+of blocks for two kinds of grant: the packets of its own queue, which it sends itself as
+``downlink`` grants, and the uplinks of the terminals attached to it, which it grants as
+``uplink`` grants and the terminals send. A terminal that has something to send asks the station
+for blocks when its packet is queued (:func:`uplink_waiting`); the station keeps the asks in the
+order they came and, when it plans a slot, counts what each asking terminal still has waiting. A
+terminal that mounts the MAC keeps a queue of its own per link and transmits nothing until the
+station hands it a grant: the station's parameters are the cell's. The interface that mounts
+``mac.prb_ofdma.v1`` schedules its own transmit queue as before: a station mounting it schedules
+its downlink, a terminal its uplink, in blocks that are then the terminal's own.
+
 One slot's blocks are a budget. A packet's demand is the share of the slot its airtime takes,
 expressed in blocks, so the packets granted in a slot fit back to back into it. A link is given
 whole packets, never a fraction of one: a packet is granted only if the blocks it needs are still
 in the budget, and a slot ends with what no waiting packet can use.
 
-Three orders decide who is offered the budget first:
+The orders decide who is offered the budget first:
 
-* ``rr`` — the links in turn; a link that was granted goes to the back of the line.
+* ``rr`` — the links in turn; a link that was granted goes to the back of the line. A station that
+  grants the uplink moves it there after each pass over the waiting links, and not only once the
+  slot is over: where a slot has room for more packets than one pass grants, the room left goes
+  to the links in turn from one slot to the next. An interface that schedules its own queue turns
+  the line once a slot, as it always has.
 * ``pf`` — by proportional fairness: the bits a link's recent SINR promises it, per unit of its
   moving-average throughput, largest first. A link with a good channel is served more often until
   its average catches up.
 * ``priority`` — the links to the nodes named in ``priority_node_ids`` first, in turn among
-  themselves, then every other link in turn.
+  themselves, then every other link in turn. An order of ``mac.prb_ofdma.v1`` alone.
 
-The interface that mounts the MAC schedules its own transmit queue: a station mounting it
-schedules its downlink, a terminal its uplink. That queue is kept per link (:class:`LinkQueues`):
-planning a slot walks the links that have packets waiting, never the packets themselves, so a
-backlog of any size costs a slot the same.
+The interface that mounts ``mac.prb_ofdma.v1`` schedules its own transmit queue, kept per link
+(:class:`LinkQueues`): planning a slot walks the links that have packets waiting, never the
+packets themselves, so a backlog of any size costs a slot the same, whether the backlog waits at
+the station or at its terminals.
 
-In a scenario with satellites a link between a satellite and a node on the ground is carried by
-the ``Beam`` of the satellite that holds the node (ADR-0015, "Beams"): whichever end schedules
-the link, its blocks come from that beam's budget, and a node standing in none of the satellite's
-beams is granted nothing and keeps its packets waiting (:func:`cell_of`).
+A grant says who sends and in which slot, and from which budget of blocks it is paid. A link on
+the ground is paid from the one budget of the interface that schedules it. In a scenario with
+satellites a link between a satellite and a node on the ground is carried by the ``Beam`` of the
+satellite that holds the node (ADR-0015, "Beams"), and is paid from that beam's budget whoever
+schedules it: the satellite's interface sends its downlink to a terminal from the budget of the
+beam holding that terminal, and the interface of a node on the ground that mounts
+``mac.prb_ofdma.v1`` is granted blocks for its uplink from the budget of the beam holding the
+node. A node standing in none of the satellite's beams is granted nothing and keeps its packets
+waiting (:func:`cell_of`).
 """
 
 from __future__ import annotations
@@ -40,10 +61,10 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from wsim.contracts import LinkRole, NodeRole
+from wsim.contracts import CapabilityMismatchError, EngineExecutionError, LinkRole, NodeRole
 from wsim.contracts.twin import PrbAllocationEntry
 from wsim.engine_ref.measurements import BASE_STATION_ROLES
-from wsim.engine_ref.primitives import PrbOfdmaParams
+from wsim.engine_ref.primitives import PrbOfdmaParams, SlotParams, UlGrantParams, orders_of
 
 if TYPE_CHECKING:
     from wsim.engine_ref.adjudication import ChainVerdict
@@ -72,17 +93,32 @@ PF_WINDOW_SLOTS = 20
 PF_AVG_FLOOR_BPS = 1.0
 #: SINR, in dB, a link is taken at until one of its packets has been adjudicated.
 UNKNOWN_SINR_DB = 0.0
+#: How a station names the uplink of one terminal: its target id, under a prefix that keeps it
+#: apart from the links of the station's own queue, which are named by their destination.
+UPLINK_PREFIX = "uplink:"
+
+
+def uplink_key(transmitter: InterfaceRuntime) -> str:
+    """The key a station schedules a terminal's uplink under."""
+    return f"{UPLINK_PREFIX}{transmitter.target_id}"
 
 
 @dataclass
 class PrbGrant:
-    """One packet of a link admitted into a slot, and the blocks it was given."""
+    """One packet admitted into a slot, and the blocks it was given.
 
-    link: str  # target id of the destination Radio Interface
+    ``link`` is the line the packet waits in: a line of the scheduler's own queue for a downlink
+    grant, a line of the terminal's queue for an uplink grant. ``transmitter`` is the target id
+    of the Radio Interface that sends it: the scheduler's own, or the terminal of an uplink grant.
+    ``start_prb`` counts from the first block of the cell that pays for the grant.
+    """
+
+    link: str  # the key of the line the packet waits in, at the interface that sends it
     node_id: str  # the node the blocks are given to
     direction: str  # "downlink" or "uplink"
     prb_count: int
     start_prb: int
+    transmitter: str = ""
 
 
 @dataclass
@@ -98,19 +134,25 @@ class LinkHistory:
 
 @dataclass
 class PrbState:
-    """The run state of one PRB scheduling interface."""
+    """The run state of one interface that schedules slots of blocks."""
 
-    #: Links (destination target ids) in round-robin order: the front of the line first.
+    #: Links in round-robin order: the front of the line first.
     rotation: list[str] = field(default_factory=list)
     history: dict[str, LinkHistory] = field(default_factory=dict)
     #: Grants of the current slot that have not been transmitted yet.
     grants: list[PrbGrant] = field(default_factory=list)
     slot_index: int = -1
-    #: Blocks allocated in the slot planned last.
+    #: Blocks allocated in the slot planned last, over every cell.
     used_prbs: int = 0
     #: Blocks allocated over the run so far, and slots in which a plan was made.
     allocated_prb_slots: int = 0
     planned_slots: int = 0
+    #: The terminals that have asked for uplink blocks and may still have something to send, in
+    #: the order they asked, by uplink key. An ask whose terminal has nothing left is forgotten
+    #: when the next slot is planned.
+    uplink_waiting: dict[str, None] = field(default_factory=dict)
+    #: The terminal sending an uplink grant of the current slot, while it is on the air.
+    inflight: InterfaceRuntime | None = None
     #: How many cells the interface schedules, each with its own budget of ``total_prbs`` blocks:
     #: one, or one per ``Beam`` of a ``Satellite Node`` (ADR-0015, "Beams") when its beams serve
     #: the links the interface carries; set when the world is built. Which cell a link's blocks
@@ -193,10 +235,24 @@ class LinkQueues:
 
 
 def attach(interface: InterfaceRuntime) -> None:
-    """Give an interface mounting ``mac.prb_ofdma.v1`` its scheduler state and its per-link
-    queue, at build time."""
-    interface.prb = PrbState()
+    """Give an interface mounting ``mac.prb_ofdma.v1`` or ``mac.ul_grant.v1`` its per-link queue,
+    at build time, and a station that grants the uplink its scheduler state as well."""
     interface.queue = LinkQueues()
+    if schedules_slots(interface):
+        interface.prb = PrbState()
+
+
+def schedules_slots(interface: InterfaceRuntime) -> bool:
+    """True of an interface that plans slots of blocks: one mounting ``mac.prb_ofdma.v1``, or a
+    ``Base Station`` mounting ``mac.ul_grant.v1``."""
+    if isinstance(interface.mac, PrbOfdmaParams):
+        return True
+    return isinstance(interface.mac, UlGrantParams) and interface.node.role in BASE_STATION_ROLES
+
+
+def waits_for_grant(interface: InterfaceRuntime) -> bool:
+    """True of a terminal that transmits on the uplink only with a grant of its station."""
+    return isinstance(interface.mac, UlGrantParams) and interface.prb is None
 
 
 def link_key(link: LogicalLink) -> str:
@@ -204,112 +260,162 @@ def link_key(link: LogicalLink) -> str:
     return f"iface:{link.dst_node_id}:{link.dst_interface_id}"
 
 
+def uplink_waiting(world: SimulationWorld, terminal: InterfaceRuntime, link: LogicalLink) -> None:
+    """A terminal that mounts ``mac.ul_grant.v1`` has queued a packet for ``link``: ask the station
+    at its far end for blocks, which arms its next slot if it has none armed."""
+    station = world.interface(link.target)
+    state = station.prb
+    if state is None or not isinstance(station.mac, UlGrantParams):
+        raise EngineExecutionError(
+            f"engine defect: Radio Interface '{terminal.target_id}' waits for an uplink grant on"
+            f" Logical Link '{link.link_id}', whose far end '{station.target_id}' grants none:"
+            " the Scenario Compiler refuses such a link",
+            details={"terminal": terminal.target_id, "station": station.target_id},
+        )
+    from wsim.engine_ref import traffic
+
+    state.uplink_waiting.setdefault(uplink_key(terminal), None)
+    traffic.schedule_next(world, station)
+
+
+def has_work(interface: InterfaceRuntime) -> bool:
+    """Whether an interface that schedules slots has anything to plan a slot for: packets of its
+    own, or terminals that have asked for uplink blocks. False while a terminal is sending an
+    uplink grant of the current slot: the station arms nothing until that grant is over."""
+    state = interface.prb
+    if state is None or state.inflight is not None:
+        return False
+    return bool(interface.queue) or bool(state.uplink_waiting)
+
+
 def schedule_next(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     """Arm the interface's next transmit opportunity: the rest of this slot's grants, or the next
     slot. Called only when the interface is idle, has packets waiting and arms nothing yet."""
     from wsim.engine_ref.world import PRIORITY_START
 
-    if interface.prb is not None and interface.prb.grants:
+    state = interface.prb
+    if state is None or state.inflight is not None:
+        return  # a terminal transmits only with a grant; a station waits for the grant on the air
+    if state.grants:
         world.schedule(world.now, PRIORITY_START, GRANT_EVENT, interface)
     else:
         params = interface.mac
-        assert isinstance(params, PrbOfdmaParams)
-        when = next_slot_start(world.now, params.slot_duration_s)
+        assert isinstance(params, (PrbOfdmaParams, UlGrantParams))
+        offset = getattr(params, "slot_offset_s", 0.0)
+        when = next_slot_start(world.now, params.slot_duration_s, offset)
+        if abs(when - (offset + state.slot_index * params.slot_duration_s)) < 1e-9:
+            # The slot planned last opens at this very instant and its grants are over: it is not
+            # planned again, and the station waits for the next one. So it is too when the slot
+            # granted nothing although something waits — a link whose node on the ground stands in
+            # no beam of the satellite, which is looked at again when the next slot opens.
+            when = next_slot_start(when + params.slot_duration_s, params.slot_duration_s, offset)
         world.schedule(when, PRIORITY_START, SLOT_EVENT, interface)
     interface.opportunity_pending = True
 
 
-def next_slot_start(now_s: float, slot_s: float) -> float:
+def next_slot_start(now_s: float, slot_s: float, offset_s: float = 0.0) -> float:
     """Start of the slot at or after ``now_s``, on the nanosecond grid.
 
-    A ``now_s`` exactly on a slot boundary belongs to the slot that starts there.
+    The grid opens at ``offset_s`` and then once every slot. A ``now_s`` exactly on a slot boundary
+    belongs to the slot that starts there.
     """
     from wsim.engine_ref import traffic
 
-    index = math.floor(now_s / slot_s + 1e-9)
-    start = traffic.grid_instant(index * slot_s)
+    index = math.floor((now_s - offset_s) / slot_s + 1e-9)
+    start = traffic.grid_instant(offset_s + index * slot_s)
     if start < now_s - 1e-12:
-        start = traffic.grid_instant((index + 1) * slot_s)
+        start = traffic.grid_instant(offset_s + (index + 1) * slot_s)
     return start
 
 
 def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     """A scheduling slot opened. The interface plans its grants when it is free to send."""
-    from wsim.engine_ref import traffic
-    from wsim.engine_ref.world import PRIORITY_START
-
     interface.opportunity_pending = False
-    if interface.busy:
-        # A packet longer than a slot is still on the air: nothing is scheduled until it ends.
+    state = interface.prb
+    from wsim.engine_ref import traffic
+
+    if interface.busy or (state is not None and state.inflight is not None):
+        # A packet longer than a slot, or an uplink grant, is still on the air: nothing is
+        # scheduled until it ends.
         traffic.schedule_next(world, interface)
         return
     plan_slot(world, interface)
-    state = interface.prb
-    assert state is not None
-    if not state.grants and interface.queue:
-        # Something waits that cannot be sent in this slot — a service link whose node on the
-        # ground stands in no beam of the satellite. The next slot is looked at when it opens, and
-        # not this one again. An empty queue plans no further slot: the packet it waited for left
-        # the queue before the slot, and the chain ends here as it did before packets could wait
-        # for a beam (traffic.schedule_next returns at once).
-        params = interface.mac
-        assert isinstance(params, PrbOfdmaParams)
-        world.schedule(
-            next_slot_start(world.now + params.slot_duration_s / 2.0, params.slot_duration_s),
-            PRIORITY_START,
-            SLOT_EVENT,
-            interface,
-        )
-        interface.opportunity_pending = True
-        return
+    # A slot that granted nothing while something still waits — a link that no beam carries —
+    # arms the next slot, and not this one again; a slot that opens on nothing waits for a packet.
     traffic.schedule_next(world, interface)
 
 
 def on_prb_grant(world: SimulationWorld, interface: InterfaceRuntime) -> None:
-    """Send the next grant of the slot: the first queued packet of the link it was given to."""
+    """Send the next grant of the slot: the first queued packet of the link it was given to, sent
+    by the station for a downlink grant and by the terminal for an uplink grant."""
     from wsim.engine_ref import mac, traffic
 
     state = interface.prb
     assert state is not None
-    queued = _lines(interface)
     # While this opportunity runs nothing arms another: a requeue must not cut into the slot.
     interface.opportunity_pending = True
     try:
-        while state.grants and not interface.busy:
+        while state.grants and not interface.busy and state.inflight is None:
             grant = state.grants.pop(0)
-            packet = queued.take(grant.link)
+            transmitter = (
+                interface if grant.direction == "downlink" else world.by_target[grant.transmitter]
+            )
+            if transmitter.busy:
+                continue  # on the air for another station: the terminal is granted again later
+            packet = _lines(transmitter).take(grant.link)
             if packet is None:
                 continue  # nothing is left for this link: the grant is given up
-            reason = mac.pre_tx_failure(world, interface, packet)
+            if transmitter is not interface and grant.link not in _lines(transmitter).waiting:
+                state.uplink_waiting.pop(uplink_key(transmitter), None)  # it asked for no more
+            reason = mac.pre_tx_failure(world, transmitter, packet)
             if reason is None:
-                if mac.start_data_tx(world, interface, packet):
+                if mac.start_data_tx(world, transmitter, packet):
+                    if transmitter is not interface:
+                        state.inflight = transmitter  # the station waits for this grant to be over
                     break
-                continue  # its path was down: the attempt is recorded and queued again already
+                # Its path was down: the attempt is recorded and queued again already, and nothing
+                # is on the air for the station to wait for.
+                continue
             link = packet.link
             assert link is not None
             traffic.record(
                 world,
                 packet,
-                (interface.node.node_id, interface.interface_id),
+                (transmitter.node.node_id, transmitter.interface_id),
                 link.target,
                 reason,
                 None,
             )
-            traffic.requeue_for_retry(world, interface, packet)
+            traffic.requeue_for_retry(world, transmitter, packet)
     finally:
         interface.opportunity_pending = False
     traffic.schedule_next(world, interface)
 
 
+def uplink_ended(
+    world: SimulationWorld, station: InterfaceRuntime, transmitter: InterfaceRuntime
+) -> None:
+    """The uplink grant ``station`` gave ``transmitter`` is over, delivered or not: the station
+    goes on with the rest of its slot, or arms its next slot."""
+    from wsim.engine_ref import traffic
+
+    state = station.prb
+    if state is None or state.inflight is not transmitter:
+        return
+    state.inflight = None
+    traffic.schedule_next(world, station)
+
+
 def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
-    """Divide this slot's blocks among the queued links, trace every grant, and keep the grants
-    to be transmitted."""
+    """Divide this slot's blocks among the queued links and the terminals that asked for uplink
+    blocks, trace every grant, and keep the grants to be transmitted."""
     params = interface.mac
     state = interface.prb
-    assert isinstance(params, PrbOfdmaParams) and state is not None
-    slot_index = int(round(world.now / params.slot_duration_s))
-    queued_lines = _lines(interface)
-    waiting = queued_lines.waiting  # the links with packets waiting, and how many each
+    assert isinstance(params, (PrbOfdmaParams, UlGrantParams)) and state is not None
+    slot_index = int(
+        round((world.now - getattr(params, "slot_offset_s", 0.0)) / params.slot_duration_s)
+    )
+    waiting = _waiting_links(world, interface)
 
     # The slot planned last is over: fold what it granted into the throughput averages.
     for history in state.history.values():
@@ -317,40 +423,58 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
         history.average_bps += (served_bps - history.average_bps) / PF_WINDOW_SLOTS
         history.granted_bits = 0
 
-    total = params.total_prbs
     # Each cell — the interface's one, or each beam of a satellite — has its own budget of blocks.
+    total = params.total_prbs
     used_in_cell: dict[int, int] = {}
-    used = 0
+    used = 0  # over every cell: what the utilisation of the interface counts
     grants: list[PrbGrant] = []
     granted: dict[str, int] = {}  # packets granted so far, per link, in this slot
+    # A station that grants the uplink in turn moves a link to the back of the line after each pass
+    # over the waiting links, and not only once the slot is over. Where a slot has room for more
+    # packets than one pass grants, the room left goes to the links in turn from one slot to the
+    # next; turned once a slot, the line gives it to the first in it in every slot. An interface
+    # that schedules its own queue keeps the line it has always kept.
+    turning = isinstance(params, UlGrantParams) and params.scheduler == "rr"
+    line = _round_robin_order(state.rotation, waiting)
     progress = True
     while progress:
         progress = False
-        for destination in _scheduling_order(world, interface, waiting):
+        served: list[str] = []
+        for destination in line if turning else _scheduling_order(world, interface, waiting):
             count = granted.get(destination, 0)
             if count >= waiting[destination]:
                 continue
             # The packets of a link are granted in the order they queued, so the next one is the
             # ``count``-th of its line; the first is asked for directly.
-            packet = queued_lines.packet(destination, count)
+            packet, transmitter = _waiting_packet(world, interface, destination, count)
             assert packet.link is not None
             cell = cell_of(world, interface, packet.link)
             if cell is None:
-                # No beam of the satellite holds the node on the ground: nothing carries the link.
+                # No beam of the satellite holds the node on the ground: nothing carries the link,
+                # and its packets wait for a beam whatever the order would grant them.
                 continue
-            demand = demand_prbs(world, interface, packet)
+            demand = demand_prbs(world, transmitter, packet, params)
             if used_in_cell.get(cell, 0) + demand > total:
-                continue  # not enough blocks left in the cell for a whole packet: the link waits
-            node_id, direction = granted_node(interface, packet.link)
+                continue  # too few blocks are left in the cell for a whole packet: the link waits
+            node_id, direction = _granted_node(interface, transmitter, packet.link)
             grants.append(
-                PrbGrant(destination, node_id, direction, demand, used_in_cell.get(cell, 0))
+                PrbGrant(
+                    link_key(packet.link),
+                    node_id,
+                    direction,
+                    demand,
+                    used_in_cell.get(cell, 0),
+                    transmitter.target_id,
+                )
             )
             used_in_cell[cell] = used_in_cell.get(cell, 0) + demand
             used += demand
             granted[destination] = count + 1
+            served.append(destination)
             history = state.history.setdefault(destination, LinkHistory())
             history.granted_bits += packet.size_bytes * 8
             progress = True
+        line = [item for item in line if item not in served] + served
 
     for grant in grants:
         entry = PrbAllocationEntry(
@@ -365,17 +489,49 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
             ALLOCATION_EVENT, interface.target_id, scheduler=params.scheduler, **entry.model_dump()
         )
 
-    # In the round-robin line a link that was granted goes to the back, in the order it was served.
-    served = list(dict.fromkeys(grant.link for grant in grants))
-    state.rotation = [
-        item for item in _round_robin_order(state.rotation, waiting) if item not in served
-    ]
-    state.rotation += served
+    if turning:
+        # The line as the passes left it: the links granted last are at its back.
+        state.rotation = line
+    else:
+        # In the round-robin line a link that was granted goes to the back, in the order it was
+        # served.
+        served = list(granted)
+        state.rotation = [
+            item for item in _round_robin_order(state.rotation, waiting) if item not in served
+        ]
+        state.rotation += served
     state.grants = grants
     state.slot_index = slot_index
     state.used_prbs = used
     state.allocated_prb_slots += used
     state.planned_slots += 1
+
+
+def _waiting_links(world: SimulationWorld, interface: InterfaceRuntime) -> dict[str, int]:
+    """The links with packets waiting for this scheduler, and how many each: the lines of its own
+    queue, and the uplinks of the terminals that asked for blocks. An ask whose terminal has
+    nothing left to send is forgotten here."""
+    state = interface.prb
+    assert state is not None
+    waiting = dict(_lines(interface).waiting)
+    for key in list(state.uplink_waiting):
+        terminal = world.by_target[key.removeprefix(UPLINK_PREFIX)]
+        count = _lines(terminal).waiting.get(interface.target_id, 0)
+        if count:
+            waiting[key] = count
+        else:
+            del state.uplink_waiting[key]
+    return waiting
+
+
+def _waiting_packet(
+    world: SimulationWorld, interface: InterfaceRuntime, destination: str, position: int
+) -> tuple[QueuedPacket, InterfaceRuntime]:
+    """The ``position``-th packet waiting for ``destination``, and the interface that sends it."""
+    if destination.startswith(UPLINK_PREFIX):
+        terminal = world.by_target[destination.removeprefix(UPLINK_PREFIX)]
+        return _lines(terminal).packet(interface.target_id, position), terminal
+    return _lines(interface).packet(destination, position), interface
 
 
 def note_verdict(
@@ -384,19 +540,45 @@ def note_verdict(
     destination: InterfaceRuntime,
     verdict: ChainVerdict,
 ) -> None:
-    """Remember the SINR a packet of this interface was last adjudicated with at ``destination``."""
-    state = interface.prb
+    """Remember the SINR a packet of this interface was last adjudicated with at ``destination``.
+
+    The scheduler that sent the packet keeps it under the packet's link. A terminal that sent the
+    packet on an uplink grant has no scheduler of its own: the station that granted it keeps the
+    SINR under the terminal's uplink."""
     sinr_db = verdict.effective_sinr_db
-    if state is None or sinr_db is None or not math.isfinite(sinr_db):
+    if sinr_db is None or not math.isfinite(sinr_db):
         return
-    history = state.history.setdefault(destination.target_id, LinkHistory())
+    state = interface.prb
+    if state is not None:
+        history = state.history.setdefault(destination.target_id, LinkHistory())
+    elif waits_for_grant(interface) and destination.prb is not None:
+        history = destination.prb.history.setdefault(uplink_key(interface), LinkHistory())
+    else:
+        return
     history.sinr_db = sinr_db
     history.sinr_at_s = world.now
 
 
 def set_scheduler(interface: InterfaceRuntime, scheduler: str) -> None:
-    """Switch the strategy the interface schedules with; it applies to the next slot planned."""
+    """Switch the order the interface schedules with; it applies to the next slot planned. The
+    order must be one of the MAC's own."""
     params = interface.mac
+    orders = orders_of(params)
+    if orders is None or scheduler not in orders:
+        raise CapabilityMismatchError(
+            f"Control Knob 'mac.prb_scheduler' names the order {scheduler!r} on Radio Interface"
+            f" '{interface.target_id}', which schedules by {', '.join(orders or ())}",
+            details={"target_id": interface.target_id, "scheduler": scheduler},
+        )
+    if isinstance(params, UlGrantParams):
+        interface.mac = UlGrantParams(
+            slot_duration_s=params.slot_duration_s,
+            total_prbs=params.total_prbs,
+            scheduler=scheduler,
+            max_tx_attempts=params.max_tx_attempts,
+            slot_offset_s=params.slot_offset_s,
+        )
+        return
     assert isinstance(params, PrbOfdmaParams)
     interface.mac = PrbOfdmaParams(
         slot_duration_s=params.slot_duration_s,
@@ -407,22 +589,35 @@ def set_scheduler(interface: InterfaceRuntime, scheduler: str) -> None:
     )
 
 
-def demand_prbs(world: SimulationWorld, interface: InterfaceRuntime, packet: QueuedPacket) -> int:
-    """Blocks a packet needs to be sent inside one slot: its airtime as a share of the slot."""
-    params = interface.mac
-    assert isinstance(params, PrbOfdmaParams)
-    mcs = interface.mcs_override if interface.mcs_override is not None else packet.mcs
-    share = world.phy.airtime_s(packet.size_bytes, mcs) / params.slot_duration_s
-    return max(1, min(params.total_prbs, math.ceil(share * params.total_prbs - 1e-9)))
+def demand_prbs(
+    world: SimulationWorld,
+    transmitter: InterfaceRuntime,
+    packet: QueuedPacket,
+    params: SlotParams | None = None,
+) -> int:
+    """Blocks a packet needs to be sent inside one slot: its airtime as a share of the slot.
+
+    The airtime is the one the packet has from ``transmitter``; the slot is the scheduler's
+    ``params``, which for an uplink grant is the station's and not the terminal's."""
+    slot = params if params is not None else transmitter.mac
+    assert isinstance(slot, (PrbOfdmaParams, UlGrantParams))
+    mcs = transmitter.mcs_override if transmitter.mcs_override is not None else packet.mcs
+    share = world.phy.airtime_s(packet.size_bytes, mcs) / slot.slot_duration_s
+    return max(1, min(slot.total_prbs, math.ceil(share * slot.total_prbs - 1e-9)))
 
 
-def granted_node(interface: InterfaceRuntime, link: LogicalLink) -> tuple[str, str]:
+def _granted_node(
+    interface: InterfaceRuntime, transmitter: InterfaceRuntime, link: LogicalLink
+) -> tuple[str, str]:
     """The node a grant is given to, and the direction it is sent in.
 
-    A ``Base Station`` sends downlink, to the packet's destination, and so does a ``Satellite
-    Node``, whose beams carry its downlink to the terminals in them. Anything else sends uplink,
-    and the blocks are its own.
+    A packet of the scheduler's own queue is sent by a ``Base Station`` downlink, to the packet's
+    destination, and so does a ``Satellite Node``, whose beams carry its downlink to the nodes on
+    the ground in them; by anything else uplink, and the blocks are its own. A packet a terminal
+    sends on an uplink grant is uplink, and the blocks are the terminal's.
     """
+    if transmitter is not interface:
+        return transmitter.node.node_id, "uplink"
     if interface.node.role in BASE_STATION_ROLES or interface.node.role is NodeRole.SATELLITE:
         return link.dst_node_id, "downlink"
     return interface.node.node_id, "uplink"
@@ -434,10 +629,13 @@ def cell_of(world: SimulationWorld, interface: InterfaceRuntime, link: LogicalLi
     A link the beams do not carry (:data:`LINKS_OUTSIDE_THE_BEAMS`) takes the interface's first
     cell, and so does a link that does not join a satellite to a node on the ground. One that does
     takes the ``Beam`` of the satellite that holds the node on the ground, at whichever end the
-    link is scheduled: the satellite sends downlink from the budget of that beam, and the node's
-    own interface — which has the one cell of any interface on the ground — is granted blocks for
-    its uplink only while a beam holds it. A node standing in none of the satellite's beams is
-    given no block in either direction, and its packets wait for one.
+    link is scheduled and whoever schedules it: the satellite's interface sends downlink from the
+    budget of that beam, and the interface of the node on the ground — which has the one cell of
+    any interface on the ground — is granted blocks for its uplink only while a beam holds the
+    node. The link is read by its own two ends, so a grant is paid from the same budget whether
+    the scheduler sends the packet itself or grants its sending to a terminal. A node standing in
+    none of the satellite's beams is given no block in either direction, and its packets wait for
+    one.
 
     A terminal whose Radio Interface transmits in slots of its own (``mac.tdma.v1``,
     ``mac.csma.v1``) is not asked: it sends as its slots say, and its packets are judged by the
@@ -448,7 +646,7 @@ def cell_of(world: SimulationWorld, interface: InterfaceRuntime, link: LogicalLi
         return 0
     if link.link_role in LINKS_OUTSIDE_THE_BEAMS:
         return 0  # no beam says where the far end of this link stands
-    sender, receiver = interface.node, world.nodes[link.dst_node_id]
+    sender, receiver = world.nodes[link.src_node_id], world.nodes[link.dst_node_id]
     if sender.role is NodeRole.SATELLITE and receiver.role is not NodeRole.SATELLITE:
         satellite_id, ground_node_id = sender.node_id, receiver.node_id
     elif receiver.role is NodeRole.SATELLITE and sender.role is not NodeRole.SATELLITE:
@@ -460,19 +658,22 @@ def cell_of(world: SimulationWorld, interface: InterfaceRuntime, link: LogicalLi
 
 
 def utilization(interfaces: list[InterfaceRuntime]) -> tuple[int, int, float]:
-    """``(blocks used, blocks there are, share used)`` of the slot each PRB interface planned
-    last, summed over the PRB interfaces of a view. A satellite's blocks are those of all its
-    beams."""
-    used = sum(item.prb.used_prbs for item in interfaces if item.prb is not None)
+    """``(blocks used, blocks there are, share used)`` of the slot each scheduling interface
+    planned last, summed over the interfaces of a view that schedule slots. A satellite's blocks
+    are those of all its beams; any other interface has the one budget of its cell."""
+    used = 0
     total = 0
     for item in interfaces:
-        if isinstance(item.mac, PrbOfdmaParams) and item.prb is not None:
-            total += item.mac.total_prbs * item.prb.cells
+        state, params = item.prb, item.mac
+        if state is None or not isinstance(params, (PrbOfdmaParams, UlGrantParams)):
+            continue
+        used += state.used_prbs
+        total += params.total_prbs * state.cells
     return used, total, used / total if total else 0.0
 
 
 def _lines(interface: InterfaceRuntime) -> LinkQueues:
-    """The per-link queue of a PRB interface."""
+    """The per-link queue of an interface that schedules slots or waits for grants."""
     queued = interface.queue
     assert isinstance(queued, LinkQueues)
     return queued
@@ -491,16 +692,16 @@ def _scheduling_order(
     """The links with packets waiting, the first to be offered the slot's blocks first."""
     params = interface.mac
     state = interface.prb
-    assert isinstance(params, PrbOfdmaParams) and state is not None
+    assert isinstance(params, (PrbOfdmaParams, UlGrantParams)) and state is not None
     order = _round_robin_order(state.rotation, waiting)
-    if params.scheduler == "priority":
+    if isinstance(params, PrbOfdmaParams) and params.scheduler == "priority":
         preferred = set(params.priority_node_ids)
         first: list[str] = []
         rest: list[str] = []
         for destination in order:
-            link = _lines(interface).packet(destination, 0).link
-            assert link is not None
-            node_id, _ = granted_node(interface, link)
+            packet, transmitter = _waiting_packet(world, interface, destination, 0)
+            assert packet.link is not None
+            node_id, _ = _granted_node(interface, transmitter, packet.link)
             (first if node_id in preferred else rest).append(destination)
         return first + rest
     if params.scheduler == "pf":
@@ -520,15 +721,15 @@ def _proportional_fair_metric(
     """
     params = interface.mac
     state = interface.prb
-    assert isinstance(params, PrbOfdmaParams) and state is not None
-    blocks_hz = interface.bandwidth_hz / params.total_prbs
+    assert isinstance(params, (PrbOfdmaParams, UlGrantParams)) and state is not None
 
     def metric(destination: str) -> float:
         history = state.history.setdefault(destination, LinkHistory())
-        packet = _lines(interface).packet(destination, 0)
+        packet, transmitter = _waiting_packet(world, interface, destination, 0)
+        blocks_hz = transmitter.bandwidth_hz / params.total_prbs
         sinr_db = UNKNOWN_SINR_DB if history.sinr_db is None else history.sinr_db
         efficiency = 0.0 if sinr_db == float("-inf") else math.log2(1.0 + 10.0 ** (sinr_db / 10.0))
-        promised_bps = demand_prbs(world, interface, packet) * blocks_hz * efficiency
+        promised_bps = demand_prbs(world, transmitter, packet, params) * blocks_hz * efficiency
         return promised_bps / max(history.average_bps, PF_AVG_FLOOR_BPS)
 
     return metric

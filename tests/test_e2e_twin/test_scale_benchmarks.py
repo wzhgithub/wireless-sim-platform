@@ -1,7 +1,8 @@
 """What the two scenes the Digital Twin ships at scale must satisfy (seam S4, measured).
 
-The campus of 滨江科创园 (205 nodes) and the corridor of the High-Speed Heterogeneous Network (20
-base stations and 1,000 terminals) are run on the reference engine through a real gateway by
+The campus of 滨江科创园 (206 nodes: five base stations, their core and 200 terminals) and the
+corridor of the High-Speed Heterogeneous Network (20 base stations, 40 relays and 1,000 terminals)
+are run on the reference engine through a real gateway by
 :func:`tests.test_e2e_twin.benchmark.measure_scene`, and what each run answers is held to bounds.
 
 Two durations are measured:
@@ -122,7 +123,7 @@ def test_the_campus_is_compiled_run_and_played_back_page_by_page(
 ) -> None:
     measured = campus_short
     assert measured.scene_id == CAMPUS_SCENE and measured.venue_id == "campus-binjiang"
-    assert (measured.base_stations, measured.terminals, measured.nodes) == (5, 200, 205)
+    assert (measured.base_stations, measured.terminals, measured.nodes) == (6, 200, 206)
     # The job was compiled and went through the engine, where it spent by far the longest.
     assert measured.stage_s["compile_validate"] > 0.0
     assert measured.stage_s["engine_run"] > measured.stage_s["compile_validate"]
@@ -146,7 +147,8 @@ def test_the_corridor_of_1_100_nodes_is_compiled_run_and_played_back_page_by_pag
     measured = corridor_short
     assert measured.scene_id == HIGH_SPEED_SCENE
     assert measured.venue_id == "high-speed-hetero"
-    assert (measured.base_stations, measured.terminals, measured.nodes) == (20, 1_000, 1_100)
+    # Twenty gateways and forty relays, each of which carries a cell: sixty base stations.
+    assert (measured.base_stations, measured.terminals, measured.nodes) == (60, 1_000, 1_100)
     assert measured.stage_s["compile_validate"] > 0.0
     assert measured.stage_s["engine_run"] > 0.0
     assert_played_back_in_windows(measured)

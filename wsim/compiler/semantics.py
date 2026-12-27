@@ -15,10 +15,12 @@ from typing import Any
 
 from wsim.compiler._naming import (
     ORBIT_MOBILITY,
+    STATION_GRANTED_UPLINK_MAC,
     is_orbit_mobility,
     is_passthrough_propagation_model,
     is_raw_per_packet_trigger,
     is_rx_capable_mac,
+    is_station_granted_uplink_mac,
 )
 from wsim.compiler._topology import (
     MountedInterface,
@@ -58,6 +60,8 @@ from wsim.contracts.models import (
 _FALLBACK_GAP_POLICIES = (GapPolicy.FALLBACK_MODEL, GapPolicy.HOLD_LAST)
 # A node that forwards between several subnets needs one Radio Interface per subnet.
 _MULTI_SUBNET_FORWARDING_ROLES = (NodeRole.GATEWAY, NodeRole.RELAY)
+#: The roles through which a node grants the uplink of a cell.
+_STATION_ROLES = (NodeRole.GATEWAY, NodeRole.RELAY)
 
 
 @dataclass(frozen=True)
@@ -441,6 +445,49 @@ def check_protocol_stacks(
                             "mac_primitives": receiving,
                         },
                     )
+
+
+def check_station_granted_uplink(topology: ScenarioTopology) -> None:
+    """``mac.ul_grant.v1`` is mounted at both ends of every link, or at neither.
+
+    A terminal that mounts the MAC transmits only with a grant of its station, so a link from it
+    must end at a ``Base Station`` that mounts the MAC too — otherwise it would wait for ever; and
+    a station that grants the uplink must receive only from terminals that mount it, since one
+    that transmits by its own schedule would speak over the grants.
+    """
+    for link_id, link in sorted(topology.spec.logical_links.items()):
+        source = topology.mount(link.src_node_id, link.src_interface_id)
+        target = topology.mount(link.dst_node_id, link.dst_interface_id)
+        if source is None or target is None:
+            continue  # a dangling end is reported by check_structure
+        source_grants = is_station_granted_uplink_mac(source.spec.protocol_stack.type)
+        target_grants = is_station_granted_uplink_mac(target.spec.protocol_stack.type)
+        source_role = topology.profile_of(source.node_id)
+        target_role = topology.profile_of(target.node_id)
+        terminal_waits = (
+            source_grants
+            and source_role is not None
+            and source_role.role is NodeRole.TERMINAL
+            and (target_role is None or target_role.role not in _STATION_ROLES)
+        )
+        if source_grants == target_grants and not terminal_waits:
+            continue
+        raise SemanticValidationError(
+            f"logical link '{link_id}' joins Radio Interface"
+            f" '{source.node_id}/{source.interface_id}', which mounts"
+            f" {source.spec.protocol_stack.type}, to Radio Interface"
+            f" '{target.node_id}/{target.interface_id}', which mounts"
+            f" {target.spec.protocol_stack.type}: {STATION_GRANTED_UPLINK_MAC} is mounted at both"
+            " ends of a link, by a station that grants the uplink and a terminal that waits for"
+            " its grants, or at neither",
+            details={
+                "link_id": link_id,
+                "source": source.target_id,
+                "source_mac": source.spec.protocol_stack.type,
+                "target": target.target_id,
+                "target_mac": target.spec.protocol_stack.type,
+            },
+        )
 
 
 def co_channel_interferers(
