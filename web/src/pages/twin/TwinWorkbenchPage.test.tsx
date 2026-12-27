@@ -636,9 +636,17 @@ describe("the coverage of the place", () => {
     await user.click(screen.getByRole("button", { name: "设为对照" }))
     expect(textOf(screen.getByRole("status", { name: "对照场" }))).toContain("coverage-1")
 
+    // Computed again as the scene stands, the gateway answers the same field — it keeps one id for one
+    // field — and a field is not compared with itself: no difference is asked of the gateway.
     await user.click(screen.getByRole("button", { name: "重算射线" }))
-
     await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(2))
+    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "重算射线" }))).toBe(false))
+    expect(sent(gateway, "POST", "/api/v1/twin/coverage/delta")).toHaveLength(0)
+    expect(textOf(screen.getByRole("status", { name: "对照场" }))).toContain("等待下一个覆盖场以比较")
+
+    // A field computed at another height is another field, and its difference from the baseline is asked.
+    fireEvent.change(screen.getByRole("combobox", { name: "测量高度" }), { target: { value: "0.5" } })
+    await waitFor(() => expect(coverageAsks(gateway)).toHaveLength(3))
     await waitFor(() => expect(sent(gateway, "POST", "/api/v1/twin/coverage/delta")).toHaveLength(1))
     expect(bodyOf(sent(gateway, "POST", "/api/v1/twin/coverage/delta")[0])).toEqual({
       current_field_id: "coverage-2",
@@ -688,6 +696,14 @@ describe("the coverage of the place", () => {
   const CALIBRATION_SWITCH = "校准：按场所随附的步行校准覆盖场"
   const calibrations = (gateway: Network): FakeRequest[] => sent(gateway, "POST", CALIBRATION)
   const calibratedAsks = (gateway: Network): FakeRequest[] => coverageAsks(gateway).filter((request) => request.path.includes("calibrated=true"))
+  /** The Calibration's errors are on show: its Hold-out Error beside the error before the calibration. */
+  const calibrationErrorsAreShown = (): void => {
+    const errors = screen.getByLabelText("校准误差")
+    expect(textOf(errors)).toContain("留出误差")
+    expect(textOf(errors)).toContain("平均绝对 3.4 dB")
+    expect(textOf(errors)).toContain("校准前的误差")
+    expect(textOf(errors)).toContain("平均绝对 7.8 dB")
+  }
 
   it("reads the Calibration of the field from the gateway, and shows its error on the held-out readings beside the error before the calibration", async () => {
     const gateway = serveWorkbench({ labFields: true })
@@ -732,6 +748,71 @@ describe("the coverage of the place", () => {
     await user.click(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))
     await waitFor(() => expect(coverageAsks(gateway).at(-1)?.path ?? "").not.toContain("calibrated"))
     await waitFor(() => expect(within(screen.getByRole("complementary", { name: /面板$/ })).getByText("来源：内置射线投射器 · 估算", { exact: false })).toBeDefined())
+  })
+
+  it("keeps the Calibration of a field the gateway answers again: after a retrace and after each turn of the switch, its Hold-out Error stays on show and the switch stays enabled", async () => {
+    const gateway = serveWorkbench({ labFields: true })
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
+    const user = userEvent.setup()
+    const switchControl = (): HTMLElement => screen.getByRole("checkbox", { name: CALIBRATION_SWITCH })
+    await waitFor(() => expect(calibrations(gateway)).toHaveLength(1))
+    calibrationErrorsAreShown()
+
+    // The gateway keeps one id for one field: computed again as the scene stands, the field is the
+    // same field, and the Calibration read of it is still the Calibration of the field shown.
+    await user.click(screen.getByRole("button", { name: "重算射线" }))
+    await waitFor(() => expect(coverageAsks(gateway).length).toBeGreaterThan(1))
+    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "重算射线" }))).toBe(false))
+    calibrationErrorsAreShown()
+    expect(isDisabled(switchControl())).toBe(false)
+    expect(calibrations(gateway)).toHaveLength(1)
+
+    // On: the field is asked for calibrated, and the Calibration of the field as computed stays.
+    await user.click(switchControl())
+    await waitFor(() => expect(calibratedAsks(gateway).length).toBeGreaterThan(0))
+    await waitFor(() => expect(checked(switchControl())).toBe(true))
+    calibrationErrorsAreShown()
+    expect(isDisabled(switchControl())).toBe(false)
+
+    // Off: the field is asked for as computed again, and the switch can be turned again.
+    await user.click(switchControl())
+    await waitFor(() => expect(coverageAsks(gateway).at(-1)?.path ?? "").not.toContain("calibrated"))
+    await waitFor(() => expect(checked(switchControl())).toBe(false))
+    calibrationErrorsAreShown()
+    expect(isDisabled(switchControl())).toBe(false)
+
+    // And on once more, since nothing of the Calibration was lost on the way.
+    await user.click(switchControl())
+    await waitFor(() => expect(checked(switchControl())).toBe(true))
+    await waitFor(() => expect(calibratedAsks(gateway).length).toBeGreaterThan(1))
+    calibrationErrorsAreShown()
+  })
+
+  it("reads the Calibration again when the gateway refused it, as the field is computed again", async () => {
+    const gateway = serveWorkbench({ labFields: true })
+    await openWorkbench(gateway, "/twin/workbench", { tab: "数据" })
+    gateway.refuse({ method: "POST", path: CALIBRATION }, { status: 503, code: "SERVICE_UNAVAILABLE" })
+    const user = userEvent.setup()
+
+    // The first reading is refused, and the page says so; no Calibration is held of the field.
+    await waitFor(() => expect(textOf(screen.getByRole("region", { name: "校准" }))).toContain("稍后"))
+    expect(calibrations(gateway)).toHaveLength(1)
+
+    // Computed again as the scene stands, the field is the same field; a Calibration of it that was
+    // not read is read now, and the gateway's refusal is said again.
+    await user.click(screen.getByRole("button", { name: "重算射线" }))
+    await waitFor(() => expect(calibrations(gateway)).toHaveLength(2))
+    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "重算射线" }))).toBe(false))
+    expect(textOf(screen.getByRole("region", { name: "校准" }))).toContain("稍后")
+    expect(screen.queryByLabelText("校准误差")).toBeNull()
+    expect(isDisabled(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))).toBe(true)
+
+    // Forgiven, the next retrace reads it, and the Hold-out Error is on show.
+    gateway.forgive()
+    await user.click(screen.getByRole("button", { name: "重算射线" }))
+    await waitFor(() => expect(calibrations(gateway)).toHaveLength(3))
+    calibrationErrorsAreShown()
+    expect(isDisabled(screen.getByRole("checkbox", { name: CALIBRATION_SWITCH }))).toBe(false)
   })
 
   it("says a place with no measurement is not calibrated, and offers no calibration to switch on", async () => {
@@ -1395,7 +1476,8 @@ describe("refusals across the gateway's routes", () => {
         // The baseline can be set only once a field is there to keep: the page says so by enabling the way to it.
         await waitFor(() => expect(screen.getByRole("button", { name: "设为对照" }).hasAttribute("disabled")).toBe(false))
         await user.click(screen.getByRole("button", { name: "设为对照" }))
-        await user.click(screen.getByRole("button", { name: "重算射线" }))
+        // A field at another height is another field; computed again as the scene stands, it is the same one, and nothing is compared.
+        fireEvent.change(screen.getByRole("combobox", { name: "测量高度" }), { target: { value: "0.5" } })
       },
     },
     {
@@ -1409,8 +1491,12 @@ describe("refusals across the gateway's routes", () => {
         await user.click(switchControl)
       },
     },
-    // The Calibration is read as each field arrives, so asking for the field again asks for it again.
-    { name: "a calibration", path: "/api/v1/twin/coverage/calibration", run: async (user) => void (openTab("数据") ?? (await user.click(screen.getByRole("button", { name: "重算射线" })))) },
+    {
+      // The Calibration is read of each field of which none is held: a field at another height is another field.
+      name: "a calibration",
+      path: "/api/v1/twin/coverage/calibration",
+      run: async () => void (openTab("数据") ?? fireEvent.change(screen.getByRole("combobox", { name: "测量高度" }), { target: { value: "0.5" } })),
+    },
     { name: "a comparison of runs", path: "/api/v1/twin/compare", run: async (user) => void (openDrawer("调度策略与运行对比") ?? (await user.click(screen.getByRole("button", { name: "对比运行" })))) },
     { name: "a station recommendation", path: "/api/v1/twin/recommend-stations", run: async (user) => void (openDrawer("基站组合推荐") ?? (await user.click(screen.getByRole("button", { name: "推荐基站组合" })))) },
     { name: "a restoration of the Live Site", path: sessionRoute("restore-site"), run: async (user) => void (await user.click(screen.getByRole("button", { name: "恢复现场" }))) },

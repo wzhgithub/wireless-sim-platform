@@ -171,14 +171,40 @@ describe("what the stand-in keeps", () => {
     expect(misplaced.status).toBe(404)
   })
 
+  it("answers a field asked for again, as the scene and the grid stand, with the same field under the same id, as the gateway does", async () => {
+    const standIn = serveWorkbenchGateway({ labFields: true })
+    const id = await openedSession(standIn)
+    const grid = { bounds_m: [0, 40, 0, 24], step_m: 1, height_m: 1.5 }
+    const first = await call(standIn, "POST", `/api/v1/twin/coverage?session_id=${id}`, { venue_id: "lab-studio", grid })
+    // The gateway's id for a field is the digest of its values and of its grid, so a field asked
+    // for a second time — a retrace, a turn of the calibration's switch — is the same field.
+    const again = await call(standIn, "POST", `/api/v1/twin/coverage?session_id=${id}`, { venue_id: "lab-studio", grid })
+    expect(again.body).toEqual(first.body)
+    // The field with its Calibration applied is kept under the plain field's id, as the gateway names it.
+    const calibrated = await call(standIn, "POST", `/api/v1/twin/coverage?session_id=${id}&calibrated=true`, { venue_id: "lab-studio", grid })
+    expect(calibrated.body["field_id"]).toBe(`${String(first.body["field_id"])}-calibrated`)
+    expect(calibrated.body).toMatchObject({ source: "measured_calibrated", confidence_level: "hybrid_calibrated" })
+    // A field at another height is another field, and a scene that has taken an edit is another scene.
+    const higher = await call(standIn, "POST", `/api/v1/twin/coverage?session_id=${id}`, { venue_id: "lab-studio", grid: { ...grid, height_m: 3 } })
+    expect(higher.body["field_id"]).not.toBe(first.body["field_id"])
+    await call(standIn, "POST", `/api/v1/twin/sessions/${id}/recompute`, editOf(1, 0, switchOf(VIRTUAL_STATION, false)))
+    const edited = await call(standIn, "POST", `/api/v1/twin/coverage?session_id=${id}`, { venue_id: "lab-studio", grid })
+    expect(edited.body["field_id"]).not.toBe(first.body["field_id"])
+  })
+
   it("forgets a coverage field no delta or fit may name once it has kept thirty-two others", async () => {
     const standIn = serveWorkbenchGateway()
-    const grid = { bounds_m: [0, 40, 0, 24], step_m: 1, height_m: 1.5, method: "builtin_ray_caster" }
-    const first = await call(standIn, "POST", "/api/v1/twin/coverage?bundle_id=lab-workbench", { venue_id: "lab-studio", grid })
+    const gridAt = (height: number) => ({ bounds_m: [0, 40, 0, 24], step_m: 1, height_m: height, method: "builtin_ray_caster" })
+    const ask = (height: number): Promise<{ status: number; body: Record<string, unknown> }> =>
+      call(standIn, "POST", "/api/v1/twin/coverage?bundle_id=lab-workbench", { venue_id: "lab-studio", grid: gridAt(height) })
+    // Each height is another field: the gateway keeps one id for one field, so the same ask never crowds another out.
+    const first = await ask(1.5)
     for (let index = 0; index < 32; index += 1) {
-      await call(standIn, "POST", "/api/v1/twin/coverage?bundle_id=lab-workbench", { venue_id: "lab-studio", grid })
+      await ask(2 + index)
     }
-    const fresh = await call(standIn, "POST", "/api/v1/twin/coverage?bundle_id=lab-workbench", { venue_id: "lab-studio", grid })
+    const fresh = await ask(40)
+    expect(first.body["field_id"]).toBe("coverage-1")
+    expect(fresh.body["field_id"]).toBe("coverage-34")
     const forgotten = await call(standIn, "POST", "/api/v1/twin/coverage/delta", { current_field_id: fresh.body["field_id"], baseline_field_id: first.body["field_id"] })
     expect(forgotten.status).toBe(404)
     const kept = await call(standIn, "POST", "/api/v1/twin/coverage/delta", { current_field_id: fresh.body["field_id"], baseline_field_id: "coverage-3" })

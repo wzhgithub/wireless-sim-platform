@@ -341,15 +341,21 @@ scene or the plan at once.
   field carries `method` only where the 射线追踪方法 control names a tracer; otherwise the gateway
   traces the field with the best one the host has — Sionna RT where it is installed (ADR-0016) —
   and the console reads who traced it from the answer.
-- **The Calibration is the gateway's** (the record's Q5). Of every field as computed the console
-  asks `POST /api/v1/twin/coverage/calibration` and shows the fit's error on the readings held out
-  of it (the Hold-out Error) beside the field's error on the same readings before any calibration,
-  with how many readings were held out and how they were chosen. The switch 校准 asks the field
-  with `?calibrated=true`, and the gateway answers it with the Calibration applied, so that
-  switching the calibration on and off fits nothing again; the legend then names the field as the
-  calibrated one and the tracer of the model under it. A venue with no walk is answered as not
-  calibrated, the panel says 未校准 and offers no switch; each walk the venue ships is still fitted
-  on its own for its chart, with the same errors per walk.
+- **The Calibration is the gateway's** (the record's Q5). Of a field as computed of which the
+  console holds no Calibration it asks `POST /api/v1/twin/coverage/calibration` and shows the fit's
+  error on the readings held out of it (the Hold-out Error) beside the field's error on the same
+  readings before any calibration, with how many readings were held out and how they were chosen.
+  The field is asked for again whenever the scene may have changed — 重算射线, each turn of the
+  switch, each edit — and the gateway keeps one id for one field, the digest of its values and of
+  its grid: a field it answers again as the scene stands is the same field, and the Calibration
+  already read of it (of that id, in that venue and version) stays on show (`useCoverageField.ts`
+  keeps it); it is let go of for a field of another id, venue or version, whose own is read, and
+  one whose reading the gateway refused is read again as the field is computed again. The switch
+  校准 asks the field with `?calibrated=true`, and the gateway answers it with the Calibration
+  applied, so that switching the calibration on and off fits nothing again; the legend then names
+  the field as the calibrated one and the tracer of the model under it. A venue with no walk is
+  answered as not calibrated, the panel says 未校准 and offers no switch; each walk the venue ships
+  is still fitted on its own for its chart, with the same errors per walk.
 - **A place is opened at its newest version.** The store keeps a version of a venue, and the name
   of a scene, for the content each was first stored with, so a place stored again under a new
   version — the laboratory's walks marked as synthetic reference data — ships its scene under a
@@ -370,6 +376,13 @@ The tests drive the console the way a user does, with `@testing-library/react` i
 starts a real gateway: `src/testing/fakeGateway.ts` stands in for the network with the gateway's
 documented answers, and later stages fake their own routes the same way
 (`gateway.answer("GET", "/api/v1/jobs", () => ({ status: 200, body: [job] }))`).
+
+The workbench's page tests run against `src/twin/workbench/workbenchStandIn.ts`, a stand-in for
+the gateway's twin routes that keeps the state the gateway keeps — sessions and their edits, jobs,
+venues stored, coverage fields — and holds the page to the gateway's rules. Among them: a coverage
+field keeps one id for one ask, as the gateway's id is the digest of the field's values and of its
+grid, so a field asked for again as the scene and the grid stand is answered as the same field; a
+field asked for calibrated is kept under the computed field's id with `-calibrated`.
 
 The routes whose answers depend on state and whose paths name a user or a token
 (`/api/v1/users/{user_id}`, the access tokens, the audit records, the host status) do not fit a

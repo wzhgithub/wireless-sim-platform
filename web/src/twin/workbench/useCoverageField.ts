@@ -11,12 +11,16 @@
  * 「设为对照」 keeps the id of the field shown. Each field computed after it is then sent to the
  * gateway with that id, which answers how the two differ at every point.
  *
- * The Calibration (the record's Q5) is the gateway's. Of every field as computed
- * (`plainField`) the gateway is asked what its Calibration against the venue's walks is
+ * The Calibration (the record's Q5) is the gateway's. Of a field as computed (`plainField`) of
+ * which none is held, the gateway is asked what its Calibration against the venue's walks is
  * (`POST /api/v1/twin/coverage/calibration`): a venue with no walk has none and says so; where
  * there is one, the answer carries the fit, its error on the readings held out of it — the
  * Hold-out Error — and the field's error on those before any calibration, and says whether the
- * walks were recorded or made as synthetic reference data. A switch turns the calibration on:
+ * walks were recorded or made as synthetic reference data. The gateway keeps one id for one field
+ * — the digest of its values and of its grid — so a field asked for again as the scene stands is
+ * the same field, and the Calibration already read of it, which is of that id against the venue's
+ * version, is kept: it is let go of only for a field of another id, venue or version, and one
+ * whose reading was refused is read again as the field is computed again. A switch turns the calibration on:
  * the field is then asked for calibrated (`?calibrated=true`), and the gateway answers the field
  * with its Calibration applied, so that switching it on and off fits nothing again. Each walk's
  * own fit is asked for beside, for the walk's chart (`MeasuredWalkCompare`).
@@ -159,6 +163,10 @@ export function notCalibratedWord(calibration: CoverageCalibrationJson): string 
   }
 }
 
+/** Whether a Calibration is the Calibration of a field, as its answer names it: of the field's id, in its venue and its version. */
+const calibrationIsOf = (calibration: CoverageCalibrationJson | null, field: CoverageFieldResponseJson): boolean =>
+  calibration !== null && calibration.field_id === field.field_id && calibration.venue_id === field.venue_id && calibration.venue_version === field.venue_version
+
 /** The coverage field of a session's scene, its difference from a baseline, and its Calibration. */
 export function useCoverageField(client: GatewayClient, query: CoverageQuery): CoverageController {
   const [state, setState] = useState<State>(START)
@@ -218,6 +226,26 @@ export function useCoverageField(client: GatewayClient, query: CoverageQuery): C
     [client],
   )
 
+  /** The Calibration of the field as computed against every walk the venue ships, read unless the one held is already of this field. */
+  const takeCalibrationOf = useCallback(
+    async (plain: CoverageFieldResponseJson, mine: number): Promise<void> => {
+      if (calibrationIsOf(latest.current.calibration, plain)) {
+        return
+      }
+      try {
+        const calibration = await coverageCalibration(client, { venue_id: plain.venue_id, venue_version: plain.venue_version, field_id: plain.field_id })
+        if (alive.current && mine === retraces.current) {
+          setState((now) => ({ ...now, calibration, calibrationFailure: null }))
+        }
+      } catch (error) {
+        if (alive.current && mine === retraces.current) {
+          setState((now) => ({ ...now, calibration: null, calibrationFailure: workbenchErrorMessage(error) }))
+        }
+      }
+    },
+    [client],
+  )
+
   /** The field with its Calibration applied, as the gateway answers it; a venue that has none refuses, and the calibration is switched off. */
   const takeCalibratedOf = useCallback(
     async (plain: CoverageFieldResponseJson, mine: number, session: string): Promise<void> => {
@@ -256,7 +284,20 @@ export function useCoverageField(client: GatewayClient, query: CoverageQuery): C
         return
       }
       shownField.current = plain.field_id
-      setState((current) => ({ ...current, plainField: plain, field: plain, calibration: null, calibrationFailure: null }))
+      // The gateway keeps one id for one field, so a field it answers again is the same field and
+      // the Calibration already read of it is kept. Of another field the one held is not the
+      // Calibration, and is let go of; this field's is read beside the rest.
+      setState((current) => {
+        const kept = calibrationIsOf(current.calibration, plain)
+        return {
+          ...current,
+          plainField: plain,
+          field: plain,
+          calibration: kept ? current.calibration : null,
+          calibrationFailure: kept ? current.calibrationFailure : null,
+        }
+      })
+      void takeCalibrationOf(plain, mine)
       if (calibrated) {
         await takeCalibratedOf(plain, mine, sessionId)
       } else {
@@ -269,7 +310,7 @@ export function useCoverageField(client: GatewayClient, query: CoverageQuery): C
       }
     }
     // The scene, the session and the settings are read when the field is asked for.
-  }, [client, draft, sessionId, venueId, heightM, method, calibrated, takeCalibratedOf, takeDeltaOf])
+  }, [client, draft, sessionId, venueId, heightM, method, calibrated, takeCalibrationOf, takeCalibratedOf, takeDeltaOf])
 
   // The field is computed when the scene may have changed: as it is opened, after each edit, and when the settings change.
   useEffect(() => {
@@ -281,31 +322,6 @@ export function useCoverageField(client: GatewayClient, query: CoverageQuery): C
 
   const { precomputedId } = state
   const plainFieldId = state.plainField?.field_id ?? null
-  const plainVenueId = state.plainField?.venue_id ?? null
-  const plainVenueVersion = state.plainField?.venue_version ?? null
-
-  // The Calibration of the field as computed against every walk the venue ships, read as the field arrives.
-  useEffect(() => {
-    if (plainFieldId === null || plainVenueId === null || plainVenueVersion === null) {
-      return
-    }
-    let current = true
-    coverageCalibration(client, { venue_id: plainVenueId, venue_version: plainVenueVersion, field_id: plainFieldId }).then(
-      (calibration) => {
-        if (current) {
-          setState((now) => ({ ...now, calibration, calibrationFailure: null }))
-        }
-      },
-      (error: unknown) => {
-        if (current) {
-          setState((now) => ({ ...now, calibration: null, calibrationFailure: workbenchErrorMessage(error) }))
-        }
-      },
-    )
-    return () => {
-      current = false
-    }
-  }, [client, plainFieldId, plainVenueId, plainVenueVersion])
 
   // Each walk the venue ships is fitted by the gateway while the calibration is on, against the field computed here or a precomputed one.
   useEffect(() => {

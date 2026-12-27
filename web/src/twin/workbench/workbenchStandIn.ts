@@ -139,6 +139,14 @@ interface FieldRecord {
   readonly venueId: string
 }
 
+/** The scene a coverage field is asked of: its venue by version, and the scene as it stands. */
+interface SceneStand {
+  readonly venueId: string
+  readonly venueVersion: string
+  /** What makes the scene the one it is: a session's as it stands — one that has taken an edit is another — or a scene of the library by its id. */
+  readonly stands: string
+}
+
 interface StoredVenue {
   readonly venue: TwinVenueJson
   readonly sha256: string
@@ -253,6 +261,8 @@ export class WorkbenchStandIn {
   private readonly sessions = new Map<string, SessionRecord>()
   private readonly jobs = new Map<string, JobRecord>()
   private readonly fields = new Map<string, FieldRecord>()
+  /** The id of the field kept for each ask — its scene as it stands and its grid — so that an ask made again is the same field. */
+  private readonly fieldOfAsk = new Map<string, string>()
   /** Every run the stand-in made, and the session that made it. */
   private readonly runs = new Map<string, string>()
   private readonly forced: { match: RequestMatch; refusal: Refusal; seen: number }[] = []
@@ -1023,8 +1033,7 @@ export class WorkbenchStandIn {
   // -- coverage, comparison, recommendation and files -------------------------------------------------
 
   /** Which scene a coverage field is computed for: a session's by `?session_id=`, else a scene by `?bundle_id=` or the library's first. */
-  /** The venue a coverage field is computed for: the version of the scene the request names. */
-  private sceneFor(request: FakeRequest): { venueId: string; venueVersion: string } | FakeAnswer {
+  private sceneFor(request: FakeRequest): SceneStand | FakeAnswer {
     const query = queryOf(request)
     const sessionId = query.get("session_id")
     if (sessionId !== null) {
@@ -1035,11 +1044,13 @@ export class WorkbenchStandIn {
       if (bodyOf(request)["venue_id"] !== session.venue.venue_id) {
         return notFound("twin session in this venue")
       }
-      return { venueId: session.venue.venue_id, venueVersion: session.venue.version }
+      // The venue is the version of the scene the request names, and the scene is the session's as it
+      // stands: one that has taken an edit is another scene, as it is on the gateway.
+      return { venueId: session.venue.venue_id, venueVersion: session.venue.version, stands: `session ${String(session.latestEditSeq)}` }
     }
     const bundleId = query.get("bundle_id")
     const scene = bundleId === null ? this.library : this.knownScenes.get(bundleId)
-    return scene === undefined ? notFound("scene") : { venueId: scene.venue.venue_id, venueVersion: scene.venue.version }
+    return scene === undefined ? notFound("scene") : { venueId: scene.venue.venue_id, venueVersion: scene.venue.version, stands: `scene ${bundleId ?? "first"}` }
   }
 
   private coverage(request: FakeRequest): FakeAnswer {
@@ -1050,6 +1061,18 @@ export class WorkbenchStandIn {
     if (queryOf(request).get("calibrated") === "true") {
       return this.calibratedCoverage(request, scene)
     }
+    const field = this.computedField(request, scene)
+    return "status" in field ? field : answer(200, field)
+  }
+
+  /**
+   * The field as the gateway computes it for one ask, and keeps under its id. The gateway's id
+   * for a field is the digest of its values and of its grid, so an ask made again — a retrace, a
+   * turn of the calibration's switch — is answered with the same field. The stand-in takes an
+   * ask's identity from what the gateway's values stand on: the scene it is asked of, as that
+   * stands, and the grid.
+   */
+  private computedField(request: FakeRequest, scene: SceneStand): CoverageFieldResponseJson | FakeAnswer {
     const grid = bodyOf(request)["grid"]
     const step = isRecord(grid) ? grid["step_m"] : undefined
     if (!isNumber(step) || step <= 0) {
@@ -1059,6 +1082,12 @@ export class WorkbenchStandIn {
     if (points > MAX_GRID_POINTS) {
       return invalid("the grid holds more points than a coverage field holds", "grid_too_large", { points, max_points: MAX_GRID_POINTS })
     }
+    const ask = JSON.stringify({ scene: [scene.venueId, scene.venueVersion, scene.stands], grid })
+    const kept = this.fieldOfAsk.get(ask)
+    const field = kept === undefined ? undefined : this.fields.get(kept)
+    if (field !== undefined) {
+      return field.field
+    }
     // A grid that names no tracer is traced by the best one the host has; one that names Sionna RT
     // is answered by it where it is installed, and by the built-in caster elsewhere.
     const asked: "sionna_rt" | "builtin_ray_caster" = isRecord(grid) && grid["method"] === "sionna_rt" ? "sionna_rt" : "builtin_ray_caster"
@@ -1066,36 +1095,49 @@ export class WorkbenchStandIn {
     // The first field is `coverage-1`, however many the gateway has forgotten since.
     const index = this.fields.size + 1 + this.forgotten
     const computed = coverageFieldFixture(`coverage-${index}`, 0, method)
-    const field = { ...computed, venue_id: scene.venueId, venue_version: scene.venueVersion, grid: { ...computed.grid, method: asked } }
-    this.fields.set(field.field_id, { field, venueId: scene.venueId })
+    const fresh: CoverageFieldResponseJson = { ...computed, venue_id: scene.venueId, venue_version: scene.venueVersion, grid: { ...computed.grid, method: asked } }
+    this.keepField(fresh, scene.venueId)
+    this.fieldOfAsk.set(ask, fresh.field_id)
+    return fresh
+  }
+
+  /** Keeps a field under its id as the gateway does, forgetting the oldest beyond the bound, with the asks that named it. */
+  private keepField(field: CoverageFieldResponseJson, venueId: string): void {
+    this.fields.set(field.field_id, { field, venueId })
     while (this.fields.size > KEPT_FIELDS) {
       const oldest = this.fields.keys().next().value
       if (oldest === undefined) {
         break
       }
       this.fields.delete(oldest)
+      for (const [ask, id] of this.fieldOfAsk) {
+        if (id === oldest) {
+          this.fieldOfAsk.delete(ask)
+        }
+      }
       this.forgotten += 1
     }
-    return answer(200, field)
   }
 
-  /** A field asked for calibrated: the field as computed with the Calibration against the venue's walks applied. A venue with no walk is refused. */
-  private calibratedCoverage(request: FakeRequest, scene: { venueId: string; venueVersion: string }): FakeAnswer {
+  /**
+   * A field asked for calibrated: the field as computed with the Calibration against the venue's
+   * walks applied, kept under the computed field's id as the gateway names it. A venue with no
+   * walk is refused.
+   */
+  private calibratedCoverage(request: FakeRequest, scene: SceneStand): FakeAnswer {
     const { venueId } = scene
     const stored = this.venueStored(venueId, scene.venueVersion)
     if (stored === undefined || !stored.venue.precomputed_fields.some((field) => field.kind === "measured_walk")) {
       return invalid("the venue is not calibrated: it ships no measured walk", "venue_not_calibrated", { venue_id: venueId, cause: "no_measurement" })
     }
-    const plain = bodyOf(request)["grid"]
-    const step = isRecord(plain) ? plain["step_m"] : undefined
-    if (!isNumber(step) || step <= 0) {
-      return invalid("step_m is a number above 0", "grid_unbounded", { step_m: step })
+    const plain = this.computedField(request, scene)
+    if ("status" in plain) {
+      return plain
     }
-    const index = this.fields.size + 1 + this.forgotten
-    const computed = coverageFieldFixture(`coverage-${index}-calibrated`, 3.2, "builtin_ray_caster")
-    const field = { ...computed, venue_id: venueId, venue_version: scene.venueVersion }
-    this.fields.set(field.field_id, { field: { ...field, source: "measured_calibrated", confidence_level: "hybrid_calibrated" }, venueId })
-    return answer(200, this.fields.get(field.field_id)?.field)
+    const computed = coverageFieldFixture(`${plain.field_id}-calibrated`, 3.2, "builtin_ray_caster")
+    const field: CoverageFieldResponseJson = { ...computed, venue_id: venueId, venue_version: scene.venueVersion, source: "measured_calibrated", confidence_level: "hybrid_calibrated" }
+    this.keepField(field, venueId)
+    return answer(200, field)
   }
 
   /** The Calibration of a field against every walk its venue ships; a venue that ships no walk is answered as not calibrated. */
