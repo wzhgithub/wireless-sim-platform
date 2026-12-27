@@ -236,6 +236,40 @@ bridge = TickBatchedControlBridge(plan, manifests, gpu_pool=pool)
 pass. Each agent keeps its own state and draws from its own sub-RNG; its actions are quantised (an
 integer MCS, power on a dB grid), so they are identical on a CPU and on an accelerator.
 
+**Handover between satellites (`plugins_examples.handover_satellite`).** The policy a scenario with
+a `Constellation` binds to move a `Terminal Node` from one `Satellite Node` to another (ADR-0015;
+Q32). It runs in a stage of its own, `satellite_handover`, beside the stage `mobility_handover` of
+the 3GPP Event A3 policy `plugins_examples.handover_a3`, which hands a terminal between stations on
+the ground. Both write `routing.next_hop` on the terminal, so a scenario binds one of the two over
+a terminal and the compiler refuses both. The policy is `centralized`, reads no clock, draws no
+random number and keeps what it remembers in the state it returns.
+
+For every terminal in its scope it reads the engine's view of it: which satellite serves it, the
+power it receives on the downlink from each satellite whose beams hold it, the elevation of each
+satellite it observes, whether each is visible, and the satellites a `Logical Link` joins it to. A
+satellite is a target when it is linked to the terminal, visible, at or above `min_elevation_deg`
+(10° by default) and reaching the terminal with one of its beams. The terminal is handed to the
+strongest target once it has received it `hysteresis_db` (3 dB) stronger than the satellite serving
+it for `time_to_trigger_s` (1 s), and once it has been with that satellite for `min_time_of_stay_s`
+(10 s). With `prefer_higher_satellite` set, only a satellite standing higher than the serving one
+is a target, and the highest is chosen. When the satellite serving the terminal no longer reaches
+it — its beams have swept past the terminal, it has set, or it has sunk below the floor — the
+terminal is handed over at the policy's next decision without waiting, so that it is not left with
+a satellite that cannot serve it. Every number is a parameter of the binding, to be found by
+experiment. A change of beam under one satellite is not the policy's: it follows the terminal's
+place beneath the moving beams, and the engine counts it apart from a change of satellite.
+
+```yaml
+plugin_bindings:
+  satellite-handover:
+    instance_id: satellite-handover
+    plugin_id: plugins_examples.handover_satellite
+    plugin_version: 1.0.0
+    scope: {all_nodes: true}
+    trigger: {kind: periodic, interval_ms: 100.0}
+    params: {hysteresis_db: 3.0, time_to_trigger_s: 1.0, min_time_of_stay_s: 10.0}
+```
+
 ## Analyzers
 
 `ComparisonAnalyzerPlugin` reads the packet trace a run archived and returns delivery ratio, mean

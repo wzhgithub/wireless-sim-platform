@@ -44,6 +44,8 @@ from plugins_examples.geometry_propagation import (
 from plugins_examples.geometry_propagation import geometry_propagation_manifest
 from plugins_examples.handover_a3 import PLUGIN_ID as HANDOVER_A3
 from plugins_examples.handover_a3 import handover_a3_manifest
+from plugins_examples.handover_satellite import PLUGIN_ID as SATELLITE_HANDOVER
+from plugins_examples.handover_satellite import satellite_handover_manifest
 from plugins_examples.measured_replay import MEASURED_REPLAY, measured_replay_manifest
 from plugins_examples.patch_antenna import PATCH_ANTENNA, patch_antenna_manifest
 from plugins_examples.scenario_generator import MESH_GENERATOR, mesh_generator_manifest
@@ -97,6 +99,9 @@ def official_manifests() -> dict[tuple[str, str], PluginManifest]:
         handover_a3_manifest,
         geometry_propagation_manifest,
         sionna_rt_manifest,
+        # ... and, for a constellation (ADR-0015), the policy that hands a terminal from one
+        # satellite to another, in a stage of its own.
+        satellite_handover_manifest,
         # ... and the analyzer that folds a run into statistics windows for its playback.
         twin_window_analyzer_manifest,
     ):
@@ -124,6 +129,7 @@ __all__ = [
     "PLUGIN_VERSION",
     "RAY_TRACED_CHANNEL",
     "REACTIVE_JAMMING",
+    "SATELLITE_HANDOVER",
     "SIONNA_RT_CHANNEL",
     "SPECTRUM_POWER_CONTROL",
     "SPECTRUM_SENSING",
@@ -146,6 +152,7 @@ __all__ = [
     "ra_ctc_manifest",
     "ray_traced_channel_manifest",
     "reactive_jamming_manifest",
+    "satellite_handover_manifest",
     "sionna_rt_manifest",
     "spectrum_sensing_manifest",
     "spectrum_sensing_preset_manifest",
