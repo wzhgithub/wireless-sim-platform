@@ -89,14 +89,20 @@ TOOLKIT_REPO_URL=https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-
 #: Where the gateway keeps its store, and where its certificate is mounted, inside its container.
 STORE_DIR=/var/lib/wsim
 TLS_DIR=/etc/wsim/tls
-#: The work directory the engine and the gateway share, in each of their containers, and the
-#: option by which the gateway is told of it. The gateway mounts it outside the store: it is
-#: another volume, and the store holds none of the engine's work, so that a copy of the store
-#: carries none of it. The engine service is built by the task D4; when it settles another
-#: option, this is the one line to change.
-ENGINE_WORK_DIR=/var/lib/wsim-engine-work
-ENGINE_WORK_MOUNT=/work
-ENGINE_WORK_OPTION=--engine-work-dir
+#: The work directory the engine service and the gateway both mount, at the same path in each
+#: of their containers (ADR-0016), and the socket file the service listens on inside it. The
+#: gateway mounts it outside the store: it is another volume, and the store holds none of the
+#: engine's work, so that a copy of the store carries none of it. The path stays short: a socket
+#: file's path may be at most 108 bytes on Linux.
+ENGINE_WORK_DIR=/var/lib/wsim-engine
+ENGINE_SOCKET=$ENGINE_WORK_DIR/engine.sock
+#: How the gateway is told where the engine service is: two options given together, the socket
+#: file and the work directory both mount (wsim/cli/gateway.py, --lena-socket and
+#: --lena-work-dir). The engine's own arguments are written by render_engine and
+#: render_compose: its image starts the engine service when given `serve --work-dir <directory>`
+#: (engine_lena/src/wsim_lena_supervisor.py).
+ENGINE_SOCKET_OPTION=--lena-socket
+ENGINE_WORK_OPTION=--lena-work-dir
 #: Where the image of the gateway carries the Scenario Preset bundles it ships with.
 PRESET_DIR=/srv/examples/presets
 #: How the installer asks for an answer to a question it puts to the owner.
@@ -1043,13 +1049,16 @@ label_lines() {
 
 gateway_extra_arguments() {
     # What the gateway is started with when the owner has a certificate, and when the second
-    # engine is installed; INDENT is the indentation of one item of the list.
+    # engine is installed; INDENT is the indentation of one item of the list. The engine service
+    # is named by its socket and by the work directory, as two options given together: one
+    # without the other is refused by the gateway.
     local indent=$1
     if [ -n "$S_TLS_CERT" ]; then
         printf '%s- --tls-certfile\n%s- %s/tls.crt\n' "$indent" "$indent" "$TLS_DIR"
         printf '%s- --tls-keyfile\n%s- %s/tls.key\n' "$indent" "$indent" "$TLS_DIR"
     fi
     if [ -n "$S_ENGINE_IMAGE" ]; then
+        printf '%s- %s\n%s- %s\n' "$indent" "$ENGINE_SOCKET_OPTION" "$indent" "$ENGINE_SOCKET"
         printf '%s- %s\n%s- %s\n' "$indent" "$ENGINE_WORK_OPTION" "$indent" "$ENGINE_WORK_DIR"
     fi
 }
@@ -1411,7 +1420,10 @@ EOF
 ---
 # The containerized ns-3 + 5G-LENA engine as a service of its own (ADR-0016): a deployment
 # that is on no network and has no service-account token, shares the work directory with the
-# gateway, and is reached by no port.
+# gateway, and is reached by no port. The image's entry point is the engine service when it is
+# given the word serve and the work directory by --work-dir; with any other arguments it becomes
+# the runner, for one run. The service makes its socket file in that directory, which is where
+# the gateway reaches it.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1433,6 +1445,7 @@ $(template_labels "$ENGINE")
       nodeSelector:
         kubernetes.io/arch: amd64
       securityContext:
+        # The user the gateway runs as: each reads what the other writes in the work directory.
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
@@ -1445,12 +1458,12 @@ $(template_labels "$ENGINE")
           image: $ENGINE_IMAGE
           imagePullPolicy: IfNotPresent
           args:
-            - --serve
+            - serve
             - --work-dir
-            - $ENGINE_WORK_MOUNT
+            - $ENGINE_WORK_DIR
           volumeMounts:
             - name: engine-work
-              mountPath: $ENGINE_WORK_MOUNT
+              mountPath: $ENGINE_WORK_DIR
           resources:
             requests:
               memory: 1Gi
@@ -1558,7 +1571,8 @@ PROBE
 render_compose() {
     # The same installation for a server without Kubernetes: the same image, started the same
     # way, from the same settings. Nothing in the file is built.
-    local tls_volumes="" engine_mounts="" engine_service="" engine_volume="" gpu=""
+    local tls_volumes="" engine_mounts="" engine_service="" engine_dependency="" engine_volume=""
+    local gpu=""
     if [ -n "$S_TLS_CERT" ]; then
         tls_volumes="
       - $S_TLS_CERT:$TLS_DIR/tls.crt:ro
@@ -1567,22 +1581,62 @@ render_compose() {
     if [ -n "$S_ENGINE_IMAGE" ]; then
         engine_mounts="
       - wsim-engine-work:$ENGINE_WORK_DIR"
+        engine_dependency="
+    # The gateway starts after the engine service. A new work volume takes the ownership of the
+    # directory it is mounted over, and it is the engine's image that has the work directory as
+    # the engine user's own: started first, the engine's container makes the volume writable for
+    # that user, which is the gateway's as well.
+    depends_on:
+      engine:
+        condition: service_started
+        required: false
+"
         engine_service="
   engine:
     # The containerized ns-3 + 5G-LENA engine as a service of its own (ADR-0016): on no network,
-    # publishing no port, exchanging files with the gateway through the work directory.
+    # publishing no port, exchanging files with the gateway through the work directory that both
+    # mount at the same path. The image's entry point is the engine service when it is given
+    # \`serve --work-dir <directory>\`; the service's socket file, where the gateway reaches it,
+    # is in that directory.
     image: $ENGINE_IMAGE
     container_name: $ENGINE
     restart: unless-stopped
     network_mode: none
     command:
-      - --serve
+      - serve
       - --work-dir
-      - $ENGINE_WORK_MOUNT
+      - $ENGINE_WORK_DIR
+    # The user the gateway runs as, so that each reads what the other writes in the work directory.
+    user: \"10001:10001\"
     volumes:
-      - wsim-engine-work:$ENGINE_WORK_MOUNT
+      - wsim-engine-work:$ENGINE_WORK_DIR
+    # The service writes only into the work directory: it may not change anything else of its
+    # own container, may not gain a privilege it was not started with, and has no capability at
+    # all.
+    read_only: true
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      # Whether the engine service answers on its socket. It is asked what it is, which starts
+      # no run.
+      test:
+        - CMD
+        - python3
+        - -I
+        - -c
+        - >-
+          import socket;
+          connection = socket.socket(socket.AF_UNIX);
+          connection.settimeout(5);
+          connection.connect(\"$ENGINE_SOCKET\");
+          connection.sendall(b'{\"ping\": 1}\\n');
+          raise SystemExit(0 if b'\"ok\":true' in connection.recv(4096) else 1)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 "
         engine_volume="
   wsim-engine-work:
@@ -1628,7 +1682,7 @@ EOF
     # The gateway's process may not gain a privilege it was not started with.
     security_opt:
       - no-new-privileges:true
-$gpu$engine_service
+$gpu$engine_dependency$engine_service
 volumes:
   # Every run, every user and the certificate: losing it loses the platform's records. The
   # volumes are named apart from the project, so that the copy of the store finds the store by

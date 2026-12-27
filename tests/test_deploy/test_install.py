@@ -247,9 +247,13 @@ TAR_COMMAND = ["tar", "--one-file-system", "cf", "-", "-C", "/var/lib/wsim", "."
 TAR_STREAM = "the store, as a tar stream"
 COPY_POD = "wsim-store-copy"
 
-#: Where the gateway mounts the work directory it shares with the engine: outside the store, which
-#: is another volume, so that the store holds none of the engine's work.
-WORK_DIRECTORY = "/var/lib/wsim-engine-work"
+#: Where the gateway and the engine service both mount the work directory they exchange the
+#: files of a run through, at the same path in both: outside the store, which is another volume,
+#: so that the store holds none of the engine's work. The service's socket file is in it.
+WORK_DIRECTORY = "/var/lib/wsim-engine"
+WORK_SOCKET = f"{WORK_DIRECTORY}/engine.sock"
+#: How the gateway is told where the engine service is: two options given together.
+ENGINE_OPTIONS = ["--lena-socket", WORK_SOCKET, "--lena-work-dir", WORK_DIRECTORY]
 
 
 class Terminal:
@@ -882,16 +886,15 @@ def test_one_settings_file_gives_the_objects_of_kubernetes_and_the_file_of_compo
     # The engine's image comes from the same registry as the gateway's: the nodes fetch both.
     engine_image = f"registry.internal:5000/wsim/ns3-lena:5.4@{digest}"
     # Both ways run the same image, named with the registry the settings give, and start the
-    # gateway with the same certificate and the same engine work directory.
+    # gateway with the same certificate and the same two options that name the engine service.
     pod = gateway_pod(objects)
     assert pod["containers"][0]["image"] == image
-    assert pod["containers"][0]["args"][-6:] == [
+    assert pod["containers"][0]["args"][-8:] == [
         "--tls-certfile",
         "/etc/wsim/tls/tls.crt",
         "--tls-keyfile",
         "/etc/wsim/tls/tls.key",
-        "--engine-work-dir",
-        WORK_DIRECTORY,
+        *ENGINE_OPTIONS,
     ]
     assert {mount["name"] for mount in pod["containers"][0]["volumeMounts"]} == {
         "store",
@@ -905,8 +908,7 @@ def test_one_settings_file_gives_the_objects_of_kubernetes_and_the_file_of_compo
         "/etc/wsim/tls/tls.crt",
         "--tls-keyfile",
         "/etc/wsim/tls/tls.key",
-        "--engine-work-dir",
-        WORK_DIRECTORY,
+        *ENGINE_OPTIONS,
     ]
     assert gateway["volumes"][-2:] == [
         f"{certificate}:/etc/wsim/tls/tls.crt:ro",
@@ -987,7 +989,10 @@ def test_the_second_engine_is_a_deployment_without_a_network_or_a_service_accoun
     engine = object_named(objects, "Deployment", "wsim-engine")["spec"]["template"]["spec"]
     assert engine["automountServiceAccountToken"] is False
     assert engine["containers"][0]["image"] == image
-    assert engine["containers"][0]["volumeMounts"][0]["mountPath"] == "/work"
+    # The engine mounts the work directory where the gateway mounts it, and starts its service
+    # on it: the socket the gateway is told of is in that directory.
+    assert engine["containers"][0]["args"] == ["serve", "--work-dir", WORK_DIRECTORY]
+    assert engine["containers"][0]["volumeMounts"][0]["mountPath"] == WORK_DIRECTORY
     policy = object_named(objects, "NetworkPolicy", "wsim-engine")["spec"]
     assert policy["policyTypes"] == ["Ingress", "Egress"]
     assert "ingress" not in policy and "egress" not in policy
@@ -1020,15 +1025,16 @@ def test_the_work_directory_the_gateway_shares_with_the_engine_is_outside_the_st
     assert run.status == 0, run.text
     assert not WORK_DIRECTORY.startswith("/var/lib/wsim/"), WORK_DIRECTORY
     container = gateway_pod(documents(rig.output / "kubernetes.yaml"))["containers"][0]
-    assert container["args"][-2:] == ["--engine-work-dir", WORK_DIRECTORY]
+    assert container["args"][-4:] == ENGINE_OPTIONS
     assert {mount["name"]: mount["mountPath"] for mount in container["volumeMounts"]} == {
         "store": "/var/lib/wsim",
         "engine-work": WORK_DIRECTORY,
     }
     compose = yaml.safe_load((rig.output / "compose.yaml").read_text(encoding="utf-8"))
     gateway = compose["services"]["gateway"]
-    assert gateway["command"][-2:] == ["--engine-work-dir", WORK_DIRECTORY]
+    assert gateway["command"][-4:] == ENGINE_OPTIONS
     assert gateway["volumes"] == ["wsim-store:/var/lib/wsim", f"wsim-engine-work:{WORK_DIRECTORY}"]
+    assert compose["services"]["engine"]["volumes"] == [f"wsim-engine-work:{WORK_DIRECTORY}"]
 
 
 def test_an_engine_image_without_its_digest_is_refused_before_anything_runs(tmp_path: Path) -> None:

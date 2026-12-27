@@ -91,8 +91,9 @@ GPU_WORKER_SLOTS=1
 LOG_LEVEL=info
 
 # 第二个引擎（容器化的 ns-3 + 5G-LENA）的镜像。留空表示不安装它。
-# 写了镜像就安装它：它在 Kubernetes 里是一个独立的部署（不在网络上，不挂载服务账号的令牌），
-# 在 Docker Compose 里是一个不开放端口的服务，与网关共享一个工作目录。
+# 写了镜像就安装它：引擎作为服务运行在网关旁边。它在 Kubernetes 里是一个独立的部署（不在网络上，
+# 不挂载服务账号的令牌），在 Docker Compose 里是一个不开放端口的服务；网关和它都把工作目录挂载为
+# /var/lib/wsim-engine，通过其中的套接字文件 engine.sock 通信。
 # 镜像名必须带有构建时的摘要，例如 wsim/ns3-lena:5.4@sha256:<64 位十六进制>。
 ENGINE_IMAGE=
 # 引擎工作目录所在的存储卷使用的存储类别。它必须是能提供 ReadWriteMany 卷的类别（两个 Pod
