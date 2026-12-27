@@ -17,13 +17,13 @@ from typing import Any
 
 from test_engine_and_golden_phy.support import ScenarioBuilder, interface, profile
 
-from test_satellite.support import S_BAND
+from test_satellite.support import S_BAND, beam_index_by_the_orbits
 from wsim.contracts import LinkRole, NodeRole
 from wsim.contracts.constellation import Constellation
 from wsim.contracts.models import GroundOrigin, HeterogeneousNodeSpec, OrbitSlot
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
+from wsim.engine_ref.orbits import ground_position_m, link_geometry, local_axes, satellite_state
 from wsim.engine_ref.orbits import is_visible as satellite_is_visible
-from wsim.engine_ref.orbits import link_geometry, satellite_state
 from wsim.engine_ref.satellites import CANDIDATE_MARGIN_DEG
 
 PARK = (30.25, 120.25)
@@ -157,19 +157,19 @@ def test_the_sky_is_scanned_once_per_instant_and_not_once_per_terminal() -> None
     terminal would have been 644,000 pairs."""
     adapter = prepared(park_scenario(duration_s=2.0), shell_constellation())
     constellation = shell_constellation()
-    geometry = adapter._require_world().satellites
 
     adapter.step_until(2.0)
 
+    budget = adapter.satellite_sampling_budget()
     instants = 20  # at 0.0 s and at every refresh of the first two seconds
-    assert geometry.sky_scans == instants * SATELLITE_COUNT
+    assert budget.sky_scans == instants * SATELLITE_COUNT
     expected_pairs = sum(
         TERMINALS * (1 + candidates_in_the_sky(constellation, 0.1 * step))
         for step in range(instants)
     )
-    assert geometry.pair_samples == expected_pairs
+    assert budget.pair_samples == expected_pairs
     assert expected_pairs * 25 < instants * TERMINALS * SATELLITE_COUNT
-    assert geometry.sky_scans * 190 < instants * TERMINALS * SATELLITE_COUNT
+    assert budget.sky_scans * 190 < instants * TERMINALS * SATELLITE_COUNT
 
 
 def test_every_satellite_visible_from_the_park_is_a_candidate_of_every_terminal_there() -> None:
@@ -232,17 +232,22 @@ def test_a_terminal_sees_the_beam_and_the_power_of_a_satellite_it_is_not_linked_
     with its beam and its power, though no Logical Link joins them: what a policy of handover
     reads before a handover. The satellite overhead holds the terminal in its central beam at the
     start, and its beams sweep over the terminal as it travels north."""
-    adapter = prepared(park_scenario(duration_s=4.0), shell_constellation())
-    world = adapter._require_world()
+    constellation = shell_constellation()
+    adapter = prepared(park_scenario(duration_s=4.0), constellation)
+    east, _, up = local_axes(*PARK)
+    place = ground_position_m(*PARK) + 1.5 * up
 
     seen: list[int] = []
     for step in range(0, 9):
-        adapter.step_until(step * 0.5)
+        at_s = step * 0.5
+        adapter.step_until(at_s)
         view = adapter.snapshot_views(["node:ue000"])["node:ue000"]
         beam = view.extra["satellite_beam_index"].get(OVERHEAD)
+        # The beam the view names is the one the layout of the beams gives the terminal's place
+        # under the satellite's position at that instant, by the mathematics of orbits.
+        holding = beam_index_by_the_orbits(constellation, "overhead", 0, 0, place, at_s)
+        assert beam == holding
         if beam is not None:
-            standing = world.satellites.beam_of(OVERHEAD, "ue000", world.now)
-            assert standing is not None and standing.index == beam
             assert -60.0 < view.extra["satellite_rx_power_dbm"][OVERHEAD] < -30.0
         seen.append(-1 if beam is None else beam)
 

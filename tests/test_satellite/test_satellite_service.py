@@ -29,6 +29,7 @@ from test_engine_and_golden_phy.support import (
 from test_satellite.support import (
     S_BAND,
     TEST_CONSTELLATION_REF,
+    beam_index_by_the_orbits,
     orbiting_constellation,
     satellite_node,
     two_satellite_constellation,
@@ -43,7 +44,6 @@ from wsim.compiler import compile_scenario
 from wsim.contracts import LinkRole, NodeRole
 from wsim.contracts.constellation import PARK_LATITUDE_DEG, PARK_LONGITUDE_DEG, Constellation
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
-from wsim.engine_ref.beams import layout_of, satellite_axes, uv_coordinates
 from wsim.engine_ref.orbits import ground_position_m, local_axes, satellite_state
 from wsim.engine_ref.orbits import is_visible as satellite_is_visible
 from wsim.runtime import run_simulation
@@ -71,17 +71,6 @@ def setting_time_s(constellation: Constellation, duration_s: float) -> float:
         ):
             last_seen = at_s
     return last_seen
-
-
-def beam_holds(constellation: Constellation, place_m: Any, at_s: float) -> bool:
-    """Whether a beam of the constellation's first satellite holds the place ``place_m``, in metres
-    in the frame fixed to the Earth, at ``at_s``: by the mathematics of orbits and the layout the
-    beams of TR 38.821, and by nothing of the engine."""
-    shell = constellation.shells[0]
-    state = satellite_state(shell, 0, 0, at_s)
-    layout = layout_of(constellation, shell.altitude_km, band=constellation.service_band)
-    u, v = uv_coordinates(state.position_m, satellite_axes(state), place_m)
-    return layout.beam_at(float(u), float(v)) is not None
 
 
 def service_scenario(
@@ -190,7 +179,12 @@ def test_a_terminal_that_has_service_for_part_of_a_run_has_the_rest_in_its_secon
     # The engine samples the terminal at every refresh of the coupling, the run's time from each
     # sample to the next being counted as the terminal stood at the sample.
     samples = round(spec.duration_s / REFRESH_S)
-    held = [step for step in range(samples) if beam_holds(constellation, place, step * REFRESH_S)]
+    held = [
+        step
+        for step in range(samples)
+        if beam_index_by_the_orbits(constellation, "polar", 0, 0, place, step * REFRESH_S)
+        is not None
+    ]
     first_s, last_s = held[0] * REFRESH_S, (held[-1] + 1) * REFRESH_S
     assert first_s == pytest.approx(1.0, abs=1.5)
     assert last_s == pytest.approx(24.0, abs=1.5)

@@ -277,11 +277,6 @@ def prepared(
     return adapter
 
 
-def beam_of(adapter: ReferenceDiscreteEventAdapter, satellite_id: str, node_id: str) -> Any:
-    world = adapter._require_world()
-    return world.satellites.beam_of(satellite_id, node_id, world.now)
-
-
 def ue_view(adapter: ReferenceDiscreteEventAdapter) -> Any:
     return adapter.snapshot_views(["node:ue"])["node:ue"]
 
@@ -296,10 +291,18 @@ def test_a_terminal_under_the_central_beam_is_in_the_central_beam() -> None:
     """The point beneath the satellite is the centre of its central beam. The terminal three
     kilometres east of it is still in that beam, three kilometres off its axis — a third of a
     degree — and so at the beam's greatest gain within a tenth of a decibel."""
-    adapter = prepared(sweep_scenario(), orbiting_constellation())
+    constellation = orbiting_constellation()
+    adapter = prepared(sweep_scenario(), constellation)
     payload = payload_parameters(SatelliteParameterSet.SET_1, "LEO-600", "S")
 
-    beam = beam_of(adapter, "sat-1", "ue")
+    assert ue_view(adapter).extra["satellite_beam_index"]["sat-1"] == 0
+    # By the layout of the beams, at the satellite's place at the start: the terminal stands
+    # three kilometres off the axis of the central beam and at its greatest gain.
+    east, _, up = local_axes(30.0, 120.0)
+    place = ground_position_m(30.0, 120.0) + TERMINAL_EAST_M * east + 1.5 * up
+    state = satellite_state(constellation.shells[0], 0, 0, 0.0)
+    layout = layout_of(constellation, 550.0, band="S")
+    beam = layout.beam_at(*uv_coordinates(state.position_m, satellite_axes(state), place))
 
     assert beam is not None
     assert beam.index == 0
@@ -320,8 +323,8 @@ def test_the_terminal_passes_from_beam_to_beam_as_the_beams_sweep_over_it() -> N
     held: list[tuple[float, int | None]] = []
     for step in range(0, 281):
         adapter.step_until(step * 0.1)
-        beam = beam_of(adapter, "sat-1", "ue")
-        held.append((adapter.current_time_s, None if beam is None else beam.index))
+        beam = ue_view(adapter).extra["satellite_beam_index"].get("sat-1")
+        held.append((adapter.current_time_s, beam))
 
     held_steps = [step for step, (_, beam) in enumerate(held) if beam is not None]
     assert held[held_steps[0]][0] == pytest.approx(1.0, abs=1.5)
@@ -455,10 +458,10 @@ def test_each_beam_of_a_satellite_has_its_own_resource_blocks() -> None:
     packet takes a slot's budget of one block, so with one budget for the satellite only one of
     the two would be sent in a slot; with one per beam, both are, slot after slot."""
     adapter = prepared(beam_cell_scenario())
-    world = adapter._require_world()
-    east = world.satellites.beam_of("sat-1", "ue-east", 0.0)
-    west = world.satellites.beam_of("sat-1", "ue-west", 0.0)
-    assert east is not None and west is not None and east.index != west.index
+    views = adapter.snapshot_views(["node:ue-east", "node:ue-west"])
+    east = views["node:ue-east"].extra["satellite_beam_index"]["sat-1"]
+    west = views["node:ue-west"].extra["satellite_beam_index"]["sat-1"]
+    assert east != west  # two beams of the one satellite, each holding a terminal
 
     adapter.step_until(0.2)
 
@@ -714,7 +717,6 @@ def test_a_terminal_on_the_far_side_of_the_earth_stands_in_no_beam_of_the_satell
     assert view.extra["satellite_visible"]["sat-1"] is False
     assert "sat-1" not in view.extra["satellite_beam_index"]
     assert "sat-1" not in view.extra["satellite_rx_power_dbm"]
-    assert beam_of(adapter, "sat-1", "ue") is None
 
 
 def test_a_satellite_grants_no_blocks_to_a_terminal_on_the_far_side_of_the_earth() -> None:

@@ -67,7 +67,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
@@ -128,6 +128,7 @@ __all__ = [
     "SatelliteGeometry",
     "SatelliteHandoverRecord",
     "SatelliteLink",
+    "SamplingBudget",
     "ServiceState",
     "channel_authority",
     "ground_origin_of",
@@ -242,6 +243,15 @@ class SatelliteLink:
     ground_interface_id: str
     satellite_node_id: str
     carrier_hz: float
+
+
+class SamplingBudget(NamedTuple):
+    """What a run has spent on observing the satellites, by the rule the module sets out:
+    ``sky_scans`` is the number of satellite elevations the scans of the sky have computed, and
+    ``pair_samples`` the number of (node, satellite) pairs observed exactly."""
+
+    sky_scans: int
+    pair_samples: int
 
 
 @dataclass
@@ -580,6 +590,10 @@ class SatelliteGeometry:
             if next_hop in linked:
                 return next_hop
         return linked[0] if linked else None
+
+    def sampling_budget(self) -> SamplingBudget:
+        """The two costs of the rule above, as the run stands."""
+        return SamplingBudget(sky_scans=self.sky_scans, pair_samples=self.pair_samples)
 
     # -- the rule: which satellites are observed ----------------------------------
 

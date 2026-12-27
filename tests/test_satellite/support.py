@@ -19,6 +19,8 @@ from test_engine_and_golden_phy.support import (
 from wsim.contracts import LinkRole, NodeProfile, NodeRole, ScenarioSpec
 from wsim.contracts.constellation import Constellation, OrbitalShell
 from wsim.contracts.models import HeterogeneousNodeSpec, OrbitSlot
+from wsim.engine_ref.beams import layout_of, satellite_axes, uv_coordinates
+from wsim.engine_ref.orbits import satellite_state
 
 #: ``(center_hz, bandwidth_hz)`` of the service link the tests use: S band, where the figures
 #: of 3GPP are.
@@ -97,6 +99,26 @@ def two_satellite_constellation() -> Constellation:
     )
 
 
+def beam_index_by_the_orbits(
+    constellation: Constellation,
+    shell_id: str,
+    plane_index: int,
+    satellite_index: int,
+    place_m: Any,
+    at_s: float,
+) -> int | None:
+    """Which ``Beam`` of one satellite holds the place ``place_m`` — in metres in the frame fixed
+    to the Earth, a place the satellite can see — at ``at_s``, or ``None`` when the place stands in
+    none: by the mathematics of orbits and by the layout of the beams of TR 38.821, and by nothing
+    of the engine."""
+    shell = next(item for item in constellation.shells if item.shell_id == shell_id)
+    state = satellite_state(shell, plane_index, satellite_index, at_s)
+    layout = layout_of(constellation, shell.altitude_km, band=constellation.service_band)
+    u, v = uv_coordinates(state.position_m, satellite_axes(state), place_m)
+    beam = layout.beam_at(float(u), float(v))
+    return None if beam is None else beam.index
+
+
 def satellite_profile(
     profile_id: str = "satellite",
     *,
@@ -166,6 +188,7 @@ def single_pass_scenario(
 
 __all__ = [
     "ANTIPODE_PHASE_DEG",
+    "beam_index_by_the_orbits",
     "OVERHEAD_PHASE_DEG",
     "S_BAND",
     "TEST_CONSTELLATION_REF",
