@@ -26,7 +26,7 @@
 #
 # What one run shows. The page has A behind the building from 15 s to 35 s of its walk, and in
 # this run Pedestrian A's uplink delivers 250 packets a second before the building (0 to 15 s),
-# 121 a second behind it (15 to 35 s) and 250 a second again past it (35 to 60 s); Terminal B's
+# 122 a second behind it (15 to 35 s) and 250 a second again past it (35 to 60 s); Terminal B's
 # uplink delivers 250 a second throughout. The run sends 42,000 packets and delivers 36,374,
 # where the same scene without the blockage delivers 39,000. Terminal B's uplink delivers all
 # 15,000 of its packets. Of A's 18,000 uplink packets 12,442 are delivered: 7 are lost behind the

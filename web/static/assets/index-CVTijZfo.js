@@ -606,7 +606,7 @@ base_seed: 42
 #
 # What one run shows. The page has A behind the building from 15 s to 35 s of its walk, and in
 # this run Pedestrian A's uplink delivers 250 packets a second before the building (0 to 15 s),
-# 121 a second behind it (15 to 35 s) and 250 a second again past it (35 to 60 s); Terminal B's
+# 122 a second behind it (15 to 35 s) and 250 a second again past it (35 to 60 s); Terminal B's
 # uplink delivers 250 a second throughout. The run sends 42,000 packets and delivers 36,374,
 # where the same scene without the blockage delivers 39,000. Terminal B's uplink delivers all
 # 15,000 of its packets. Of A's 18,000 uplink packets 12,442 are delivered: 7 are lost behind the
@@ -982,8 +982,8 @@ plugin_bindings:
 # The page offers the two turns side by side ("等权轮询" and "行人优先") and so does the platform.
 # The channel does not depend on the turn, so the trace is the same as in \`campus_walk.yaml\`,
 # which says how it is made. What the turn changes is how much of A's uplink gets through the
-# blockage: A's uplink delivers 300 packets a second before the building (0 to 15 s), 145 a
-# second behind it (15 to 35 s) and 300 a second again past it (35 to 60 s), against 250, 121 and
+# blockage: A's uplink delivers 300 packets a second before the building (0 to 15 s), 146 a
+# second behind it (15 to 35 s) and 300 a second again past it (35 to 60 s), against 250, 122 and
 # 250 under the alike turn; Terminal B's uplink delivers 200 a second throughout, against 250.
 # The run sends 42,000 packets and delivers 35,844, where the same scene without the blockage
 # delivers 38,999. Under this turn it is Terminal B that asks for more than its smaller turn
