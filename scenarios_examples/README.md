@@ -14,10 +14,16 @@ silently stop working.
 | `measured_link_replay.yaml` | `ScenarioSpec` | A point-to-point link replayed from an ingested measured loss trace (`MEASURED_LOSS_TRACE`): the trace, not a propagation model, is the only loss authority |
 | `leo_single_pass.yaml` | `ScenarioSpec` | The first validation experiment of the satellite line (ADR-0015): one terminal at the park and one pass of a satellite of the Starlink shell at 550 km, under the `starlink-gen1` constellation, with the terminal's traffic carried to a gateway through the satellite; the curves of the pass in the run's event trace and the curve of throughput against time in the run's delivery curve |
 | `leo_bent_pipe.yaml` | `ScenarioSpec` | A packet judged over a `Transparent Payload`: a terminal and a gateway at the park joined through one satellite of Starlink by its `Service Link` and its `Feeder Link`, under the channel of TR 38.811 (`prop.ntn_38_811.v1`), with the delay of both legs in every record |
+| `leo_park/leo_park_by_satellite.yaml` | `ScenarioSpec` | The second validation experiment of the satellite line (ADR-0015), its main case: the park's terminals under the first shell of Starlink with the park's stations taken out, every terminal reaching the network by satellite alone under the handover between satellites (below) |
+| `leo_park/leo_park_by_stations.yaml` | `ScenarioSpec` | The second experiment's control: the same terminals served by the park's five stations as on the ground, the satellites declared as well (below) |
 
 Raw exports and Binding Maps that an example needs are kept under `data/`: the loss trace of
 `measured_link_replay.yaml` and its Binding Map are `data/measured_loss_trace.csv` and
-`data/measured_loss_trace_binding.yaml`.
+`data/measured_loss_trace_binding.yaml`. The two cases of the second experiment are kept under
+`leo_park/`, beside the module that writes them and the command that reads their measures: each
+runs for minutes, so `tests/test_gateway_and_cli/test_examples.py` does not run them whole —
+`tests/test_satellite/test_leo_park.py` validates them through the command line and runs a short
+cut of each.
 
 ## Running an example
 
@@ -39,6 +45,8 @@ uv run wsim run scenarios_examples/red_blue_jamming.yaml \
     --preset presets_examples/red_blue_jamming.json
 uv run wsim experiment scenarios_examples/plain_link_sweep.json   # run the whole sweep
 uv run wsim run scenarios_examples/leo_single_pass.yaml     # a satellite's pass over the park
+uv run wsim run scenarios_examples/leo_park/leo_park_by_satellite.yaml   # the park by satellite alone (minutes)
+uv run wsim run scenarios_examples/leo_park/leo_park_by_stations.yaml   # the park by its stations (minutes)
 ```
 
 `plain_link.yaml` delivers 5 of its 5 packets, with a mean SINR of 22.6 dB. `tdma_backbone.yaml`
@@ -48,7 +56,8 @@ each decision instant where a change is still needed;
 jammer stands by, and once a blue reception has been adjudicated the jammer's pulses keep the rest
 from arriving. `leo_single_pass.yaml` delivers 84 of its 10,000 packets, in the seconds around the
 closest approach of the pass (below). The same document and the same seed always give the same run
-id and the same results; `--seed <n>` runs another seed.
+id and the same results; `--seed <n>` runs another seed. The two cases of the second experiment
+are below, under "Satellites: the park by satellite alone and by its stations".
 
 ## Replaying measured data
 
@@ -236,6 +245,183 @@ budget is at its best at the closest approach.
 same machine as above, three times: 4.35 to 4.50 s of wall time and a peak resident set of 267
 to 268 MB; the run holds 5,300 refreshes of the coupling and 10,523 packet records.
 
+## Satellites: the park by satellite alone and by its stations
+
+`leo_park/leo_park_by_satellite.yaml` and `leo_park/leo_park_by_stations.yaml` are the second
+validation experiment of the satellite line (ADR-0015, "Three milestones and four experiments";
+Q35, and the conventions of the record's fourth and fifth rounds): the park's terminals under the
+first shell of Starlink, in two cases that differ in one thing — how the terminals reach the
+network. `leo_park/build.py` writes both documents from the park's own builder
+(`presets_examples/venues/campus_binjiang.py`: its terminals, where each stands and what each
+sends), and writes them again with `uv run python -m scenarios_examples.leo_park.build`. Each case
+is run with one command, from the repository root:
+
+```sh
+uv run wsim run scenarios_examples/leo_park/leo_park_by_satellite.yaml --store-root <a directory outside the repo>
+uv run wsim run scenarios_examples/leo_park/leo_park_by_stations.yaml --store-root <a directory outside the repo>
+```
+
+* **The main case, `leo_park_by_satellite.yaml`.** The park's five stations are taken out. Every
+  terminal reaches the network by satellite alone: a `Service Link` to each satellite whose beams
+  pass over the park in the run, the policy of handover between satellites
+  (`plugins_examples.handover_satellite`, at its defaults and polled every 100 ms) bound over
+  every terminal, and its traffic carried on over the satellite's `Transparent Payload` to the
+  park's one `Feeder Station`, `gw`, which stands at the park's centre with the first experiment's
+  gateway radio. A terminal that speaks to a satellite speaks in its band: it mounts the first
+  experiment's VSAT — 33 dBm over 250 MHz in Ku band, a 60 cm antenna of about 35 dBi pointed at
+  the zenith — and sends in a transmit slot of the park's access frame, which the engine assigns
+  to it.
+* **The control, `leo_park_by_stations.yaml`.** The park as it ships: its five stations, each
+  terminal sending to the station nearest it over the park's own access radio in band n78. The two
+  satellites and the `Feeder Station` are declared as well, under the same constellation and the
+  same channel, so that the run takes the engine's satellite path — every link carries its delay
+  of propagation — and the two cases differ in the access alone. A link between two nodes on the
+  ground keeps the park's log-distance model, of exponent 3. No terminal is linked to a satellite
+  in the control, so the handover between satellites is bound nowhere there: it would have nothing
+  to decide.
+
+**What is assumed, and used (Q50).** The park stands at 30° north and 120° east, said in
+`ground_origin`, where the constellation's one `Feeder Station` stands too. The constellation is
+the first generation of Starlink as authorised (`starlink-gen1@1.0.0`), and the experiment is under
+its first orbital shell alone (`shell-550-53`: 550 km, 53°, 72 planes of 22 satellites, 1,584 in
+all). The channel is that of TR 38.811 (`prop.ntn_38_811.v1`) in a suburban environment with the
+scintillations switched on, as in the first experiment; the run's `Confidence Level` is
+`model_assumption`. The traffic is the park's: 144 pedestrians send a packet a second, 32 vehicles
+three and 24 cameras four, 64 bytes each in the most robust modulation, from the start of the run to
+its end.
+
+**The satellites the run declares, and how long it is.** With the phases the preset gives its shell
+at the start of the simulation, the beams of two of the shell's 1,584 satellites pass over the park
+in 2,260 s and no other's does — by the mathematics of orbits and the layout of the beams, which
+`tests/test_satellite/test_leo_park.py` holds. They are plane 20, satellite 19 (`sat-1`), the
+satellite of the first experiment, whose beams hold every terminal of the park from 1,396.7 s to
+1,401.0 s, and plane 67, satellite 0 (`sat-2`), from 2,248.6 s to 2,251.1 s. `sat-1` is visible
+from the park from 1,151 s to 1,647 s and `sat-2` from 2,002 s to the end of the run, and each
+serves it for a few seconds of that time. In Ku
+band the pattern of a satellite's nineteen beams is some 34 km across — a half-power beamwidth of
+0.80°, as the preset takes its antenna from TR 38.821 Set 1 — and crosses the park at 7 km a
+second. The documents declare those two satellites and no others: none of the other 1,582 brings
+its beams over the park during the run, so no terminal could be handed to one, while the engine
+would observe each of them from each terminal at every refresh of the coupling while it stood above
+the park's horizon, which is the cost its rule for observed satellites was written to keep down.
+The run lasts 2,260 s so that a terminal lives through both passages and changes satellite once.
+
+**The terminals the run keeps, and the budget.** Every satellite experiment is given a budget of
+running time and memory before its first full run (Round 5). The engine traces what each terminal
+sees of each satellite it is linked to at every refresh of the coupling, ten times a second, and
+rebuilds the park's `Interference Coupling` at every refresh, so the cost of a run grows with the
+terminals and with the seconds together. Probes of 20 to 300 s, before any full run, gave this:
+
+| Probe | Terminals | Seconds of the run | Wall time | Peak memory |
+| --- | --- | --- | --- | --- |
+| By satellite | 200 | 20 | 34 s | 832 MB |
+| By satellite | 200 | 60 | 101 s | 1.63 GB |
+| By satellite | 50 | 300 | 80 s | 2.24 GB |
+| By satellite | 25 | 300 | 37 s | 1.21 GB |
+| By its stations | 200 | 60 | 66 s | 643 MB |
+| By its stations | 25 | 300 | 16 s | 505 MB |
+
+By them, a run of the main case with all 200 terminals would take about 63 minutes and some 45 GB,
+and the control with them about 41 minutes. The budget was set at **20 minutes of wall time and
+8 GB of memory for each case** — twenty times the first experiment's time and eight times its
+memory, which followed one terminal over one pass. To keep within it each case keeps **one
+terminal in eight of each kind of the park's, 25 of its 200: 18 pedestrians, 4 vehicles and 3
+cameras**, the same 25 in both cases. The measures are the park's still: its terminals stand within
+two kilometres of one another and see the same sky, and what differs among them is the traffic of
+their kind, which the share keeps. The five stations all stay in the control, so each of its
+terminals is served by the station nearest it as before; with fewer terminals the stations hear
+fewer of them in one band, and the loss of the whole park on the ground is not what the control
+measures. One thing is changed in the park alike in both cases: its 32 vehicles stand where the
+page starts them and send to the station nearest to where they stand. The park's vehicles do not
+follow their routes yet — one whose loop runs east or west drives that way in a straight line,
+which was made for the park's run of a minute — and over 2,260 s that would carry each of them
+19 km out of the park; the comparison would measure that, and not the access.
+
+**What was measured.** With `/usr/bin/time -l` on the machine the other satellite experiments were
+measured on (an Apple M4 Max with 128 GB, macOS 26.7), one full run of each case:
+
+| Case | Wall time | Peak memory | Within the budget |
+| --- | --- | --- | --- |
+| `leo_park_by_satellite.yaml` | 306 s | 6.24 GB | yes (1,200 s, 8 GB) |
+| `leo_park_by_stations.yaml` | 137 s | 1.51 GB | yes (1,200 s, 8 GB) |
+
+The main case holds 1,130,050 samples of the geometry (25 terminals, 2 satellites, 22,600
+refreshes), 95,423 packets and 380,816 packet records; the control 95,423 packets and 95,953
+records.
+
+**The figures.** The two runs, with seed 42, read by the command below; `results/
+leo_park_measures.csv` is the same figures as a document, one row a run.
+
+| Measure | By satellite alone (`run-e59a4bfe03b10ac45b7a53200519c6d7`) | By the park's stations (`run-175b8f61fba24d6b6c3d369f98dff569`) |
+| --- | --- | --- |
+| Mean share of time with service | 0.0029 | 1.0000 |
+| Mean seconds without service, a terminal | 2,253.6 s | 0.0 s |
+| Worst seconds without service, a terminal | 2,253.7 s | 0.0 s |
+| Changes of satellite, a terminal | 1.00 | 0.00 |
+| Changes of beam, a terminal | 6.00 | 0.00 |
+| Changes of station, a terminal | 0.00 | 0.00 |
+| Throughput delivered, the park | 65 bit/s | 21,617 bit/s |
+| Throughput delivered, a terminal | 3 bit/s | 865 bit/s |
+| Delay of a delivered packet | 135.89 ms | 153.29 ms |
+| Share of packets lost | 0.9970 | 0.00003 |
+| Packets offered / delivered | 95,423 / 288 | 95,423 / 95,420 |
+
+What serving by satellite alone costs, and what it saves, under the assumptions above:
+
+* **It costs nearly all the service.** A terminal has service for 6.4 s of the 2,260 s — the two
+  passages — and none for the 2,253.6 s between and around them; the stations serve it throughout.
+  Nearly everything offered is lost: 288 packets are delivered, of the 300 offered in the 6.8 s
+  during which a satellite's beams held the park, and the other 95,135 are refused before the air
+  with `LINK_OUTAGE`, four records to a packet. The control delivers all but 3 of the same 95,423.
+* **It costs six changes of beam and one change of satellite to every terminal**, where the park
+  on the ground makes none: its terminals stand still and each keeps its station. The changes are
+  the passages themselves — four from beam to beam as `sat-1`'s pattern sweeps over the park, then
+  the `Satellite Handover` to `sat-2` at 2,248.6 s, when `sat-1` no longer reaches the terminal and
+  `sat-2`'s beams arrive, and two more under `sat-2`. The two counts are kept apart: a change of
+  beam follows the terminal's place beneath the beams and is counted by the engine; the change of
+  satellite is the policy's, decided at its first decision after `sat-2` reached the terminal.
+* **It saves nothing and costs nothing in delay.** In both cases the delay of a delivered packet
+  is set by the park's access frame, `mac.tdma.v1` at 0.2 s with one transmit slot to a terminal
+  in each frame: a packet waits for its terminal's next slot, up to 200 ms, and a vehicle's packets
+  wait behind one another. So the mean is about 76 to 80 ms for a camera's packets, 127 to 133 ms
+  for a pedestrian's and 211 to 264 ms for a vehicle's, in both cases alike; the two legs over the
+  satellite, 3.7 ms together at 88° of elevation, are in the least delay of the run, 4.4 ms, and
+  vanish in the mean. The mean of the main case is the lower (135.89 ms against 153.29 ms) for
+  which packets are in it, not for the path: by satellite only the packets offered in the passages
+  are delivered, and they are a different mix of the three kinds.
+
+The figure that surprises is the share of service, and the model explains it without anything
+being bent: the pattern of a satellite's beams lies about the nadir and moves with the satellite,
+as the owner chose over beams held on the ground (Q51), and the preset takes nineteen beams of
+TR 38.821 Set 1, whose pattern in Ku band is 34 km across. A satellite therefore serves the park
+only in the seconds in which its ground track passes within 17 km of it, which two of the shell's
+satellites do in 2,260 s; a satellite that steered its beams over the terminals it serves, as the
+satellites of the constellation do, is the work on beams (`docs/design/ntn-link-tier.md`, "What is
+assumed, and what is left"), and neither the channel nor the policy was changed to produce these
+figures. The other shells of the constellation (2,824 satellites at 540 to 570 km) are not in the
+experiment, by the convention of the record's fourth round.
+
+**Reading the measures again.** The measures are computed from what each run recorded — the
+measures of a terminal in its manifest, and its traces — by `leo_park/measures.py`, which lays the
+runs it is given side by side:
+
+```sh
+uv run python scenarios_examples/leo_park/measures.py --store-root <the store> \
+    run-e59a4bfe03b10ac45b7a53200519c6d7 run-175b8f61fba24d6b6c3d369f98dff569
+```
+
+`--csv` and `--json` write the same figures as a row a run, and `--terminals` adds a table of every
+terminal. For a terminal that a `Service Link` joins to a satellite the share of time with
+service, the seconds without it and the two counts of handover are the engine's own, from
+`terminal_service` in the run's manifest, where they are sampled at every refresh of the coupling.
+The engine measures no service for a terminal on the ground; for the control's terminals the
+seconds without service are read from the packet trace — the seconds in which an attempt at one of
+their packets was refused before the air for want of a link, a route or a node in service — which
+is coarser, for it sees a second only if the terminal offered a packet in it. The throughput, the
+delay and the loss come from the packet records and the `packet_generated` events, by the rules of
+the delivery curve; for a terminal linked to a satellite they agree with its record in the
+manifest, and the test holds them to it.
+
 ## Reading the result of a run
 
 Without `--json` a command prints a one-line summary: the run id, its state, how many packets were
@@ -280,3 +466,8 @@ with SqliteArtifactStore(store_root) as store:
    its delivery curve), and hold the document to the run with a test.
 4. If it binds a Collected Data Asset, ship the raw export and its Binding Map under `data/` and add
    the asset to `INGESTS` in the same file.
+5. An experiment that runs for minutes goes under a directory of its own, as the second
+   experiment's two cases do under `leo_park/`, with the module that writes its documents and the
+   command that reads its measures: the quality gate cannot run it whole three times over. A test
+   then validates it through the command line, runs a short cut of it, and ties its recorded
+   figures to the runs its documents make.
