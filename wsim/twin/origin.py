@@ -111,8 +111,9 @@ def origin_of_field(field: CoverageFieldResponse) -> DataOrigin:
     of the ``Simulation Engine`` — and ``source`` says which tracer made it. Where ``grid.method``
     names another tracer than ``source``, the field was asked of that one and the other answered:
     ``asked_of`` says so. A field imported from a measurement is a derivation from a ``Collected
-    Data Asset``, and a calibrated field is geometry corrected by one: it keeps saying who traced
-    the model under the calibration.
+    Data Asset``, and a calibrated field is geometry corrected by the venue's walks: it keeps
+    saying who traced the model under the calibration, and cannot say whether the walks were
+    recorded or made as synthetic reference data — the ``Calibration`` says that.
     """
     if field.source == "measured":
         return DataOrigin(
@@ -126,7 +127,10 @@ def origin_of_field(field: CoverageFieldResponse) -> DataOrigin:
     if asked is not None:
         notes.append(f"asked of {asked}, which did not trace it on this host: {tracer} traced it")
     if field.source == "measured_calibrated":
-        notes.append("calibrated against a measurement: a link budget still, and an estimate")
+        notes.append(
+            "calibrated against the venue's walks, recorded or made as synthetic reference data as"
+            " the Calibration says: a link budget still, and an estimate"
+        )
     return DataOrigin(
         kind="geometry",
         computed_by=tracer,
@@ -162,7 +166,11 @@ _ESTIMATE = DataOrigin(
 _FIT = DataOrigin(
     kind="collected_data",
     computed_by=MEASUREMENT,
-    note="a line fitted from the field to what was measured, and its errors",
+    note=(
+        "a line fitted from the field to the venue's walks, and its errors: a derivation from a"
+        " Collected Data Asset when a campaign recorded the walks, and from the venue's geometry"
+        " when they are synthetic reference data, as the answer's measurement_kind says"
+    ),
 )
 
 #: The origin of a field of a source that no rule below names: what the source is as a whole.

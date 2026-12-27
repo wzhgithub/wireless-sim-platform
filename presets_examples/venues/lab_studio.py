@@ -822,8 +822,8 @@ def build_lab_measured_walks() -> tuple[LabField, ...]:
     """
     step_m = _PROBE_SPEED_MPS * _SECONDS_BETWEEN_READINGS
     fields: list[LabField] = []
-    for index, (field_id, where, path, closed, extent) in enumerate(_WALKS, start=1):
-        name = _walk_name(index, where)
+    for number, (field_id, where, path, closed, extent) in enumerate(_WALKS, start=1):
+        name = _walk_name(number, where)
         distance_m = path_length(path, closed=closed) * extent
         events: list[RealtimeEvent] = []
         for index in range(int(distance_m / step_m) + 1):

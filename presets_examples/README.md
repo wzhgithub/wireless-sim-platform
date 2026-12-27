@@ -272,10 +272,14 @@ held out — by `POST /api/v1/twin/coverage/calibration`. Its answer gives the e
 calibration and the error after it, both on the readings held out, as the `Hold-out Error`, beside
 the error on the readings the line was fitted on. The same field is had with the calibration
 applied, or without it, from `POST /api/v1/twin/coverage?calibrated=true` or without the
-parameter; once the calibration has been made, switching it on and off fits nothing again. The
-fit of one named walk, `POST /api/v1/twin/coverage/bias-regression`, holds out the last third of
-that walk by the order its readings were taken. The origin of every field of every answer, in the
-words of the glossary's `Data Origin`, is in the field dictionary,
+parameter; once the calibration has been made, switching it on and off fits nothing again. What
+is answered with the calibration on is the calibration against every walk, whatever fit of one
+named walk was made in between. The fit of one named walk,
+`POST /api/v1/twin/coverage/bias-regression`, holds out the last third of that walk by the order
+its readings were taken. A venue whose walks say nothing at a field's grid — none of their
+readings lies on it — is not calibrated for that field: a fit against it names no corrected
+field, and asking for the field calibrated is refused. The origin of every field of every answer,
+in the words of the glossary's `Data Origin`, is in the field dictionary,
 `GET /api/v1/twin/data-dictionary`.
 
 Because a venue is stored under a version for the content it was first stored with, the

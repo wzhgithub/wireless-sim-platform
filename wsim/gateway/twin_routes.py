@@ -550,7 +550,9 @@ def twin_router(
         on and the last held out, and say what the calibration is: the fit with the error before
         it, its error on the readings it was fitted on and its ``Hold-out Error``; what stands
         behind the field and behind the readings; and whether the readings are a measurement or
-        synthetic reference data. A venue that ships no walk is answered as not calibrated."""
+        synthetic reference data. A venue that ships no walk is answered as not calibrated. The
+        field must be the venue's own: the walks of one venue are not fitted to a field of
+        another, and such a request is not found, as a session of another venue is."""
         venue = twin.get_venue(actor, body.venue_id, body.venue_version).venue
         read = _document_reader(service)
         field = analyses.coverage.field_of(body.field_id)
@@ -560,6 +562,11 @@ def twin_router(
             raise ResourceNotFoundError(
                 f"coverage field field_id={body.field_id!r} is not registered",
                 details={"field_id": body.field_id},
+            )
+        if field.venue_id != venue.venue_id:
+            raise ResourceNotFoundError(
+                f"coverage field field_id={body.field_id!r} is not in venue {venue.venue_id!r}",
+                details={"field_id": body.field_id, "venue_id": venue.venue_id},
             )
         return analyses.coverage.calibrate(field, venue, read)
 

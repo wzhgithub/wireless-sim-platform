@@ -134,6 +134,31 @@ def test_when_the_held_out_walk_is_biased_differently_THE_HOLD_OUT_ERROR_IS_THE_
     assert given(fit.held_out_rmse_db) > fit.rmse_db + 2.0
 
 
+def test_a_fit_on_no_reading_of_the_field_MAKES_NO_FIELD_MARKED_CALIBRATED() -> None:
+    """A walk none of whose readings lies on the field's grid fits nothing: the answer names no
+    corrected field, no field is kept as calibrated, and the answer carries the confidence of the
+    field as it stands. Before, a copy of the field was kept under the calibrated name, labelled
+    as calibrated by measurement though nothing had been."""
+    field = field_of()
+    walk = walk_along(field, 5, bias_db=-6.0, noise_db=0.2)
+    off_grid = MeasuredWalk(
+        walk.walk_id,
+        tuple(
+            MeasuredPoint((point.position_m[0] + 1000.0, *point.position_m[1:]), point.rsrp_dbm)
+            for point in walk.points
+        ),
+        "recorded",
+    )
+    service = CoverageService()
+
+    fit = service.fit_measured_bias(field, off_grid)
+
+    assert fit.sample_count == 0 and fit.corrected_field_id is None
+    assert fit.held_out_count == 0 and fit.held_out_mae_db is None
+    assert service.field_of(f"{field.field_id}-calibrated") is None
+    assert fit.confidence_level is ConfidenceLevel.MODEL_ASSUMPTION
+
+
 def test_a_venue_with_one_walk_HAS_ITS_POINTS_HELD_OUT_BY_GROUP() -> None:
     """One walk is cut along its order: the last third of its readings are held out, and the rest
     are fitted on."""
@@ -346,6 +371,30 @@ def test_a_field_of_the_laboratory_IS_CALIBRATED_ON_ITS_WALKS_AND_SAYS_THEY_ARE_
     assert calibration.fit.confidence_level is ConfidenceLevel.HYBRID_CALIBRATED
 
 
+def test_a_field_calibrated_against_synthetic_walks_IS_NOT_SAID_TO_BE_CALIBRATED_BY_A_MEASUREMENT(
+    store: SqliteArtifactStore,
+) -> None:
+    """The laboratory's walks are synthetic reference data. A field calibrated against them is
+    calibrated all the same, but its origin must not say a measurement stands behind the
+    calibration (Q36: no measurement has been connected)."""
+    with TwinStore(store) as twin_store:
+        seed_builtin_twin_catalog(twin_store)
+    lab = VENUES["lab-studio"]
+    read = lambda uri, digest: store.verify_file_sha256(uri, digest).read_bytes()  # noqa: E731
+    service = CoverageService()
+    field = service.field(
+        lab,
+        CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0),
+        SCENES["lab-studio-patrol"].scenario,
+    )
+
+    calibrated = service.calibrated_field(field, lab, read)
+
+    origin = origin_of_field(calibrated)
+    assert origin.computed_by == "builtin_ray_caster" and origin.is_estimate is True
+    assert "measurement" not in origin.note
+
+
 def test_a_field_asked_for_calibrated_IS_ANSWERED_WITH_THE_CALIBRATION_AND_NOT_FITTED_AGAIN(
     store: SqliteArtifactStore,
 ) -> None:
@@ -368,6 +417,72 @@ def test_a_field_asked_for_calibrated_IS_ANSWERED_WITH_THE_CALIBRATION_AND_NOT_F
     assert calibrated.values != field.values
 
 
+def test_a_field_fitted_to_one_walk_IS_ANSWERED_CALIBRATED_AGAINST_EVERY_WALK(
+    store: SqliteArtifactStore,
+) -> None:
+    """The fit of one named walk keeps a corrected field under the same name as the Calibration
+    against every walk. Asked for the calibrated field, the answer is the Calibration against
+    every walk — the one whose errors /coverage/calibration reports — and not the fit of the one
+    walk that happened to be made last."""
+    with TwinStore(store) as twin_store:
+        seed_builtin_twin_catalog(twin_store)
+    lab = VENUES["lab-studio"]
+    read = lambda uri, digest: store.verify_file_sha256(uri, digest).read_bytes()  # noqa: E731
+    service = CoverageService()
+    field = service.field(
+        lab,
+        CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0),
+        SCENES["lab-studio-patrol"].scenario,
+    )
+    second = service.measured_walk_of(lab, "walk-test-2", read)
+    assert second is not None
+    one = service.fit_measured_bias(field, second)
+
+    calibrated = service.calibrated_field(field, lab, read)
+    every = CoverageService().calibrate(field, lab, read).fit
+
+    assert one.sample_count > 0 and every is not None
+    # The two are different lines, or this test would show nothing.
+    assert one.intercept_db != pytest.approx(every.intercept_db)
+    for row, column in ((0, 0), (3, 5), (6, 12), (6, 0)):
+        value = field.values[row][column]
+        assert calibrated.values[row][column] == pytest.approx(
+            every.slope * value + every.intercept_db
+        )
+        assert calibrated.values[row][column] != pytest.approx(one.slope * value + one.intercept_db)
+
+
+def test_a_field_asked_for_calibrated_again_ON_A_NEW_VERSION_OF_ITS_VENUE_IS_CALIBRATED_AGAIN(
+    store: SqliteArtifactStore,
+) -> None:
+    """A field is named by its values and its grid, so the same field over a venue stored again
+    under a new version — its walks imported anew — has the same id. The calibration held for the
+    earlier version's walks is not answered for the new one: the field is calibrated against the
+    walks of the version asked of."""
+    with TwinStore(store) as twin_store:
+        seed_builtin_twin_catalog(twin_store)
+    lab = VENUES["lab-studio"]
+    read = lambda uri, digest: store.verify_file_sha256(uri, digest).read_bytes()  # noqa: E731
+    service = CoverageService()
+    grid = CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0)
+    scene = SCENES["lab-studio-patrol"].scenario
+    earlier = service.field(lab, grid, scene)
+    service.calibrated_field(earlier, lab, read)
+
+    anew = lab.model_copy(update={"version": "2.0.0"})
+    field = service.field(anew, grid, scene)
+    assert field.field_id == earlier.field_id and field.venue_version == "2.0.0"
+
+    calibrated = service.calibrated_field(field, anew, read)
+
+    assert calibrated.venue_version == "2.0.0"
+    every = service.calibrate(field, anew, read).fit
+    assert every is not None
+    assert calibrated.values[3][5] == pytest.approx(
+        every.slope * field.values[3][5] + every.intercept_db
+    )
+
+
 def test_where_no_measurement_EXISTS_THE_ANSWER_SAYS_THE_VENUE_IS_NOT_CALIBRATED() -> None:
     field = field_of()
     service = CoverageService()
@@ -382,6 +497,39 @@ def test_where_no_measurement_EXISTS_THE_ANSWER_SAYS_THE_VENUE_IS_NOT_CALIBRATED
         service.calibrated_field(field, empty_venue(), read)
     assert refused.value.details["reason"] == "venue_not_calibrated"
     assert "not calibrated" in str(refused.value)
+
+
+def test_a_venue_whose_READINGS_LIE_OFF_THE_FIELD_S_GRID_IS_NOT_CALIBRATED(
+    store: SqliteArtifactStore,
+) -> None:
+    """The laboratory's walks all lie within the laboratory. A field asked over ground beside it
+    has none of their readings on its grid, so nothing can be fitted: the venue is not calibrated
+    for that field, no field marked calibrated is kept, and asking for one is refused."""
+    with TwinStore(store) as twin_store:
+        seed_builtin_twin_catalog(twin_store)
+    lab = VENUES["lab-studio"]
+    read = lambda uri, digest: store.verify_file_sha256(uri, digest).read_bytes()  # noqa: E731
+    service = CoverageService()
+    beside = CoverageGridSpec(bounds_m=(100.0, 120.0, 100.0, 120.0), step_m=10.0)
+    field = service.field(lab, beside, SCENES["lab-studio-patrol"].scenario)
+
+    calibration = service.calibrate(field, lab, read)
+
+    assert calibration.walk_count == 3 and calibration.calibrated is False
+    assert calibration.reason == "no_measured_point_on_the_field"
+    # The venue ships walks, and the answer says what they are, though none lies on the field.
+    assert calibration.measurement_kind == "synthetic_reference"
+    assert calibration.measurement_origin is not None
+    assert calibration.fit is None
+    assert service.field_of(f"{field.field_id}-calibrated") is None
+    with pytest.raises(SchemaValidationError) as refused:
+        service.calibrated_field(field, lab, read)
+    assert refused.value.details == {
+        "venue_id": "lab-studio",
+        "field_id": field.field_id,
+        "reason": "venue_not_calibrated",
+        "cause": "no_measured_point_on_the_field",
+    }
 
 
 def test_a_field_asked_for_without_calibration_CARRIES_NONE() -> None:
@@ -500,8 +648,11 @@ def test_every_field_of_the_dictionary_SAYS_WHAT_STANDS_BEHIND_IT_IN_THE_GLOSSAR
     assert origin_in("coverage_field", "values") == DataOrigin(
         kind="geometry", is_estimate=True, note="who traced it is the field's own source"
     )
-    # ...a fit is a derivation from a Collected Data Asset...
-    assert origin_in("bias_regression", "held_out_mae_db").kind == "collected_data"
+    # ...a fit is a derivation from a Collected Data Asset, and its origin says that the readings
+    # may as well be synthetic reference data, which is not one...
+    fit_origin = origin_in("bias_regression", "held_out_mae_db")
+    assert fit_origin.kind == "collected_data"
+    assert "synthetic reference data" in fit_origin.note
     # ...and a realtime event is the site's own report.
     assert origin_in("realtime_event", "events[].payload").kind == "network_event"
     # An identifier is not a quantity: nothing stands behind it.
@@ -631,6 +782,62 @@ def test_over_http_a_walk_the_venue_does_not_ship_IS_NOT_FOUND(as_alice: TestCli
     )
 
     envelope(answer, 404, "RESOURCE_NOT_FOUND")
+
+
+def test_over_http_a_fit_on_no_reading_of_the_field_NAMES_NO_CORRECTED_FIELD(
+    as_alice: TestClient,
+) -> None:
+    """A field asked over ground beside the laboratory's walks: the fit of a walk against it has
+    no reading to stand on, and the answer names no corrected field."""
+    beside = {"bounds_m": [100.0, 120.0, 100.0, 120.0], "step_m": 10.0}
+    field = as_alice.post(
+        f"{TWIN}/coverage",
+        params={"bundle_id": "lab-studio-patrol"},
+        json={"venue_id": "lab-studio", "grid": beside},
+    ).json()
+
+    answer = as_alice.post(
+        f"{TWIN}/coverage/bias-regression",
+        json={
+            "venue_id": "lab-studio",
+            "field_id": field["field_id"],
+            "asset_id": "walk-test-1",
+            "asset_version": LAB_VERSION,
+            "binding_map": {},
+        },
+    )
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["sample_count"] == 0
+    assert answer.json()["corrected_field_id"] is None
+
+
+def test_over_http_a_field_of_another_venue_IS_NOT_CALIBRATED_AGAINST_THIS_ONE(
+    as_alice: TestClient,
+) -> None:
+    """The calibration of a field is against the walks of its own venue: the laboratory's walks
+    are not fitted to a field of the small venue, whatever the request names."""
+    open_small_session(as_alice, live_site=False)
+    field = as_alice.post(
+        f"{TWIN}/coverage",
+        params={"bundle_id": "small-scene"},
+        json={
+            "venue_id": "small-venue",
+            "grid": {"bounds_m": [0.0, 200.0, 0.0, 100.0], "step_m": 20.0},
+        },
+    ).json()
+
+    answer = as_alice.post(
+        f"{TWIN}/coverage/calibration",
+        json={
+            "venue_id": "lab-studio",
+            "venue_version": LAB_VERSION,
+            "field_id": field["field_id"],
+        },
+    )
+
+    refused = envelope(answer, 404, "RESOURCE_NOT_FOUND")
+    assert refused["details"] == {"field_id": field["field_id"], "venue_id": "lab-studio"}
 
 
 def test_over_http_another_users_venue_HAS_NO_CALIBRATION_TO_READ(
