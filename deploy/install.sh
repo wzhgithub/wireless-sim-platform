@@ -369,8 +369,10 @@ check_settings() {
         "空，或者镜像仓库的地址（主机名和端口，不带 http:// 和路径）"
     require IMAGE_ARCHIVES '^$|^/[^[:space:]]+$' \
         "空，或者存放镜像文件的目录在这台服务器上的绝对路径"
-    if [ -n "$S_IMAGE_ARCHIVES" ]; then
-        # The archives bring the images in by import; with REGISTRY as well, by push (Q41).
+    if [ -n "$S_IMAGE_ARCHIVES" ] && [ "$SUBCOMMAND" != rollback ]; then
+        # The archives bring the images in by import; with REGISTRY as well, by push (Q41). A
+        # rollback starts the images the record names and brings none in, so for it the directory
+        # of the archives may be gone.
         [ -d "$S_IMAGE_ARCHIVES" ] || settings_error "找不到存放镜像文件的目录 $S_IMAGE_ARCHIVES" \
             "把 IMAGE_ARCHIVES 改成这台服务器上存放镜像文件的目录"
         local archive found=0
@@ -2586,6 +2588,27 @@ require_record() {
     fi
 }
 
+target_named() {
+    # How the owner reads the name of a target.
+    case $1 in
+        kubernetes) printf '%s' "Kubernetes 集群" ;;
+        compose) printf '%s' "Docker Compose" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+require_the_installed_target() {
+    # An upgrade and a rollback work on the store where the installation put it, which the target
+    # decided now has to be: a copy made, or written back, under another target would be of
+    # another store. Nothing has been changed when this is found.
+    local recorded
+    recorded=$(record_value TARGET)
+    if [ "$recorded" != "$TARGET" ]; then
+        fail "安装记录写的是平台安装在$(target_named "$recorded")上，而按这次的预检，安装程序要安装到$(target_named "$TARGET")" \
+            "升级和回退要在平台安装的那种环境里进行。安装在集群上时，确认集群可以访问（kubectl cluster-info）之后重新运行；或者在设置文件里写 TARGET=$recorded，然后重新运行这条命令"
+    fi
+}
+
 load_record() {
     # What the installation decided, for backup and selfcheck: how and where the platform runs.
     require_record
@@ -2650,13 +2673,18 @@ command_install() {
     check_the_driver
     if [ "$SUBCOMMAND" = rollback ]; then
         # The images a rollback starts are those the record names, which are on the nodes
-        # because they ran there; the archives and the registry of the settings are not asked for.
+        # because they ran there; the archives and the registry of the settings are not asked for,
+        # and nothing is pulled.
         S_IMAGE_ARCHIVES=
         S_REGISTRY=
+        IMAGES=imported
         # A rollback keeps the store and its users as an upgrade does: an administrator that
         # exists is left as it is, and bundles that cannot be registered are warned of.
         UPGRADE=1
         prepare_rollback
+    elif [ "$SUBCOMMAND" = upgrade ]; then
+        UPGRADE=1
+        prepare_upgrade
     fi
     verify
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -2674,12 +2702,6 @@ command_install() {
         fi
     fi
     if [ "$SUBCOMMAND" = upgrade ]; then
-        UPGRADE=1
-        require_record
-        PREVIOUS_IMAGE=$(record_value IMAGE)
-        PREVIOUS_ENGINE_IMAGE=$(record_value ENGINE_IMAGE)
-        ROLLBACK_COPY=$(record_value ROLLBACK_COPY)
-        UPGRADE_COPY=
         # A dry run changes nothing, so it does not copy the store either: the copy stops the
         # gateway, and a dry run starts nothing again.
         if [ "$DRY_RUN" -eq 0 ]; then
@@ -2730,12 +2752,29 @@ command_install() {
     print_done
 }
 
+prepare_upgrade() {
+    # What an upgrade needs from the record of the installation, read before anything is changed:
+    # the images that run now. The copy of the store is made with the gateway's, which is on the
+    # nodes because it ran there, and both are what a rollback starts again. The store is copied
+    # later, after the images of the new version are brought in and before its gateway starts.
+    phase "读取升级所需的安装记录"
+    require_record
+    require_the_installed_target
+    PREVIOUS_IMAGE=$(record_value IMAGE)
+    PREVIOUS_ENGINE_IMAGE=$(record_value ENGINE_IMAGE)
+    ROLLBACK_COPY=$(record_value ROLLBACK_COPY)
+    UPGRADE_COPY=
+    say "升级前的镜像：$PREVIOUS_IMAGE"
+    [ -z "$PREVIOUS_ENGINE_IMAGE" ] || say "第二个引擎升级前的镜像：$PREVIOUS_ENGINE_IMAGE"
+}
+
 prepare_rollback() {
     # What a rollback needs from the record of the installation, read before anything is changed:
     # the images that ran before the upgrade, and the copy the upgrade made. They become the
     # images of this installation.
     phase "读取回退所需的安装记录"
     require_record
+    require_the_installed_target
     ROLLBACK_IMAGE=$(record_value PREVIOUS_IMAGE)
     ROLLBACK_ENGINE_IMAGE=$(record_value PREVIOUS_ENGINE_IMAGE)
     UPGRADE_COPY=$(record_value UPGRADE_COPY)

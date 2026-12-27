@@ -80,6 +80,23 @@ def installed_then_upgraded(rig: Installer) -> tuple[Path, Path]:
     return settings, copy
 
 
+def compose_installed(rig: Installer) -> list[str]:
+    """Install under Docker Compose, and answer what stopping and starting the gateway's service.
+    How Compose then answers for its container is left to the test."""
+    installer_tests.server_with_compose(rig)
+    compose = compose_file(rig)
+    settings = installer_tests.write_settings(rig)
+    assert rig.install("install", settings=settings, password=GIVEN_PASSWORD).status == 0
+    rig.stub("docker", [*compose, "stop"], "")
+    rig.stub("docker", [*compose, "start"], "")
+    return compose
+
+
+def next_step(run: Run) -> str:
+    """What a run that failed told the owner to do next."""
+    return run.text.split("下一步：", 1)[1]
+
+
 # ---------------------------------------------------------------------------
 # A rollback
 # ---------------------------------------------------------------------------
@@ -220,6 +237,50 @@ def test_a_rollback_under_docker_compose_writes_the_copy_back_as_the_gateways_us
     # The files written back belong to the gateway's user, who is 10001 in the image.
     assert "chown -R 10001:10001 /var/lib/wsim" in write_back_command(command)
     assert installer_tests.record(rig.output / "install.record")["IMAGE"] == "wsim-gateway:gpu"
+
+
+def test_a_rollback_asks_for_neither_the_registry_nor_the_image_archives_of_the_settings(
+    tmp_path: Path,
+) -> None:
+    # The images a rollback starts are those the record names, which are on the nodes because
+    # they ran there. The settings it is run with may still name a registry, one that cannot be
+    # reached now, and a directory of image archives that is gone: neither is asked for, and
+    # nothing is pulled, pushed or imported.
+    rig = Installer(tmp_path)
+    _, _ = installed_then_upgraded(rig)
+    settings = installer_tests.write_settings(
+        rig,
+        IMAGE_GPU="wsim-gateway:gpu-1.1",
+        REGISTRY="registry.internal:5000",
+        IMAGE_ARCHIVES="/no/such/directory",
+    )
+    # How the precheck probes a registry: a HEAD request that cannot connect.
+    rig.stub(
+        "curl",
+        [
+            "-sS",
+            "-I",
+            "-o",
+            "/dev/null",
+            "-m",
+            "5",
+            "-w",
+            "%{http_code}",
+            "https://registry.internal:5000/v2/",
+        ],
+        "",
+        status=7,
+        error="curl: (7) Failed to connect to registry.internal port 5000",
+    )
+    before = len(rig.calls())
+
+    rollback = rig.install("rollback", settings=settings)
+
+    assert rollback.status == 0, rollback.text
+    assert installer_tests.record(rig.output / "install.record")["IMAGE"] == "wsim-gateway:gpu-1.0"
+    asked = rig.calls()[before:]
+    assert installer_tests.imports_into_nodes(asked) == [], asked
+    assert not [call for call in asked if "push" in call or "pull" in call], asked
 
 
 # ---------------------------------------------------------------------------
@@ -462,3 +523,30 @@ def test_a_selfcheck_names_a_store_that_does_not_open(tmp_path: Path) -> None:
     assert check.status != 0
     assert "数据目录打不开" in check.text
     assert "restore" in check.text.split("下一步：", 1)[1]
+
+
+def test_an_upgrade_and_a_rollback_are_refused_where_the_platform_was_not_installed(
+    tmp_path: Path,
+) -> None:
+    # The store is copied, and written back, where the installation put it. When the cluster
+    # cannot be reached and the installer would turn to Docker Compose instead, an upgrade would
+    # copy a store that is not the platform's, and a rollback would write a copy into it. Both
+    # are refused before anything is changed, and say which environment the record names.
+    rig = Installer(tmp_path)
+    settings, _ = installed_then_upgraded(rig)
+    rig.stub(
+        "kubectl",
+        ["get", "--raw"],
+        "",
+        error="The connection to the server localhost:8080 was refused",
+        status=1,
+    )
+    before = len(rig.changing_calls())
+
+    for subcommand in ("upgrade", "rollback"):
+        run = rig.install(subcommand, settings=settings)
+
+        assert run.status != 0, run.text
+        assert "Kubernetes 集群" in run.text and "Docker Compose" in run.text, run.text
+        assert "TARGET=kubernetes" in run.text.split("下一步：", 1)[1], run.text
+    assert len(rig.changing_calls()) == before

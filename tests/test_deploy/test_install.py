@@ -2292,6 +2292,21 @@ def test_an_upgrade_without_an_installation_record_changes_nothing(tmp_path: Pat
     assert rig.changing_calls() == [], rig.changing_calls()
 
 
+def test_an_upgrade_without_an_installation_record_brings_no_image_in(tmp_path: Path) -> None:
+    # The record of the installation is read before anything is changed. An upgrade with no
+    # platform to upgrade does not import the images the settings name, although bringing them in
+    # is the first thing an upgrade changes.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    images = a_package(rig, **{"wsim-gateway:gpu": b"the gateway with the GPU stack\n"})
+
+    run = rig.install("upgrade", settings=write_settings(rig, IMAGE_ARCHIVES=str(images)))
+
+    assert run.status != 0, run.text
+    assert "安装记录" in run.text
+    assert imports_into_nodes(rig.calls()) == [], rig.calls()
+
+
 def test_a_dry_run_leaves_the_record_of_the_installation_as_it_is(tmp_path: Path) -> None:
     rig = Installer(tmp_path)
     server_with_a_gpu(rig)
