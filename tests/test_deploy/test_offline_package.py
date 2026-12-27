@@ -211,6 +211,24 @@ def test_an_image_that_is_not_on_the_machine_is_named_and_nothing_is_made(tmp_pa
     assert list(rig.temporary.iterdir()) == []
 
 
+def test_an_image_whose_digest_docker_does_not_give_is_named_and_nothing_is_made(
+    tmp_path: Path,
+) -> None:
+    # Docker answered, but not with a digest: the image is not recorded with a digest that is
+    # not one.
+    rig = Builder(tmp_path)
+    rig.stub(
+        "docker", ["image", "inspect", "--format", "{{.Id}}", "wsim-gateway:gpu"], "sha256:short"
+    )
+
+    made = rig.make("--image", "wsim-gateway:gpu", cwd=tmp_path)
+
+    assert made.status == 1, made.text
+    assert "wsim-gateway:gpu" in made.text and "sha256:short" in made.text
+    assert not [call for call in rig.calls() if "save" in call], rig.calls()
+    assert not (tmp_path / "wsim-offline-package.tar").exists()
+
+
 def test_a_docker_that_does_not_answer_is_named_and_nothing_is_saved(tmp_path: Path) -> None:
     rig = Builder(tmp_path)
     rig.stub(

@@ -62,7 +62,7 @@ usage() {
 用法：bash make-offline-package.sh --image 镜像名 [--image 镜像名 ...] [--output 文件]
 
 在一台已经有镜像的机器上运行，把安装程序、预检程序、设置文件的示例和这些镜像打成一个
-压缩包，供不能访问外网的服务器安装平台。它不构建镜像，也不下载镜像：镜像必须已经在这台
+离线包，供不能访问外网的服务器安装平台。它不构建镜像，也不下载镜像：镜像必须已经在这台
 机器的 Docker 里。
 
 选项
@@ -184,10 +184,12 @@ SUM=()
 for index in "${!IMAGES[@]}"; do
     image=${IMAGES[$index]}
     file=${FILE[$index]}
-    if ! digest=$(docker image inspect --format '{{.Id}}' "$image" 2>&1) || ! [[ $digest =~ $DIGEST_PATTERN ]]; then
+    if ! digest=$(docker image inspect --format '{{.Id}}' "$image" 2>&1); then
         fail "找不到镜像 $image：它不在这台机器的 Docker 里（$digest）" \
             "先在这台机器上构建或者装好这个镜像，名字与 --image 写的完全一致（用 docker images 查看），然后重新运行"
     fi
+    [[ $digest =~ $DIGEST_PATTERN ]] || fail "Docker 没有给出镜像 $image 的摘要（它回答的是：$digest）" \
+        "确认 Docker 在正常运行（docker version）之后重新运行；仍然如此时，请把这段输出发回给工程师"
     say "保存镜像 $image（$digest）……"
     docker save "$image" | gzip -n >"$STAGE/images/$file"
     statuses=("${PIPESTATUS[@]}")
@@ -229,4 +231,4 @@ for index in "${!NAME[@]}"; do
     say "- ${NAME[$index]}（摘要 ${DIGEST[$index]}）：images/${FILE[$index]}"
 done
 say ""
-say "怎样使用：把压缩包拷到服务器上，用 tar -xf 解开；把 install.settings.example 复制为 install.settings，在设置文件里写 IMAGE_ARCHIVES=<解开的目录>/images；然后运行 bash install.sh check 和 bash install.sh install。镜像怎样进入集群的各个节点，见 README.md 的“离线包”。"
+say "怎样使用：把离线包拷到服务器上，用 tar -xf 解开；把 install.settings.example 复制为 install.settings，在设置文件里写 IMAGE_ARCHIVES=<解开的目录>/images；然后运行 bash install.sh check 和 bash install.sh install。镜像怎样进入集群的各个节点，见 README.md 的“离线包”。"
