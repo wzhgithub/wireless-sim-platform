@@ -93,7 +93,12 @@ class BeamPosition:
 @dataclass(frozen=True)
 class BeamLayout:
     """The beams of the satellites of one ``Orbital Shell`` in one band: their boresights on the
-    UV plane, the central beam first, and the antenna they are made with."""
+    UV plane, the central beam first, and the antenna they are made with.
+
+    The layout is read twice, alike: by the geometry, for the beam a terminal stands in — which
+    says where a grant goes and whether the terminal is served — and by the channel of TR 38.811
+    (:mod:`wsim.engine_ref.ntn_link`), for the loss and the gain with which a packet is judged.
+    """
 
     boresights: NDArrayF
     """``(count, 2)``: the ``(u, v)`` boresight of each beam, the central beam first."""
@@ -105,6 +110,13 @@ class BeamLayout:
     cell_radius: float
     """The distance, on the UV plane, from a boresight to the corners of its cell:
     ``sin(HPBW/2)``."""
+    parameter_set: SatelliteParameterSet
+    """The set of satellite parameters of TR 38.821 the antenna is (Tables 6.1.1.1-1 and -2)."""
+    orbit: str
+    """The orbit of TR 38.821 the set is read at, one of its three tabulated altitudes."""
+    g_over_t_db_per_k: float
+    """The satellite's figure of merit on the uplink, the gain over the noise temperature in
+    dB/K, per beam (TR 38.821)."""
 
     @property
     def count(self) -> int:
@@ -214,6 +226,9 @@ def beam_layout(
         tx_max_gain_db=payload.tx_max_gain_db,
         rx_max_gain_db=payload.rx_max_gain_db,
         cell_radius=math.sin(math.radians(payload.hpbw_deg / 2.0)),
+        parameter_set=parameter_set,
+        orbit=named,
+        g_over_t_db_per_k=payload.g_over_t_db_per_k,
     )
 
 

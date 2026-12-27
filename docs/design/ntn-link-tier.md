@@ -31,10 +31,14 @@ TR 38.811 sends the reader on, ITU-R P.676, P.838 and P.618.
 The presets name the parameters their service links use in each band: `service_link_parameters`
 in `presets_examples/constellations.py` returns, for a constellation and a band, the frequencies,
 the antenna, the terminal and the count of beams, with the source of every figure and every
-assumption marked so. The `Constellation` holds no field for a beam count or an antenna set: the
-engine reads the set of TR 38.821 Set 1 for the orbit nearest the satellite's altitude and 19
-beams, which is what the four presets name, and the switches of the channel model — the
-environment, the rain rate, the scintillations — are the parameters of `prop.ntn_38_811.v1`.
+assumption marked so. A `Constellation` names its antenna — `antenna_parameter_set`, read at
+`antenna_orbit` or at the orbit of TR 38.821 nearest each shell's altitude, and `beam_count` — and
+the engine reads it twice, alike: `wsim/engine_ref/beams.py` lays the beams out for the geometry
+(the grants, the service and the view a policy reads), and `wsim/engine_ref/ntn_link.py` reads the
+same layout for the channel of a packet, so the beams that judge a packet are the beams that say
+where a grant goes. The four presets name Set 1 at their own altitudes and 19 beams. The switches
+of the channel model — the environment, the rain rate, the scintillations — are the parameters of
+`prop.ntn_38_811.v1`.
 
 ## Conventions
 

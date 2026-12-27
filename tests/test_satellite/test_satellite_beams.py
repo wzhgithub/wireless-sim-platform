@@ -179,6 +179,11 @@ def test_the_beams_of_a_satellite_at_600_km_in_s_band_are_laid_out_as_tr_38_821_
     assert layout.cell_radius == pytest.approx(math.sin(math.radians(payload.hpbw_deg / 2.0)))
     assert layout.tx_max_gain_db == pytest.approx(payload.tx_max_gain_db)
     assert layout.rx_max_gain_db == pytest.approx(payload.rx_max_gain_db)
+    # The layout carries the whole antenna of the band, so that the channel of a packet reads it
+    # too, and not a second layout of its own.
+    assert layout.parameter_set == SatelliteParameterSet.SET_1
+    assert layout.orbit == "LEO-600"
+    assert layout.g_over_t_db_per_k == pytest.approx(payload.g_over_t_db_per_k)
 
 
 def test_a_place_on_the_ground_is_one_point_of_the_uv_plane_of_the_satellite() -> None:
@@ -1016,6 +1021,66 @@ def test_a_satellite_of_one_beam_grants_blocks_only_within_that_beam() -> None:
         if event.event_kind == "prb_allocation"
     ]
     assert grants and {grant["node_id"] for grant in grants} == {"ue-west"}
+
+
+def one_beam_channel_scenario() -> ScenarioSpec:
+    """One satellite at the zenith of the park and two terminals it is linked to, ten kilometres
+    west of the point beneath it and 27.5 km east of it, under the channel of TR 38.811."""
+    builder = ScenarioBuilder("one-beam-channel", duration_s=0.1)
+    builder.with_propagation(NTN_PROPAGATION)
+    builder.with_profiles(
+        profile("terminal", NodeRole.TERMINAL, interface("rf0", S_BAND)),
+        profile(
+            "satellite",
+            NodeRole.SATELLITE,
+            interface("service", S_BAND),
+            mobility="mob.orbit.v1",
+        ),
+    )
+    builder.with_node("ue-west", "terminal", position=(-10_000.0, 0.0, 1.5))
+    builder.with_node("ue-east", "terminal", position=(27_500.0, 0.0, 1.5))
+    builder.nodes["sat-1"] = satellite_node()
+    builder.with_link(
+        "sat-1", "service", "ue-west", "rf0", link_id="down-west", role=LinkRole.SERVICE
+    )
+    builder.with_link(
+        "sat-1", "service", "ue-east", "rf0", link_id="down-east", role=LinkRole.SERVICE
+    )
+    return builder.build().model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+
+
+def test_the_channel_that_judges_a_packet_takes_the_beams_the_constellation_names() -> None:
+    """The beams that say where a grant goes are the constellation's, and so are the beams whose
+    loss and gain judge a packet under the channel of TR 38.811: the two are one antenna. Of two
+    terminals of a satellite at the zenith, one ten kilometres from the point beneath it and the
+    other 27.5 km east of it, the first stands in the central beam and the second outside it by the
+    layout of one beam, and inside it by the layout of nineteen. Under a constellation of one beam
+    the terminal's view gives the first a beam and the second none, and the satellite's downlink
+    couples into the first alone — the pair with the second is no candidate of the coupling; under
+    one of nineteen the view gives both a beam and the downlink couples into both. Before the two
+    parts of the line met, the channel read Set 1 and nineteen beams whatever the constellation
+    said: a constellation of one beam granted a terminal no blocks by a beam the channel carried."""
+    satellite = "iface:sat-1:service"
+
+    def downlinks_and_held(beam_count: int) -> tuple[set[str], set[str]]:
+        """``(the interfaces the satellite's downlink couples into, the nodes its beams hold)``,
+        by the channel and by the geometry, under a constellation of ``beam_count`` beams."""
+        sky = orbiting_constellation().model_copy(update={"beam_count": beam_count})
+        adapter = prepared(one_beam_channel_scenario(), sky)
+        downlinks = {edge.dst_id for edge in adapter.coupling_edges() if edge.src_id == satellite}
+        views = adapter.snapshot_views(["node:ue-west", "node:ue-east"])
+        held = {
+            node_id
+            for node_id, view in views.items()
+            if view.extra["satellite_beam_index"].get("sat-1") is not None
+        }
+        return downlinks, held
+
+    assert downlinks_and_held(1) == ({"iface:ue-west:rf0"}, {"node:ue-west"})
+    assert downlinks_and_held(19) == (
+        {"iface:ue-west:rf0", "iface:ue-east:rf0"},
+        {"node:ue-west", "node:ue-east"},
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -18,10 +18,13 @@ Where each figure comes from:
   draw per link, scaled by the deviation the report gives for the elevation of the instant and the
   state of the link. Both are drawn from a ``DeterministicRng`` of the run, keyed by the link, so
   the same run draws the same values in whatever order the links are asked for.
-* The band, the satellite antenna and the count of beams are those the constellation's presets
-  name for the link: the service band on a ``Service Link`` and the feeder band on a ``Feeder
-  Link``, the antenna of TR 38.821 Set 1 for the orbit nearest the satellite's altitude, and 19
-  beams in the hexagonal layout of Table 6.1.1.1-4 about the nadir (TR 38.821 Table 6.1.1.1-6).
+* The band is the one the constellation names for the link: the service band on a ``Service Link``
+  and the feeder band on a ``Feeder Link``. The satellite antenna is the one the constellation
+  names — its set of TR 38.821, read at its orbit or at the tabulated orbit nearest the satellite's
+  altitude, and its count of beams — laid out as :mod:`wsim.engine_ref.beams` lays it out for the
+  geometry: the beams whose loss and gain judge a packet are the beams that say where a grant goes
+  and whether a terminal is served. With 19 beams of Set 1 they lie in the hexagonal layout of
+  Table 6.1.1.1-4 about the nadir (TR 38.821 Table 6.1.1.1-6).
 * The gain of the satellite towards a node on the ground is that of the beam whose boresight is
   nearest to it — the beam that serves it — at its angle off that boresight: a node at the centre
   of a beam gets the beam's greatest gain and one on its half-power contour 3 dB less. A node
@@ -51,19 +54,17 @@ import numpy.typing as npt
 from wsim.contracts import ChannelAuthorityMode, EngineExecutionError, LinkRole
 from wsim.contracts.constellation import FrequencyBand
 from wsim.engine_ref.adjudication import WantedChannel
+from wsim.engine_ref.beams import beam_layout, layout_of
 from wsim.engine_ref.ntn_channel import (
     BOLTZMANN_W_PER_K_HZ,
     Environment,
     SatelliteParameterSet,
     atmospheric_gas_attenuation_db,
     basic_path_loss_db,
-    beam_boresights,
     beam_gain_db,
-    calibration_orbit_of,
     free_space_path_loss_db_38_811,
     ionospheric_scintillation_db,
     large_scale_parameters,
-    payload_parameters,
     rain_attenuation_db,
     total_path_loss_db,
     tropospheric_scintillation_db,
@@ -205,25 +206,29 @@ class NtnLinks:
         return self._read_bands().get((satellite.node.node_id, satellite.interface_id), default)
 
     def _pattern(self, satellite: InterfaceRuntime, band: FrequencyBand) -> _Pattern:
+        """The beams of the satellite in ``band``, as the layout of beams the geometry reads
+        (:func:`wsim.engine_ref.beams.layout_of`): the antenna the constellation names — its set
+        of TR 38.821, read at its orbit or at the tabulated orbit nearest the satellite's altitude,
+        and its count of beams. So the beams whose loss and gain judge a packet are the beams that
+        say where a grant goes and whether a terminal is served: one antenna, read alike."""
         altitude_km = float(satellite.node.mobility.shell.altitude_km)  # type: ignore[union-attr]
         key = (altitude_km, band)
         pattern = self._patterns.get(key)
         if pattern is None:
-            payload = payload_parameters(
-                SatelliteParameterSet.SET_1, calibration_orbit_of(altitude_km), band
+            constellation = self._world.plan.constellation
+            layout = (
+                layout_of(constellation, altitude_km, band=band)
+                if constellation is not None
+                # A Satellite Node is built only under a constellation; this is the layout the
+                # constellation's defaults name, should one ever stand without.
+                else beam_layout(altitude_km, parameter_set=SatelliteParameterSet.SET_1, band=band)
             )
-            uv = beam_boresights(altitude_km, parameter_set=SatelliteParameterSet.SET_1, band=band)
             pattern = _Pattern(
-                boresights=np.asarray(
-                    np.column_stack(
-                        (uv[:, 0], uv[:, 1], -np.sqrt(1.0 - uv[:, 0] ** 2 - uv[:, 1] ** 2))
-                    ),
-                    dtype=np.float64,
-                ),
-                half_power_beamwidth_deg=payload.hpbw_deg,
-                tx_max_gain_db=payload.tx_max_gain_db,
-                rx_max_gain_db=payload.rx_max_gain_db,
-                g_over_t_db_per_k=payload.g_over_t_db_per_k,
+                boresights=np.asarray(layout.directions, dtype=np.float64),
+                half_power_beamwidth_deg=layout.half_power_beamwidth_deg,
+                tx_max_gain_db=layout.tx_max_gain_db,
+                rx_max_gain_db=layout.rx_max_gain_db,
+                g_over_t_db_per_k=layout.g_over_t_db_per_k,
             )
             self._patterns[key] = pattern
         return pattern
