@@ -880,7 +880,10 @@ plugin_bindings:
       # The four directed links of the scene, each between the places its ends start from.
       # The pedestrian's ends name the route and the speed of the bundle's profile, as
       # \`mob.waypoints.v1\` names them: the corners are offsets from the place the link gives,
-      # which is where the route starts.
+      # which is where the route starts. Each link's places and the pedestrian's route are a copy
+      # of the nodes' — their \`position_m\` and the profile's mobility — and the compiler refuses a
+      # link whose copy differs from them, so a node moved or re-routed here is moved or
+      # re-routed in its links too.
       links:
         - src_node_id: gnb-01
           src_interface_id: rf0
@@ -1254,7 +1257,10 @@ plugin_bindings:
       # The four directed links of the scene, each between the places its ends start from.
       # The pedestrian's ends name the route and the speed of the bundle's profile, as
       # \`mob.waypoints.v1\` names them: the corners are offsets from the place the link gives,
-      # which is where the route starts.
+      # which is where the route starts. Each link's places and the pedestrian's route are a copy
+      # of the nodes' — their \`position_m\` and the profile's mobility — and the compiler refuses a
+      # link whose copy differs from them, so a node moved or re-routed here is moved or
+      # re-routed in its links too.
       links:
         - src_node_id: gnb-01
           src_interface_id: rf0
