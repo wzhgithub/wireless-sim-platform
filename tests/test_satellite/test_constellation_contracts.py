@@ -237,6 +237,16 @@ def test_a_run_that_names_no_constellation_is_written_as_it_was_before_satellite
     assert "constellation_ref" not in restored.model_dump_json()
 
 
+def test_a_run_that_measures_no_terminal_is_written_as_it_was_before_the_measures() -> None:
+    """A run on the ground has no measures of any terminal's service, and its record leaves the
+    field out altogether, as it leaves out a constellation the run does not name."""
+    restored = RunManifest.model_validate(RUN_MANIFEST_BEFORE_SATELLITES)
+
+    assert restored.terminal_service == ()
+    assert "terminal_service" not in restored.model_dump(mode="json")
+    assert "terminal_service" not in restored.model_dump_json()
+
+
 def test_a_run_manifest_is_refused_a_blank_constellation_name() -> None:
     assert refusals(RunManifest, {**RUN_MANIFEST_BEFORE_SATELLITES, "constellation_ref": "  "}) == [
         ("constellation_ref",)

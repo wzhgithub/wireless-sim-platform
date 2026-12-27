@@ -15,10 +15,13 @@ from typing import Any
 import pytest
 from test_engine_and_golden_phy.support import (
     ScenarioBuilder,
+    compile_plan,
     interface,
     knob_commit,
     node_target,
     profile,
+    single_link_scenario,
+    store_plan,
 )
 
 from test_satellite.support import (
@@ -32,11 +35,14 @@ from test_satellite.test_satellite_beams import (
     sweep_scenario,
 )
 from test_satellite.test_satellite_beams import prepared as prepared_sweep
+from wsim.compiler import compile_scenario
 from wsim.contracts import LinkRole, NodeRole
 from wsim.contracts.constellation import Constellation
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.engine_ref.orbits import is_visible as satellite_is_visible
 from wsim.engine_ref.orbits import satellite_state
+from wsim.runtime import run_simulation
+from wsim.store import SqliteArtifactStore
 
 PARK = (30.0, 120.0)
 MIN_ELEVATION_DEG = 10.0
@@ -442,3 +448,43 @@ def test_a_checkpoint_whose_measures_of_service_are_unsound_is_refused(tmp_path:
         with pytest.raises(SchemaValidationError):
             resumed.load_checkpoint(corrupted, hashlib.sha256(corrupted.read_bytes()).hexdigest())
             resumed.prepare(plan, {}, spec.base_seed)
+
+
+# ---------------------------------------------------------------------------
+# The record of a run
+# ---------------------------------------------------------------------------
+
+
+def test_the_measures_are_kept_in_the_record_of_a_run(tmp_path: Any) -> None:
+    """A run made through the runner is archived — its traces and its summary of metrics — and its
+    result is read back from the store, not from the engine. The measures of each terminal are
+    kept on the run's record with the rest. A run on the ground measures no terminal and its record
+    is written as it was before the measures existed."""
+    constellation = orbiting_constellation(phase_offset_deg=SWEEP_PHASE_DEG)
+    with SqliteArtifactStore(tmp_path / "authority") as store:
+        plan = store_plan(
+            compile_scenario(
+                sweep_scenario(),
+                reference_capability_manifest(),
+                constellations={
+                    (constellation.constellation_id, constellation.version): constellation
+                },
+            ),
+            store,
+        )
+        manifest = run_simulation(plan, ReferenceDiscreteEventAdapter(), store)
+        on_the_ground = run_simulation(
+            store_plan(compile_plan(single_link_scenario()), store),
+            ReferenceDiscreteEventAdapter(),
+            store,
+        )
+        kept = store.get_run_manifest(manifest.run_id).terminal_service
+
+    (record,) = manifest.terminal_service
+    assert record.node_id == "ue"
+    assert record.beam_handover_count == 4  # as a run read from the engine gives them
+    assert record.satellite_handover_count == 0
+    assert record.served_s + record.no_service_s == pytest.approx(sweep_scenario().duration_s)
+    assert kept == manifest.terminal_service
+    assert on_the_ground.terminal_service == ()
+    assert "terminal_service" not in on_the_ground.model_dump(mode="json")

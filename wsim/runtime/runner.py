@@ -523,6 +523,9 @@ class SimulationRunner(RunSimulator):
                 "runner_state": RunnerState.SUCCEEDED,
                 "termination_reason": output.termination_reason,
                 "metrics_summary": metrics,
+                # The measures of each terminal linked to a satellite travel with the rest of the
+                # run's result, so that a result read back from the store carries them.
+                "terminal_service": output.terminal_service,
                 "artifact_checksums": dict(sorted(checksums.items())),
                 "control_replay_log_uri": replay_uri,
             }

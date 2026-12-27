@@ -657,24 +657,35 @@ class RunManifest(FrozenModel):
     """
     window_ms: int = Field(default=100, gt=0)
     """Length of the statistics windows the playback aggregates a run into, in milliseconds."""
-    # Non-Terrestrial Networks (ADR-0015). While it is ``None`` the field is left out of what the
-    # manifest writes — by the serializer below, and not by ``Field(exclude_if=...)``, which only
-    # pydantic 2.12 and later understand where the project declares 2.10 — so that a manifest
-    # recorded before satellites is written back as it was.
+    # Non-Terrestrial Networks (ADR-0015). While a field here is empty — ``None`` or ``()`` — it
+    # is left out of what the manifest writes: by the serializer below, and not by
+    # ``Field(exclude_if=...)``, which only pydantic 2.12 and later understand where the project
+    # declares 2.10. So a manifest recorded before satellites, or before the measures of service,
+    # is written back as it was.
     constellation_ref: str | None = Field(default=None, pattern=r"\S")
     """The ``Constellation`` the run was made with, as ``constellation_id@version``.
 
     ``None`` for a run on the ground. The constellation itself is a document apart from the
     scenario, as a ``Twin Venue`` is, and is not written into the manifest.
     """
+    terminal_service: tuple[TerminalServiceRecord, ...] = ()
+    """The measures of each terminal linked to a satellite in the run (ADR-0015, "Consequences"):
+    its share of time with service, its seconds without, its changes of beam and of satellite kept
+    apart, and its throughput, delay and loss.
+
+    Empty for a run on the ground, and then left out of what the manifest writes — as a
+    constellation the run does not name is — so that a manifest recorded before the measures
+    existed is written back as it was.
+    """
 
     @model_serializer(mode="wrap")
-    def _leave_out_a_constellation_the_run_does_not_name(
-        self, handler: SerializerFunctionWrapHandler
-    ) -> Any:
+    def _leave_out_what_the_run_does_not_have(self, handler: SerializerFunctionWrapHandler) -> Any:
         written = handler(self)
-        if self.constellation_ref is None and isinstance(written, dict):
-            written.pop("constellation_ref", None)
+        if isinstance(written, dict):
+            if self.constellation_ref is None:
+                written.pop("constellation_ref", None)
+            if not self.terminal_service:
+                written.pop("terminal_service", None)
         return written
 
 

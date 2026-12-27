@@ -218,6 +218,90 @@
       },
       "title": "SimulationMetricsSummary",
       "type": "object"
+    },
+    "TerminalServiceRecord": {
+      "additionalProperties": false,
+      "description": "The measures of one ``Terminal Node`` in a run over a ``Constellation`` (ADR-0015,\n\"Consequences\").\n\nA terminal has service while the ``Satellite Node`` that serves it is in sight of it — at or\nabove the constellation's minimum elevation, with the Earth not between them. ``service_share``\nis the share of the run's time it had service, ``served_s`` and ``no_service_s`` the seconds on\neach side, which add up to the run's duration. Its ``Cell Handover`` s by beam — passages from\none ``Beam`` of its satellite to the next, as the beams sweep over it — and its ``Satellite\nHandover`` s are counted apart, in ``beam_handover_count`` and ``satellite_handover_count``.\nIts traffic is counted over the flows it is an end of: the packets sent, those that arrived\nintact at their final destination, the share lost, the rate at which the intact ones arrived\n(the ``Effective Throughput``) and their mean delay from generation to delivery.",
+      "properties": {
+        "beam_handover_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Beam Handover Count",
+          "type": "integer"
+        },
+        "loss_ratio": {
+          "default": 0.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Loss Ratio",
+          "type": "number"
+        },
+        "mean_delay_ms": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean Delay Ms"
+        },
+        "no_service_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "No Service S",
+          "type": "number"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "packets_delivered": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Packets Delivered",
+          "type": "integer"
+        },
+        "packets_sent": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Packets Sent",
+          "type": "integer"
+        },
+        "satellite_handover_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Satellite Handover Count",
+          "type": "integer"
+        },
+        "served_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Served S",
+          "type": "number"
+        },
+        "service_share": {
+          "default": 0.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Service Share",
+          "type": "number"
+        },
+        "throughput_bps": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Throughput Bps",
+          "type": "number"
+        }
+      },
+      "required": [
+        "node_id"
+      ],
+      "title": "TerminalServiceRecord",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -400,6 +484,14 @@
       "minLength": 1,
       "title": "Sdk Version",
       "type": "string"
+    },
+    "terminal_service": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/TerminalServiceRecord"
+      },
+      "title": "Terminal Service",
+      "type": "array"
     },
     "termination_reason": {
       "default": "completed",
