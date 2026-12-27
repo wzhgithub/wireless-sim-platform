@@ -14,9 +14,11 @@
 # of any Linux (base64 among them) and nothing else installed. It reads one settings file, runs the precheck and reads its report before anything is
 # changed, writes the objects of Kubernetes and the file of Docker Compose from the same settings,
 # and applies one of them: the cluster when the precheck found one that answers, Docker Compose
-# otherwise. It never builds an image: the images are pulled from a registry the settings name,
-# are imported by the installer from archives the settings name into this machine's runtime, or
-# are already on each node. Where the precheck found a GPU it installs the variant of the image
+# otherwise. It never builds an image. The images reach the nodes in one of four ways, by the
+# settings: pulled by the nodes from a registry; pushed to a registry by the installer from the
+# archives of an offline package, then pulled by the nodes; imported by the installer from
+# archives into this machine's runtime; or imported by it, through ssh, into the runtime of each
+# node of the cluster. Or they are on each node already. Where the precheck found a GPU it installs the variant of the image
 # with the GPU stack, where it found none the other. The NVIDIA device plugin and the NVIDIA
 # container toolkit are installed only with the owner's answer; a driver and the GPU Operator are
 # never installed, and a driver too old for the GPU stack stops the installation.
@@ -292,6 +294,7 @@ S_TLS_CERT=
 S_TLS_KEY=
 S_ADMIN_USERNAME=admin
 S_DEVICE_PLUGIN_MANIFEST=$DEVICE_PLUGIN_DEFAULT
+S_NODE_SSH_USER=
 
 read_settings() {
     local line key value
@@ -315,7 +318,7 @@ read_settings() {
                 ;;
             ENGINE_IMAGE|ENGINE_WORK_STORAGE_CLASS|ENGINE_WORK_SIZE|TLS_CERT|TLS_KEY)
                 ;;
-            ADMIN_USERNAME|DEVICE_PLUGIN_MANIFEST)
+            ADMIN_USERNAME|DEVICE_PLUGIN_MANIFEST|NODE_SSH_USER)
                 ;;
             *)
                 settings_error "有不认识的设置项“$key”" \
@@ -354,8 +357,7 @@ check_settings() {
     require IMAGE_ARCHIVES '^$|^/[^[:space:]]+$' \
         "空，或者存放镜像文件的目录在这台服务器上的绝对路径"
     if [ -n "$S_IMAGE_ARCHIVES" ]; then
-        [ -z "$S_REGISTRY" ] || settings_error "IMAGE_ARCHIVES 和 REGISTRY 不能同时写" \
-            "镜像由安装程序导入这台机器时，把 REGISTRY 留空；由集群的节点从镜像仓库获取时，把 IMAGE_ARCHIVES 留空"
+        # The archives bring the images in by import; with REGISTRY as well, by push (Q41).
         [ -d "$S_IMAGE_ARCHIVES" ] || settings_error "找不到存放镜像文件的目录 $S_IMAGE_ARCHIVES" \
             "把 IMAGE_ARCHIVES 改成这台服务器上存放镜像文件的目录"
         local archive found=0
@@ -365,6 +367,8 @@ check_settings() {
         [ "$found" -eq 1 ] || settings_error "目录 $S_IMAGE_ARCHIVES 里没有镜像文件（.tar、.tar.gz 或 .tgz）" \
             "把镜像文件放进这个目录：用 docker save 或 ctr 导出的文件，可以直接是 .tar.gz 压缩的"
     fi
+    require NODE_SSH_USER '^$|^[a-z_][a-z0-9_-]{0,63}$' \
+        "空，或者安装程序通过 ssh 登录集群的各个节点时所用的用户名"
     require STORAGE_CLASS "^$|$DNS_NAME" "空，或者存储类别的名称"
     require STORE_SIZE "$QUANTITY" "一个容量，例如 20Gi"
     require CONSOLE '^(NodePort|LoadBalancer|Ingress)$' "NodePort、LoadBalancer 或 Ingress"
@@ -655,9 +659,16 @@ decide() {
     # settings give, the nodes fetch both from it.
     ENGINE_IMAGE=
     [ -z "$S_ENGINE_IMAGE" ] || ENGINE_IMAGE=$(image_name "$S_ENGINE_IMAGE")
+    # Where the images come from (Q41). A registry alone holds them already; with the archives
+    # as well, the installer pushes them to it. The archives alone are imported: into each node
+    # of the cluster through ssh when the settings name the user, else into this machine.
     IMAGES=imported
-    [ -z "$S_REGISTRY" ] || IMAGES=registry
-    [ -z "$S_IMAGE_ARCHIVES" ] || IMAGES=archives
+    if [ -n "$S_REGISTRY" ]; then
+        IMAGES=registry
+        [ -z "$S_IMAGE_ARCHIVES" ] || IMAGES=pushed
+    elif [ -n "$S_IMAGE_ARCHIVES" ]; then
+        IMAGES=archives
+    fi
     CONSOLE_ADDRESS="https://<这台服务器的地址>:$S_PORT"
     if [ "$TARGET" = kubernetes ]; then
         case $S_CONSOLE in
@@ -675,10 +686,21 @@ decide() {
     fi
     say "镜像的变体：$VARIANT（$IMAGE）"
     case $IMAGES in
-        registry) say "镜像的来源：镜像仓库 $S_REGISTRY" ;;
-        archives) say "镜像的来源：安装程序把 $S_IMAGE_ARCHIVES 里的镜像文件导入这台机器的容器运行时" ;;
+        registry) say "镜像的来源：集群的节点从镜像仓库 $S_REGISTRY 获取" ;;
+        pushed) say "镜像的来源：安装程序把 $S_IMAGE_ARCHIVES 里的镜像文件推送到镜像仓库 $S_REGISTRY，集群的节点从它获取" ;;
+        archives)
+            if import_is_remote; then
+                say "镜像的来源：安装程序把 $S_IMAGE_ARCHIVES 里的镜像文件通过 ssh（用户 $S_NODE_SSH_USER）导入集群每一个节点的容器运行时"
+            else
+                say "镜像的来源：安装程序把 $S_IMAGE_ARCHIVES 里的镜像文件导入这台机器的容器运行时"
+                [ "$TARGET" != kubernetes ] || say "集群的其他节点：在设置文件里写 NODE_SSH_USER=<用户名>，由安装程序通过 ssh 把镜像导入每一个节点；或者由你导入。"
+            fi
+            ;;
         *) say "镜像的来源：各个节点上已经导入的镜像，名字必须与上面的完全一致" ;;
     esac
+    if [ -n "$S_NODE_SSH_USER" ] && [ "$IMAGES" = archives ] && [ "$TARGET" != kubernetes ]; then
+        say "注意：NODE_SSH_USER 只在把镜像导入集群的各个节点时起作用。这次不安装到集群，镜像导入这台服务器。"
+    fi
     say "控制台的访问方式：$S_CONSOLE"
     if [ "$S_TARGET" = auto ] && [ "$TARGET" = compose ] && report_has "- kubectl 客户端："; then
         say "注意：这台机器上有 kubectl，但集群没有应答，所以改用 Docker Compose。要用 Kubernetes 时，先让集群可以访问，再重新运行。"
@@ -759,13 +781,24 @@ verify() {
             ;;
     esac
 
-    if [ "$IMAGES" = registry ] && [ "$REGISTRY_REACHABLE" -eq 0 ]; then
+    if { [ "$IMAGES" = registry ] || [ "$IMAGES" = pushed ]; } && [ "$REGISTRY_REACHABLE" -eq 0 ]; then
         problem "设置文件里写的镜像仓库 $S_REGISTRY 无法访问，或者预检无法确认它" \
             "确认仓库的地址、端口和证书；或者把 REGISTRY 留空，改为把镜像导入各个节点"
     fi
-    if [ -n "$S_IMAGE_ARCHIVES" ] && ! import_tool; then
-        problem "设置文件里写了 IMAGE_ARCHIVES，但这台机器上没有可以导入镜像的容器运行时（Docker 的守护进程没有应答，也没有 ctr）" \
-            "在这台机器上启动 Docker，或者安装 containerd 的命令行工具 ctr；也可以改为在 REGISTRY 里写镜像仓库的地址，或者事先把镜像导入每个节点，再把 IMAGE_ARCHIVES 留空"
+    if [ -n "$S_IMAGE_ARCHIVES" ]; then
+        if import_is_remote; then
+            have ssh || problem "设置文件里写了 NODE_SSH_USER，但这台机器上没有 ssh，安装程序无法把镜像导入集群的各个节点" \
+                "安装 openssh-client 之后重新运行；或者把 NODE_SSH_USER 留空，在每个节点上手工导入"
+        elif [ "$IMAGES" = pushed ]; then
+            # The push is made by Docker: each archive is loaded into it and pushed from it.
+            [ "$DOCKER_ANSWERS" -eq 1 ] || problem \
+                "设置文件里写了 REGISTRY 和 IMAGE_ARCHIVES，要把镜像推送到仓库，但这台机器上的 Docker 守护进程没有应答" \
+                "在这台机器上启动 Docker，并确认当前用户可以使用它；或者把 REGISTRY 留空，改为把镜像导入各个节点"
+        elif ! import_tool; then
+            problem "设置文件里写了 IMAGE_ARCHIVES，但这台机器上没有可以导入镜像的容器运行时（Docker 的守护进程没有应答，也没有 ctr）" \
+                "在这台机器上启动 Docker，或者安装 containerd 的命令行工具 ctr；也可以改为在 REGISTRY 里写镜像仓库的地址，或者事先把镜像导入每个节点，再把 IMAGE_ARCHIVES 留空"
+        fi
+        verify_the_package
     fi
 
     if [ "$S_VARIANT" = gpu ] && [ "$HOST_GPUS" -eq 0 ] && [ "$GPU_NODES" -eq 0 ]; then
@@ -1058,8 +1091,15 @@ render_kubernetes() {
     fi
     case $IMAGES in
         registry) comment="Pulled by the nodes from the registry the settings name." ;;
+        pushed)
+            comment="Pushed by the installer to the registry the settings name, from the archives of the offline package; pulled by the nodes from it."
+            ;;
         archives)
-            comment="Imported by the installer into this machine from the archives the settings name, and by hand into every other node."
+            if import_is_remote; then
+                comment="Imported by the installer, through ssh, into the runtime of each node of the cluster."
+            else
+                comment="Imported by the installer into this machine from the archives the settings name, and by hand into every other node."
+            fi
             ;;
         *) comment="Already imported into each node under exactly this name." ;;
     esac
@@ -1743,25 +1783,263 @@ import_tool() {
 }
 
 import_images() {
-    # The archives the settings name, imported into the container runtime of this machine before
-    # anything is applied. The installer reaches this machine alone: the owner is told what to run
-    # on every other node of the cluster.
+    # The images of the archives are brought in before anything is applied, as the settings
+    # say (Q41): pushed to the registry the cluster reaches, imported into the runtime of each
+    # node of the cluster through ssh, or imported into this machine's runtime alone. Nothing is
+    # built and nothing is pulled.
     [ -n "$S_IMAGE_ARCHIVES" ] || return 0
-    phase "导入镜像"
+    if [ "$IMAGES" = pushed ]; then
+        push_images
+    elif import_is_remote; then
+        import_images_into_the_nodes
+    else
+        import_images_here
+    fi
+}
+
+import_is_remote() {
+    # Whether the images are imported into the runtime of each node of the cluster through ssh:
+    # so when the settings name the user and the installation is on the cluster.
+    [ "$IMAGES" = archives ] && [ -n "$S_NODE_SSH_USER" ] && [ "$TARGET" = kubernetes ]
+}
+
+#: The archives the settings name, in the order the shell lists them.
+ARCHIVES=()
+
+list_archives() {
+    local archive
+    ARCHIVES=()
+    for archive in "$S_IMAGE_ARCHIVES"/*.tar "$S_IMAGE_ARCHIVES"/*.tar.gz "$S_IMAGE_ARCHIVES"/*.tgz; do
+        [ -f "$archive" ] || continue
+        ARCHIVES+=("$archive")
+    done
+}
+
+# ---- The record of the images in an offline package ------------------------------------------------------
+#
+# The package deploy/make-offline-package.sh makes holds a record of its images, images.txt in
+# the directory of the archives: a line an image, with its name, its digest (the ID Docker gives
+# it), its file and the sha256 of that file. The installer holds the files and the settings
+# against it before it imports anything.
+
+RECORD_NAME=()
+RECORD_DIGEST=()
+RECORD_FILE=()
+RECORD_SUM=()
+#: The entry of the record last looked for, and -1 when there is none.
+FOUND=
+
+image_without_digest() { printf '%s' "${1%%@*}"; }
+
+read_the_record() {
+    # What the package records of its images, when the directory of the archives has the record;
+    # without one it is a directory of archives the owner made, and 1 is returned.
+    local name digest file sum rest
+    RECORD_NAME=()
+    RECORD_DIGEST=()
+    RECORD_FILE=()
+    RECORD_SUM=()
+    RECORD_PATH=$S_IMAGE_ARCHIVES/images.txt
+    [ -f "$RECORD_PATH" ] || return 1
+    while read -r name digest file sum rest; do
+        case $name in
+            ""|\#*) continue ;;
+        esac
+        if [ -n "$rest" ] || ! [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || ! [[ $sum =~ ^[0-9a-f]{64}$ ]] || [[ $file = */* ]]; then
+            fail "离线包的镜像清单 $RECORD_PATH 里有一行不是“镜像名 摘要 镜像文件 文件的 sha256”四个字段：$name ${digest:-} ${file:-} ${sum:-}" \
+                "用 deploy/make-offline-package.sh 重新制作离线包；自己导出的镜像文件请放在没有 images.txt 的目录里"
+        fi
+        RECORD_NAME+=("$name")
+        RECORD_DIGEST+=("$digest")
+        RECORD_FILE+=("$file")
+        RECORD_SUM+=("$sum")
+    done < "$RECORD_PATH"
+    [ "${#RECORD_NAME[@]}" -gt 0 ]
+}
+
+recorded_by_file() {
+    # recorded_by_file FILE: whether the record has an entry whose file is FILE; FOUND is its
+    # entry.
+    local index
+    FOUND=-1
+    [ "${#RECORD_FILE[@]}" -gt 0 ] || return 1
+    for index in "${!RECORD_FILE[@]}"; do
+        [ "${RECORD_FILE[$index]}" != "$1" ] || FOUND=$index
+    done
+    [ "$FOUND" -ge 0 ]
+}
+
+recorded_by_name() {
+    # recorded_by_name NAME: whether the record has an entry for the image NAME, their names
+    # compared without a digest; FOUND is its entry.
+    local index
+    FOUND=-1
+    [ "${#RECORD_NAME[@]}" -gt 0 ] || return 1
+    for index in "${!RECORD_NAME[@]}"; do
+        [ "$(image_without_digest "${RECORD_NAME[$index]}")" != "$(image_without_digest "$1")" ] || FOUND=$index
+    done
+    [ "$FOUND" -ge 0 ]
+}
+
+verify_the_package() {
+    # What the package records against what the directory holds and what this installation uses:
+    # an image file that is not recorded, one that is not as it was recorded, an image the
+    # settings name that the package does not hold. Nothing is imported from a package that fails.
+    local archive index name sum
+    if ! read_the_record; then
+        [ "$IMAGES" != pushed ] || problem \
+            "设置文件里写了 REGISTRY 和 IMAGE_ARCHIVES，但 $S_IMAGE_ARCHIVES 里没有离线包的镜像清单（images.txt）：安装程序不知道每个镜像文件是哪个镜像，无法推送" \
+            "用 deploy/make-offline-package.sh 制作离线包，把 IMAGE_ARCHIVES 指向解开后离线包里的 images 目录"
+        return 0
+    fi
+    say "离线包的镜像清单：$RECORD_PATH（${#RECORD_NAME[@]} 个镜像）"
+    list_archives
+    for archive in "${ARCHIVES[@]}"; do
+        recorded_by_file "${archive##*/}" || problem "镜像文件 $archive 不在离线包的镜像清单里" \
+            "用 deploy/make-offline-package.sh 重新制作离线包；自己导出的镜像文件请放在没有 images.txt 的目录里"
+    done
+    for index in "${!RECORD_FILE[@]}"; do
+        [ -f "$S_IMAGE_ARCHIVES/${RECORD_FILE[$index]}" ] || problem \
+            "离线包的镜像清单记录的镜像文件 $S_IMAGE_ARCHIVES/${RECORD_FILE[$index]} 不在目录里" \
+            "把离线包完整地拷到这台服务器上再解开，然后重新运行；或者重新制作离线包"
+    done
+    name=$S_IMAGE_CPU
+    [ "$VARIANT" != gpu ] || name=$S_IMAGE_GPU
+    for name in "$name" "$S_ENGINE_IMAGE"; do
+        [ -n "$name" ] || continue
+        recorded_by_name "$name" || problem "离线包里没有这次安装要用的镜像 $(image_without_digest "$name")" \
+            "把缺少的镜像放进离线包（用 deploy/make-offline-package.sh 制作时用 --image 写明它）；或者把 IMAGE_ARCHIVES 指向存放它的目录"
+    done
+    have sha256sum || fail "找不到 sha256sum，无法核对离线包里的镜像文件" "安装 coreutils 之后重新运行这条命令"
+    for index in "${!RECORD_FILE[@]}"; do
+        archive=$S_IMAGE_ARCHIVES/${RECORD_FILE[$index]}
+        [ -f "$archive" ] || continue
+        sum=$(sha256sum "$archive") || problem "无法读取镜像文件 $archive" \
+            "确认它可以读取之后重新运行；或者把离线包重新拷到这台服务器上再解开"
+        sum=${sum%% *}
+        [ "$sum" = "${RECORD_SUM[$index]}" ] || problem \
+            "镜像文件 $archive 与离线包记录的不一致：文件的 sha256 是 $sum，记录的是 ${RECORD_SUM[$index]}" \
+            "离线包在拷贝或者解压时损坏了。把它重新拷到这台服务器上再解开，然后重新运行"
+    done
+}
+
+import_images_here() {
+    # The archives the settings name, imported into the container runtime of this machine. The
+    # installer reaches this machine alone: the owner is told what to run on every other node of
+    # the cluster, or to name the user by which it reaches them.
     local archive next
     next="确认镜像文件可以读取（.tar、.tar.gz 或 .tgz），这台机器上的容器运行时可以导入它之后，重新运行这条命令"
     import_tool
-    for archive in "$S_IMAGE_ARCHIVES"/*.tar "$S_IMAGE_ARCHIVES"/*.tar.gz "$S_IMAGE_ARCHIVES"/*.tgz; do
-        [ -f "$archive" ] || continue
+    list_archives
+    for archive in "${ARCHIVES[@]}"; do
         checked "$next" "${IMPORT[@]}" "$archive"
         say "$OUTPUT"
         say "已经导入：$archive"
+        if recorded_by_file "${archive##*/}" && [ "${IMPORT[0]}" = docker ]; then
+            # Docker names what it loaded by its ID: it is held against what the package records.
+            run docker image inspect --format '{{.Id}}' "${RECORD_NAME[$FOUND]}"
+            if [ "$STATUS" -ne 0 ] || [ "$OUTPUT" != "${RECORD_DIGEST[$FOUND]}" ]; then
+                fail "导入的镜像 ${RECORD_NAME[$FOUND]} 与离线包记录的摘要不一致：导入后 Docker 给出的是“$OUTPUT”，记录的是 ${RECORD_DIGEST[$FOUND]}" \
+                    "镜像文件 $archive 不是离线包记录的那一个。把离线包重新拷到这台服务器上再解开，然后重新运行"
+            fi
+            say "镜像 ${RECORD_NAME[$FOUND]} 的摘要与离线包记录的一致：${RECORD_DIGEST[$FOUND]}"
+        fi
     done
     if [ "$TARGET" = kubernetes ]; then
         say "镜像已经导入这台机器的容器运行时。集群的每一个节点都要有这些镜像：请在其他每一个节点上，对每个镜像文件运行同样的导入命令：${IMPORT[*]} <镜像文件>"
+        say "或者在设置文件里写 NODE_SSH_USER=<用户名>，重新运行这条命令，由安装程序通过 ssh 把镜像导入每一个节点。"
     else
         say "镜像已经导入这台服务器的 Docker。"
     fi
+}
+
+#: How the installer asks the cluster for its nodes when it imports the images into each of
+#: them: the name, the address, the architecture, whether Ready, and the runtime, one line a node.
+NODES_PATH='{range .items[*]}{.metadata.name}{"|"}{.status.addresses[?(@.type=="InternalIP")].address}{"|"}{.status.nodeInfo.architecture}{"|"}{.status.conditions[?(@.type=="Ready")].status}{"|"}{.status.nodeInfo.containerRuntimeVersion}{"\n"}{end}'
+#: The nodes the images are imported into, as "name|address|runtime".
+NODES=()
+
+node_import_command() {
+    # node_import_command RUNTIME: the command that imports an image archive from its standard
+    # input into the runtime of a node, as the cluster names that runtime.
+    case $1 in
+        docker:*) printf 'docker load' ;;
+        *) printf 'ctr -n k8s.io images import -' ;;
+    esac
+}
+
+import_images_into_the_nodes() {
+    # The archives the settings name, imported into the runtime of each node of the cluster:
+    # each file is given over ssh to the command that imports it on the node. ssh is never asked
+    # for a password (the image file is what the node reads), so a node that cannot be reached
+    # without one is named. The nodes the platform's pods can run on are the ones imported into.
+    local name address architecture ready runtime line command archive count=0 skipped=""
+    phase "导入镜像"
+    run kubectl get nodes -o "jsonpath=$NODES_PATH" --request-timeout=10s
+    [ "$STATUS" -eq 0 ] || fail "无法列出集群的节点，镜像不能导入它们（$(said)）" \
+        "确认 kubectl 能访问集群之后重新运行这条命令；或者把 NODE_SSH_USER 留空，在每个节点上手工导入"
+    NODES=()
+    while IFS='|' read -r name address architecture ready runtime; do
+        [ -n "$name" ] || continue
+        if [ "$ready" != True ] || [ "$architecture" != amd64 ]; then
+            skipped="${skipped:+$skipped、}$name"
+            continue
+        fi
+        [ -n "$address" ] || address=$name
+        NODES+=("$name|$address|$runtime")
+    done <<< "$OUTPUT"
+    [ "${#NODES[@]}" -gt 0 ] || fail "集群里没有可以导入镜像的节点：平台所在的节点必须是 amd64 架构，并且已经就绪（跳过的节点：${skipped:-无}）" \
+        "确认集群的节点已经就绪（kubectl get nodes）之后重新运行这条命令"
+    [ -z "$skipped" ] || say "跳过这些节点，不导入镜像（不是 amd64 架构，或者没有就绪）：$skipped"
+    list_archives
+    for line in "${NODES[@]}"; do
+        IFS='|' read -r name address runtime <<< "$line"
+        say "节点 $name（$address，$runtime）：导入 ${#ARCHIVES[@]} 个镜像文件"
+        for archive in "${ARCHIVES[@]}"; do
+            command=$(node_import_command "$runtime")
+            OUTPUT=$(ssh -o BatchMode=yes -T "$S_NODE_SSH_USER@$address" "$command" <"$archive" 2>&1)
+            STATUS=$?
+            [ "$STATUS" -eq 0 ] || fail "无法把镜像文件 ${archive##*/} 导入节点 $name（$address）：ssh 以退出码 $STATUS 结束，$(said)" \
+                "确认可以从这台机器用 ssh 以 $S_NODE_SSH_USER 登录这个节点（先手工运行一次 ssh $S_NODE_SSH_USER@$address，让节点的主机密钥被记录），并且节点上有 ctr（containerd 的节点）或者 docker（Docker 的节点）。也可以把 NODE_SSH_USER 留空，在每个节点上手工导入"
+            if [ -n "$OUTPUT" ]; then
+                say "  ${archive##*/}：$(said)"
+            else
+                say "  ${archive##*/}：已经导入"
+            fi
+        done
+        count=$((count + 1))
+    done
+    say "镜像已经导入 $count 个节点的容器运行时。"
+}
+
+push_images() {
+    # The archives of the package, pushed to the registry the cluster reaches: each is loaded
+    # into this machine's Docker, which gives it the name under the registry and pushes it. The
+    # nodes then fetch the images from the registry themselves: none of them is imported into.
+    local index archive name target next
+    phase "推送镜像"
+    next="确认这台机器可以把镜像推送到 $S_REGISTRY 之后重新运行这条命令：仓库要求登录时，先用 docker login 登录；用 HTTP（不带证书）的仓库，要先写进 Docker 的 insecure-registries 配置"
+    if ! { import_tool && [ "${IMPORT[0]}" = docker ]; }; then
+        fail "推送镜像需要这台机器上的 Docker，而它的守护进程没有应答" \
+            "在这台机器上启动 Docker，并确认当前用户可以使用它；或者把 REGISTRY 留空，改为把镜像导入各个节点"
+    fi
+    for index in "${!RECORD_FILE[@]}"; do
+        archive=$S_IMAGE_ARCHIVES/${RECORD_FILE[$index]}
+        name=${RECORD_NAME[$index]}
+        checked "$next" docker load -i "$archive"
+        say "$OUTPUT"
+        run docker image inspect --format '{{.Id}}' "$name"
+        if [ "$STATUS" -ne 0 ] || [ "$OUTPUT" != "${RECORD_DIGEST[$index]}" ]; then
+            fail "装进这台机器 Docker 的镜像 $name 与离线包记录的摘要不一致：Docker 给出的是“$OUTPUT”，记录的是 ${RECORD_DIGEST[$index]}" \
+                "镜像文件 $archive 不是离线包记录的那一个。把离线包重新拷到这台服务器上再解开，然后重新运行"
+        fi
+        target=$S_REGISTRY/$(image_without_digest "$name")
+        checked "$next" docker tag "$name" "$target"
+        checked "$next" docker push "$target"
+        say "$OUTPUT"
+        say "已经推送：$target"
+    done
+    say "离线包里的 ${#RECORD_FILE[@]} 个镜像已经推送到镜像仓库 $S_REGISTRY，集群的节点从它获取镜像。"
 }
 
 apply_and_start() {

@@ -16,6 +16,7 @@ with Docker Compose.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import pty
@@ -64,7 +65,19 @@ INPUT_SEPARATOR = "\x1e"
 #: The words by which kubectl, docker and the package manager change something. The precheck runs
 #: none of them; an installation that stops before it changes anything runs none either.
 CHANGING_COMMANDS = frozenset(
-    {"apply", "create", "delete", "scale", "run", "up", "install", "restart", "load", "import"}
+    {
+        "apply",
+        "create",
+        "delete",
+        "scale",
+        "run",
+        "up",
+        "install",
+        "restart",
+        "load",
+        "import",
+        "push",
+    }
 )
 
 #: How the program the installer runs in the gateway's container to register the bundles begins,
@@ -90,9 +103,21 @@ os.execvp(sys.argv[2], sys.argv[2:])
 """
 
 #: The programs on the PATH that are the system's own, as on any Linux: the scripts keep their
-#: time limits with sleep, write the files of the installation, encode the secrets and digest the
-#: settings into the pod template.
-REAL_TOOLS = ("sleep", "cat", "mkdir", "rm", "chmod", "base64", "od", "tr", "date", "cksum")
+#: time limits with sleep, write the files of the installation, encode the secrets, digest the
+#: settings into the pod template and hold the image files of a package against their record.
+REAL_TOOLS = (
+    "sleep",
+    "cat",
+    "mkdir",
+    "rm",
+    "chmod",
+    "base64",
+    "od",
+    "tr",
+    "date",
+    "cksum",
+    "sha256sum",
+)
 
 STUB = r"""#!/bin/bash
 # A stub of one command the installer or the precheck runs. It records how it was called in
@@ -176,6 +201,7 @@ SETTINGS = {
     "IMAGE_GPU": "wsim-gateway:gpu",
     "REGISTRY": "",
     "IMAGE_ARCHIVES": "",
+    "NODE_SSH_USER": "",
     "STORAGE_CLASS": "",
     "STORE_SIZE": "20Gi",
     "CONSOLE": "NodePort",
@@ -576,6 +602,64 @@ def cluster_without_the_device_plugin(rig: Installer) -> None:
     )
     precheck.reachable_network(rig)
     answer_the_cluster(rig)
+
+
+#: How the installer asks the cluster for its nodes when it imports the images into each of
+#: them, one line a node: its name, its address, its architecture, whether it is Ready, and the
+#: container runtime it runs.
+NODES_WITH_ADDRESSES = (
+    "node-1|10.0.0.11|amd64|True|containerd://1.7.22\n"
+    "gpu-1|10.0.0.12|amd64|True|containerd://1.7.22\n"
+)
+
+
+def answer_the_nodes(rig: Installer, nodes: str = NODES_WITH_ADDRESSES) -> None:
+    """What kubectl answers when the installer asks for the cluster's nodes and their addresses:
+    the precheck's own question about the nodes is answered as it always is."""
+    rig.stub("kubectl", ["get", "nodes", "-o"], nodes)
+
+
+def digest_of(name: str) -> str:
+    """The digest of an image as a package records it: made from its name, so that a test knows
+    it without asking Docker."""
+    return f"sha256:{hashlib.sha256(name.encode()).hexdigest()}"
+
+
+def a_package(rig: Installer, **images: bytes) -> Path:
+    """The images directory of an offline package: each image as a file, and the record of them
+    the builder writes (name, digest, file and the file's checksum)."""
+    directory = rig.root / "package" / "images"
+    directory.mkdir(parents=True)
+    lines = []
+    for name, content in images.items():
+        file = f"{name.replace('/', '-').replace(':', '-')}.tar"
+        (directory / file).write_bytes(content)
+        lines.append(f"{name} {digest_of(name)} {file} {hashlib.sha256(content).hexdigest()}\n")
+    (directory / "images.txt").write_text(
+        "# 离线包的镜像清单：镜像名 摘要 镜像文件 文件的 sha256\n" + "".join(lines),
+        encoding="utf-8",
+    )
+    return directory
+
+
+def imports_into_nodes(calls: Sequence[Sequence[str]]) -> list[Sequence[str]]:
+    """The calls by which a node's runtime was given an image, through ssh or on this machine."""
+    return [
+        call
+        for call in calls
+        if call[0] == "ssh" or (call[0] in {"ctr", "docker"} and {"load", "import"} & set(call[1:]))
+    ]
+
+
+def when(calls: Sequence[Sequence[str]], *commands: Sequence[str]) -> dict[str, list[int]]:
+    """Where in the record of the calls each of these commands is: by the command and its words,
+    the places of the calls that begin with them."""
+    places: dict[str, list[int]] = {" ".join(command): [] for command in commands}
+    for index, call in enumerate(calls):
+        for command in commands:
+            if call[: len(command)] == list(command):
+                places[" ".join(command)].append(index)
+    return places
 
 
 def documents(path: Path) -> list[dict[str, Any]]:
@@ -1428,12 +1512,226 @@ def test_image_archives_that_cannot_be_read_are_refused_before_anything_runs(
     nothing = rig.install("install", settings=write_settings(rig, IMAGE_ARCHIVES=str(empty)))
     assert nothing.status == 2, nothing.text
     assert "镜像文件" in nothing.text
-    # The archives and a registry are two ways of bringing the images in: one of the two.
+    # The archives bring the images in by import or, with a registry, by push: a directory
+    # without an image file is refused either way, before the precheck runs.
     both = rig.install(
         "install", settings=write_settings(rig, IMAGE_ARCHIVES=str(empty), REGISTRY="r:5000")
     )
     assert both.status == 2, both.text
     assert rig.calls() == [], "the settings are read before the precheck runs"
+
+
+def test_images_are_imported_into_the_runtime_of_each_node_and_no_registry(tmp_path: Path) -> None:
+    # A server without the internet whose cluster has two nodes, one with containerd and one
+    # with Docker. The owner names the user by which the nodes are reached, and the installer
+    # gives the runtime of each node every image file of the package (Q41). No registry is in it.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    gateway, engine = b"the gateway with the GPU stack\n", b"the engine\n"
+    images = a_package(rig, **{"wsim-gateway:gpu": gateway, "wsim/ns3-lena:5.4": engine})
+    answer_the_nodes(
+        rig,
+        "node-1|10.0.0.11|amd64|True|containerd://1.7.22\n"
+        "gpu-1|10.0.0.12|amd64|True|docker://24.0.9\n",
+    )
+    rig.stub("ssh", ["-o", "BatchMode=yes"], "unpacking wsim-gateway:gpu...done")
+    settings = write_settings(rig, IMAGE_ARCHIVES=str(images), NODE_SSH_USER="root")
+
+    run = rig.install("install", settings=settings)
+
+    assert run.status == 0, run.text
+    asked = calls_matching(rig.calls(), "ssh")
+    assert [(call[4], call[5]) for call in asked] == [
+        ("root@10.0.0.11", "ctr -n k8s.io images import -"),
+        ("root@10.0.0.11", "ctr -n k8s.io images import -"),
+        ("root@10.0.0.12", "docker load"),
+        ("root@10.0.0.12", "docker load"),
+    ], asked
+    # ssh is never asked for a password: the image file is what the node reads.
+    assert all(call[1:4] == ["-o", "BatchMode=yes", "-T"] for call in asked), asked
+    assert [call[-1] for call in rig.fed() if call[0] == "ssh"] == [
+        "the gateway with the GPU stack",
+        "the engine",
+        "the gateway with the GPU stack",
+        "the engine",
+    ], rig.fed()
+    # No registry is called, and nothing is imported into this machine: the nodes alone.
+    assert not [call for call in rig.calls() if "push" in call[1:] or "pull" in call[1:]]
+    assert imports_into_nodes(rig.calls()) == asked
+    # All of it before anything is applied to the cluster.
+    positions = when(rig.calls(), ["ssh"], ["kubectl", "apply"])
+    assert (
+        positions["ssh"]
+        and positions["kubectl apply"]
+        and max(positions["ssh"]) < min(positions["kubectl apply"])
+    )
+    for node in ("node-1", "10.0.0.11", "gpu-1", "10.0.0.12"):
+        assert node in run.text, node
+    assert record(rig.output / "install.record")["IMAGES"] == "archives"
+    assert_never_builds(rig)
+
+
+def test_nodes_that_cannot_run_the_platform_are_passed_over_and_named(tmp_path: Path) -> None:
+    # The platform's images are built for x86_64, and a pod is placed on a node that is Ready
+    # only: the others are given nothing, and the owner is told.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    images = a_package(rig, **{"wsim-gateway:gpu": b"the gateway with the GPU stack\n"})
+    answer_the_nodes(
+        rig,
+        "node-1|10.0.0.11|amd64|True|containerd://1.7.22\n"
+        "arm-1|10.0.0.13|arm64|True|containerd://1.7.22\n"
+        "old-1|10.0.0.14|amd64|False|containerd://1.7.22\n",
+    )
+    rig.stub("ssh", ["-o", "BatchMode=yes"], "")
+    settings = write_settings(rig, IMAGE_ARCHIVES=str(images), NODE_SSH_USER="root")
+
+    run = rig.install("install", settings=settings)
+
+    assert run.status == 0, run.text
+    assert [call[4] for call in calls_matching(rig.calls(), "ssh")] == ["root@10.0.0.11"]
+    assert "arm-1" in run.text and "old-1" in run.text and "跳过" in run.text
+
+
+def test_a_node_that_cannot_be_reached_is_named_and_nothing_is_applied(tmp_path: Path) -> None:
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    images = a_package(rig, **{"wsim-gateway:gpu": b"the gateway with the GPU stack\n"})
+    answer_the_nodes(rig)
+    rig.stub(
+        "ssh",
+        ["-o", "BatchMode=yes", "-T", "root@10.0.0.12"],
+        "",
+        status=255,
+        error="ssh: connect to host 10.0.0.12 port 22: No route to host",
+    )
+    settings = write_settings(rig, IMAGE_ARCHIVES=str(images), NODE_SSH_USER="root")
+
+    run = rig.install("install", settings=settings)
+
+    assert run.status == 1, run.text
+    # The node that could not be reached is named, with what ssh said and what to do next.
+    assert "gpu-1" in run.text and "10.0.0.12" in run.text and "No route to host" in run.text
+    assert "下一步：" in run.text
+    assert not [call for call in rig.calls() if call[:2] == ["kubectl", "apply"]]
+
+
+def test_images_are_pushed_to_the_registry_and_no_node_is_imported(tmp_path: Path) -> None:
+    # The other way of an offline server (Q41): a registry the cluster reaches. The installer
+    # loads each image file into this machine's Docker to push it from there; the nodes fetch
+    # the images from the registry, and none of them is imported into.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    images = a_package(rig, **{"wsim-gateway:gpu": b"the gateway with the GPU stack\n"})
+    rig.stub("docker", ["load"], "Loaded image: wsim-gateway:gpu")
+    rig.stub(
+        "docker",
+        ["image", "inspect", "--format", "{{.Id}}", "wsim-gateway:gpu"],
+        digest_of("wsim-gateway:gpu"),
+    )
+    rig.stub("docker", ["tag"], "")
+    rig.stub("docker", ["push"], "digest: sha256:7b1c size: 5295")
+    settings = write_settings(rig, IMAGE_ARCHIVES=str(images), REGISTRY="registry.internal:5000")
+
+    run = rig.install("install", settings=settings)
+
+    assert run.status == 0, run.text
+    assert calls_matching(rig.calls(), "docker", "load") == [
+        ["docker", "load", "-i", str(images / "wsim-gateway-gpu.tar")]
+    ]
+    assert calls_matching(rig.calls(), "docker", "tag") == [
+        ["docker", "tag", "wsim-gateway:gpu", "registry.internal:5000/wsim-gateway:gpu"]
+    ]
+    assert calls_matching(rig.calls(), "docker", "push") == [
+        ["docker", "push", "registry.internal:5000/wsim-gateway:gpu"]
+    ]
+    # No node's runtime is given the images, and nothing is pulled here.
+    assert imports_into_nodes(rig.calls()) == [
+        ["docker", "load", "-i", str(images / "wsim-gateway-gpu.tar")]
+    ]
+    assert not [call for call in rig.calls() if "pull" in call[1:]]
+    pod = gateway_pod(documents(rig.output / "kubernetes.yaml"))
+    assert pod["containers"][0]["image"] == "registry.internal:5000/wsim-gateway:gpu"
+    assert record(rig.output / "install.record")["IMAGES"] == "pushed"
+    # The images are in the registry before the cluster is applied, to fetch them from it.
+    positions = when(rig.calls(), ["docker", "push"], ["kubectl", "apply"])
+    assert positions["docker push"] and positions["kubectl apply"]
+    assert max(positions["docker push"]) < min(positions["kubectl apply"])
+    assert_never_builds(rig)
+
+
+def test_an_image_the_settings_name_that_the_package_does_not_hold_is_named_and_nothing_is_imported(
+    tmp_path: Path,
+) -> None:
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    images = a_package(rig, **{"wsim-gateway:gpu": b"the gateway with the GPU stack\n"})
+    answer_the_nodes(rig)
+    rig.stub("ssh", ["-o", "BatchMode=yes"], "")
+    # The variant without the GPU stack is asked for, and the package holds the other one only.
+    settings = write_settings(rig, VARIANT="cpu", IMAGE_ARCHIVES=str(images), NODE_SSH_USER="root")
+
+    checked = rig.install("check", settings=settings)
+    refused = rig.install("install", settings=settings)
+
+    for run in (checked, refused):
+        assert run.status == 1, run.text
+        assert "wsim-gateway:local" in run.text and "离线包" in run.text
+    assert imports_into_nodes(rig.calls()) == []
+    assert rig.changing_calls() == [], rig.changing_calls()
+
+
+def test_an_image_file_that_does_not_match_its_record_is_named_and_nothing_is_imported(
+    tmp_path: Path,
+) -> None:
+    # The package was damaged on its way to the server: the file is not what the builder
+    # recorded, and nothing is imported from it.
+    rig = Installer(tmp_path)
+    server_with_a_gpu(rig)
+    images = a_package(rig, **{"wsim-gateway:gpu": b"the image file as it was made\n"})
+    (images / "wsim-gateway-gpu.tar").write_bytes(b"the image file, damaged on its way\n")
+    answer_the_nodes(rig)
+    rig.stub("ssh", ["-o", "BatchMode=yes"], "")
+    settings = write_settings(rig, IMAGE_ARCHIVES=str(images), NODE_SSH_USER="root")
+
+    run = rig.install("install", settings=settings)
+
+    assert run.status == 1, run.text
+    assert "wsim-gateway-gpu.tar" in run.text and "下一步：" in run.text
+    assert imports_into_nodes(rig.calls()) == []
+    assert rig.changing_calls() == [], rig.changing_calls()
+
+
+def test_an_image_imported_into_this_machines_docker_is_held_against_the_digest_the_package_records(
+    tmp_path: Path,
+) -> None:
+    # Without a user for the nodes the images are imported into this machine alone; where that
+    # is Docker, what was loaded is held against the digest the package records.
+    rig = Installer(tmp_path)
+    server_with_compose(rig)
+    images = a_package(rig, **{"wsim-gateway:gpu": b"the gateway with the GPU stack\n"})
+    rig.stub("docker", ["load"], "Loaded image: wsim-gateway:gpu")
+    rig.stub(
+        "docker",
+        ["image", "inspect", "--format", "{{.Id}}", "wsim-gateway:gpu"],
+        "sha256:" + "0" * 64,
+    )
+    settings = write_settings(rig, IMAGE_ARCHIVES=str(images))
+
+    other = rig.install("install", settings=settings)
+
+    assert other.status == 1, other.text
+    assert "wsim-gateway:gpu" in other.text and digest_of("wsim-gateway:gpu") in other.text
+    assert not [call for call in rig.calls() if call[:3] == ["docker", "compose", "up"]]
+
+    rig.stub(
+        "docker",
+        ["image", "inspect", "--format", "{{.Id}}", "wsim-gateway:gpu"],
+        digest_of("wsim-gateway:gpu"),
+    )
+    run = rig.install("install", settings=settings)
+
+    assert run.status == 0, run.text
 
 
 def test_an_upgrade_copies_the_store_first_and_keeps_the_administrator(tmp_path: Path) -> None:

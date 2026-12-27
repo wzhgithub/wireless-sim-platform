@@ -25,7 +25,7 @@ TARGET=auto
 VARIANT=auto
 
 # 两个变体的镜像名。镜像必须已经导入每个节点（名字要与此完全一致），或者放在下面 REGISTRY
-# 写的镜像仓库里，或者放在下面 IMAGE_ARCHIVES 写的目录里由安装程序导入这台机器。安装程序不
+# 写的镜像仓库里，或者放在下面 IMAGE_ARCHIVES 写的目录里由安装程序导入各个节点。安装程序不
 # 构建镜像。
 # 不带 GPU 依赖的变体：
 IMAGE_CPU=wsim-gateway:local
@@ -34,16 +34,30 @@ IMAGE_GPU=wsim-gateway:gpu
 
 # 集群能访问的镜像仓库，写主机名和端口，不带 http:// 和路径，例如 registry.internal:5000。
 # 写了之后，镜像名的前面会加上它（例如 registry.internal:5000/wsim-gateway:gpu），第二个引擎的
-# 镜像（ENGINE_IMAGE）也是这样，由集群的节点自行获取。留空表示镜像已经导入每个节点。离线
-# 服务器请留空。
+# 镜像（ENGINE_IMAGE）也是这样，由集群的节点自行获取。
+# 只写这一项时，镜像仓库里必须已经有这些镜像。与下面 IMAGE_ARCHIVES 同时写时，安装程序把
+# IMAGE_ARCHIVES 里的镜像推送到这个仓库：这需要离线包的镜像清单（images.txt）、这台机器上的
+# Docker，并且能从这台机器推送到仓库（仓库要求登录时，先运行 docker login）。
+# 离线服务器用这种方式时，写集群能访问的内部镜像仓库；否则留空。
 REGISTRY=
 
-# 存放镜像文件的目录在这台服务器上的绝对路径，例如 /home/owner/wsim/images。写了之后，
+# 存放镜像文件的目录在这台服务器上的绝对路径，例如 /home/owner/wsim-offline/images。写了之后，
 # 安装程序在应用配置之前，把目录里的每个镜像文件（.tar、.tar.gz 或 .tgz，用 docker save 或
-# ctr 导出的）导入这台机器的容器运行时。安装程序只能导入它所在的这一台机器：用 Kubernetes
-# 时，集群的其他每一个节点要由你用同样的命令导入。留空（默认）表示不导入。
-# 这一项与 REGISTRY 只能写其中一个。
+# ctr 导出的，可以是离线包里的）导入节点的容器运行时。目录里有离线包的镜像清单（images.txt，
+# 由 make-offline-package.sh 写成）时，安装程序先按清单核对每个镜像文件。
+# 导入到哪里：
+#   写了下面 NODE_SSH_USER   安装程序通过 ssh 把镜像导入集群的每一个节点。
+#   没写 NODE_SSH_USER       安装程序只导入它所在的这一台机器；用 Kubernetes 时，集群的其他每一个
+#                            节点要由你用同样的命令导入。
+# 留空（默认）表示不导入。
 IMAGE_ARCHIVES=
+
+# 安装程序通过 ssh 登录集群的各个节点时所用的用户名，例如 root。只在安装到 Kubernetes、并且写了
+# 上面 IMAGE_ARCHIVES 时起作用：写了它，安装程序把镜像文件导入集群每一个节点的容器运行时
+# （containerd 的节点用 ctr，Docker 的节点用 docker load）。要求从这台机器可以用 ssh 以这个用户
+# 登录每个节点，并且不用输入口令（用密钥登录；第一次请先手工登录一次，让节点的主机密钥被
+# 记录），节点上要有 ctr 或 docker。留空（默认）时，安装程序只导入这台机器。
+NODE_SSH_USER=
 
 # 数据目录所在的存储卷使用的存储类别。集群有默认的存储类别时可以留空；没有默认的时，
 # 预检报告会提醒你在这里写明名称。

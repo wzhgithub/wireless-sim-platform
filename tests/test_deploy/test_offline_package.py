@@ -271,3 +271,40 @@ def test_an_image_named_by_its_digest_keeps_the_digest_out_of_its_file_name(tmp_
             hashlib.sha256(files["images/wsim-ns3-lena-5.4.tar.gz"]).hexdigest(),
         ]
     ]
+
+
+def test_a_package_made_here_installs_a_server_that_imports_into_each_of_its_nodes(
+    tmp_path: Path,
+) -> None:
+    # The whole way of the offline package: made where the images are, carried to a server that
+    # has no internet, and installed there by the one command, its images imported into the
+    # runtime of each node of the cluster (Q41).
+    builder = Builder(tmp_path / "builder")
+    package = builder.root / "wsim-offline-package.tar"
+    assert make_a_package(builder, package, "wsim-gateway:gpu").status == 0
+    server = installer_tests.Installer(tmp_path / "server")
+    installer_tests.server_with_a_gpu(server)
+    installer_tests.answer_the_nodes(server, "node-1|10.0.0.11|amd64|True|containerd://1.7.22")
+    server.stub("ssh", ["-o", "BatchMode=yes"], "unpacking wsim-gateway:gpu...done")
+    unpacked = server.root / "wsim-offline"
+    with tarfile.open(package) as archive:
+        archive.extractall(unpacked, filter="data")
+    settings = installer_tests.write_settings(
+        server, IMAGE_ARCHIVES=str(unpacked / "images"), NODE_SSH_USER="root"
+    )
+
+    run = server.install("install", settings=settings, installer=unpacked / "install.sh")
+
+    assert run.status == 0, run.text
+    assert installer_tests.calls_matching(server.calls(), "ssh") == [
+        ["ssh", "-o", "BatchMode=yes", "-T", "root@10.0.0.11", "ctr -n k8s.io images import -"]
+    ]
+    # What the node's runtime read begins as the image file of the package does: the archive
+    # docker save wrote, compressed by the builder. (The stubs record what a command read line by
+    # line, so the bytes of the compressed file are not kept whole.)
+    fed = server.fed_log.read_bytes()
+    assert fed.startswith(
+        b"ssh\x1f-o\x1fBatchMode=yes\x1f-T\x1froot@10.0.0.11\x1f"
+        b"ctr -n k8s.io images import -\x1e\x1f\x8b\x08"
+    ), fed
+    assert installer_tests.record(server.output / "install.record")["IMAGES"] == "archives"
