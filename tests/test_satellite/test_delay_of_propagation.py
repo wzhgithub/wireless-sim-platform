@@ -3,9 +3,10 @@
 In a scenario that names a ``Constellation`` every link carries its delay: a reception begins when
 its signal arrives, at the instant of its departure plus the range over the speed of light, and
 ends at the end of the transmission moved by the same delay. The interferers are judged at the
-instants of their arrival, the rule of half duplex is decided at the instant of arrival, the record
-of a packet is dated by its arrival, and a Control Knob committed for the next transmission of an
-interface takes effect when its reception ends, on the same clock. A scenario that names no
+instants of their arrival, the rule of half duplex is decided at the instant of arrival, the
+carrier sense of a CSMA Radio Interface hears what has arrived, the record of a packet is dated
+by its arrival, and a Control Knob committed for the next transmission of an interface takes
+effect when its reception ends, on the same clock. A scenario that names no
 constellation keeps the engine's present behaviour: the same scenario with and without the
 constellation shows both. Nothing is scheduled in the past, and a run resumed from a checkpoint
 goes on as one never interrupted.
@@ -18,19 +19,34 @@ from typing import Any
 
 import numpy as np
 import pytest
-from test_engine_and_golden_phy.support import interface_target, knob_commit
+from test_engine_and_golden_phy.support import (
+    ScenarioBuilder,
+    interface,
+    interface_target,
+    knob_commit,
+    profile,
+)
 
-from wsim.contracts import FailureReasonCode
+from wsim.contracts import FailureReasonCode, NodeRole, ScenarioSpec
 from wsim.engine_ref import ReferenceDiscreteEventAdapter
 from wsim.engine_ref.adjudication import PhyConfig
 from wsim.engine_ref.orbits import satellite_state, to_local_frame
 
-from .support import bent_pipe_scenario, orbiting_constellation, park_link_scenario
+from .support import (
+    S_BAND,
+    TEST_CONSTELLATION_REF,
+    bent_pipe_scenario,
+    orbiting_constellation,
+    park_link_scenario,
+)
 from .test_satellite_node import compile_satellite_plan, prepared
 
 SPEED_OF_LIGHT_MPS = 299_792_458.0
 AIRTIME_S = PhyConfig().airtime_s(64, 0)
 SIGNAL_ARRIVED = "signal_arrived"
+#: How far the talker of the carrier sense stands from the listener: its signal takes 200 µs to
+#: arrive there.
+TALKER_DISTANCE_M = 60_000.0
 
 
 def delay_over(distance_m: float) -> float:
@@ -260,6 +276,153 @@ def test_a_terminal_that_listens_before_it_sends_hears_what_has_arrived() -> Non
         for event in events_of(both, SIGNAL_ARRIVED)
         if event.target_id == interface_target("ue")
     ][:1] == [pytest.approx(0.006 + uplink + downlink, abs=1e-9)]
+
+
+# ---------------------------------------------------------------------------
+# The carrier sense of a terminal that listens before it sends
+# ---------------------------------------------------------------------------
+
+
+def carrier_sense_scenario(
+    *, listener_packet_at_s: float, with_constellation: bool = True
+) -> ScenarioSpec:
+    """A talker ``t`` that sends one packet of 500 bytes — 4.19 ms on the air — to ``r``, 100 m
+    north of it, at 40 dBm under free space; and a listener ``x``, 60 km north of ``t``, that
+    senses the carrier before it sends (``mac.csma.v1``) and has one packet, for ``y`` 100 m
+    north of it, which arrives at ``listener_packet_at_s``.
+
+    The talker's signal reaches ``x`` 200 µs after it leaves ``t``, at 2 dB over the noise of
+    ``x``. The listener's contention window is one slot of 50 µs, so it senses the carrier at
+    ``listener_packet_at_s`` or 50 µs later; each time it finds the medium busy it waits 100 µs,
+    then 200 µs, then twice again. With ``with_constellation`` the scenario names the test
+    constellation and declares no satellite, so every link carries its delay of propagation.
+    """
+    slot = {"frame_duration_s": 0.01, "slots_per_frame": 10, "max_tx_attempts": 1}
+    builder = ScenarioBuilder("carrier-sense", duration_s=0.05)
+    builder.with_propagation("prop.free_space.v1")
+    builder.with_profiles(
+        profile(
+            "talker",
+            NodeRole.TERMINAL,
+            interface("rf0", S_BAND, tx_power_dbm=40.0, stack_params={**slot, "tx_slots": [0]}),
+        ),
+        profile(
+            "hearer",
+            NodeRole.TERMINAL,
+            interface("rf0", S_BAND, stack_params={**slot, "tx_slots": []}),
+        ),
+        profile(
+            "listener",
+            NodeRole.TERMINAL,
+            interface(
+                "rf0",
+                S_BAND,
+                stack="mac.csma.v1",
+                stack_params={"contention_window_slots": 1, "max_tx_attempts": 1},
+            ),
+        ),
+    )
+    builder.with_node("t", "talker", position=(0.0, 0.0, 1.5))
+    builder.with_node("r", "hearer", position=(0.0, 100.0, 1.5))
+    builder.with_node("x", "listener", position=(0.0, TALKER_DISTANCE_M, 1.5))
+    builder.with_node("y", "hearer", position=(0.0, TALKER_DISTANCE_M + 100.0, 1.5))
+    builder.with_link("t", "rf0", "r", "rf0")
+    builder.with_link("x", "rf0", "y", "rf0")
+    builder.with_flow("talk", "t", "r", rate_pps=100.0, packet_size_bytes=500, mcs=0, stop_s=0.005)
+    builder.with_flow(
+        "sense",
+        "x",
+        "y",
+        rate_pps=1000.0,
+        packet_size_bytes=64,
+        mcs=0,
+        start_s=listener_packet_at_s,
+        stop_s=listener_packet_at_s + 0.0005,
+    )
+    # The talker's reach into ``x`` is kept whatever its strength: the pruning rule is not what
+    # this scenario is about.
+    builder.with_pruning(min_i_over_n_db=-40.0)
+    spec = builder.build()
+    if with_constellation:
+        return spec.model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
+    return spec
+
+
+def listener_judged_at(adapter: ReferenceDiscreteEventAdapter) -> float:
+    """When the listener's one packet is judged at ``y``: the end of its airtime moved by the
+    delay of 100 m, after the instant the listener sent it."""
+    (record,) = records_of(adapter, "x")
+    return float(record.sim_time_s)
+
+
+def test_a_listener_hears_a_signal_still_arriving_after_its_sender_has_stopped() -> None:
+    """The talker's packet is 4.19 ms on the air, and its signal keeps arriving at the listener
+    for 200 µs more. The listener has a packet at 4.25 ms, when the talker is off the air: it
+    hears what has arrived, finds the medium busy and waits, and sends once the signal has
+    passed. On the ground, where nothing travels, the medium is clear at 4.25 ms and the listener
+    sends at once."""
+    airtime = PhyConfig().airtime_s(500, 0)
+    judged_after_sending = AIRTIME_S + delay_over(100.0)
+    arrived = delay_over(TALKER_DISTANCE_M)
+    heard = prepared(carrier_sense_scenario(listener_packet_at_s=airtime + 60e-6))
+    heard.step_until(0.05)
+    clear = prepared(
+        carrier_sense_scenario(listener_packet_at_s=airtime + 60e-6, with_constellation=False)
+    )
+    clear.step_until(0.05)
+
+    sent = listener_judged_at(heard) - judged_after_sending
+    # Not before the talker's signal has passed, and within three backoffs of the packet's arrival.
+    assert airtime + arrived - 1e-12 <= sent <= airtime + 400e-6 + 1e-12
+    # On the ground the listener sends at its first attempt.
+    assert listener_judged_at(clear) - judged_after_sending <= airtime + 110e-6 + 1e-12
+
+
+def test_a_listener_does_not_hear_a_signal_before_it_arrives() -> None:
+    """The talker goes on the air at 0 and its signal reaches the listener 200 µs later. The
+    listener has a packet at 60 µs: nothing has reached it, the medium is clear and it sends
+    then. On the ground, where the talker's radiation is heard as it is sent, the listener finds
+    the medium busy and waits for the talker to go off the air."""
+    airtime = PhyConfig().airtime_s(500, 0)
+    judged_after_sending = AIRTIME_S + delay_over(100.0)
+    heard = prepared(carrier_sense_scenario(listener_packet_at_s=60e-6))
+    heard.step_until(0.05)
+    busy = prepared(carrier_sense_scenario(listener_packet_at_s=60e-6, with_constellation=False))
+    busy.step_until(0.05)
+
+    sent = listener_judged_at(heard) - judged_after_sending
+    assert 60e-6 - 1e-12 <= sent <= 110e-6 + 1e-12
+    assert listener_judged_at(busy) - judged_after_sending >= airtime - 1e-12
+
+
+def test_a_signal_travelling_towards_a_listener_at_the_cut_is_heard_after_the_resume(
+    tmp_path: Path,
+) -> None:
+    """The run is cut 30 µs after the talker went off the air, with its signal between the talker
+    and the listener and before the listener's packet has arrived. The resumed run keeps what is
+    travelling: the listener hears the signal as it arrives and waits for it, as in the
+    uninterrupted run."""
+    airtime = PhyConfig().airtime_s(500, 0)
+    spec = carrier_sense_scenario(listener_packet_at_s=airtime + 60e-6)
+    whole = prepared(spec)
+    whole.step_until(0.05)
+    cut = prepared(spec)
+    cut.step_until(airtime + 30e-6)
+    path = tmp_path / "cut.json"
+    time_s, sha256 = cut.save_checkpoint(path)
+
+    resumed = ReferenceDiscreteEventAdapter()
+    resumed.load_checkpoint(path, sha256)
+    resumed.prepare(compile_satellite_plan(spec), {}, 42)
+    resumed.step_until(0.05)
+
+    assert time_s == pytest.approx(airtime + 30e-6)
+    assert listener_judged_at(resumed) == pytest.approx(listener_judged_at(whole), abs=1e-12)
+    before = cut.collect_results().packet_records
+    assert (
+        list(resumed.collect_results().packet_records)
+        == list(whole.collect_results().packet_records)[len(before) :]
+    )
 
 
 # ---------------------------------------------------------------------------

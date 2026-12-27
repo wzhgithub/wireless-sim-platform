@@ -64,6 +64,7 @@ from wsim.engine_ref.ir_readers import (
     PerLookupTable,
     StreamEvent,
 )
+from wsim.engine_ref.orbits import EARTH_RADIUS_M
 from wsim.engine_ref.physics import SPEED_OF_LIGHT_MPS, InterfererInterval, unit_vectors
 from wsim.engine_ref.primitives import (
     AntennaModel,
@@ -221,6 +222,10 @@ class Transmission:
     #: may still be waiting in the queue, and does nothing when it fires.
     finished: bool = False
     delay_s: float = 0.0
+    #: When its source stopped radiating it — the end of its airtime, or the instant it was cut
+    #: short — and ``None`` while it is on the air. Where the signal travels, what it radiated
+    #: keeps arriving for a delay after this.
+    stopped_s: float | None = None
 
     @property
     def arrival_s(self) -> float:
@@ -438,6 +443,12 @@ class SimulationWorld:
         self.flows: dict[str, FlowRuntime] = {}
         self.active: list[Transmission] = []
         self.receptions: list[Reception] = []
+        #: Where the signal travels: the transmissions whose source has stopped radiating them
+        #: and whose radiation has not finished arriving everywhere, by the ``target_id`` of
+        #: their source. A carrier sense hears them until it has (ADR-0015, "Delay and Doppler").
+        self.travelling: dict[str, list[Transmission]] = {}
+        #: Set at build: see :meth:`_longest_delay`.
+        self.longest_delay_s = 0.0
         self.knob_waiters: list[Any] = []
         self.edges_evaluated = 0
         self.logical = LogicalLinkGraph([])
@@ -458,6 +469,7 @@ class SimulationWorld:
         from wsim.engine_ref import faults, traffic
 
         self._build_nodes()
+        self.longest_delay_s = self._longest_delay()
         self.satellites = satellites.SatelliteGeometry(self)
         self.channel = satellites.channel_authority(self)
         for store in self.irs.trace_stores:
@@ -657,6 +669,30 @@ class SimulationWorld:
         if not self.delays_propagation:
             return 0.0
         return self.distance_m(src, dst, at_s) / SPEED_OF_LIGHT_MPS
+
+    def _longest_delay(self) -> float:
+        """How long after a Radio Interface stops radiating its signal may still be arriving at
+        another one, for as long as the run lasts.
+
+        No two Radio Interfaces of the world stand further apart than twice the Earth's radius
+        and the highest orbit of its constellation, and the farthest a node on the ground stands
+        from the origin as it is built. The bound is what lets a transmission that has left the
+        air go once its radiation has arrived everywhere; zero in a scenario that names no
+        ``Constellation``, where nothing travels.
+        """
+        constellation = self.plan.constellation
+        if constellation is None:
+            return 0.0
+        highest_m = 1000.0 * max(shell.altitude_km for shell in constellation.shells)
+        spread_m = max(
+            (
+                float(np.linalg.norm(node.origin_m))
+                for node in self.nodes.values()
+                if not node.is_satellite
+            ),
+            default=0.0,
+        )
+        return (2.0 * EARTH_RADIUS_M + 2.0 * highest_m + 2.0 * spread_m) / SPEED_OF_LIGHT_MPS
 
     def gains(
         self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float | None = None

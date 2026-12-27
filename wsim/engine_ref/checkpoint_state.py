@@ -13,7 +13,9 @@ derived: a ``Control Knob`` may change the state it was read from before the pac
 the wanted channel is written with the reception it belongs to.
 
 A transmission that travels carries its delay of propagation, and its arrival and its end are
-events of the queue like any other (ADR-0015, "Delay and Doppler").
+events of the queue like any other (ADR-0015, "Delay and Doppler"). What has left the air and
+is still travelling towards the Radio Interfaces that may hear it is written too, so that the
+carrier sense of a resumed run hears what a listener would hear were the run unbroken.
 
 What the run produced is not written either, except as counts and sums. A run resumed from a
 checkpoint holds the packet records, the engine events, the ``Physical Resource Block`` allocations
@@ -192,6 +194,11 @@ def export_state(world: SimulationWorld) -> dict[str, Any]:
         "on_air": len(world.active),
         "receptions": [_write_reception(reception, tx_ref) for reception in receptions],
         "in_flight": len(world.receptions),
+        # What has left the air and is still travelling, for the carrier sense.
+        "travelling": [
+            [source_id, [tx_ref(tx) for tx in recent]]
+            for source_id, recent in world.travelling.items()
+        ],
         "knob_waiters": [_write_pending(pending) for pending in world.knob_waiters],
         "queue": [
             [time_s, priority, sequence, kind, _write_event_payload(kind, payload, tx_ref)]
@@ -258,6 +265,9 @@ def _numbered(
 
     for tx in world.active:
         tx_ref(tx)
+    for recent in world.travelling.values():
+        for tx in recent:
+            tx_ref(tx)
     for reception in world.receptions:
         rx_ref(reception)
     size = -1
@@ -461,6 +471,7 @@ def _write_transmission(
         "reception": rx_ref(tx.reception),
         "finished": tx.finished,
         "delay_s": tx.delay_s,
+        "stopped_s": tx.stopped_s,
     }
 
 
@@ -592,6 +603,7 @@ class _Restored:
     on_air: int
     receptions: list[Reception]
     in_flight: int
+    travelling: list[tuple[str, list[int]]]
     knob_waiters: list[PendingKnobCommit]
     queue: list[tuple[float, int, int, str, Any]]
     coupling: list[CouplingEdge]
@@ -717,6 +729,9 @@ def _read_state(state: dict[str, Any], world: SimulationWorld, sim_time_s: float
         on_air=on_air,
         receptions=receptions,
         in_flight=in_flight,
+        travelling=_read_travelling(
+            _list(_field(state, "travelling"), "travelling"), transmissions, world
+        ),
         knob_waiters=waiters,
         queue=queue,
         coupling=coupling,
@@ -920,6 +935,36 @@ def _read_jammers(
     return list(read.values())
 
 
+def _read_travelling(
+    items: list[Any], transmissions: list[Transmission], world: SimulationWorld
+) -> list[tuple[str, list[int]]]:
+    """The transmissions kept for the carrier sense, by the ``target_id`` of their source."""
+    kept: list[tuple[str, list[int]]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(items):
+        where = f"travelling[{index}]"
+        entry = _list(item, where)
+        if len(entry) != 2:
+            raise _invalid(f"{where} is not a pair of a source and its transmissions")
+        source_id = _text(entry[0], f"{where}[0]")
+        if source_id not in world.by_target:
+            raise _invalid(f"{where} names source {source_id!r}, which the plan does not hold")
+        if source_id in seen:
+            raise _invalid(f"{where} names source {source_id!r} a second time")
+        seen.add(source_id)
+        references = _list(entry[1], f"{where}[1]")
+        kept.append(
+            (
+                source_id,
+                [
+                    _index(reference, _TX, len(transmissions), f"{where}[1][{position}]")
+                    for position, reference in enumerate(references)
+                ],
+            )
+        )
+    return kept
+
+
 def _read_flows(items: list[Any], world: SimulationWorld) -> dict[str, tuple[int, dict[str, Any]]]:
     flows: dict[str, tuple[int, dict[str, Any]]] = {}
     for index, item in enumerate(items):
@@ -966,6 +1011,7 @@ def _read_transmissions(
                 is_jammer=_flag(_field(table, "is_jammer"), f"{where}.is_jammer"),
                 finished=_flag(_field(table, "finished"), f"{where}.finished"),
                 delay_s=_number(_field(table, "delay_s"), f"{where}.delay_s"),
+                stopped_s=_optional_number(_field(table, "stopped_s"), f"{where}.stopped_s"),
             )
         )
     if on_air > len(transmissions):
@@ -1323,6 +1369,10 @@ def _install(world: SimulationWorld, restored: _Restored) -> None:
 
     world.active = restored.transmissions[: restored.on_air]
     world.receptions = restored.receptions[: restored.in_flight]
+    world.travelling = {
+        source_id: [restored.transmissions[index] for index in indices]
+        for source_id, indices in restored.travelling
+    }
     for target_id, interface_state in restored.interfaces.items():
         _give_interface(world.by_target[target_id], interface_state, restored.transmissions)
     jammers = {jammer.jammer_id: jammer for jammer in world.jammers}

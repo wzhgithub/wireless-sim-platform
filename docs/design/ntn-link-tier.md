@@ -198,6 +198,15 @@ the next transmission begins there.
   and it is registered only if it arrives while the reception lasts. An interferer whose radiation
   is over before the wanted signal arrives is not heard; one that starts after the signal has left
   the sender and arrives before it has passed is.
+* The carrier sense of a CSMA Radio Interface (`interference.channel_busy`) is on the same
+  clock: a terminal that listens before it sends hears what has arrived at it. A transmission
+  is heard at an interface from the instant its signal arrives there until a delay after its
+  source stops radiating it — the end of its airtime or the instant it was cut short — and not
+  before it arrives. So a transmission that has left the air is kept (`world.travelling`, by
+  its source) while its radiation may still be travelling, which is at most the delay of the
+  farthest two Radio Interfaces of the world; the checkpoint writes what is kept. The random
+  access of a satellite link — its timing by the round trip — is the timing of the radio
+  interface, a later milestone.
 * A transmission cut short — its node leaving service — is recorded where it is cut, as before;
   its arrival, if it had not happened, judges nothing.
 
@@ -298,9 +307,6 @@ narrow band is heard at the gateway: the handheld of TR 38.821 is budgeted over 
   uplink and the downlink of a real link use two. The loss of a link is read at the frequency of
   the interface that transmits on it, and the antenna of a satellite at the band's representative
   frequencies as the preset derives them.
-* **Carrier sense is not delayed.** A CSMA Radio Interface still senses the transmitters on the
-  air where it stands; the random access of a satellite link is the timing of the radio interface,
-  a later milestone.
 * **A `Regenerative Payload` is not built.** A satellite of a constellation whose payload is
   `regenerative` is a node that receives and does not forward: a packet sent to it is judged there,
   and nothing passes on. The regenerative payload and the inter-satellite links are later work.

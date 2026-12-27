@@ -15,8 +15,11 @@ reception into time chunks.
 In a scenario that names a ``Constellation`` every interval is dated where the interference
 arrives at the receiver (ADR-0015, "Delay and Doppler"): it begins when what the interferer
 radiates has travelled the range between the two, it ends a delay after the interferer stops,
-and it is registered only if it arrives while the reception lasts. A scenario on the ground has
-no delay, and its intervals are dated as they always were.
+and it is registered only if it arrives while the reception lasts. The carrier sense of a CSMA
+Radio Interface is on the same clock: it hears what has arrived at it, from a transmission's
+arrival until a delay after its source stops radiating it, so a transmission that has left the
+air is kept (``SimulationWorld.travelling``) while its radiation still travels. A scenario on the
+ground has no delay, and its intervals are dated as they always were.
 
 The coupling graph itself is (re)built here: in full after a mobility or trace update, and only
 around the Radio Interfaces a Control Knob has changed otherwise.
@@ -117,8 +120,11 @@ def end_transmission(world: SimulationWorld, tx: Transmission) -> None:
 
     The interference it causes stops at each receiver when its last radiation reaches it, a
     delay later. Its reception is dropped with it — unless the signal is still travelling, when
-    the reception ends where the signal arrives and nothing cut the transmission short.
+    the reception ends where the signal arrives and nothing cut the transmission short. Where
+    the signal travels, the transmission is kept while its radiation may still be arriving
+    somewhere, for the carrier sense.
     """
+    tx.stopped_s = world.now
     for reception in world.receptions:
         interval = reception.interferers.get(tx)
         if interval is not None:
@@ -127,12 +133,31 @@ def end_transmission(world: SimulationWorld, tx: Transmission) -> None:
             )
     if tx in world.active:
         world.active.remove(tx)
+    if world.delays_propagation:
+        _keep_for_carrier_sense(world, tx)
     if (
         tx.reception is not None
         and tx.reception in world.receptions
         and (tx.finished or not world.delays_propagation)
     ):
         world.receptions.remove(tx.reception)
+
+
+def _keep_for_carrier_sense(world: SimulationWorld, tx: Transmission) -> None:
+    """Keep a transmission that has left the air while its radiation may still be arriving at a
+    Radio Interface, with those of its source that are in the same case; let go of those whose
+    radiation has arrived everywhere by now."""
+    source_id = tx.src.target_id
+    horizon = world.now - world.longest_delay_s
+    recent = [
+        item
+        for item in (*world.travelling.get(source_id, ()), tx)
+        if item.stopped_s is not None and item.stopped_s > horizon
+    ]
+    if recent:
+        world.travelling[source_id] = recent
+    else:
+        world.travelling.pop(source_id, None)
 
 
 def resync_receptions(world: SimulationWorld) -> None:
@@ -167,8 +192,11 @@ def resync_receptions(world: SimulationWorld) -> None:
 def channel_busy(world: SimulationWorld, interface: InterfaceRuntime) -> bool:
     """Carrier sense of a CSMA Radio Interface, taken through the ``Interference Coupling`` graph.
 
-    The medium is busy when the power coupled from the transmitters currently on the air, summed
-    inside this Radio Interface's band, reaches the clear-channel threshold.
+    The medium is busy when the power coupled from the signals that reach the Radio Interface at
+    this instant, summed inside its band, reaches the clear-channel threshold. Where the signal
+    travels (ADR-0015, "Delay and Doppler") a transmission is heard from the instant its signal
+    arrives until a delay after its source stops radiating it: a terminal that listens before it
+    sends hears what has arrived at it, not what is being radiated elsewhere.
     """
     params = interface.mac
     assert isinstance(params, CsmaParams)
@@ -176,7 +204,7 @@ def channel_busy(world: SimulationWorld, interface: InterfaceRuntime) -> bool:
     power = 0.0
     for edge in world.coupling.edges_into(interface.target_id):
         source = world.by_target[edge.src_id]
-        if source.current_tx is None or edge.overlap_hz <= 0.0:
+        if edge.overlap_hz <= 0.0 or not _reaching(world, source, interface):
             continue
         power += db_to_linear(
             source.tx_psd_dbm_hz
@@ -185,6 +213,23 @@ def channel_busy(world: SimulationWorld, interface: InterfaceRuntime) -> bool:
             + 10.0 * math.log10(edge.overlap_hz)
         )
     return linear_to_db(power) >= threshold_dbm
+
+
+def _reaching(world: SimulationWorld, source: InterfaceRuntime, receiver: InterfaceRuntime) -> bool:
+    """Whether a signal of ``source`` is reaching ``receiver`` at this instant: from what it has
+    on the air, or from what it has stopped radiating and is still travelling."""
+    signals = [source.current_tx] if source.current_tx is not None else []
+    signals.extend(world.travelling.get(source.target_id, ()))
+    return any(_arrives_now(world, tx, receiver) for tx in signals)
+
+
+def _arrives_now(world: SimulationWorld, tx: Transmission, receiver: InterfaceRuntime) -> bool:
+    """Whether the signal of ``tx`` is at ``receiver`` at the instant the world stands at: it
+    began to arrive there a delay after its departure, and stops a delay after its source stopped
+    radiating it."""
+    stopped_s = tx.end_s if tx.stopped_s is None else tx.stopped_s
+    delay_s = world.propagation_delay_s(tx.src, receiver, tx.start_s)
+    return tx.start_s + delay_s <= world.now < stopped_s + delay_s
 
 
 def refresh_coupling(world: SimulationWorld, interfaces: tuple[str, ...] | None) -> GraphDelta:
