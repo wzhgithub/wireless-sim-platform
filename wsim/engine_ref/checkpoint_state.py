@@ -1310,6 +1310,11 @@ def _give_interface(
     interface.adjudicated = int(values["adjudicated"])
     interface.failed_adjudications = int(values["failed_adjudications"])
     interface.mac = state.mac
+    if state.prb is not None and interface.prb is not None:
+        # How many cells an interface schedules is a property of the plan — one, or one per beam
+        # of a satellite (ADR-0015, "Beams") — set when the world is built; the checkpoint does not
+        # carry it, so the scheduler's state put back keeps the count the plan gives.
+        state.prb.cells = interface.prb.cells
     interface.prb = state.prb
 
 

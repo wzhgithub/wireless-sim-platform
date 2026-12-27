@@ -18,6 +18,7 @@ import jsonschema
 import numpy as np
 import pytest
 from test_engine_and_golden_phy.support import ScenarioBuilder, interface, profile
+from test_engine_ref_twin.test_checkpoint_resume import assert_resumed_metrics
 
 from presets_examples.constellations import (
     BUILTIN_CONSTELLATION_BUILDERS,
@@ -30,6 +31,7 @@ from test_satellite.support import (
     orbiting_constellation,
     satellite_node,
 )
+from wsim.compiler import compile_scenario
 from wsim.contracts import LinkRole, NodeRole, ScenarioSpec
 from wsim.contracts.constellation import Constellation
 from wsim.contracts.models import GroundOrigin
@@ -476,6 +478,72 @@ def test_each_beam_of_a_satellite_has_its_own_resource_blocks() -> None:
     view = adapter.snapshot_views(["iface:sat-1:service"])["iface:sat-1:service"]
     assert view.extra["prb_total"] == 19
     assert view.extra["prb_used"] == 2
+
+
+def test_a_run_resumed_from_a_checkpoint_keeps_a_budget_of_blocks_for_each_beam(
+    tmp_path: Path,
+) -> None:
+    """How many cells a satellite's interface schedules is a property of the plan, not of the run:
+    the interface has one budget of blocks for each of its beams however many times the run was
+    resumed. A checkpoint taken at a slot boundary, while two terminals in two beams are being sent
+    to, is resumed, and from the cut on the resumed run traces, delivers and measures what a run
+    never interrupted does — one block to each terminal in each slot, from the budget of its own
+    beam."""
+    spec = beam_cell_scenario()
+    sky = orbiting_constellation()
+    plan = compile_scenario(
+        spec,
+        reference_capability_manifest(),
+        constellations={(sky.constellation_id, sky.version): sky},
+    )
+
+    def fresh() -> ReferenceDiscreteEventAdapter:
+        adapter = ReferenceDiscreteEventAdapter()
+        adapter.prepare(plan, {}, spec.base_seed)
+        return adapter
+
+    whole = fresh()
+    whole.step_until(spec.duration_s)
+    cut_s = 0.05  # a slot boundary: a slot lasts a millisecond
+    saved = fresh()
+    saved.step_until(cut_s)
+    path = tmp_path / "cut.json"
+    _, digest = saved.save_checkpoint(path)
+    resumed = ReferenceDiscreteEventAdapter()
+    resumed.load_checkpoint(path, digest)
+    resumed.prepare(plan, {}, spec.base_seed)
+
+    # Before a slot is planned again, the interface's view counts the blocks of all 19 beams.
+    view = resumed.snapshot_views(["iface:sat-1:service"])["iface:sat-1:service"]
+    assert view.extra["prb_total"] == 19
+
+    resumed.step_until(spec.duration_s)
+
+    def grants_of(run: ReferenceDiscreteEventAdapter) -> list[dict[str, Any]]:
+        return [
+            event.payload
+            for event in run.collect_trace_events()
+            if event.event_kind == "prb_allocation"
+        ]
+
+    later = [grant for grant in grants_of(resumed) if grant["slot_index"] >= 4]
+    assert later, "nothing was granted after the checkpoint"
+    by_slot: dict[int, dict[str, int]] = {}
+    for grant in later:
+        by_slot.setdefault(grant["slot_index"], {})[grant["node_id"]] = grant["prb_count"]
+    assert by_slot and all(blocks == {"ue-east": 1, "ue-west": 1} for blocks in by_slot.values())
+    events_before = len(saved.collect_trace_events())
+    records_before = len(saved.collect_results().packet_records)
+    assert (
+        list(resumed.collect_trace_events()) == list(whole.collect_trace_events())[events_before:]
+    )
+    assert (
+        list(resumed.collect_results().packet_records)
+        == list(whole.collect_results().packet_records)[records_before:]
+    )
+    assert_resumed_metrics(
+        whole.collect_results().metrics_summary, resumed.collect_results().metrics_summary
+    )
 
 
 def test_a_terminal_in_no_beam_of_a_satellite_is_granted_none_of_its_blocks() -> None:
