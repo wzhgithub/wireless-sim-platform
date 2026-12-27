@@ -52,10 +52,12 @@ The page loses ``43 + 30·log10(d)`` dB over a clear path and 16 dB more behind 
 first is a log-distance law of exponent 3 from one metre, and that is the law the scene gives the
 engine's own propagation, which follows the pedestrian as it walks. The engine's own propagation
 has no blockage in it: a building's cost reaches the engine only as a channel trace made before the
-run, and a trace today is cast once per link, at fixed ends. The walk with the building's blockage
-is therefore checked at three stations of the walk, where the trace can be cast, by the tests of
-the preset (``tests/test_engine_ref_twin/test_campus_walk_stations.py``); the scene runs the walk
-itself under the page's law of distance.
+run. The scene this module ships to the Digital Twin runs the walk under the page's law of
+distance alone. The two examples under ``scenarios_examples/`` carry the blockage as well: they
+bind the built-in ray caster, which casts a ray for each link at every sample time from where the
+pedestrian then stands. The preset's tests check the blockage at three stations of the walk, where
+the pedestrian stands still (``tests/test_engine_ref_twin/test_campus_walk_stations.py``), and in
+one run of the walk (``tests/test_engine_ref_twin/test_campus_walk_blockage.py``).
 """
 
 from __future__ import annotations

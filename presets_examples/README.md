@@ -50,6 +50,13 @@ Ready-made examples that reference the bundles live in `scenarios_examples/`
 
 - A `MEASURED_LOSS_TRACE` Radio Interface requires a passthrough propagation model, identified by
   its type id (`prop.passthrough.v1`).
+- A Radio Interface under a measured `ChannelAuthorityMode` must have a trace behind it: a bound
+  `LINK_LOSS_OR_SNR` `Collected Data Asset` that covers it, or — for `MEASURED_LOSS_TRACE` alone —
+  a binding of one of the two channel tracers the platform ships
+  (`plugins_examples.geometry_propagation`, `plugins_examples.sionna_rt_channel`) that traces a
+  link to it. A trace a tracer computes is a model's estimate and never a measurement: a run
+  whose traced Radio Interfaces are covered by a tracer alone and not by an asset is graded
+  `model_assumption`, and its manifest names the tracer.
 - A `JAMMER` node may only mount transmit-only MAC primitives, identified by their type id
   (`mac.tx_only.v1`); any other MAC primitive is treated as receive-capable and rejected.
 - A `windowed_event` trigger needs a non-empty `event_kind` and a positive `min_cooldown_ms`.
@@ -345,8 +352,19 @@ The page's network is the **`wsim.campus-walk`** bundle: the station on the mast
 (who walks the route with the engine's waypoint mobility, a terminal 1.5 m above the ground) and
 Terminal B, which stands still where the page's `still` terminal does. `scenarios_examples/campus_walk.yaml`
 is the scene the platform ships for the venue, and `scenarios_examples/campus_walk_pedestrian_first.yaml`
-the same scene under the other turn. Both run under the page's law of distance alone; what that
-leaves of the page's scene is written under *What the engine reaches of the page's conclusions*.
+the same scene under the other turn. Both carry the central building's blockage into the run by a
+channel trace that the built-in ray caster casts along the walk; what the engine reaches of the
+page's conclusions, and what it does not, is written under *What the engine reaches of the page's
+conclusions*.
+
+Three things of the page are kept as they are, by decision. The page's six cars, twelve lamps and
+eight benches are kept as data in `venues/campus_walk.py` (`CARS`, `LAMPS`, `BENCHES`), in the
+venue's frame, and are not drawn: the venue contract has no scenery kind for them, and the
+contract is not opened for this. The two turns of the scene — alike, and pedestrian first — are
+made with fixed slot tables in the bundle's profiles, not by a scheduler that divides a slot among
+terminals, as the bundle's header says. And the scene the console opens for the venue, the one
+`build_campus_walk_bundle` ships to the Digital Twin, still runs the walk under the page's law of
+distance alone: it is the two examples under `scenarios_examples/` that bind the ray caster.
 
 ### The park under a satellite
 
@@ -420,74 +438,85 @@ turns of the uplink, alike and pedestrian first. Its conclusions, which the engi
 the same simplified settings, are four: Pedestrian A's uplink rate falls while the building stands
 between A and the station and recovers once the walk has passed it; Terminal B's rate does not change
 meanwhile; under the turn that favours the pedestrian A's rate is higher than under the other while
-the building blocks; and packets are conserved. `tests/test_engine_ref_twin/test_campus_walk_stations.py`
-holds the engine to all four, at the three stations of the walk where the trace can be cast (below).
+the building blocks; and packets are conserved.
 
-**How far this is done.** The venue, the bundle and the check of all four conclusions at the three
-stations are done. What is not done is the first conclusion *in one run of the walk*: neither
-example under `scenarios_examples/` carries the blockage, so a person who runs them does not see A's
-uplink rate fall. In the shipped scene A's uplink delivers 250 packets a second in every five seconds
-of the run, and A's uplink ratio is 28.3 dB from 20 s to 30 s — where the page has A behind the
-building — against 27.0 dB in the first five seconds. It is highest where the page's is lowest,
-because there A is nearest the station. The two things that stand in the way are the last point
-under *What cannot approach the page* below, and the second of them is the owner's to decide.
+**How far this is done.** All four are reached. The first two are reached *in one run of the
+walk*: the two examples under `scenarios_examples/` bind the built-in ray caster, which casts a
+channel trace along the walk — a ray for each link at every sample time, from where the pedestrian
+then stands — and in each of them A's uplink rate falls while A is behind the building and is
+itself again past it. All four are held at the three stations of the walk, where the pedestrian
+stands still, by `tests/test_engine_ref_twin/test_campus_walk_stations.py`; the first two in one
+run are held by `tests/test_engine_ref_twin/test_campus_walk_blockage.py`.
+
+**What one run shows.** The examples run the page's scene for 60 s with the trace sampled every
+100 ms. A is behind the building from 15 s to 35 s of its walk, and the rates of its uplink, in
+packets a second, are:
+
+| Stretch of the walk | Turn alike | Turn pedestrian first |
+| --- | --- | --- |
+| before the building, 0 to 15 s | 250 | 300 |
+| behind the building, 15 to 35 s | 122 | 146 |
+| past the building, 35 to 60 s | 250 | 300 |
+
+Terminal B's uplink delivers 250 packets a second under the alike turn and 200 under the other
+over the whole run. The alike turn delivers 36,374 of its 42,000 packets, where the scene without
+the blockage delivers 39,000; the pedestrian-first turn 35,844, against 38,999. The packets that
+are not delivered are nearly all waiting in a queue at the end, not lost: a packet that fails
+behind the building is sent again, and every attempt takes a slot of the terminal's turn.
+`scenarios_examples/README.md` gives the account packet by packet.
 
 **What approaches the page.**
 
-- *The loss of the link.* The page's law is a log-distance law of exponent 3 from one metre, and the
-  scene gives the engine's propagation exactly that (`prop.log_distance.v1`, `reference_loss_db: 43`).
-  The channel trace the geometry plugin casts uses the free-space loss at one metre at the carrier,
-  43.3 dB at 3.5 GHz, in place of the page's 43 dB: a third of a decibel.
+- *The loss of the link.* The page's law is a log-distance law of exponent 3 from one metre. The
+  channel trace the ray caster casts uses the free-space loss at one metre at the carrier, 43.3 dB
+  at 3.5 GHz, in place of the page's 43 dB: a third of a decibel, and the whole of the difference
+  between the two laws.
 - *The blockage.* Behind the building the page charges 16 dB more. The venue's central building
   carries that as its attenuation, and the ray caster charges the cheaper of going through it and of
   the knife-edge loss over its roof, which is more than 16 dB for a station 15 m up and a terminal
-  1.5 m up: so the trace carries the page's 16 dB, and A's signal-to-noise ratio behind the building is
-  16 dB below what the same spot gives without it: 27.6 dB before the building, 12.0 dB behind it.
-  The caster finds the building on the same stretch of the walk as the page does, from x = −16 to
-  x = 16.
+  1.5 m up: so the trace carries the page's 16 dB, and A's signal-to-noise ratio behind the
+  building is 16 dB below what the same spot gives without it: 27.6 dB before the building, 12.0 dB
+  behind it.
+- *Where the building blocks.* The caster finds the building on the same stretch of the walk as the
+  page does, from x = −16 to x = 16. The trace is sampled every 100 ms and the engine holds each
+  sample until the next, and at the two instants x = ±16 the ray only grazes the building's edge,
+  which the page counts and the caster does not: so the engine's blockage runs from 15.1 s to
+  35.0 s of the walk, where the page's runs from 15 s to 35 s — a tenth of a second short at the
+  start.
 - *The turns.* The page's alike turn gives each terminal two and a half of the five groups of an
-  uplink slot. Its pedestrian-first turn goes A, A, B, so A has two groups to B's one while both have
-  packets waiting; a terminal with nothing to send passes its group on, so by the page's own count
-  over its run A has 3.31 of the five and B 1.69, 66 to 34. The bundle's alike turn gives each
-  terminal five of ten uplink slots, the page's 50 to 50, and its pedestrian-first turn six and four,
-  60 to 40.
+  uplink slot. Its pedestrian-first turn goes A, A, B, so A has two groups to B's one while both
+  have packets waiting; a terminal with nothing to send passes its group on, so by the page's own
+  count over its run A has 3.31 of the five and B 1.69, 66 to 34. The bundle's alike turn gives each
+  terminal five of ten uplink slots, the page's 50 to 50, and its pedestrian-first turn six and
+  four, 60 to 40.
 - *The conclusions, at the three stations.* A's uplink rate falls to half while the building blocks
-  and is itself again past it; B's rate is the same at every station; under the pedestrian-first turn
-  A's rate behind the building is a fifth higher than under the alike turn, and B's is lower; every
-  packet is delivered, lost after its last attempt or waiting at the end; and a run made twice gives
-  the same results.
+  and is itself again past it; B's rate is the same at every station; under the pedestrian-first
+  turn A's rate behind the building is a fifth higher than under the alike turn, and B's is lower;
+  every packet is delivered, lost after its last attempt or waiting at the end; and a run made twice
+  gives the same results.
 
 **What cannot approach the page, and why.**
 
-- *The absolute rates.* The page sends up to four packets of 100 bytes per group of ten blocks, twenty
-  a slot. The engine's `mac.tdma.v1` sends one packet a turn, and every packet carries a header of 24
-  bytes at the base rate; the scene's turns therefore carry 250 packets a second each, where the page
-  carries about 4,000. The scene keeps the page's *load* rather than its counts: A asks for a fifth more
-  than its alike turn carries and B for exactly its turn, as each does of the page's turn.
+- *The absolute rates.* The page sends up to four packets of 100 bytes per group of ten blocks,
+  twenty a slot. The engine's `mac.tdma.v1` sends one packet a turn, and every packet carries a
+  header of 24 bytes at the base rate; the scene's turns therefore carry 250 packets a second each,
+  where the page carries about 4,000. The scene keeps the page's *load* rather than its counts: A
+  asks for a fifth more than its alike turn carries and B for exactly its turn, as each does of the
+  page's turn.
 - *The signal-to-noise ratios.* The page's uplink ratio is `116 − L`, a constant of its own; the
-  engine's is the terminal's transmit power, the station's antenna gain and the thermal noise over the
-  band, 23 dBm, about 9.6 dBi and −96 dBm. The *difference* between a clear and a blocked link is the
-  page's 16 dB; the levels are the engine's.
+  engine's is the terminal's transmit power, the station's antenna gain and the thermal noise over
+  the band, 23 dBm, about 9.6 dBi and −96 dBm. The *difference* between a clear and a blocked link is
+  the page's 16 dB; the levels are the engine's.
 - *The steps of the rate.* The page sorts each slot's ratio into four tiers and lets a terminal send
-  four, two, one or no packets a group, failing 3, 9 or 22 per cent of the time. The engine has no link
-  adaptation: a flow keeps one modulation and one packet size, and its rate falls through failures —
-  the built-in error curve of MCS 2, twelve decibels wide, gives a blocked link a packet error rate of
-  one half. So the engine's blocked rate is half its clear one, where the page's is a fifth.
-- *The walk with the blockage, in one run.* The engine's own propagation has no blockage in it, and a
-  building's cost reaches it only as a channel trace made before the run. Two things keep such a
-  trace out of the examples. First, the trace the platform makes today
-  (`plugins_examples.geometry_propagation`) casts one ray per link, at fixed ends, and writes the same
-  loss at every sample time, so it cannot follow a terminal that walks: a traced walk needs
-  `GeometryPropagationMaterializer` to take a position at every sample time, along a route. Second, a
-  traced Radio Interface must take the whole loss from the trace — its environment must be
-  passthrough, which keeps the engine's own propagation out of such a run — and the compiler
-  (`wsim/compiler/semantics.py`) requires every traced Radio Interface to be covered by a bound
-  `LINK_LOSS_OR_SNR` `Collected Data Asset`, which the glossary defines as data derived from
-  real-world measurements. A scene traced from the venue's geometry has none: either the compiler
-  must accept the binding of a geometry plugin as that coverage, or a site record must be registered
-  as such an asset, and which of the two is the owner's decision. Until then the examples run the walk
-  under the page's law of distance alone, and the blockage is checked with the pedestrian standing
-  before the building, behind it and past it, each under both turns.
+  four, two, one or no packets a group, failing 3, 9 or 22 per cent of the time. The engine has no
+  link adaptation: a flow keeps one modulation and one packet size, and its rate falls through
+  failures — the built-in error curve of MCS 2, twelve decibels wide, gives a blocked link a packet
+  error rate of one half. So the engine's blocked rate is half its clear one, where the page's is a
+  fifth.
+- *The scene the console opens.* The scene `build_campus_walk_bundle` ships to the Digital Twin runs
+  the walk under the page's law of distance alone, without the trace; the blockage is in the two
+  examples under `scenarios_examples/`. To carry it into the console's scene too is a change to
+  that bundle, which is the Digital Twin's and was not made here.
 
 The engine's numbers at the three stations, in packets a second, each run of two and a half seconds:
 
@@ -500,8 +529,8 @@ The engine's numbers at the three stations, in packets a second, each run of two
 | behind the building | pedestrian first | 144 | 200 | 12.0 dB, half fail |
 | past the building | pedestrian first | 300 | 200 | 27.1 dB, no errors |
 
-The page has A behind the building from 15 s to 35 s of its 50 s walk, from x = −16 to x = 16: the ray
-from its antenna meets the building's near face at three eighths of A's x. The shipped scene's
+The page has A behind the building from 15 s to 35 s of its 50 s walk, from x = −16 to x = 16: the
+ray from its antenna meets the building's near face at three eighths of A's x. The shipped scene's
 readings are taken at 27 s, in the middle of that stretch, and at 45 s.
 
 ## The link parameters of the presets

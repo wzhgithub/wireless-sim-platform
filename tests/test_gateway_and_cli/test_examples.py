@@ -34,15 +34,18 @@ EXPECTED: dict[str, tuple[ConfidenceLevel, int, int]] = {
     "red_blue_jamming.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 5, 3),
     # A measured trace reaches the engine through a plugin, so the run is graded hybrid.
     "measured_link_replay.yaml": (ConfidenceLevel.HYBRID_CALIBRATED, 5, 5),
-    # The scene of the reference page 课题四 under each turn. Four flows send 700 packets a second
-    # for a minute. The turns carry 650 of them: under the alike turn Pedestrian A asks for a fifth
-    # more than its turn gives it, so 3,000 of its uplink packets are not delivered; under the turn
-    # that favours it, Terminal B asks for more than its smaller turn carries, and 3,000 of its
-    # are not. All but one wait in their terminal's queue at the end; the one is A's oldest unsent
-    # packet in each run, on the air when the run ends: it leaves A's queue at 60.000 s, the last
-    # instant of the run, where the engine opens A's first uplink slot of a new frame.
-    "campus_walk.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 42000, 39000),
-    "campus_walk_pedestrian_first.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 42000, 38999),
+    # The scene of the reference page 课题四 under each turn, with the central building's blockage
+    # carried by a channel trace the built-in ray caster casts along the walk. Four flows send
+    # 700 packets a second for a minute. The trace is computed and nothing measured stands behind
+    # it, so the run is a model's. Pedestrian A is behind the building from 15 s to 35 s, where
+    # about half of its uplink packets fail and are sent again, each attempt taking a slot of its
+    # turn: under the alike turn A's uplink delivers 12,442 of its 18,000 packets and Terminal B's
+    # all 15,000; under the turn that favours A, A's delivers 14,912 and B's 12,000 of 15,000. The
+    # packets not delivered are nearly all waiting in a queue when the run ends; 7 of A's under
+    # the alike turn and 78 under the other are lost behind the building after their last attempt.
+    # Without the blockage the same scenes deliver 39,000 and 38,999.
+    "campus_walk.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 42000, 36374),
+    "campus_walk_pedestrian_first.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 42000, 35844),
     # The first validation experiment of the satellite line (ADR-0015): one terminal, one pass of
     # a satellite, and no traffic — it writes the curves of the pass, and sends nothing.
     "leo_single_pass.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 0, 0),
@@ -60,6 +63,12 @@ BUNDLE_PRESETS: dict[str, tuple[str, ...]] = {
     "red_blue_jamming.yaml": ("red_blue_jamming.json",),
     "campus_walk.yaml": ("campus_walk.yaml",),
     "campus_walk_pedestrian_first.yaml": ("campus_walk.yaml",),
+}
+# The examples whose channel is a trace a tracer computes, and who computed it, as the run's
+# manifest records it (the Data Origin of ADR-0016).
+TRACERS: dict[str, tuple[str, ...]] = {
+    "campus_walk.yaml": ("builtin_ray_caster",),
+    "campus_walk_pedestrian_first.yaml": ("builtin_ray_caster",),
 }
 # The examples built on a bundle that runs a control loop, which ``wsim run`` must carry through:
 # the run's control decision count is above zero. The campus walk bundles fix their turns in slot
@@ -203,6 +212,11 @@ def test_an_example_scenario_validates_runs_deterministically_and_reproduces(
     metrics = first.metrics_summary
     assert metrics.total_e2e_packets_sent == sent
     assert metrics.total_e2e_packets_delivered == delivered
+    if path.name in TRACERS:
+        # The channel of the campus walk examples is a trace the built-in ray caster computes, and
+        # the manifest says who computed it, as a measurement is never claimed for it.
+        assert first.tracers == TRACERS[path.name]
+        assert "measured" not in first.tracers
     assert again.run_id == first.run_id
     assert again.artifact_checksums == first.artifact_checksums
 

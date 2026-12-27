@@ -20,8 +20,10 @@
 # The loss of a link is the page's own law of distance, 43 + 30·log10(d) dB, given to the engine's
 # propagation model by the scenario. The 16 dB the page charges a path behind the central building
 # is not in the engine's own propagation: it reaches the engine only as a channel trace made from
-# the venue's geometry before the run. The README under `presets_examples/` says which of the
-# page's numbers the engine approaches and which it cannot.
+# the venue's geometry before the run. The two examples under `scenarios_examples/` bind the
+# built-in ray caster to cast that trace along the walk, and give these profiles there under
+# `measured_loss_trace` in place of the bundle's `physical_model`. The README under
+# `presets_examples/` says which of the page's numbers the engine approaches and which it cannot.
 #
 # Engine primitives referenced (must exist in the target EngineCapabilityManifest):
 #   mob.static.v1, mob.waypoints.v1, ant.isotropic.v1, ant.directional.v1, mac.tdma.v1

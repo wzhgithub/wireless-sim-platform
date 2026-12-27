@@ -12,7 +12,7 @@ silently stop working.
 | `red_blue_jamming.yaml` | `ScenarioSpec` | The `wsim.red-blue-jamming` preset bundle: two blue terminals with a flow between them and a red pulsed jammer, whose `jam.reactive` controller stands by until a blue reception is adjudicated |
 | `plain_link_sweep.json` | `ExperimentSpec` | The same scenario swept over the path-loss exponent (2.5, 3.0, 3.5) |
 | `measured_link_replay.yaml` | `ScenarioSpec` | A point-to-point link replayed from an ingested measured loss trace (`MEASURED_LOSS_TRACE`): the trace, not a propagation model, is the only loss authority |
-| `campus_walk.yaml` | `ScenarioSpec` | The `wsim.campus-walk` preset bundle under the turn that treats the terminals alike: the scene of the reference page 课题四 in the venue 步行园区 — one base station, Pedestrian A walking 80 m and Terminal B standing still, each sending uplink — under the page's law of distance alone, for 60 s: the page's 50 s walk and ten seconds standing still |
+| `campus_walk.yaml` | `ScenarioSpec` | The `wsim.campus-walk` preset bundle under the turn that treats the terminals alike: the scene of the reference page 课题四 in the venue 步行园区 — one base station, Pedestrian A walking 80 m walking 80 m and Terminal B standing still, each sending uplink — for 60 s, with the page's law of distance and the central building's 16 dB of blockage carried to the engine by a channel trace the built-in ray caster casts along the walk |
 | `campus_walk_pedestrian_first.yaml` | `ScenarioSpec` | The same scene on the same bundle under the turn that favours the pedestrian: three uplink slots of every five go to A and two to B |
 | `leo_single_pass.yaml` | `ScenarioSpec` | The first validation experiment of the satellite line (ADR-0015): one terminal at the park and one pass of a satellite of the Starlink shell at 550 km, under the `starlink-gen1` constellation; no traffic, and the curves of the pass in the run's event trace |
 | `leo_bent_pipe.yaml` | `ScenarioSpec` | A packet judged over a `Transparent Payload`: a terminal and a gateway at the park joined through one satellite of Starlink by its `Service Link` and its `Feeder Link`, under the channel of TR 38.811 (`prop.ntn_38_811.v1`), with the delay of both legs in every record |
@@ -29,7 +29,8 @@ a `wsim-store/` directory into the current one. A scenario that references a pre
 `tdma_backbone.yaml` and `red_blue_jamming.yaml` — is run with that bundle registered through
 `--preset`; the plugins the bundles name (`spectrum.sensing`, `spectrum.power_control`,
 `jam.reactive`, `analyzer.delivery_stats`) are served by the platform's default registry. The two
-campus walk examples take the same bundle, `presets_examples/campus_walk.yaml`.
+campus walk examples take the same bundle, `presets_examples/campus_walk.yaml`, and bind one more
+plugin, the built-in ray caster `plugins_examples.geometry_propagation`, which the registry serves too.
 
 ```sh
 export WSIM_STORE_ROOT="$HOME/wsim-store"
@@ -61,30 +62,64 @@ results; `--seed <n>` runs another seed.
 `campus_walk.yaml` is the scene the platform ships for the venue 步行园区, and
 `campus_walk_pedestrian_first.yaml` the same scene under the other turn of the uplink. Each sends
 42,000 packets in its 60 s — the page's 50 s walk and ten seconds in which Pedestrian A stands still
-— and delivers 39,000 under the alike turn, 38,999 under the other; no packet fails in either run.
-The turns carry 650 packets a second. Under the alike turn Pedestrian A asks for a fifth more than
-its turn carries, so 3,000 of its uplink packets are not delivered; under the pedestrian-first
-turn it is Terminal B that asks for more than its smaller turn carries, and 3,000 of its are not.
-All but one of these wait in their terminal's queue when the run is over. The one is a packet of
-Pedestrian A's in each run — under the pedestrian-first turn its 18,000th and last, created at
-59.9967 s — and it is on the air as the run ends: the run ends at 60.000 s, the instant at which the
-engine opens Pedestrian A's first uplink slot of a new frame, so the packet leaves A's queue there
-and its reception falls after the run. Under the alike turn 2,999 of A's packets wait in its queue
-and one is on the air; under the other turn B's 3,000 wait and A's last is on the air. The bundle's
-default analyzer, `analyzer.delivery_stats`, reports each flow's
-own count with the run's results, which the console's page of the run shows. Compared flow by flow,
-the two reports show the turns and nothing else: A's uplink is 300 packets a second under the turn
-that favours it and 250 under the other, and B's 200 and 250, for the whole run.
+— and delivers 36,374 under the alike turn, 35,844 under the other. Both runs carry the central
+building's blockage, so in both of them A's uplink rate falls while the building stands between A
+and the station and recovers once the walk has passed it, which is the first conclusion of the
+page.
 
-Neither run carries the blockage. The loss of every link follows the page's law,
-`43 + 30·log10(d)` dB; the 16 dB the page charges behind the central building is not in it, because
-the engine's own propagation has no blockage in it and a channel trace cannot yet follow a walking
-terminal. So A's uplink rate does not fall in the stretch where the page has A behind the building,
-from 15 s to 35 s, and the page's first conclusion is not to be seen in these reports. The engine's
-result with the blockage, at three stations of the walk, is in
-`tests/test_engine_ref_twin/test_campus_walk_stations.py`; what the engine approaches of the page's
-numbers, what it cannot, and what is still to be done before one run carries the walk and the
-blockage together, is written under `presets_examples/README.md`.
+**How the blockage reaches the engine.** The engine's own propagation has no blockage in it. A
+building's cost reaches it only as a channel trace made before the run, and a trace follows a
+walking terminal because the built-in ray caster
+(`plugins_examples.geometry_propagation`) casts a ray for each link at every sample time of the
+run — here every 100 ms, the page's statistics window — from where each end stands at that
+instant. The pedestrian's place comes from the route and the speed of the bundle's profile, as
+`mob.waypoints.v1` names them, computed by the engine's own waypoint mobility, so the trace
+follows A to where the run itself finds it; the buildings are the venue's own, named in the
+document, and the central building costs a wave 16 dB. The engine holds each sample until the
+next. A Radio Interface under `measured_loss_trace` takes the whole loss of each of its links
+from the trace, so each example gives its three profiles in that mode in place of the bundle's
+`physical_model`, and names a passthrough environment: the engine's own propagation stays out of
+the run and keeps the page's law only for the coupling between the two terminals, which no trace
+covers. Nothing measured stands behind the trace, since it is computed from the venue's geometry:
+the compiler takes the binding of the ray caster as what covers the traced Radio Interfaces, the
+run's `Confidence Level` is `model_assumption`, and its manifest names `builtin_ray_caster` as the
+tracer of its channel.
+
+**What the runs show.** A is behind the building from 15 s to 35 s of its walk, and in the two
+runs its uplink delivers:
+
+| Stretch of the walk | `campus_walk.yaml` (alike) | `campus_walk_pedestrian_first.yaml` |
+| --- | --- | --- |
+| before the building, 0 to 15 s | 250 packets a second | 300 packets a second |
+| behind the building, 15 to 35 s | 122 packets a second | 146 packets a second |
+| past the building, 35 to 60 s | 250 packets a second | 300 packets a second |
+
+Terminal B's uplink delivers 250 packets a second under the alike turn and 200 under the other,
+over the whole of each run: its link never meets the building. Under the alike turn the run sends
+42,000 packets and delivers 36,374, where the same scene without the blockage delivers 39,000:
+A's uplink delivers 12,442 of its 18,000 packets, of which 7 are lost behind the building after
+their last attempt and 5,551 are waiting in A's queue when the run ends — 3,000 because A asks for
+a fifth more than the alike turn carries, and 2,551 more because a packet that fails behind the
+building is sent again, and every attempt takes one of A's slots. Terminal B's uplink delivers all
+15,000 of its packets. Under the pedestrian-first turn the run delivers 35,844, against 38,999
+without the blockage: A's uplink delivers 14,912 of its 18,000, 78 lost behind the building after
+their last attempt and 3,010 waiting in A's queue at the end, because past the building A's turn
+carries exactly its load and a backlog made behind the building is never worked off; and 3,000 of
+B's 15,000 uplink packets wait in B's queue, as they do without the blockage, since B asks for a
+quarter more than its smaller turn carries. The station's downlink to A, at 50 packets a second,
+delivers 2,932 of its 3,000 in each run. The bundle's default analyzer, `analyzer.delivery_stats`,
+reports each flow's own count with the run's results, which the console's page of the run shows.
+
+**Where the engine stands against the page's numbers.** The page's model is small and written
+down in full, and `presets_examples/README.md` says, under *What the engine reaches of the page's
+conclusions*, which of its numbers the engine approaches and which it cannot: in short, the loss
+of the link is the page's law to a third of a decibel, the blockage is the page's 16 dB over the
+same stretch of the walk to a tenth of a second, and the engine's rates are the engine's own,
+since its turn carries one packet a slot where the page's carries up to four. The engine reaches
+the page's four conclusions: A's rate falls behind the building and recovers, B's does not change,
+the turn that favours A lifts its rate behind the building, and packets are conserved — the last
+two checked in `tests/test_engine_ref_twin/test_campus_walk_stations.py`, and the first two in one
+run of the walk in `tests/test_engine_ref_twin/test_campus_walk_blockage.py`.
 
 ## Replaying measured data
 
