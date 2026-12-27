@@ -1,11 +1,12 @@
 /**
  * One terminal over the window of a run being shown (features 16 and 29): what kind of thing
- * it is, the station serving it, what it measured, what it carried intact and what it did not,
- * and — when a building stands between it and its station — which building.
+ * it is, the station serving it, what it received and carried intact and what it did not, and —
+ * when a building stands between it and its station — which building.
  *
- * Everything is as the engine measured it in that window; where nothing was measured the panel
- * says so with a dash rather than a zero. From here a person finds the terminal in the view and
- * goes into its slots.
+ * Everything is the engine's own statistic for that window — computed in the run, and never a
+ * measurement, which a campaign or a Live Site alone makes; where the engine counted nothing the
+ * panel says so with a dash rather than a zero. From here a person finds the terminal in the view
+ * and goes into its slots.
  */
 
 import { LocateFixed, StepForward } from "lucide-react"
@@ -52,7 +53,7 @@ export function TerminalInspector({ sample, terminalType, onLocate, onDrillDown,
   return (
     <Panel
       label="终端详情"
-      description="这一统计窗口内的测量与业务明细。"
+      description="这一统计窗口内的接收质量与业务统计。"
       className={className}
       extra={
         <>

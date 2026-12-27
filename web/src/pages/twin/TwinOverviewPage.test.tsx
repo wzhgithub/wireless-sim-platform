@@ -392,6 +392,21 @@ describe("the data a place ships, in the opening view", () => {
     expect(within(table).getAllByText("合成参考数据")).toHaveLength(3)
     expect(within(table).queryByText("实测步行")).toBeNull()
   })
+
+  it("calls what it reads of a terminal the engine's statistics of a window, and never a measurement", async () => {
+    const gateway = new FakeGateway()
+    serveEnginesAndVenues(gateway)
+    renderOverview(gateway, `${TWIN_OVERVIEW_PATH}?venue=lab-studio`)
+    await screen.findByRole("heading", { level: 1, name: "数字孪生工作区" })
+
+    // The engine computes what a terminal received and carried in a window; a measurement is what
+    // a campaign or a Live Site makes, and the place's page does not call the engine's numbers one.
+    fireEvent.click(screen.getByRole("tab", { name: /^终端/ }))
+    const panel = screen.getByRole("region", { name: "终端" })
+    expect(panel.textContent).toContain("引擎")
+    expect(panel.textContent).toContain("统计")
+    expect(panel.textContent).not.toContain("测量")
+  })
 })
 
 describe("the words the overview uses", () => {

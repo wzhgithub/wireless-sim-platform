@@ -263,7 +263,11 @@ wears the same colour in both. It is drawn in the manner of the reference pages 
   cabinet and not a mast; its tag and its line read 核心网关, where a station's tag is its own name.
   It takes no station's colour, so the five stations keep five colours of their own, and the
   opening view lists it under 核心网关 and counts it with neither the stations nor the terminals.
-  Where a page passes no links, every station is drawn as a station.
+  Where a page passes no links, every station is drawn as a station. The playback of a run
+  (`PlaybackMode`) is such a page: it knows the run's venue and its cast, and nothing tells it the
+  scenario's links — the playback's metadata (`PlaybackMeta`) carries none, and no route returns a
+  run's scenario — so a park run's core gateway is drawn there as a sixth station until the
+  contract names the links or the cores.
 - **Access lines** are drawn in the station's colour, bright for the station or the terminal
   chosen on the page, with dots of traffic that run towards the station for uplink and away from
   it for downlink, as many of them as the traffic's rate. The dots are an illustration, and a word
@@ -368,7 +372,10 @@ scene or the plan at once.
 - **A walk made by a program is marked so.** A walk whose `method` names what made it
   (`synthetic_reference`) is 合成参考数据 wherever the console names it — in the list of the
   venue's data, in the chart of the walks and in the word for what a calibration was made against
-  (合成参考数据（未接入实测）) — and a recorded walk's `method` is empty.
+  (合成参考数据（未接入实测）) — and a recorded walk's `method` is empty. The card of a place on the
+  places' overview says the same of what it ships: the laboratory's names its walks 3 次合成参考步行,
+  and no card calls a walk a measurement. The engine's numbers are statistics and are called so:
+  the inspectors' own descriptions say 接收质量与业务统计, never 测量.
 
 ## Testing
 

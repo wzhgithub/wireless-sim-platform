@@ -438,7 +438,7 @@ export function VenueMode({ venueId, sheet, playbackAsked }: VenueModeProps): Re
       </>
     ),
     terminals: (
-      <Panel label={t("Terminal Node")} description="场景脚本里的终端。打开并计算后，这里读出它们每一窗口的测量与业务。">
+      <Panel label={t("Terminal Node")} description="场景脚本里的终端。打开并计算后，这里读出仿真引擎给出的每一窗口的接收质量与业务统计。">
         <TerminalList
           nodes={terminals}
           samples={new Map()}
