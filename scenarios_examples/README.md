@@ -58,11 +58,17 @@ results; `--seed <n>` runs another seed.
 `campus_walk.yaml` is the scene the platform ships for the venue 步行园区, and
 `campus_walk_pedestrian_first.yaml` the same scene under the other turn of the uplink. Each sends
 42,000 packets in its 60 s — the page's 50 s walk and ten seconds in which Pedestrian A stands still
-— and delivers 39,000 under the alike turn, 38,999 under the other: the turns carry 650 packets a
-second, and under the alike turn Pedestrian A asks for a fifth more than its turn carries, so 3,000
-of its packets are still waiting when the run is over (under the pedestrian-first turn it is
-Terminal B that asks for more than its smaller turn carries, and one of its last packets is on the
-air as the run ends). The bundle's default analyzer, `analyzer.delivery_stats`, reports each flow's
+— and delivers 39,000 under the alike turn, 38,999 under the other; no packet fails in either run.
+The turns carry 650 packets a second. Under the alike turn Pedestrian A asks for a fifth more than
+its turn carries, so 3,000 of its uplink packets are not delivered; under the pedestrian-first
+turn it is Terminal B that asks for more than its smaller turn carries, and 3,000 of its are not.
+All but one of these wait in their terminal's queue when the run is over. The one is a packet of
+Pedestrian A's in each run — under the pedestrian-first turn its 18,000th and last, created at
+59.9967 s — and it is on the air as the run ends: the run ends at 60.000 s, the instant at which the
+engine opens Pedestrian A's first uplink slot of a new frame, so the packet leaves A's queue there
+and its reception falls after the run. Under the alike turn 2,999 of A's packets wait in its queue
+and one is on the air; under the other turn B's 3,000 wait and A's last is on the air. The bundle's
+default analyzer, `analyzer.delivery_stats`, reports each flow's
 own count with the run's results, which the console's page of the run shows. Compared flow by flow,
 the two reports show the turns and nothing else: A's uplink is 300 packets a second under the turn
 that favours it and 250 under the other, and B's 200 and 250, for the whole run.

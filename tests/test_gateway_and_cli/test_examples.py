@@ -35,10 +35,12 @@ EXPECTED: dict[str, tuple[ConfidenceLevel, int, int]] = {
     # A measured trace reaches the engine through a plugin, so the run is graded hybrid.
     "measured_link_replay.yaml": (ConfidenceLevel.HYBRID_CALIBRATED, 5, 5),
     # The scene of the reference page 课题四 under each turn. Four flows send 700 packets a second
-    # for a minute. The turns carry 650 of them: Pedestrian A asks for a fifth more than the alike
-    # turn gives it, so 3,000 of its packets are still waiting when the minute is over — under the
-    # turn that favours it, Terminal B asks for more than its smaller turn carries instead, and one
-    # packet of its last is on the air as the run ends.
+    # for a minute. The turns carry 650 of them: under the alike turn Pedestrian A asks for a fifth
+    # more than its turn gives it, so 3,000 of its uplink packets are not delivered; under the turn
+    # that favours it, Terminal B asks for more than its smaller turn carries, and 3,000 of its
+    # are not. All but one wait in their terminal's queue at the end; the one is A's oldest unsent
+    # packet in each run, on the air when the run ends: it leaves A's queue at 60.000 s, the last
+    # instant of the run, where the engine opens A's first uplink slot of a new frame.
     "campus_walk.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 42000, 39000),
     "campus_walk_pedestrian_first.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 42000, 38999),
 }
