@@ -30,10 +30,11 @@ from test_twin_services.test_estimator_and_coverage import (
     empty_venue,
     scene_of,
 )
-from wsim.contracts import PrecomputedFieldRef, TwinVenueRef, sha256_canonical
+from wsim.contracts import PrecomputedFieldRef, TwinSceneBundle, TwinVenueRef, sha256_canonical
 from wsim.contracts.enums import ConfidenceLevel
 from wsim.contracts.errors import SchemaValidationError
 from wsim.contracts.twin import BiasRegressionResponse, CoverageFieldResponse, CoverageGridSpec
+from wsim.gateway import create_gateway_app
 from wsim.store import SqliteArtifactStore
 from wsim.store.twin_store import TwinStore, seed_builtin_twin_catalog
 from wsim.twin.coverage import (
@@ -45,7 +46,7 @@ from wsim.twin.coverage import (
 from wsim.twin.origin import DataOrigin, origin_of_field
 from wsim.twin.pipeline import DataDictionaryService
 
-from .conftest import open_service
+from .conftest import Accounts, bearer, open_service
 
 TWIN = "/api/v1/twin"
 #: Where a walk of the test reads: at every column of one row of the grid.
@@ -469,18 +470,42 @@ def test_a_field_asked_for_calibrated_again_ON_A_NEW_VERSION_OF_ITS_VENUE_IS_CAL
     earlier = service.field(lab, grid, scene)
     service.calibrated_field(earlier, lab, read)
 
-    anew = lab.model_copy(update={"version": "2.0.0"})
+    # The new version ships other walks: two, where the earlier version ships three. Its line is
+    # fitted on the first and the second is held out, and it is not the earlier version's line.
+    anew = lab.model_copy(
+        update={
+            "version": "2.0.0",
+            "precomputed_fields": tuple(
+                ref for ref in lab.precomputed_fields if ref.field_id != "walk-test-3"
+            ),
+        }
+    )
     field = service.field(anew, grid, scene)
     assert field.field_id == earlier.field_id and field.venue_version == "2.0.0"
 
     calibrated = service.calibrated_field(field, anew, read)
 
     assert calibrated.venue_version == "2.0.0"
-    every = service.calibrate(field, anew, read).fit
-    assert every is not None
-    assert calibrated.values[3][5] == pytest.approx(
-        every.slope * field.values[3][5] + every.intercept_db
-    )
+    against_new = CoverageService().calibrate(field, anew, read)
+    against_earlier = CoverageService().calibrate(earlier, lab, read)
+    every, before = against_new.fit, against_earlier.fit
+    assert (against_new.walk_count, against_earlier.walk_count) == (2, 3)
+    assert every is not None and before is not None
+    # The two are different lines, or this test would show nothing.
+    assert (every.slope, every.intercept_db) != pytest.approx((before.slope, before.intercept_db))
+    points = ((0, 0), (3, 5), (6, 12), (6, 0))
+    for row, column in points:
+        value = field.values[row][column]
+        assert calibrated.values[row][column] == pytest.approx(
+            every.slope * value + every.intercept_db
+        )
+    # The field follows the walks of the version asked of, and not the earlier version's.
+    on_the_earlier_line = [
+        calibrated.values[row][column]
+        == pytest.approx(before.slope * field.values[row][column] + before.intercept_db)
+        for row, column in points
+    ]
+    assert not all(on_the_earlier_line)
 
 
 def test_where_no_measurement_EXISTS_THE_ANSWER_SAYS_THE_VENUE_IS_NOT_CALIBRATED() -> None:
@@ -543,17 +568,23 @@ def test_a_field_asked_for_without_calibration_CARRIES_NONE() -> None:
     assert "calibrat" not in origin_of_field(field).note
 
 
-def test_the_gateway_starts_on_a_store_seeded_BEFORE_THE_WALKS_WERE_MARKED(
-    store: SqliteArtifactStore, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A store seeded before this work holds the laboratory under its earlier version and the
-    scene that names it. The gateway starts on it all the same: the laboratory whose walks are
-    marked is seeded beside the earlier version, the earlier scene is kept under the shipped name,
-    and one warning says so."""
+def stored_as_the_earlier_build_did(store: SqliteArtifactStore) -> TwinSceneBundle:
+    """Put into ``store`` what a build before the walks were marked put there, and return the
+    scene as stored: the laboratory under version ``1.0.0``, its three walks saying nothing of
+    what made them — an empty ``method``, as a recorded walk's is — and its scene under the name
+    the platform ships it under, naming that version."""
     catalog = build_builtin_catalog()
     shipped_venue = next(venue for venue in catalog.venues if venue.venue_id == "lab-studio")
     shipped_scene = next(b for b in catalog.bundles if b.bundle_id == "lab-studio-patrol")
-    earlier_venue = shipped_venue.model_copy(update={"version": "1.0.0"})
+    earlier_venue = shipped_venue.model_copy(
+        update={
+            "version": "1.0.0",
+            "precomputed_fields": tuple(
+                ref.model_copy(update={"method": ""}) if ref.kind == "measured_walk" else ref
+                for ref in shipped_venue.precomputed_fields
+            ),
+        }
+    )
     earlier_scene = shipped_scene.model_copy(
         update={
             "venue": TwinVenueRef(
@@ -564,6 +595,17 @@ def test_the_gateway_starts_on_a_store_seeded_BEFORE_THE_WALKS_WERE_MARKED(
     with TwinStore(store) as twin:
         twin.save_venue(earlier_venue)
         twin.save_scene_bundle(earlier_scene)
+    return earlier_scene
+
+
+def test_the_gateway_starts_on_a_store_seeded_BEFORE_THE_WALKS_WERE_MARKED(
+    store: SqliteArtifactStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A store seeded before this work holds the laboratory under its earlier version and the
+    scene that names it. The gateway starts on it all the same: the laboratory whose walks are
+    marked is seeded beside the earlier version, the earlier scene is kept under the shipped name,
+    and one warning says so."""
+    earlier_scene = stored_as_the_earlier_build_did(store)
 
     with caplog.at_level(logging.WARNING, logger="wsim.gateway.service"):
         service = open_service(store)
@@ -573,7 +615,7 @@ def test_the_gateway_starts_on_a_store_seeded_BEFORE_THE_WALKS_WERE_MARKED(
             "1.0.0",
             LAB_VERSION,
         ]
-        assert len(listed) == len(catalog.venues) + 1
+        assert len(listed) == len(build_builtin_catalog().venues) + 1
         assert service.twin_store.get_scene_bundle("lab-studio-patrol") == earlier_scene
         marked = service.twin_store.get_venue("lab-studio", LAB_VERSION)
         assert {
@@ -590,6 +632,55 @@ def test_the_gateway_starts_on_a_store_seeded_BEFORE_THE_WALKS_WERE_MARKED(
         if record.levelno == logging.WARNING and record.name == "wsim.gateway.service"
     ]
     assert "lab-studio-patrol" in said
+
+
+def test_on_a_store_seeded_before_THE_KEPT_SCENE_OPENS_THE_LABORATORY_AT_ITS_EARLIER_VERSION(
+    store: SqliteArtifactStore, accounts: Accounts
+) -> None:
+    """The limitation the README names, written down as it is so that it is seen to give way.
+
+    The scene kept under the shipped name names the laboratory's earlier version, and a coverage
+    field is computed for the venue of the scene it is asked of: the earlier one. A calibration of
+    that field, asked of the version the field names, is fitted to the earlier version's walks,
+    which say nothing of what made them, and so is answered as recorded — though no campaign
+    measured them, which is what marking the walks was for (Q36). The marked walks are had by
+    naming the version this build ships."""
+    stored_as_the_earlier_build_did(store)
+    service = open_service(store)
+    try:
+        alice = TestClient(
+            create_gateway_app(service=service), headers=bearer(store, accounts.alice)
+        )
+        plain = alice.post(
+            f"{TWIN}/coverage",
+            params={"bundle_id": "lab-studio-patrol"},
+            json={"venue_id": "lab-studio", "grid": lab_grid()},
+        )
+        assert plain.status_code == 200, plain.text
+        field = plain.json()
+        assert field["venue_version"] == "1.0.0"
+
+        def calibration_of(version: str) -> Any:
+            answer = alice.post(
+                f"{TWIN}/coverage/calibration",
+                json={
+                    "venue_id": "lab-studio",
+                    "venue_version": version,
+                    "field_id": field["field_id"],
+                },
+            )
+            assert answer.status_code == 200, answer.text
+            return answer.json()
+
+        of_the_kept_scene = calibration_of("1.0.0")
+        of_the_shipped_version = calibration_of(LAB_VERSION)
+    finally:
+        service.close()
+
+    assert of_the_kept_scene["calibrated"] is True
+    assert of_the_kept_scene["measurement_kind"] == "recorded"
+    assert of_the_kept_scene["measurement_origin"]["computed_by"] == "measurement"
+    assert of_the_shipped_version["measurement_kind"] == "synthetic_reference"
 
 
 # --------------------------------------------------------------------------

@@ -276,14 +276,32 @@ parameter; once the calibration has been made, switching it on and off fits noth
 is answered with the calibration on is the calibration against every walk, whatever fit of one
 named walk was made in between. The fit of one named walk,
 `POST /api/v1/twin/coverage/bias-regression`, holds out the last third of that walk by the order
-its readings were taken. A venue whose walks say nothing at a field's grid — none of their
-readings lies on it — is not calibrated for that field: a fit against it names no corrected
-field, and asking for the field calibrated is refused. The origin of every field of every answer,
-in the words of the glossary's `Data Origin`, is in the field dictionary,
-`GET /api/v1/twin/data-dictionary`.
+its readings were taken. In both requests the field must be the venue's own: the walks of one
+venue are not fitted to a field of another, and such a request is not found. A venue whose walks
+say nothing at a field's grid — none of their readings lies on it — is not calibrated for that
+field: a fit against it names no corrected field, and asking for the field calibrated is refused.
+The origin of every field of the answers of the twin's analyses — a coverage field, the difference
+of two, a fit, a station recommendation, runs side by side, what a run's stations were granted and
+why a metric moved — is in the field dictionary, `GET /api/v1/twin/data-dictionary`, in the words
+of the glossary's `Data Origin`; the answer of a calibration carries the origin of the field and
+of what it was fitted to in its own `field_origin` and `measurement_origin`.
 
 Because a venue is stored under a version for the content it was first stored with, the
 laboratory with its walks marked is version `1.1.0`. A store seeded before keeps `1.0.0`, whose
-walks are named as measured walks were, and keeps the scene `lab-studio-patrol` as it was first
-stored, which names that version; the gateway starts on such a store and seeds `1.1.0` beside the
-earlier version.
+walks are named as measured walks were and say nothing of what made them — their `method` is
+empty, as a recorded walk's is — and keeps the scene `lab-studio-patrol` as it was first stored,
+which names that version; the gateway starts on such a store and seeds `1.1.0` beside the earlier
+version.
+
+On such a store the laboratory a coverage field is computed for is still the earlier one, since a
+field is computed for the version of the venue that the scene it is asked of names, and the scene
+kept under `lab-studio-patrol` names `1.0.0`. A calibration of that field is then fitted to the
+earlier version's walks — by `POST /api/v1/twin/coverage?calibrated=true`, which takes the
+version from the field, or by `venue_version` in `POST /api/v1/twin/coverage/calibration` or
+`asset_version` in `POST /api/v1/twin/coverage/bias-regression` when either names `1.0.0`. Nothing
+marks those walks, so the calibration is answered as `recorded`, as if a campaign had measured
+them. That is not so: the readings are the same program-made ones as `1.1.0` ships, under another
+label. The marked walks are had by naming `1.1.0` in either request, or on a store seeded anew.
+That the kept scene gives way to the one this build ships is not a change to the marking of the
+walks: it needs the laboratory's scene to ship under a name of its own, as the park's rebuilt
+scenes do, or the seeding to replace a scene it shipped before.
