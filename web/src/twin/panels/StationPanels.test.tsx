@@ -26,6 +26,18 @@ describe("a station in the window being shown", () => {
     expect(panel.textContent).toContain(`${Math.round(station.prb_utilization * 100)}%`)
   })
 
+  it("says who computed its numbers: the engine, in this run, and not an estimate", () => {
+    const station = frame.stations[0]
+    if (station === undefined) {
+      throw new Error("no station")
+    }
+    render(<StationInspector sample={station} onLocate={() => undefined} onDrillDown={() => undefined} />)
+
+    // The record's Q4: every metric says who computed it, in the back end's words.
+    expect(screen.getByRole("note", { name: "数据来源" }).textContent).toContain("仿真引擎")
+    expect(screen.getByRole("note", { name: "数据来源" }).textContent).toContain("不是估算")
+  })
+
   it("says a station is off, and carries nothing in the window", () => {
     const off = playbackFrameFixture(320, shape).stations[1]
     if (off === undefined || off.online) {

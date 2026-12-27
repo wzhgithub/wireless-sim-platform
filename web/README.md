@@ -324,6 +324,13 @@ scene or the plan at once.
 
 ## Where a number comes from, and the calibration
 
+- **A metric of a run says who computed it.** The number cards of the workbench and of a
+  playback carry the badge of the data origin (`ConfidenceBadge`): the engine's statistic — with
+  the engine that computed it — an estimate shown while the exact result is awaited, or a Live
+  Site's report as it happened. The inspectors of a station and of a terminal, and the panel of a
+  node's slots, say in a sentence that their numbers are the engine's statistics of the run and
+  not estimates; a terminal's serving station, which the access lines are drawn from, is the
+  engine's own finding.
 - **Who computed a coverage field** is read from the gateway's answer alone, never chosen by the
   console: the field's `source` names who traced it and its grid's `method` names who was asked.
   The panel, the legend in the dock and the drawer of the data origin all take their words from
