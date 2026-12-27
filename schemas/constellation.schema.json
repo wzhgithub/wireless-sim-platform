@@ -94,7 +94,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "A named set of ``Satellite Node`` s in one or more ``Orbital Shell`` s, defined apart from\nthe ``ScenarioSpec`` that says what communicates through it.\n\nEvery satellite of the constellation carries the same ``payload``. Its `Service Link` s to the\nterminals use ``service_band`` and its `Feeder Link` s to the ground use ``feeder_band``. The\nstations those links reach are ``feeder_stations``; a constellation that names none has one,\nin the city of the park — the default the owner chose, which a preset may replace by any\nnumber of stations anywhere.",
+  "description": "A named set of ``Satellite Node`` s in one or more ``Orbital Shell`` s, defined apart from\nthe ``ScenarioSpec`` that says what communicates through it.\n\nEvery satellite of the constellation carries the same ``payload``. Its `Service Link` s to the\nterminals use ``service_band`` and its `Feeder Link` s to the ground use ``feeder_band``. The\nstations those links reach are ``feeder_stations``; a constellation that names none has one,\nin the city of the park — the default the owner chose, which a preset may replace by any\nnumber of stations anywhere.\n\nA station on the ground sees a satellite of the constellation while it stands at least\n``min_elevation_deg`` above the station's horizon: 10°, the lowest elevation TR 38.811\nevaluates a terminal at.",
   "properties": {
     "constellation_id": {
       "minLength": 1,
@@ -130,6 +130,13 @@
       },
       "title": "Feeder Stations",
       "type": "array"
+    },
+    "min_elevation_deg": {
+      "default": 10.0,
+      "exclusiveMaximum": 90.0,
+      "minimum": 0.0,
+      "title": "Min Elevation Deg",
+      "type": "number"
     },
     "name": {
       "minLength": 1,

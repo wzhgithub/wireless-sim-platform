@@ -30,6 +30,7 @@ gateway contract::
     GET  /api/v1/runs/{run_id}/packet-trace         one page of the run's packet records
     GET  /api/v1/runs/{run_id}/charts               the two charts' data, computed on the host
     GET  /api/v1/runs/{run_id}/control-decisions    the control policies' decisions, paged
+    GET  /api/v1/runs/{run_id}/satellite-curves     the curves of its satellite passes (ADR-0015)
     GET  /api/v1/runs/{run_id}/files/{artifact}     a raw file of the run (ETag = its checksum)
     GET  /api/v1/host/status                how busy the host is, for any signed-in user
     POST /api/v1/assets                     upload and ingest a raw export (201; multipart)
@@ -559,6 +560,18 @@ def _router(service: GatewayService) -> APIRouter:
         browser never loads the trace itself."""
         _visible_run(service, actor, run_id)
         return results.charts(service.store, service.store.get_run_manifest(run_id))
+
+    @router.get(
+        "/runs/{run_id}/satellite-curves",
+        response_model=results.SatelliteCurvesResponse,
+        summary="The curves of a run's satellite passes, read from its event trace",
+    )
+    def get_satellite_curves(run_id: str, actor: IdentifiedUser) -> results.SatelliteCurvesResponse:
+        """What each node on the ground traced of each satellite it was linked to, at every
+        refresh of the engine's coupling: one series per pair, in time order. A run on the ground
+        traced none, and this is a 404."""
+        _visible_run(service, actor, run_id)
+        return results.satellite_curves(service.store, service.store.get_run_manifest(run_id))
 
     @router.get(
         "/runs/{run_id}/control-decisions",

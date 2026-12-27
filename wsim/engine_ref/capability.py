@@ -3,7 +3,8 @@
 :func:`reference_capability_manifest` is the single validation truth source for every
 ``ModelSpecRef`` a scenario may point at the reference engine adapter.
 It declares the sixteen core ``Engine Primitive`` schemas, the three the Digital Twin adds
-(waypoint routes, Doppler fast fading, PRB scheduling), the observable state a
+(waypoint routes, Doppler fast fading, PRB scheduling), the two the satellite line adds (the
+mobility of an orbit, the channel of TR 38.811), the observable state a
 ``Control Policy Plugin`` may read through ``SimViewSnapshot``, the writable ``Control Knob``
 definitions (value schema, target level, ``apply_boundary``, ``dirty_graphs``) and the
 ``Materialized IR`` versions the four readers accept.
@@ -45,8 +46,11 @@ ENGINE_CAPABILITY_API = "1.0.0"
 NS3_BASELINE_ID = "wsim-reference-python-1.0.0"
 #: Version of the adapter implementation, mixed into ``engine_image_digest``. The Digital Twin
 #: added primitives, knobs, observables and checkpoints in 1.1.0: a run names the engine build
-#: that made it.
-ADAPTER_VERSION = "1.1.0"
+#: that made it. The satellite line's tier of links raised it to 1.2.0: in a scenario that names a
+#: ``Constellation`` a reception begins when its signal arrives, a packet over a ``Transparent
+#: Payload`` is judged once at the ground, and the channel of TR 38.811 judges the links between
+#: the satellites and the ground (ADR-0015). A scenario on the ground gives the results it gave.
+ADAPTER_VERSION = "1.2.0"
 #: ``ir_schema_version`` accepted by every reader.
 SUPPORTED_IR_VERSION = "1.0"
 
@@ -57,6 +61,23 @@ DEFAULT_FADING_EXPONENT = 3.0
 DEFAULT_WAYPOINT_SPEED_MPS = 1.0
 #: PRB schedulers of ``mac.prb_ofdma.v1``, by name.
 PRB_SCHEDULERS = ("rr", "pf", "priority")
+#: The mobility of a ``Satellite Node`` (ADR-0015): its place is the closed form of its orbit in
+#: the constellation, a function of the simulation time alone.
+ORBIT_MOBILITY = "mob.orbit.v1"
+#: The channel of TR 38.811 between a satellite and the ground (ADR-0015, N3b), with a
+#: log-distance model for the links between two nodes on the ground.
+NTN_PROPAGATION = "prop.ntn_38_811.v1"
+#: The environments of TR 38.811 Table 6.6.1-1 a scenario may name for the links between the
+#: satellites and the ground, as ``prop.ntn_38_811.v1`` writes them.
+NTN_ENVIRONMENTS: tuple[str, ...] = (
+    "dense_urban",
+    "urban",
+    "suburban",
+    "rural",
+)
+#: The environment ``prop.ntn_38_811.v1`` takes when a scenario names none: a park of the twin is
+#: a suburb.
+NTN_DEFAULT_ENVIRONMENT = "suburban"
 
 # --- knob ids -----------------------------------------------------------------
 
@@ -280,6 +301,49 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
         ),
     ),
     PrimitiveSchema(
+        primitive_id=NTN_PROPAGATION,
+        category=PrimitiveCategory.CHANNEL,
+        version="1.0.0",
+        # The band, the antenna and the count of beams are not parameters: a link with a satellite
+        # reads them from the constellation its scenario names, and its geometry from the run.
+        params_json_schema=_object(
+            {
+                "environment": {
+                    "enum": list(NTN_ENVIRONMENTS),
+                    "description": "Where the terminals on the ground stand, as TR 38.811 Table"
+                    " 6.6.1-1 names its scenarios; it sets the probability of line of sight, the"
+                    " shadowing and the clutter loss of a link between a satellite and the ground."
+                    f" {NTN_DEFAULT_ENVIRONMENT} when omitted.",
+                },
+                "rain_rate_mm_h": _number(
+                    minimum=0,
+                    description="Rain rate exceeded 0.01 percent of the time where the terminal"
+                    " stands, in mm/h; the attenuation of rain is added on a link above 6 GHz. 0,"
+                    " the default, is the clear sky the report takes as its baseline.",
+                ),
+                "scintillation": {
+                    "type": "boolean",
+                    "description": "Count the scintillations of TR 38.811 clause 6.6.6: the"
+                    " ionospheric loss below 6 GHz and the tropospheric loss from 6 GHz up. Off by"
+                    " default, as in the coupling loss the report calibrates.",
+                },
+                "terrestrial_exponent": _number(
+                    minimum=1.0,
+                    maximum=6.0,
+                    description="Path-loss exponent of a link between two"
+                    " nodes on the ground; 3.0 when omitted.",
+                ),
+                "terrestrial_reference_distance_m": _number(exclusiveMinimum=0),
+                "terrestrial_reference_loss_db": _nullable(
+                    _number(
+                        description="Path loss of a link on the ground at the reference distance;"
+                        " null uses free space at the transmitter frequency."
+                    )
+                ),
+            }
+        ),
+    ),
+    PrimitiveSchema(
         primitive_id="ant.isotropic.v1",
         category=PrimitiveCategory.ANTENNA,
         version="1.0.0",
@@ -359,6 +423,15 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 },
             }
         ),
+    ),
+    PrimitiveSchema(
+        primitive_id=ORBIT_MOBILITY,
+        category=PrimitiveCategory.MOBILITY,
+        version="1.0.0",
+        # The orbit itself is not a parameter: a Satellite Node claims a satellite of the
+        # scenario's Constellation by its ``orbit``, and the engine builds the mobility from the
+        # constellation's orbital shell (ADR-0015).
+        params_json_schema=_EMPTY_OBJECT,
     ),
     PrimitiveSchema(
         primitive_id="traffic.cbr.v1",
@@ -469,6 +542,49 @@ OBSERVABLES: dict[str, dict[str, Any]] = {
     "velocity_mps": {
         **_vector3(),
         "description": "In ``extra``: how the node moves, as [vx, vy, vz] in metres per second.",
+    },
+    # Satellites (ADR-0015): what a node on the ground observes of each Satellite Node its Logical
+    # Links reach, by satellite node id. The Carrier Doppler Shift is signed and apart from the
+    # Doppler Spread of fast fading, which ``neighbor_doppler_hz`` carries as it always did.
+    "satellite_elevation_deg": {
+        "type": "object",
+        "additionalProperties": _number(minimum=-90.0, maximum=90.0),
+        "description": "In ``extra``: the elevation of each satellite the node is linked to, in"
+        " degrees above its horizon; negative while the satellite is below it.",
+    },
+    "satellite_slant_range_m": {
+        "type": "object",
+        "additionalProperties": _number(minimum=0.0),
+        "description": "In ``extra``: the length of the line of sight from the node to each"
+        " satellite it is linked to, in metres.",
+    },
+    "satellite_one_way_delay_s": {
+        "type": "object",
+        "additionalProperties": _number(minimum=0.0),
+        "description": "In ``extra``: the time a signal takes from the node to each satellite it is"
+        " linked to, in seconds: the slant range over the speed of light.",
+    },
+    "satellite_carrier_doppler_shift_hz": {
+        "type": "object",
+        "additionalProperties": _number(),
+        "description": "In ``extra``: the Carrier Doppler Shift of the link to each satellite the"
+        " node is linked to, in hertz, for the carrier of the node's own Radio Interface on that"
+        " link: positive while the range closes, negative while it opens.",
+    },
+    "satellite_carrier_doppler_residual_hz": {
+        "type": "object",
+        "additionalProperties": _number(),
+        "description": "In ``extra``: what remains of the Carrier Doppler Shift on the link to each"
+        " satellite the node is linked to after the terminal's compensation, in hertz, for the"
+        " carrier of the node's own Radio Interface on that link. It is the scenario's"
+        " ``doppler_residual_hz``, zero unless the scenario sets it (ADR-0015, 'Delay and"
+        " Doppler').",
+    },
+    "satellite_visible": {
+        "type": "object",
+        "additionalProperties": {"type": "boolean"},
+        "description": "In ``extra``: whether the node sees each satellite it is linked to — at or"
+        " above the constellation's minimum elevation, with the Earth not between them.",
     },
 }
 

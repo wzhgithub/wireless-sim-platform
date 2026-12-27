@@ -20,14 +20,32 @@ What is assumed, because it is not public, is marked so on the preset that assum
 - The three constellations at the altitudes of 3GPP serve in S band, the band of the report's
   Doppler figures, and feed in Ka band. The reports tabulate Ka band as well: a copy of a preset
   with ``service_band="Ka"`` is the Ka-band case.
+
+The numbers a ``Service Link`` of a preset uses in a band — its frequencies, its antenna, its
+terminal and its count of beams — are had from :func:`service_link_parameters`, with the source of
+every figure and every assumption, so that a result can say what it used. The models and the
+figures come from :mod:`wsim.engine_ref.ntn_channel`; the ``Constellation`` itself is unchanged.
 """
 
 from __future__ import annotations
 
-from wsim.contracts.constellation import Constellation, OrbitalShell
+from collections.abc import Callable
+
+from wsim.contracts.constellation import Constellation, FrequencyBand, OrbitalShell
+from wsim.engine_ref.ntn_channel import (
+    BAND_FREQUENCIES,
+    NtnLinkParameters,
+    SatelliteParameterSet,
+    TerminalKind,
+    band_provenance,
+    payload_parameters,
+    terminal_parameters,
+)
 
 #: The ids of the four presets, in the order the platform lists them.
 BUILTIN_CONSTELLATION_IDS = ("starlink-gen1", "leo-1200", "meo-10000", "geo")
+
+ConstellationBuilder = Callable[[], Constellation]
 
 _VERSION = "1.0.0"
 
@@ -135,11 +153,112 @@ def build_geo_constellation() -> Constellation:
     )
 
 
+#: The builders of the four presets, in the order ``BUILTIN_CONSTELLATION_IDS`` names them.
+BUILTIN_CONSTELLATION_BUILDERS: tuple[ConstellationBuilder, ...] = (
+    build_starlink_gen1_constellation,
+    build_leo_1200_constellation,
+    build_meo_10000_constellation,
+    build_geo_constellation,
+)
+
+
 def build_builtin_constellations() -> tuple[Constellation, ...]:
     """The four presets, in the order ``BUILTIN_CONSTELLATION_IDS`` names them."""
-    return (
-        build_starlink_gen1_constellation(),
-        build_leo_1200_constellation(),
-        build_meo_10000_constellation(),
-        build_geo_constellation(),
+    return tuple(builder() for builder in BUILTIN_CONSTELLATION_BUILDERS)
+
+
+#: The count of beams each satellite of a preset has: 19, as in the evaluation of TR 38.821 and
+#: by the decision of ADR-0015 ("A satellite has several Beams — 19 by default").
+BEAM_COUNT = 19
+
+#: The set of satellite parameters of TR 38.821 that each preset takes its antenna from, and
+#: whether the report tabulates it for the preset's altitude. 3GPP tabulates the geostationary
+#: orbit and the low orbits at 600 km and 1,200 km only (Tables 6.1.1.1-1 and 6.1.1.1-2).
+_PAYLOAD_SOURCES: dict[str, tuple[SatelliteParameterSet, str, str]] = {
+    # Starlink's shells stand at 540 to 570 km: the nearest tabulated orbit is the one at 600 km,
+    # an assumption of the preset (ADR-0015 sets the Starlink preset against the 600 km cases).
+    "starlink-gen1": (
+        SatelliteParameterSet.SET_1,
+        "LEO-600",
+        "assumption: the antenna of TR 38.821 Set 1 for the orbit at 600 km, the nearest tabulated"
+        " altitude to the preset's",
+    ),
+    "leo-1200": (
+        SatelliteParameterSet.SET_1,
+        "LEO-1200",
+        "TR 38.821 Table 6.1.1.1-1: Set 1, tabulated for the orbit at 1,200 km",
+    ),
+    # No set is tabulated at 10,000 km. The geostationary aperture makes a cell of 70 km in S band
+    # from that altitude, where the aperture of the low orbit would make one of 770 km.
+    "meo-10000": (
+        SatelliteParameterSet.SET_1,
+        "GEO",
+        "assumption: the antenna of TR 38.821 Set 1 for the geostationary orbit, no set being"
+        " tabulated at 10,000 km",
+    ),
+    "geo": (
+        SatelliteParameterSet.SET_1,
+        "GEO",
+        "TR 38.821 Table 6.1.1.1-1: Set 1, tabulated for the geostationary orbit",
+    ),
+}
+
+#: The terminal a link uses in each band (TR 38.821 Table 6.1.1.1-3): the handheld in S
+#: band, the VSAT in Ka band. In L band the handheld is taken, as in S band; in Ku band the VSAT,
+#: as in Ka band and as Starlink's terminals are — two assumptions of the presets, the report's
+#: third kind of terminal being left to be determined.
+_TERMINALS: dict[FrequencyBand, tuple[TerminalKind, str]] = {
+    "S": (TerminalKind.HANDHELD, "TR 38.821 Table 6.1.1.1-3: the handheld serves in S band"),
+    "Ka": (TerminalKind.VSAT, "TR 38.821 Table 6.1.1.1-3: the VSAT serves in Ka band"),
+    "L": (
+        TerminalKind.HANDHELD,
+        "assumption: the handheld of S band serves in L band, the report naming no terminal for L",
+    ),
+    "Ku": (
+        TerminalKind.VSAT,
+        "assumption: the VSAT of Ka band serves in Ku band, the report leaving its third kind of"
+        " terminal to be determined",
+    ),
+}
+
+
+def service_link_parameters(
+    constellation: Constellation, *, band: FrequencyBand
+) -> NtnLinkParameters:
+    """The numbers the `Service Link` s of ``constellation`` use in ``band``, each with its source,
+    so that a result can say what it used.
+
+    The frequencies are those of ``BAND_FREQUENCIES`` of :mod:`wsim.engine_ref.ntn_channel`.
+    ``payload`` is the set of TR 38.821 the preset takes its antenna from, which holds for every
+    shell of the constellation; ``altitudes_km`` lists the altitudes of its shells, each of which
+    makes its own footprint with that antenna.
+    """
+    altitudes_km = tuple(sorted({shell.altitude_km for shell in constellation.shells}))
+    parameter_set, orbit, payload_source = _PAYLOAD_SOURCES[constellation.constellation_id]
+    payload = payload_parameters(parameter_set, orbit, band)
+    terminal_kind, terminal_source = _TERMINALS[band]
+    frequencies = BAND_FREQUENCIES[band]
+    return NtnLinkParameters(
+        constellation_ref=constellation.ref,
+        band=band,
+        downlink_hz=frequencies.downlink_hz,
+        uplink_hz=frequencies.uplink_hz,
+        band_source=frequencies.source,
+        altitudes_km=altitudes_km,
+        payload=payload,
+        payload_source=payload_source,
+        terminal=terminal_parameters(terminal_kind),
+        beam_count=BEAM_COUNT,
+        channel_provenance=band_provenance(band),
+        sources=(
+            frequencies.source,
+            payload_source + f" ({payload.source})",
+            terminal_source,
+            "ADR-0015: 19 beams to a satellite",
+            "TR 38.811 Tables 6.6.1-1 and 6.6.2-1 to 6.6.2-3, "
+            + band_provenance(band).value
+            + " for "
+            + band
+            + " band",
+        ),
     )

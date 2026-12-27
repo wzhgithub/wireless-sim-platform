@@ -26,6 +26,11 @@ Conventions shared with the runtime bridge and the engine
   runtime must schedule only instances whose locked plugin kind is ``CONTROL_POLICY``.
 * ``control_dag`` always lists the four backbone stages, as empty slots when nothing is bound
   to them, followed by every custom stage some bound plugin declares.
+* A scenario names a ``Constellation`` by ``constellation_ref`` (``constellation_id@version``); the
+  compiler resolves it — from the ``constellations`` given to it, then from the four the platform
+  ships — and writes the document on ``BuildPlan.constellation``. A ``Satellite Node`` mounts
+  ``mob.orbit.v1`` and claims one satellite of that constellation by an ``orbit``; it has no
+  ``position_m`` of its own (ADR-0015).
 
 Rules that fail closed
 ----------------------
@@ -49,6 +54,8 @@ Rules that fail closed
 """
 
 from wsim.compiler._naming import (
+    ORBIT_MOBILITY,
+    is_orbit_mobility,
     is_passthrough_propagation_model,
     is_raw_per_packet_trigger,
     is_rx_capable_mac,
@@ -61,6 +68,7 @@ from wsim.compiler._target_ids import (
     target_level_of,
 )
 from wsim.compiler.capability import EngineCapability, validate_against_schema
+from wsim.compiler.constellations import resolve_constellation
 from wsim.compiler.control_dag import DEFAULT_CONTROL_BACKBONE, resolve_control_dag
 from wsim.compiler.control_scope import (
     blackboard_owner_key,
@@ -75,6 +83,7 @@ __all__ = [
     "DEFAULT_CONTROL_BACKBONE",
     "EngineCapability",
     "GLOBAL_TARGET_ID",
+    "ORBIT_MOBILITY",
     "blackboard_owner_key",
     "build_plan_digest_payload",
     "check_host_requirements",
@@ -82,12 +91,14 @@ __all__ = [
     "expand_control_scope",
     "expand_presets",
     "interface_target_id",
+    "is_orbit_mobility",
     "is_passthrough_propagation_model",
     "is_raw_per_packet_trigger",
     "is_rx_capable_mac",
     "knob_owner_key",
     "load_preset_file",
     "node_target_id",
+    "resolve_constellation",
     "resolve_control_dag",
     "subnet_target_id",
     "target_level_of",

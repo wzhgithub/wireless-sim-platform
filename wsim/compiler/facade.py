@@ -9,7 +9,8 @@ Pipeline (each step raises a typed ``WsimError`` on the first violation, in dete
 1. expand ``ScenarioPreset`` references into the canonical ``ScenarioSpec``;
 2. check what the scenario requires of the host — Sionna RT where ``requires_sionna_rt`` is set —
    and refuse it, before anything is materialized, where the host lacks it;
-3. check node / Radio Interface / link structural invariants;
+3. check node / Radio Interface / link structural invariants, and — when the scenario declares
+   ``Satellite Node`` s — resolve the ``Constellation`` it names and check what must hold of them;
 4. resolve and lock every bound plugin (SemVer range + capability subsets + params schema);
 5. resolve every model slot against an engine primitive or a Materialized Plugin;
 6. resolve data assets and enforce the ``ChannelAuthorityMode`` / ``ΔPSD`` contract;
@@ -34,6 +35,7 @@ from typing import Any
 
 from wsim.compiler._topology import ScenarioTopology
 from wsim.compiler.capability import EngineCapability, validate_against_schema
+from wsim.compiler.constellations import resolve_constellation
 from wsim.compiler.control_dag import DEFAULT_CONTROL_BACKBONE, resolve_control_dag
 from wsim.compiler.control_scope import (
     ControlInstance,
@@ -48,11 +50,13 @@ from wsim.compiler.semantics import (
     check_channel_authority,
     check_keyed_sections,
     check_protocol_stacks,
+    check_satellites,
     check_structure,
     check_trigger_policy,
     fallback_policies,
     grade_confidence,
 )
+from wsim.contracts.constellation import Constellation
 from wsim.contracts.enums import PluginKind, PrimitiveCategory
 from wsim.contracts.errors import (
     ArtifactIntegrityError,
@@ -257,6 +261,7 @@ def compile_scenario(
     materialized_plugins: Mapping[tuple[str, str], MaterializedPlugin] | None = None,
     materializer: Materializer | None = None,
     store: ArtifactStore | None = None,
+    constellations: Mapping[tuple[str, str], Constellation] | None = None,
     hardware_profile_tag: str = "cpu-generic",
     no_cache: bool = False,
     sionna_rt_available: bool | None = None,
@@ -271,14 +276,24 @@ def compile_scenario(
     A scenario that sets ``requires_sionna_rt`` is refused with :class:`CapabilityMismatchError` on
     a host without Sionna RT. ``sionna_rt_available`` says whether the host has it; left out, the
     host is asked (see :func:`check_host_requirements`).
+
+    ``constellations`` holds the ``Constellation`` documents a scenario may name by its
+    ``constellation_ref``, beside the four the platform ships; the one a scenario names is checked
+    against its ``Satellite Node`` s and written on the plan (ADR-0015).
     """
     expanded = expand_presets(spec, presets, store=store)
     check_host_requirements(expanded, sionna_rt_available=sionna_rt_available)
     topology = ScenarioTopology(expanded)
     engine = EngineCapability(capability)
+    constellation = (
+        None
+        if expanded.constellation_ref is None
+        else resolve_constellation(expanded.constellation_ref, constellations)
+    )
 
     check_keyed_sections(expanded)
     check_structure(topology)
+    check_satellites(topology, constellation)
     for fault_id, fault in expanded.faults.items():
         expand_scope_over(fault.target_scope, topology, what=f"fault '{fault_id}' target_scope")
 
@@ -343,6 +358,7 @@ def compile_scenario(
             model_irs=model_irs,
             fallback_policies=fallback_policies(expanded),
         ),
+        constellation=constellation,
     )
     plan = plan.model_copy(
         update={"build_plan_digest": sha256_canonical(build_plan_digest_payload(plan))}

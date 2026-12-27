@@ -134,6 +134,15 @@ them. Every builder is deterministic code, so a constellation built twice has on
 A run names the constellation it was made with in `RunManifest.constellation_ref`, which is what
 `Constellation.ref` gives: `constellation_id@version`.
 
+A scenario names one of the four by that reference alone — `constellation_ref: starlink-gen1@1.0.0` —
+and declares its satellites as nodes of role `satellite` that mount `mob.orbit.v1` and claim one
+satellite each by an `orbit` (`shell_id`, `plane_index`, `satellite_index`, each counted from zero).
+The compiler finds the document among the four above when none is given to it, checks that every
+claim names a satellite the constellation has, and writes the document on the `BuildPlan`;
+`compile_scenario(..., constellations=...)` names a constellation of the host's own in the same
+way. `scenarios_examples/leo_single_pass.yaml` is the smallest complete example. A constellation
+sees a satellite from the ground only at or above its `min_elevation_deg`, 10° by default.
+
 The contracts of a constellation are reached as `wsim.contracts.Constellation`, `OrbitalShell`,
 `FeederStation` and `PARK_FEEDER_STATION`. `schemas/constellation.schema.json` is the same contract
 for a tool outside Python, as the schema of a `Twin Venue` is: each of the four presets above is a
@@ -211,3 +220,41 @@ still starts. The workbench opens the first scene of its library when its addres
 such a store that is the earlier park's scene `campus-binjiang`; until the workbench follows the
 `venue` parameter the overview sends, the rebuilt park is chosen by name in the workbench's scene
 picker.
+
+## The link parameters of the presets
+
+Each constellation serves in one band, and a copy of it may serve in another. The numbers a
+`Service Link` uses in a band are had from `service_link_parameters(constellation, band=...)` in
+`constellations.py`, which returns an `NtnLinkParameters` (from `wsim.engine_ref.ntn_channel`) with
+the source of every figure, so that a result can say what it used:
+
+| Band | Downlink / uplink | The shadowing and clutter of TR 38.811 | The terminal |
+| --- | --- | --- | --- |
+| `S` | 2 GHz / 2 GHz | tabulated (Tables 6.6.2-1 to 6.6.2-3) | handheld |
+| `Ka` | 20 GHz / 30 GHz | tabulated | VSAT |
+| `Ku` | 11 GHz / 14 GHz (an assumption) | interpolated between S and Ka on the logarithm of the frequency | VSAT (an assumption) |
+| `L` | 1.5 GHz / 1.6 GHz (an assumption) | extrapolated from S; a figure the line would take below 0 dB is held there and says so | handheld (an assumption) |
+
+`channel_provenance` says which of the three a band is: `tabulated`, `interpolated` or
+`extrapolated`, as ADR-0015 requires a result in Ku or L band to say.
+
+The antenna is the set of TR 38.821 that the preset takes it from, and `payload_source` says
+whether the report tabulates it for the preset's altitude or the preset assumes it:
+
+- `leo-1200` and `geo` take Set 1 at their own altitudes, which the report tabulates;
+- `starlink-gen1`, whose shells stand at 540 to 570 km, takes Set 1 for the orbit at 600 km, the
+  nearest tabulated altitude — an assumption, by which ADR-0015 sets the Starlink preset against
+  the 600 km cases;
+- `meo-10000` takes Set 1 for the geostationary orbit — an assumption, no set being tabulated at
+  10,000 km; that aperture makes a cell of 70 km in S band from 10,000 km, where the aperture of a
+  low orbit would make one of 770 km;
+- in L band and Ku band the aperture the set gives S band is used at the band's frequencies, with
+  the beamwidth and the gains that follow from it by TR 38.811 clause 6.4.1, and with the EIRP
+  density and the G/T of S band carried over — an assumption, marked `derived` in the source.
+
+Every satellite has 19 beams (`BEAM_COUNT`), as in the evaluation of TR 38.821 and by ADR-0015.
+`altitudes_km` lists the altitudes of the shells, each of which makes its own footprint with the
+antenna: `payload.beam_diameter_km(altitude_km)`.
+
+What the module computes and how it stands against the figures of 3GPP is in
+`docs/design/ntn-link-tier.md`.

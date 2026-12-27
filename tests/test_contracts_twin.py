@@ -377,9 +377,9 @@ def test_a_job_submitted_as_the_console_submitted_it_reads_as_it_did() -> None:
     assert restored.scenario == ScenarioSpec.model_validate(JOB_SUBMIT_BEFORE_THE_TWIN["scenario"])
     assert restored.model_dump(mode="json") == {
         **JOB_SUBMIT_BEFORE_THE_TWIN,
-        # Data Origin (ADR-0016) came later still: a scenario from before does not require
-        # Sionna RT.
-        "scenario": {**SCENARIO_BEFORE_THE_TWIN, "requires_sionna_rt": False},
+        # A scenario from before does not require Sionna RT (ADR-0016), and says nothing of it:
+        # the field is left out at its default, so the job reads as it was written.
+        "scenario": SCENARIO_BEFORE_THE_TWIN,
         "submitted_host": "dgx-spark",
         "experiment": None,
         "parent_run_id": None,
@@ -418,15 +418,18 @@ def test_an_engine_backend_is_one_of_the_two_the_platform_runs(
 
 
 def test_a_scenario_spec_is_what_it_was() -> None:
-    """A venue is described by a document of its own: nothing of it was added to a scenario. The
-    one field a scenario gained since is Data Origin's (ADR-0016), ``requires_sionna_rt``, which a
-    scenario from before has at its default."""
+    """A venue is described by a document of its own: nothing of it was added to a scenario.
+
+    Four fields were added since, each by addition and each left out of what a scenario writes
+    while it is unset — which the first assertion holds — so that a scenario written before reads
+    as it did: Data Origin's (ADR-0016) ``requires_sionna_rt``, and the satellite line's three
+    (ADR-0015): the constellation a scenario names, where its frame stands on Earth, and what
+    remains of the Carrier Doppler Shift after the terminal's compensation.
+    """
     restored = ScenarioSpec.model_validate(SCENARIO_BEFORE_THE_TWIN)
 
-    assert restored.model_dump(mode="json") == {
-        **SCENARIO_BEFORE_THE_TWIN,
-        "requires_sionna_rt": False,
-    }
+    assert restored.model_dump(mode="json") == SCENARIO_BEFORE_THE_TWIN
+    assert restored.requires_sionna_rt is False
     assert list(ScenarioSpec.model_fields) == [
         "scenario_id",
         "version",
@@ -446,6 +449,10 @@ def test_a_scenario_spec_is_what_it_was() -> None:
         "output_level",
         "base_seed",
         "requires_sionna_rt",
+        # Non-Terrestrial Networks (ADR-0015), by addition.
+        "constellation_ref",
+        "ground_origin",
+        "doppler_residual_hz",
     ]
 
 
@@ -460,6 +467,8 @@ def test_a_scenario_requires_sionna_rt_only_when_it_says_so() -> None:
     )
 
     assert requiring.requires_sionna_rt is True
+    # Set, the field is written; at its default it is left out, as the test above holds.
+    assert requiring.model_dump(mode="json")["requires_sionna_rt"] is True
     schema = schema_of("scenario_spec.schema.json")
     assert schema["properties"]["requires_sionna_rt"] == {
         "default": False,

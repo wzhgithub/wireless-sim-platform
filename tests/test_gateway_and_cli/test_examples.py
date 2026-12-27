@@ -34,6 +34,13 @@ EXPECTED: dict[str, tuple[ConfidenceLevel, int, int]] = {
     "red_blue_jamming.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 5, 3),
     # A measured trace reaches the engine through a plugin, so the run is graded hybrid.
     "measured_link_replay.yaml": (ConfidenceLevel.HYBRID_CALIBRATED, 5, 5),
+    # The first validation experiment of the satellite line (ADR-0015): one terminal, one pass of
+    # a satellite, and no traffic — it writes the curves of the pass, and sends nothing.
+    "leo_single_pass.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 0, 0),
+    # The second scenario of the satellite line: a terminal's traffic to a gateway through one
+    # Transparent Payload. The two flows send 3,400 packets; the satellite's beams sweep over the
+    # park in seconds, and the thousand-odd sent while it serves the park are delivered.
+    "leo_bent_pipe.yaml": (ConfidenceLevel.MODEL_ASSUMPTION, 3400, 1027),
 }
 # The preset bundle files each example references, as ``--preset`` arguments. A scenario that
 # references a bundle is validated and run with that bundle registered; this table names, for each

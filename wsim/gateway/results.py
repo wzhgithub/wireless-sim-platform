@@ -52,11 +52,14 @@ from wsim.contracts.gateway_api import (
     SinrSeries,
 )
 from wsim.contracts.models import ControlReplayEntry, canonical_json_bytes, sha256_bytes
+from wsim.contracts.twin import TwinFrozenModel
 from wsim.runtime.trace import (
     CONTROL_LOG_CATEGORY,
     EVENT_TRACE_CATEGORY,
     PACKET_TRACE_CATEGORY,
+    TraceEvent,
     read_control_replay_parquet,
+    read_event_trace_parquet,
     read_packet_trace_parquet,
     trace_uri,
 )
@@ -64,13 +67,19 @@ from wsim.store import SqliteArtifactStore
 
 __all__ = [
     "FileDownload",
+    "SatelliteCurveSeries",
+    "SatelliteCurvesResponse",
     "archive_file",
     "charts",
     "control_decisions_page",
     "packet_trace_page",
     "run_file_download",
+    "satellite_curves",
     "trace_download",
 ]
+
+#: ``event_kind`` of the engine events a run's satellite curves are read from (ADR-0015).
+SATELLITE_GEOMETRY_EVENT = "satellite_geometry"
 
 #: The Parquet trace categories a download route names, by the path segment the console uses.
 TRACE_ARTIFACTS: dict[str, str] = {
@@ -160,6 +169,77 @@ def charts(store: SqliteArtifactStore, manifest: RunManifest) -> RunChartsRespon
                 for record in records
                 if record.effective_sinr_db is not None and not record.delivered_hop
             ],
+        ),
+    )
+
+
+class SatelliteCurveSeries(TwinFrozenModel):
+    """The curves of one pass: what one node on the ground observed of one satellite, against time.
+
+    Each column holds one value per sample, in time order; the samples are those the engine traced
+    at every refresh of its coupling. ``carrier_doppler_shift_hz`` is the signed ``Carrier Doppler
+    Shift`` for the carrier of the node's Radio Interface on the link (ADR-0015).
+    """
+
+    node_id: str
+    satellite_node_id: str
+    sim_time_s: tuple[float, ...]
+    elevation_deg: tuple[float, ...]
+    azimuth_deg: tuple[float, ...]
+    slant_range_m: tuple[float, ...]
+    one_way_delay_s: tuple[float, ...]
+    carrier_doppler_shift_hz: tuple[float, ...]
+    visible: tuple[bool, ...]
+
+
+class SatelliteCurvesResponse(TwinFrozenModel):
+    """The curves of a run's satellite passes: one series for each pair of a node on the ground and
+    a satellite its ``Logical Link`` s reach, and the constellation the run names."""
+
+    run_id: str
+    constellation_ref: str | None
+    series: tuple[SatelliteCurveSeries, ...]
+
+
+def satellite_curves(store: SqliteArtifactStore, manifest: RunManifest) -> SatelliteCurvesResponse:
+    """The curves of the run's satellite passes, read from its event trace.
+
+    The engine traces what each node on the ground sees of each satellite it is linked to at every
+    refresh of the coupling, as ``satellite_geometry`` events; they are grouped by pair here, in
+    node and satellite order, each in time order. A run that traced none — a run on the ground —
+    is a 404, as a run without a control log is.
+    """
+    events: tuple[TraceEvent, ...] = read_event_trace_parquet(
+        _verified_trace(store, manifest, EVENT_TRACE_CATEGORY)
+    )
+    traced = [event for event in events if event.event_kind == SATELLITE_GEOMETRY_EVENT]
+    if not traced:
+        raise ResourceNotFoundError(
+            f"run run_id={manifest.run_id!r} traced the geometry of no satellite",
+            details={"run_id": manifest.run_id, "reason": "no_satellite_curves"},
+        )
+    grouped: dict[tuple[str, str], list[TraceEvent]] = {}
+    for event in sorted(traced, key=lambda event: (event.sim_time_s, event.target_id)):
+        key = (event.target_id.removeprefix("node:"), str(event.payload["satellite_node_id"]))
+        grouped.setdefault(key, []).append(event)
+    return SatelliteCurvesResponse(
+        run_id=manifest.run_id,
+        constellation_ref=manifest.constellation_ref,
+        series=tuple(
+            SatelliteCurveSeries(
+                node_id=node_id,
+                satellite_node_id=satellite_id,
+                sim_time_s=tuple(event.sim_time_s for event in events),
+                elevation_deg=tuple(float(event.payload["elevation_deg"]) for event in events),
+                azimuth_deg=tuple(float(event.payload["azimuth_deg"]) for event in events),
+                slant_range_m=tuple(float(event.payload["slant_range_m"]) for event in events),
+                one_way_delay_s=tuple(float(event.payload["one_way_delay_s"]) for event in events),
+                carrier_doppler_shift_hz=tuple(
+                    float(event.payload["carrier_doppler_shift_hz"]) for event in events
+                ),
+                visible=tuple(bool(event.payload["visible"]) for event in events),
+            )
+            for (node_id, satellite_id), events in sorted(grouped.items())
         ),
     )
 
