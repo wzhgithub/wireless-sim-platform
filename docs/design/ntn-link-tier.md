@@ -520,6 +520,115 @@ terminals stand still and change no station in either case. The record has the e
 figures run again once the appearance line is merged; the documents take the park from its builder,
 so that run needs the two commands and nothing else.
 
+### The Regenerative Payload and the Inter-Satellite Links, as built
+
+Everything below is in the engine for a constellation whose `payload` is `regenerative` alone
+(`wsim/engine_ref/inter_satellite.py`, with the links read in `ntn_link.py` and the coupling in
+`satellites.py`); a scenario on the ground or over a `Transparent Payload` gives the results and
+the run ids it gave, which the tests hold to the digests. The contracts gained the links of a
+constellation (`inter_satellite_links`: the pattern, the band, the range limit and the antenna
+gain, each with a default), the cadence of the rule on a scenario (`satellite_routing_interval_s`)
+and the payload on a run's manifest (`satellite_payload`) by addition; a document that names none
+of them writes no word of them.
+
+**The payload.** A `Satellite Node` of a regenerative constellation carries the `Base Station` on
+board. It is the end of the `Service Link` for what the stack does there: a packet sent up to it is
+judged once, where it arrives, over the service link and its channel — the beam's gain, the loss of
+TR 38.811 — and the satellite hands the packet on to its next leg, where it is judged again. Each
+leg is a hop with a record of its own and carries its own delay of propagation, so the delay of
+the path is the sum of the legs'. A flow may end at the satellite. The `Feeder Link` of a
+regenerative satellite is a radio of its own: the power and the antenna the scenario mounts on its
+`feeder` interface, the free space loss and the gases of TR 38.811, and the station at or above
+the minimum elevation in the satellite's sight — not inside its beams, which serve the ground and
+are a few tens of kilometres across. A `Transparent Payload` keeps its rule: its feeder
+transmission is the transponder's output, radiated through the beams, and it stands only while the
+station stands in one of them.
+
+**The links.** The scenario declares each `Inter-Satellite Link` as a `Logical Link` of the role
+`inter_satellite`, between the `isl` interfaces of two satellites, in both directions; the compiler
+refuses a link under a transparent payload and a link between two satellites that are not
+neighbours in the grid the owner chose (Q44) — next to one another in one plane of one shell, round
+the plane, or at one place in two planes that stand next to one another. The engine decides
+whether a link stands: only while the two satellites see each other, the Earth not between them,
+and lie within the constellation's `range_limit_km` (5,000 km by default); it is asked at each
+departure over it. The link is ideal, by the convention of the record's fourth round: no fading,
+the delay of its range, and the free space loss of TR 38.811 at the frequency of the interface that
+transmits, between two antennas of `antenna_gain_db` (40 dBi by default) that the constellation
+gives the link, pointed at its other end. Both numbers are assumptions: the links in service are
+believed to be optical, and neither their range nor their antennas are public. The links enter the
+`Interference Coupling` as the service links do — cut by sight and by band, and never by the graph
+of `Logical Link` s (ADR-0004): two satellites that do not see each other are no pair; two that do
+are judged by the pruning rules with the antennas the scenario mounts, save that a satellite hears
+the peer its link joins through the antenna the constellation gives it. A constellation that
+declares no link keeps its satellites out of one another's coupling, as before.
+
+**The rule of routing.** It is the constellation's and never a `Control Policy Plugin`'s (Q45).
+From the ephemerides alone, each satellite's next hop towards each `Feeder Station` is the first
+link of the best path over the grid at that instant:
+
+* the path with the **fewest hops** over the `Inter-Satellite Link` s;
+* among those of equal count, the one of **least delay**, the sum of its legs' delays, the last leg
+  being a `Feeder Link` the scenario declares from a satellite at which the station stands in
+  sight;
+* among those still equal, the one whose **identifiers** along the path come first — so the same
+  ephemerides give the same route whatever order the nodes were declared in.
+
+A satellite that reaches no station, directly or over the grid, carries nothing for its terminals:
+the attempt is refused with `LINK_OUTAGE` before the air, as a transparent satellite without a
+station in sight refuses it. The rule is read again at a cadence the scenario names
+(`satellite_routing_interval_s`, a second by default) and not at every slot; between two readings
+a link that has fallen is refused at the departure over it, and the table takes the other way at
+the next reading — a link cut by a fault is shown to do so in
+`tests/test_satellite/test_satellite_routing.py`. The table is the rule read at an instant, so it
+is state of the run alone; a run resumed from a checkpoint reads it again where the checkpoint
+stood, and traces what a run never interrupted traces. A terminal's view carries, for each
+satellite it is linked to, the hops and the delay of its route (`satellite_feeder_hops` and
+`satellite_route_delay_s`), and each reading of the rule is traced as a `satellite_route` event a
+satellite. A packet the other way — from a station to a terminal — takes the engine's route over
+the links the scenario declares, the regenerative satellites forwarding, as any relay's; the rule
+as the owner stated it is from each satellite to each station.
+
+### The fourth experiment, as run: the park over the two payloads
+
+The fourth experiment (ADR-0015, "Three milestones and four experiments"; Q28, Q29, Q44, Q45; the
+convention of the record's fifth round) is the second experiment's main case — the park's 25
+terminals by satellite alone, its traffic to the park's one `Feeder Station`, the policy of handover
+bound, the run of 2,260 s — over the two payloads, and with the station fed in two ways, so that
+the comparison is fair in both directions. The documents are `scenarios_examples/leo_regen/
+{transparent,regenerative}_{direct,relay}.yaml`, written from the second experiment's builder by
+`scenarios_examples/leo_regen/build.py`; `README.md` beside it says what each assumes, the budget
+and what was measured. What bears on the figures is this.
+
+* **The payload.** Over the `Transparent Payload` (`starlink-gen1@1.0.0`) the satellite serving the
+  park only amplifies and forwards: a terminal's packet is judged once, at the station, and only
+  while the satellite has the station in its beams *and a `Feeder Link` declared down to it*. Over
+  the `Regenerative Payload` (`starlink-gen1-regenerative@1.0.0`) the satellite judges the packet
+  and hands it on: down its own `Feeder Link`, or over the `Inter-Satellite Link` s when it has none.
+* **Which satellites feed the station.** A `Feeder Station` has a few antennas and serves the
+  satellites it tracks. In the *direct* cases the station is fed from the two satellites whose
+  beams pass over the park, as in the second experiment. In the *relay* cases it is fed from one
+  satellite only, plane 17, satellite 19, which stands 1,603 km west of the park during the
+  passage — 13.4° up, above the constellation's minimum elevation — with its dish aimed there; the
+  satellites serving the park have no `Feeder Link` of their own, and a packet reaches the station
+  only over three `Inter-Satellite Link` s, from plane 20 to plane 17, each 523 km long. The chain
+  is declared from plane 20 alone: `sat-2`, in plane 67, serves the park in the second passage and
+  has no `Inter-Satellite Link` either, so in the relay cases it reaches no station.
+* **The radios the regenerative cases assume.** The satellites carry a feeder dish of 40 dBi, 60°
+  wide, aimed west and down at the park's region, transmitting at 40 dBm, and radios for their
+  links at 30 GHz — the uplink half of Ka band, apart from the feeder downlink's 20 GHz — at 30 dBm
+  with the antenna the constellation gives them. These are assumptions: the feeder antenna of a
+  regenerative satellite is not public.
+
+The four runs' figures are read from the archived runs by `scenarios_examples/leo_regen/
+measures.py`, which lays them side by side.
+
+What the experiment does not measure: a `Feeder Station` far from the terminals, which the engine
+cannot place soundly (below); a link cut, for the chain declares one way only — that the traffic
+takes another way at the next reading of the rule is shown by the engine's test,
+`tests/test_satellite/test_satellite_routing.py`, and not by a full run; the packets a station
+sends down to the terminals, which the park's traffic does not have; and the other shells of the
+constellation, by the convention of the record's fourth round.
+
 ### What is assumed, and what is left
 
 * **The pattern of the beams is fixed about the nadir** for a low orbit, as TR 38.821 lays it out
@@ -543,8 +652,23 @@ so that run needs the two commands and nothing else.
   uplink and the downlink of a real link use two. The loss of a link is read at the frequency of
   the interface that transmits on it, and the antenna of a satellite at the band's representative
   frequencies as the preset derives them.
-* **A `Regenerative Payload` is not built.** A satellite of a constellation whose payload is
-  `regenerative` is a node that receives and does not forward: a packet sent to it is judged there,
-  and nothing passes on. The regenerative payload and the inter-satellite links are later work.
+* **The Regenerative Payload is built, and what it cannot show yet is a station far away.** A
+  `Feeder Station` more than some tens of kilometres from a scenario's origin has no sound place in
+  the engine: a node's place is metres in the frame of that origin, and a point carried a thousand
+  kilometres along its tangent plane stands a hundred kilometres above the ground. The fourth
+  experiment therefore feeds its station from a satellite away from the park instead of moving the
+  station (above); giving a node an Earth position of its own is a decision for the owner. A second
+  thing stands in the way of the same case over a `Transparent Payload`: the model gives a
+  transparent satellite no antenna for its `Feeder Link` but the beams that serve the ground, which
+  lie about the nadir and are a few tens of kilometres across, so a station outside them is out of
+  its reach — the path stands only while the station stands in one of them. A satellite in service
+  beams to its gateways with an antenna of its own. The `Regenerative Payload` has one, the radio
+  the scenario mounts on its `feeder` interface; whether the `Transparent Payload` is given one is
+  for the owner to decide.
+* **The antenna of an `Inter-Satellite Link` is one number.** The constellation gives each end of a
+  link a gain — 40 dBi by default, an assumption — that the link has towards its other end and
+  nothing else says; the pattern of a steerable aperture, and how far it rejects a satellite it is
+  not aimed at, are not modelled. A satellite hears the peer its link joins through that antenna,
+  and any other satellite through the antenna the scenario mounts.
 * **The twin's instant estimate** (`wsim/twin/coverage.py`) reads a propagation model that is not
   `prop.log_distance.v1` as free space; it does not take the channel of TR 38.811 yet.

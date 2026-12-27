@@ -122,7 +122,8 @@ FEEDER_SATELLITE_ELEVATION_DEG = 13.42
 
 #: The radio a ``Regenerative Payload`` carries on its ``Feeder Link``: a dish of 40 dBi, 60
 #: degrees wide, aimed west and down at the park's region, transmitting at 40 dBm in Ka band over
-#: 100 MHz, in a transmit slot of its own. An assumption (see the module's docstring).
+#: 100 MHz, free to send in every slot of a frame of ten. An assumption (see the module's
+#: docstring).
 REGENERATIVE_FEEDER_POWER_DBM = 40.0
 REGENERATIVE_FEEDER_DISH = {
     "max_gain_db": 40.0,
@@ -171,7 +172,8 @@ def _interface_of(profile: dict[str, Any], interface_id: str) -> dict[str, Any]:
 def regenerative_satellite_profile() -> NodeProfile:
     """The ``Satellite Node`` of the regenerative cases: the first experiment's service radio,
     which a satellite speaks to terminals with, and two radios of its own — one for its ``Feeder
-    Link``, one for its ``Inter-Satellite Link`` s — each transmitting in a slot of its own."""
+    Link``, one for its ``Inter-Satellite Link`` s — each free to send in every slot of its frame,
+    a link of 100 MHz being no bottleneck of the cases' traffic."""
     profile = json.loads(json.dumps(_first_experiment()["node_profiles"]["satellite"]))
     service = _interface_of(profile, "service")
     feeder = _interface_of(profile, "feeder")
@@ -181,14 +183,19 @@ def regenerative_satellite_profile() -> NodeProfile:
         "params": dict(REGENERATIVE_FEEDER_DISH),
     }
     feeder["tx_power_dbm"] = REGENERATIVE_FEEDER_POWER_DBM
-    feeder["protocol_stack"]["params"] = {"frame_duration_s": 0.01, "slots_per_frame": 10}
+    # The feeder radio may send in every slot of its frame: a link of 100 MHz is no bottleneck.
+    feeder["protocol_stack"]["params"] = {**SLOT, "tx_slots": list(range(SLOT["slots_per_frame"]))}
     isl: dict[str, Any] = {
         "interface_id": "isl",
         "band_center_hz": ISL_FREQUENCY_HZ,
         "bandwidth_hz": ISL_BANDWIDTH_HZ,
         "tx_power_dbm": ISL_POWER_DBM,
         "antenna": {"type": "ant.isotropic.v1", "version": "1.0.0", "params": {}},
-        "protocol_stack": {"type": "mac.tdma.v1", "version": "1.0.0", "params": dict(SLOT)},
+        "protocol_stack": {
+            "type": "mac.tdma.v1",
+            "version": "1.0.0",
+            "params": {**SLOT, "tx_slots": list(range(SLOT["slots_per_frame"]))},
+        },
         "channel_mode": "physical_model",
     }
     profile["interfaces"] = [service, feeder, isl]

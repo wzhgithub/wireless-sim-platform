@@ -6,10 +6,15 @@ runs for minutes, so the quality gate does not run them whole: these tests write
 again and hold them to their builder, check what each case declares against the second experiment
 whose main case they share, run each kind of case as far as the passage of the park's satellite
 with one terminal and read the path its packets took — among them what stops the transparent relay
-case, which is what the case declares and not the satellite's side of its path."""
+case, which is what the case declares and not the satellite's side of its path — hold the command
+of the measures to what a run records."""
 
 from __future__ import annotations
 
+import csv
+import json
+import subprocess
+import sys
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -20,7 +25,7 @@ import yaml
 from typer.testing import CliRunner
 
 from scenarios_examples.leo_park import build as park_build
-from scenarios_examples.leo_regen import build
+from scenarios_examples.leo_regen import build, measures
 from wsim.cli.main import app
 from wsim.compiler import compile_scenario
 from wsim.contracts import (
@@ -28,6 +33,7 @@ from wsim.contracts import (
     LinkRole,
     NodeRole,
     PacketEventRecord,
+    RunManifest,
     ScenarioSpec,
 )
 from wsim.contracts.models import BuildPlan
@@ -59,6 +65,14 @@ def terminals_of(spec: ScenarioSpec) -> dict[str, Any]:
     }
 
 
+def run_through_the_command_line(spec: ScenarioSpec, store_root: Path) -> RunManifest:
+    cut = store_root.parent / f"{spec.scenario_id}.yaml"
+    cut.write_text(yaml.safe_dump(spec.model_dump(mode="json"), sort_keys=False), encoding="utf-8")
+    result = CliRunner().invoke(app, ["run", str(cut), "--store-root", str(store_root), "--json"])
+    assert result.exit_code == 0, result.output
+    return RunManifest.model_validate_json(result.stdout)
+
+
 def one_terminal_to_the_passage(spec: ScenarioSpec) -> ScenarioSpec:
     """A case cut down to one pedestrian and as far as the passage of the park's satellite: the
     same sky, the same station and the same traffic."""
@@ -78,6 +92,38 @@ def one_terminal_to_the_passage(spec: ScenarioSpec) -> ScenarioSpec:
             },
             "traffic_flows": {
                 key: flow.model_copy(update={"stop_s": PASSAGE_S})
+                for key, flow in spec.traffic_flows.items()
+                if names(flow.src_node_id) and names(flow.dst_node_id)
+            },
+        }
+    )
+
+
+#: A short cut of a case: six seconds, before any satellite passes over the park, with four
+#: pedestrians, a vehicle and a camera — the first of each kind the case keeps.
+SHORT_CUT_TERMINALS = ("cam-00", "ped-000", "ped-008", "ped-016", "veh-00")
+SHORT_CUT_DURATION_S = 6.0
+
+
+def short_cut(spec: ScenarioSpec) -> ScenarioSpec:
+    """A case cut down to a few terminals and a few seconds: the same stations, the same sky, the
+    same traffic, and the policy bound as the case binds it."""
+    kept = set(SHORT_CUT_TERMINALS)
+
+    def names(node_id: str) -> bool:
+        return not node_id.startswith(("ped-", "veh-", "cam-")) or node_id in kept
+
+    return spec.model_copy(
+        update={
+            "duration_s": SHORT_CUT_DURATION_S,
+            "nodes": {key: node for key, node in spec.nodes.items() if names(key)},
+            "logical_links": {
+                key: link
+                for key, link in spec.logical_links.items()
+                if names(link.src_node_id) and names(link.dst_node_id)
+            },
+            "traffic_flows": {
+                key: flow.model_copy(update={"stop_s": SHORT_CUT_DURATION_S})
                 for key, flow in spec.traffic_flows.items()
                 if names(flow.src_node_id) and names(flow.dst_node_id)
             },
@@ -332,3 +378,67 @@ def test_with_the_station_over_the_park_both_payloads_deliver_the_packets_of_the
     assert set(tuple(hops) for hops in paths["regenerative"].values()) == {
         (("ped-000", "sat-1"), ("sat-1", park_build.FEEDER_STATION_ID))
     }
+
+
+# ---------------------------------------------------------------------------
+# The measures
+# ---------------------------------------------------------------------------
+
+
+def test_a_run_s_manifest_names_the_payload_it_ran_and_two_runs_with_one_seed_agree(
+    tmp_path: Path,
+) -> None:
+    for payload, fed_by in build.DOCUMENTS:
+        first = run_through_the_command_line(
+            short_cut(build.case(payload, fed_by)), tmp_path / f"{payload}-a"
+        )
+        again = run_through_the_command_line(
+            short_cut(build.case(payload, fed_by)), tmp_path / f"{payload}-b"
+        )
+
+        assert first.satellite_payload == payload
+        assert again.satellite_payload == payload
+        assert again.run_id == first.run_id
+        assert again.artifact_checksums == first.artifact_checksums
+        assert measures.measures_of_run(tmp_path / f"{payload}-b", again.run_id) == (
+            measures.measures_of_run(tmp_path / f"{payload}-a", first.run_id)
+        )
+
+
+def test_the_command_of_the_measures_gives_the_same_figures_as_a_table_as_csv_and_as_json(
+    tmp_path: Path,
+) -> None:
+    manifest = run_through_the_command_line(
+        short_cut(build.case("regenerative", "relay")), tmp_path / "store"
+    )
+    arguments = ("--store-root", str(tmp_path / "store"), manifest.run_id)
+
+    completed = subprocess.run(
+        [sys.executable, str(EXAMPLES / "leo_regen" / "measures.py"), *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    table = completed.stdout
+    (row,) = list(csv.DictReader(the_command("--csv", *arguments).splitlines()))
+    (record,) = json.loads(the_command("--json", *arguments))
+
+    assert "| Payload | regenerative |" in table
+    assert "| Mean share of time with service | 0.0000 |" in table
+    # A figure the run has none of — no packet was delivered, so there is no delay and no count
+    # of hops — is an empty cell in the CSV and null in the JSON, and never the word "None".
+    assert row == {key: ("" if value is None else str(value)) for key, value in record.items()}
+    assert record["mean_delay_ms"] is None and record["mean_hops_per_delivered_packet"] is None
+    assert row["satellite_payload"] == "regenerative"
+    assert row["inter_satellite_links"] == "True"
+    assert row["mean_hops_per_delivered_packet"] == ""
+
+
+def the_command(*arguments: str) -> str:
+    completed = subprocess.run(
+        [sys.executable, str(EXAMPLES / "leo_regen" / "measures.py"), *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return completed.stdout
