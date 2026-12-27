@@ -39,6 +39,14 @@ closed loop and a dwell — and the place of the end is computed by the engine's
 (:class:`wsim.engine_ref.primitives.WaypointMobility`), so the trace follows a terminal to where
 the run itself will find it. A link whose ends stand still is traced once, as before.
 
+The places and the mobilities of a link are a copy of the scenario's: each end's position is its
+node's ``position_m``, and its mobility the one of the node's ``Node Profile``, written as that
+profile writes it. The tracer follows the copy and never reads the node, so the two are changed
+together — and the compiler refuses a traced link whose copy differs from the node
+(:func:`wsim.compiler.semantics.check_traced_links`): one whose end is not where its node stands,
+or that holds an end still, or moves it by another route, than the node's profile does. A node
+moved in any other way than by ``mob.waypoints.v1`` cannot be traced where it stands.
+
 Determinism: the ray caster is a pure function of the geometry and the frequency. It reads no
 clock, draws no random number and uses no accelerator, so the same venue gives the same trace —
 and the same ``sha256`` — on every host. That is what lets it stand in for Sionna RT where that is

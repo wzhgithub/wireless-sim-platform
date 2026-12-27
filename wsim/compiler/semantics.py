@@ -2,14 +2,16 @@
 
 * structural invariants of nodes, interfaces, links, flows, jammers and faults;
 * the mutually exclusive ``ChannelAuthorityMode`` contract and the ``ΔPSD`` math guard — a
-  traced Radio Interface is covered by a measured asset or by a bound channel tracer, and a
-  trace a tracer computes is graded as a model's, never as a measurement;
+  traced Radio Interface is covered by a measured asset or by a bound channel tracer, a
+  trace a tracer computes is graded as a model's, never as a measurement, and each end of a
+  traced link stands where its node stands and moves as its Node Profile moves it;
 * the low-frequency ``TriggerPolicy`` whitelist;
 * minimum ``confidence_level`` grading across all inputs.
 """
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -98,6 +100,15 @@ CHANNEL_TRACER_PLUGIN_IDS: tuple[str, ...] = (
     "plugins_examples.geometry_propagation",
     "plugins_examples.sionna_rt_channel",
 )
+#: The mobility of a node that stands where the scenario places it. A traced link follows such a
+#: node without naming a mobility for its end.
+STILL_MOBILITY = "mob.static.v1"
+#: The mobility the channel tracers follow — a route and a speed — and the only one they do.
+ROUTE_MOBILITY = "mob.waypoints.v1"
+#: How far, in metres, an end of a traced link may lie from its node before the two are taken to
+#: disagree: a micrometre, far below what moves a trace and above the noise of a number written
+#: twice.
+_PLACE_TOLERANCE_M = 1e-6
 
 
 def binding_covers(binding: DataBindingEntry, node_id: str, interface_id: str) -> bool:
@@ -155,6 +166,123 @@ def channel_traced(links: Sequence[Mapping[str, Any]], mount: MountedInterface) 
     trace's."""
     return mount.spec.channel_mode is ChannelAuthorityMode.MEASURED_LOSS_TRACE and any(
         trace_covers(link, mount.node_id, mount.interface_id) for link in links
+    )
+
+
+def check_traced_links(topology: ScenarioTopology) -> None:
+    """Every link a channel tracer traces is cast from where its ends stand, so each end of a
+    traced link must be its node.
+
+    A link carries a copy of each end's place and, where the node moves, of its mobility, and the
+    tracer follows the copy and not the node. The copy is checked against the scenario: an end's
+    ``src_position_m`` or ``dst_position_m`` is the node's ``position_m``, and its
+    ``src_mobility`` or ``dst_mobility`` is the mobility of the node's ``Node Profile``, written
+    as that profile writes it and named wherever the profile moves the node, since the tracers
+    follow a route and a speed (:data:`ROUTE_MOBILITY`) and nothing else. A link that disagrees is
+    refused: a node moved or re-routed in the scenario, with its link left as it was, would
+    otherwise run on a loss cast from where the node no longer stands, and nothing would say so.
+    The two are changed together.
+
+    Through ``compile_scenario`` the links have been validated against the tracer's schema by the
+    time this is read. A node the scenario does not have is refused here, since no place can be
+    read without it; a Node Profile it does not have is left to :func:`check_structure`.
+    """
+    for instance_id, binding in sorted(topology.spec.plugin_bindings.items()):
+        if binding.plugin_id not in CHANNEL_TRACER_PLUGIN_IDS:
+            continue
+        for index, link in enumerate(_as_links(binding.params.get("links"))):
+            for end in ("src", "dst"):
+                _check_traced_end(topology, instance_id, index + 1, link, end)
+
+
+def _check_traced_end(
+    topology: ScenarioTopology,
+    instance_id: str,
+    index: int,
+    link: Mapping[str, Any],
+    end: str,
+) -> None:
+    """Refuse the ``end`` of traced link number ``index`` that is not where and as its node is."""
+    spec = topology.spec
+    node_id = link.get(f"{end}_node_id")
+    where = f"traced link {index} of plugin binding '{instance_id}'"
+    details: dict[str, Any] = {"instance_id": instance_id, "link": index, "end": end}
+    node = spec.nodes.get(str(node_id)) if isinstance(node_id, str) else None
+    if node is None:
+        raise SemanticValidationError(
+            f"{where} names {end} node {node_id!r}, which is no node of the scenario",
+            details={**details, "node_id": node_id},
+        )
+    details["node_id"] = node_id
+    placed = link.get(f"{end}_position_m")
+    if not _same_place(placed, node.position_m):
+        raise SemanticValidationError(
+            f"{where} places its {end} end '{node_id}' at {placed!r}, where node '{node_id}' does"
+            f" not stand: the node is at {list(node.position_m)!r}. A traced link is cast from"
+            f" where its ends stand, so its {end}_position_m must be the node's position_m, and"
+            " the two are moved together",
+            details={
+                **details,
+                "link_position_m": placed,
+                "node_position_m": list(node.position_m),
+            },
+        )
+    profile = topology.profile_of(str(node_id))
+    if profile is None:
+        return  # an unknown Node Profile is reported by check_structure
+    details["profile_id"] = profile.profile_id
+    details["profile_mobility"] = profile.mobility.model_dump(mode="json")
+    named = link.get(f"{end}_mobility")
+    details["link_mobility"] = dict(named) if isinstance(named, Mapping) else named
+    if named is None:
+        if profile.mobility.type == STILL_MOBILITY:
+            return
+        unfollowed = (
+            f"{where} holds its {end} end '{node_id}' still, but Node Profile"
+            f" '{profile.profile_id}' moves that node by '{profile.mobility.type}'"
+        )
+        if profile.mobility.type != ROUTE_MOBILITY:
+            raise SemanticValidationError(
+                f"{unfollowed}. The channel tracers follow a route and a speed"
+                f" ({ROUTE_MOBILITY}) and nothing else, so a link to a node moved in any other way"
+                " cannot be traced where the node stands",
+                details=details,
+            )
+        raise SemanticValidationError(
+            f"{unfollowed}: name the profile's mobility as {end}_mobility, or the trace is cast"
+            " from where the node no longer stands after the first sample",
+            details=details,
+        )
+    if not _same_mobility(named, profile.mobility):
+        raise SemanticValidationError(
+            f"{where} moves its {end} end '{node_id}' by {dict(named)!r}, which is not the"
+            f" mobility of Node Profile '{profile.profile_id}'"
+            f" ({profile.mobility.model_dump(mode='json')!r}). A traced link follows the copy it"
+            " carries and not the node, so the two are changed together",
+            details=details,
+        )
+
+
+def _same_place(placed: Any, position_m: tuple[float, float, float]) -> bool:
+    """Whether ``placed`` is the point ``position_m``, to within :data:`_PLACE_TOLERANCE_M`."""
+    if not isinstance(placed, (list, tuple)) or len(placed) != len(position_m):
+        return False
+    try:
+        return all(
+            math.isclose(float(given), stood, rel_tol=0.0, abs_tol=_PLACE_TOLERANCE_M)
+            for given, stood in zip(placed, position_m, strict=True)
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def _same_mobility(named: Mapping[str, Any], mobility: ModelSpecRef) -> bool:
+    """Whether the mobility a link names for an end is ``mobility``, as the scenario writes
+    it: the same type, the same version and the same parameters."""
+    return (
+        named.get("type") == mobility.type
+        and named.get("version") == mobility.version
+        and named.get("params", {}) == mobility.params
     )
 
 
@@ -516,7 +644,9 @@ def check_channel_authority(
     behind it as a bound ``LINK_LOSS_OR_SNR`` ``Collected Data Asset`` that covers it. A computed
     one stands behind a ``MEASURED_LOSS_TRACE`` interface as a binding of a channel tracer
     (:data:`CHANNEL_TRACER_PLUGIN_IDS`) that traces a link to it: the trace is then cast from a
-    scene, is an estimate and not a measurement, and is graded so.
+    scene, is an estimate and not a measurement, and is graded so. Before a traced link is taken
+    to cover anything, each of its ends is checked against its node (:func:`check_traced_links`):
+    a trace covers an interface only while it is cast from where that interface's node stands.
 
     Returns how many *receiving* interfaces adjudicate through measured traces, through computed
     ones and through a physical model, which is the channel evidence used to grade
@@ -534,6 +664,7 @@ def check_channel_authority(
     def labels(mounts: Sequence[MountedInterface]) -> str:
         return ", ".join(f"'{mount.node_id}/{mount.interface_id}'" for mount in mounts)
 
+    check_traced_links(topology)
     traced = traced_links(topology.spec)
     measured_mounts = [
         mount

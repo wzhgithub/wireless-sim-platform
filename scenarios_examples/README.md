@@ -75,7 +75,12 @@ run — here every 100 ms, the page's statistics window — from where each end 
 instant. The pedestrian's place comes from the route and the speed of the bundle's profile, as
 `mob.waypoints.v1` names them, computed by the engine's own waypoint mobility, so the trace
 follows A to where the run itself finds it; the buildings are the venue's own, named in the
-document, and the central building costs a wave 16 dB. The engine holds each sample until the
+document, and the central building costs a wave 16 dB. Each traced link carries a copy of where
+its ends stand and of the route the pedestrian walks — the nodes' `position_m` and the bundle's
+profile's mobility, written as the profile writes them — and the ray caster follows that copy and
+never the nodes, so the compiler refuses a link whose copy differs from its node: to move the
+pedestrian or to change its route in a scenario is to change it in the binding's links too, and
+a link that holds a walking node still is refused as well. The engine holds each sample until the
 next. A Radio Interface under `measured_loss_trace` takes the whole loss of each of its links
 from the trace, so each example gives its three profiles in that mode in place of the bundle's
 `physical_model`, and names a passthrough environment: the engine's own propagation stays out of
