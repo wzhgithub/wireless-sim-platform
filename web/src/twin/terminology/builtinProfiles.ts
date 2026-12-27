@@ -13,7 +13,9 @@
  * corrected where the table filed a word under a term whose thing it does not name (the record's
  * correction 3, U9): a blockage by a building and a propagation path are not a `Logical Link`, the
  * ratio of signal to interference and noise and a propagation loss are not the received power, and
- * the name of one term is not filed under another. `./glossary.test.ts` reads every pack against
+ * the name of one term is not filed under another. A name the glossary lists as one to avoid is
+ * left out as well, even where a subject used it for the thing: no pack files `gNB` for a base
+ * station or `UE` for a terminal. `./glossary.test.ts` reads every pack against
  * `GLOSSARY.md` itself. A pack corrected here carries a version of its own, so that it stands over
  * the copy a gateway seeded before the correction answers under the same id (`offeredProfiles`).
  *

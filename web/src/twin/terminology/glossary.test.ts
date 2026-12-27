@@ -4,11 +4,13 @@
  * from there rather than from a list of its own.
  *
  * A vocabulary maps a subject's own words onto the canonical terms, so a subject's word for a
- * base station — `gNB`, `服务站` — belongs under `Base Station` whatever the glossary asks the
- * console itself to avoid. What makes a vocabulary disagree with the glossary is a word filed
- * under a term whose thing it does not name: a blockage by a building filed as a `Logical Link`,
- * the ratio of signal to interference and noise filed as a received power, or the name of one
- * term filed under another.
+ * base station — `服务站`, `接入基站` — belongs under `Base Station`. A name the glossary lists as
+ * one to avoid is kept out of every pack, even where a subject uses it for the thing it names:
+ * `gNB` and `UE` are filed by none, since the glossary asks the console to avoid them (the
+ * record's U9). What makes a vocabulary disagree with the glossary is a word filed under a term
+ * whose thing it does not name: a blockage by a building filed as a `Logical Link`, the ratio of
+ * signal to interference and noise filed as a received power, or the name of one term filed under
+ * another.
  */
 
 import { beforeAll, describe, expect, it } from "vitest"
@@ -110,6 +112,18 @@ describe("the vocabularies the console ships, read against GLOSSARY.md", () => {
           }
         }
       }
+    },
+  )
+
+  it.each(BUILTIN_TERMINOLOGY_PROFILES.map((profile) => [profile.profile_id, profile] as const))(
+    "%s files no name the glossary says to avoid, under any term",
+    (_id, profile) => {
+      // A subject's own word for a thing is kept where it names the thing, but not when it is a
+      // name the glossary says to avoid: `gNB` and `UE` are not filed by any pack, whatever a
+      // subject calls a base station or a terminal.
+      const avoided = new Set(glossary.flatMap((term) => term.avoid.map((word) => word.trim().toLowerCase())))
+      const filed = Object.values(profile.aliases).flatMap((aliases) => aliases.map((alias) => alias.trim().toLowerCase()))
+      expect(filed.filter((alias) => avoided.has(alias))).toEqual([])
     },
   )
 
