@@ -43,5 +43,6 @@ uv run wsim experiment scenarios_examples/plain_link_sweep.json     # 运行一�
   - [0015 — 卫星通信在 Python 引擎里仿真](./docs/adr/0015-satellite-communication-is-simulated-in-the-python-engine.md)
   - [0016 — 在 Kubernetes 上用一条命令完成带 GPU 的部署](./docs/adr/0016-the-platform-is-installed-by-one-command-on-kubernetes-with-a-gpu.md)
 - 外观重构、GPU 一键部署与卫星通信评审问答（Q1–Q51，已收口，含实施顺序）：[docs/design/redesign-deploy-ntn-grill.md](./docs/design/redesign-deploy-ntn-grill.md)
+- 接入自己的控制策略模型（用模型计算的控制策略插件，在设备上批量推理）：[docs/guide/接入自己的模型.md](./docs/guide/接入自己的模型.md)
 - 参考输入：[docs/reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx](./docs/reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx)
 - 数字孪生控制台的参考页面（设计基线）：[docs/reference/twin-console/](./docs/reference/twin-console/README.md)

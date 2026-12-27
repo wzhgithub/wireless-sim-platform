@@ -318,12 +318,14 @@ JOB_SUBMIT_BEFORE_THE_TWIN: dict[str, Any] = {
 
 def test_a_run_manifest_from_before_the_twin_reads_as_it_did() -> None:
     """A run recorded without an engine backend, a venue or a statistics window was run by the
-    Python engine on a scenario alone, in windows of 100 ms — which is what it reads as now."""
+    Python engine on a scenario alone, in windows of 100 ms — which is what it reads as now. It
+    was recorded before any policy computed with a model as well, so it scheduled none."""
     restored = RunManifest.model_validate(RUN_MANIFEST_BEFORE_THE_TWIN)
 
     assert restored.engine_backend == EngineBackendKind.PYTHON_REF.value == "python_ref"
     assert restored.venue_ref is None
     assert restored.window_ms == 100
+    assert restored.model_policies == {}
     assert restored.model_dump(mode="json") == {
         **RUN_MANIFEST_AS_WRITTEN_BEFORE_THE_TWIN,
         "engine_backend": "python_ref",
@@ -332,6 +334,7 @@ def test_a_run_manifest_from_before_the_twin_reads_as_it_did() -> None:
         # Data Origin (ADR-0016) came later still: a run from before it says nothing of tracers.
         "tracers": [],
         "tracer_fallback_reasons": [],
+        "model_policies": {},
     }
 
 

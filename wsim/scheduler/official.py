@@ -10,6 +10,13 @@ The registry serves the official ``Scenario Preset`` bundles too: the ids the bu
 (``spectrum.sensing``, ``spectrum.power_control``, ``jam.reactive``, ``analyzer.delivery_stats``)
 all resolve here, so ``wsim validate`` / ``wsim run --preset`` accept any scenario that references
 one of them.
+
+A control policy's manifest is offered together with its implementation, never without it: a
+manifest alone would let a scenario compile and then finish with every decision answered by a
+fallback action — a run that looks done and was never controlled. That holds for the policy
+trained beforehand (``plugins_examples.trained_mcs``, ADR-0016) as for every other: it is listed
+in ``control_plugins`` and, since it runs through the inference pool, in ``pool_policies``, and
+its manifest is among ``official_manifests()`` for that reason.
 """
 
 from __future__ import annotations
@@ -46,6 +53,7 @@ from plugins_examples.measured_replay import MEASURED_REPLAY, MeasuredReplayPlug
 from plugins_examples.patch_antenna import DirectionalPatchAntennaPlugin
 from plugins_examples.sionna_rt_adapter import PLUGIN_ID as SIONNA_RT_CHANNEL
 from plugins_examples.sionna_rt_adapter import SionnaRtMaterializer
+from plugins_examples.trained_mcs_policy import TRAINED_MCS, TrainedMcsPolicy
 from plugins_examples.twin_algorithms import (
     MC_FM,
     RA_CTC,
@@ -119,8 +127,18 @@ def official_plugins() -> PluginCatalog:
             (REACTIVE_JAMMING, version): ReactiveJammingPolicy,
             (PER_TARGET_MARL_POWER, version): PerTargetMarlPowerPolicy,
             (HANDOVER_A3, version): HandoverA3Policy,
+            # The policy trained beforehand (ADR-0016): the copy the bridge keeps answers its
+            # fallbacks; the batches are computed by the pool's own instances, built from
+            # ``pool_policies`` below.
+            (TRAINED_MCS, version): TrainedMcsPolicy,
         },
-        pool_policies={(PER_TARGET_MARL_POWER, version): PerTargetMarlPowerPolicy},
+        pool_policies={
+            (PER_TARGET_MARL_POWER, version): PerTargetMarlPowerPolicy,
+            # Built once on every slot the pool serves the policy on, and handed there the device
+            # the host has — CUDA where PyTorch reports it, the CPU elsewhere — so that the
+            # weights go to the device once per slot and each batch is computed inside the slot.
+            (TRAINED_MCS, version): TrainedMcsPolicy,
+        },
         analyzer_factories={
             (COMPARISON_ANALYZER, version): comparison_analyzer,
             (DELIVERY_STATS, version): delivery_stats_analyzer,
