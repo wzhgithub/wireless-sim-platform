@@ -163,7 +163,20 @@ this README (which names utilities only to speak of them).
   panel it holds that carries the drawer's own name draws no heading of its own (`Panel`'s
   `unheaded`), and the Escape key is the drawer's alone while it is open — it is marked as
   handled, so the playback's own Escape stands down. Below 760 pixels of width the scene stands
-  above and the panels below. The bar above the scene is the console's own bar: the
+  above and the panels below, and the stack is taller than the window: there the document itself
+  scrolls to the tabs and the pages of the panel, by the wheel, by a key or by a touch, because the
+  console's root holds the workspace to the window's height and hides what goes past it from 760
+  pixels up alone (`min-[760px]:has-[.twin-workspace]:h-svh` and `…:overflow-hidden` in
+  `src/layout/ConsoleLayout.tsx`; the stylesheet's own condition for the narrow stack,
+  `width < 760px`, is its exact complement, so that at every width one of the two lays the screen
+  out). From 760 pixels up the document itself never scrolls: the workspace is one screen and its
+  own parts scroll. The page of the dock and the timeline, which scroll what they hold, are also
+  the containing block of what they hold (`position: relative` in `workspace.css`) — an absolutely
+  positioned element in them that has no positioned ancestor, as the visually hidden caption of
+  every table, would otherwise take the page itself as its containing block, escape their clipping
+  and stand far below the window, which made the document scrollable: a wheel over the console's
+  bar pushed the whole workspace up and left the window blank below it. The bar above the scene is
+  the console's own bar: the
   workspace claims the place of the way to the page in it (`src/layout/consoleBar.ts`) and draws
   there the place, the run, the simulation time, the engine, the load of the host and one line on
   what the scene simplifies — taken from how the scene's numbers stand (`EditStatus`) and how far

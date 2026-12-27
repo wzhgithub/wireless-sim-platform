@@ -301,6 +301,30 @@ describe("the Digital Twin in the console's layout", () => {
     }
   })
 
+  it("the shell's root gives the workspace the window's height and hides what goes past it from 760 pixels up, and below that lets the document scroll", async () => {
+    renderLayout(new FakeGateway(fakeUser()), "/twin")
+    await screen.findByRole("heading", { level: 1, name: "数字孪生工作区" }, { timeout: 8000 })
+    // The shell's root: the one box that holds the side panel and the page.
+    const root = screen.getByRole("complementary", { name: "控制台" }).parentElement
+    if (root === null) {
+      throw new Error("the shell has no root around its panel and its page")
+    }
+    expect(root.contains(screen.getByRole("main"))).toBe(true)
+    const classes = Array.from(root.classList)
+
+    // On a wide window the workspace is one screen the height of the window, and nothing of it
+    // scrolls but its own parts. Under 760 pixels the scene stands above and the panels below, and
+    // the stack is taller than the window: the document must scroll it, so the two rules that
+    // would hold the root to the window and clip the rest hold from 760 pixels up alone. The test
+    // runner lays nothing out, so the names of the root's rules are what it can prove.
+    for (const rule of ["h-svh", "overflow-hidden"]) {
+      expect(classes).toContain(`min-[760px]:has-[.twin-workspace]:${rule}`)
+      expect(classes).not.toContain(`has-[.twin-workspace]:${rule}`)
+    }
+    expect(classes).not.toContain("overflow-hidden")
+    expect(classes).toContain("min-h-svh")
+  })
+
   it("on paper, the shell leaves out its panel and its bar and gives the page the whole sheet", async () => {
     renderLayout(new FakeGateway(fakeUser()), "/jobs")
     await screen.findByRole("navigation", { name: "控制台页面" })

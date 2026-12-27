@@ -229,7 +229,13 @@
   color: var(--muted-foreground);
 }
 
+/* The page of the dock. It scrolls what it holds, and it is also the containing block of what it
+ * holds: an absolutely positioned element in it that has no positioned ancestor — the visually
+ * hidden caption every table carries — would otherwise take the page itself as its containing
+ * block, escape this page's clipping and stand far below the window, which makes the document
+ * scrollable and lets a wheel over the console's bar push the whole workspace up. */
 .twin-workspace-dock-page {
+  position: relative;
   display: flex;
   min-height: 0;
   flex: 1;
@@ -263,8 +269,10 @@
   box-shadow: none;
 }
 
-/* The timeline of the experiment is docked under the scene; a long one is scrolled inside. */
+/* The timeline of the experiment is docked under the scene; a long one is scrolled inside. As the
+ * page of the dock, it is the containing block of what it clips. */
 .twin-workspace-timeline {
+  position: relative;
   grid-area: timeline;
   max-height: 10.5rem;
   overflow: auto;
@@ -406,8 +414,12 @@
 }
 
 /* A narrow window (under 760px, as the reference page): the scene stands above, the panels
- * below, and the timeline between them. */
-@media (max-width: 759px) {
+ * below, and the timeline between them. The condition is the exact complement of the one the
+ * console's root keeps its two rules behind (width >= 760px, in src/layout/ConsoleLayout.tsx):
+ * from 760 pixels up the root holds the workspace to the window's height and hides what goes
+ * past it, and below that it does neither, so that the document scrolls this stack, which is
+ * taller than the window. */
+@media (width < 760px) {
   .twin-workspace {
     height: auto;
     min-height: 100%;

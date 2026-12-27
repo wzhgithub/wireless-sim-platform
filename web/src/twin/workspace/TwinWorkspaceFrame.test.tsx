@@ -167,11 +167,31 @@ describe("the frame of the Twin Workspace", () => {
     expect(css).toMatch(/\.twin-workspace-dock\s*\{[^}]*grid-area:\s*dock/)
     expect(css).toMatch(/\.twin-workspace-dock-page\[hidden\]\s*\{[^}]*display:\s*none/)
     // Under 760 pixels the scene stands above and the panels below, as the reference page does.
-    const narrow = css.indexOf("@media (max-width: 759px)")
+    // The condition is the exact complement of the one the console's root keeps its two rules
+    // behind (width >= 760px, in src/layout/ConsoleLayout.tsx), so that at every width exactly
+    // one of the two lays the screen out.
+    const narrow = css.indexOf("@media (width < 760px)")
     expect(narrow).toBeGreaterThanOrEqual(0)
     expect(css.slice(narrow)).toMatch(/\.twin-workspace-stage\s*\{[^}]*height:\s*58svh/)
     expect(css.slice(narrow)).toMatch(/\.twin-workspace-dock\s*\{[^}]*order:\s*3/)
     expect(css).not.toMatch(/https?:\/\//)
+  })
+
+  it("keeps the page of the dock and the timeline the containing block of what they clip, so that nothing in them makes the document taller than the window", async () => {
+    const specifier = ["node", "fs"].join(":")
+    const fs = (await import(specifier)) as { readFileSync(path: string, encoding: string): string }
+    const css = fs.readFileSync("src/twin/workspace/workspace.css", "utf8")
+    // Both scroll what they hold. An absolutely positioned element in them that has no positioned
+    // ancestor — the visually hidden caption every table carries — takes the page itself as its
+    // containing block: it escapes their clipping, stands far below the window, and the document
+    // becomes scrollable, so that a wheel over the console's bar pushes the whole workspace up
+    // and leaves the window blank below it. A container that clips is the containing block of what
+    // it holds. (The test runner lays nothing out; the photograph and the probe in a real browser
+    // are the proof, this stands as a guard on the rule.)
+    for (const selector of [".twin-workspace-dock-page", ".twin-workspace-timeline"]) {
+      const rule = new RegExp(`${selector.replace(".", "\\.")}\\s*\\{[^}]*position:\\s*relative`)
+      expect(css).toMatch(rule)
+    }
   })
 })
 

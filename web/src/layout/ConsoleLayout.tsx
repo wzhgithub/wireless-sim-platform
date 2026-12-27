@@ -187,7 +187,12 @@ function SignedInConsole({ user }: { readonly user: SignedInUser }): ReactElemen
 
   return (
     <ConsoleBarContext.Provider value={bar}>
-    <div className="flex min-h-svh bg-background has-[.twin-workspace]:h-svh has-[.twin-workspace]:overflow-hidden">
+    {/* A page that draws a scene — the Twin Workspace — is one screen the height of the window, and
+        nothing of it scrolls but its own parts. Under 760 pixels the workspace stacks its scene
+        above its panels and grows taller than the window, so the two rules that would hold the root
+        to the window and clip the rest hold from 760 pixels up alone: below that the document
+        itself scrolls the whole stack to the panels, by the wheel, by a key or by a touch. */}
+    <div className="flex min-h-svh bg-background min-[760px]:has-[.twin-workspace]:h-svh min-[760px]:has-[.twin-workspace]:overflow-hidden">
       {/* A narrow window: the panel draws over the page, and this veil closes it. */}
       {drawn && (
         <div
