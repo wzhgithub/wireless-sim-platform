@@ -389,11 +389,12 @@ def test_over_the_regenerative_payload_each_passage_reaches_a_station_fed_from_a
     none, so the terminal would stay with the satellite of the first passage. In each passage the
     satellite serving it has no ``Feeder Link`` of its own, and the rule sends its packets over
     three ``Inter-Satellite Link`` s and then down to the station — by one chain in the first
-    passage and by the other in the second — judged on each of the five legs, some of them sent
-    again when a transmission failed; the station hands each on to the core. Some of the packets
-    offered in each passage are delivered end to end, and the others are refused before the air
-    with ``LINK_OUTAGE``. The earlier fourth experiment declared the first chain alone, and its
-    second passage reached no station; this holds the repair."""
+    passage and by the other in the second — judged on each of the six legs, the station's backhaul
+    among them, some of them sent again when a transmission failed; the station hands each on to
+    the core. Some of the packets offered in each passage are delivered end to end, and the others
+    are refused before the air with ``LINK_OUTAGE``. The earlier fourth experiment declared the
+    first chain alone, and its second passage reached no station; this holds the repair. The README
+    says of this path what the run shows: six legs, judged on each."""
     store_root = tmp_path / "store"
     manifest = run_through_the_command_line(
         one_terminal_to_the_passage(build.case("regenerative", "relay"), SECOND_PASSAGE_S),
@@ -413,6 +414,19 @@ def test_over_the_regenerative_payload_each_passage_reaches_a_station_fed_from_a
     assert set(paths) == {"sat-1", "sat-2"}
     for serving, path in RELAY_PATHS.items():
         assert paths[serving] == {path}, serving
+    # The engine judges the backhaul as it judges the five legs before it: every record of a
+    # delivered packet, the station's to the core among them, carries what its transmission was
+    # received at and what it was judged by.
+    for packet_id in delivered:
+        judged = [record for record in records if record.lineage.flow_packet_id == packet_id]
+        assert len(judged) >= len(RELAY_PATHS[hops[packet_id][0][1]])
+        assert all(
+            record.rx_power_dbm is not None
+            and record.effective_sinr_db is not None
+            and record.per is not None
+            for record in judged
+        ), packet_id
+    assert "judged on each of the six radio legs" in README.read_text(encoding="utf-8")
     # Nothing that goes on the air is lost: every packet not delivered was refused before the air,
     # while no beam held the terminal.
     lost = {record.lineage.flow_packet_id for record in records} - delivered

@@ -119,6 +119,14 @@ ships and with seed 42, on the same machine and with nothing else running, gave 
 | `transparent_relay.yaml` | 855.1 s | 4.79 GB | yes (1,200 s, 8 GB) |
 | `regenerative_relay.yaml` | 1,185.9 s | 7.20 GB | yes, by 14 s of the 1,200 s |
 
+The two regenerative cases pass the budget by 0.6 and 1.2 percent of its time, and wall time on one
+machine varies by about as much from run to run: two repeats of the transparent direct case, each
+on the same machine with nothing else of the platform running, took 870.1 s and 867.4 s against the
+878.4 s recorded, and the later gave the record's measures to every digit. A repeat of either
+regenerative case can therefore land over the 1,200 s, and on any machine slower than this one
+both do. The four runs recorded here are the reference for the budget: a repeat is read against
+them, and not against the edge of the budget.
+
 The regenerative cases cost 1.4 times the transparent ones, for a regenerative satellite carries
 three radios where a transparent one carries two, and the coupling is rebuilt over every pair of
 them ten times a second. Beside them, the same four cases on the park before it was rebuilt, with
@@ -197,7 +205,9 @@ What the comparison says, under the assumptions above:
   Payload` no packet goes on the air; the reason is set out below. Over the `Regenerative Payload`
   the same 479 — the same 304 and 175 the direct cases deliver — travel six legs each, the
   terminal's uplink, three `Inter-Satellite Link` s, the `Feeder Link` of about 1,600 km and the
-  station's backhaul, and are judged on each of the five radio legs. The 175 of the second passage
+  station's backhaul, and are judged on each of the six radio legs: the engine judges the backhaul
+  as it judges the five before it, every record of a delivered packet carrying the power, the
+  effective SINR and the error probability of its transmission. The 175 of the second passage
   were refused before the air in the experiment as it was first written, for `sat-2` had no
   `Inter-Satellite Link`; given its chain, it carries them as `sat-1` carries the first passage's.
 * **The links between satellites carry every transmission without a failure, and the `Feeder Link`
