@@ -6,7 +6,8 @@
 # packet is judged at the satellite and again on its Feeder Link down to the station.
 #
 # This document is written by scenarios_examples/leo_regen/build.py from the second experiment's
-# main case. Write it again from the repository root, and change it there and not here:
+# main case, on the park as it was rebuilt. Write it again from the repository root, and change it
+# there and not here:
 #   uv run python -m scenarios_examples.leo_regen.build
 #
 # What is assumed, and the budget, are set out in that module and in the README beside it.
@@ -115,26 +116,119 @@ node_profiles:
       per_table_ref: null
       channel_mode: physical_model
       extra_protocol_stacks: []
-  bj-pedestrian:
-    profile_id: bj-pedestrian
-    role: terminal
+    - interface_id: rf1
+      band_center_hz: 5740000000.0
+      bandwidth_hz: 20000000.0
+      tx_power_dbm: 30.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 30.0, beamwidth_3db_deg: 6.0, front_to_back_db: 30.0, pointing_az_deg: 102.184, pointing_el_deg: 26.558}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params:
+          frame_duration_s: 0.00072
+          slots_per_frame: 1
+          tx_slots: [0]
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-core:
+    profile_id: bj-core
+    role: gateway
     mobility:
       type: mob.static.v1
       version: 1.0.0
       params: {}
     interfaces:
     - interface_id: rf0
-      band_center_hz: 12000000000.0
-      bandwidth_hz: 250000000.0
-      tx_power_dbm: 33.0
+      band_center_hz: 5740000000.0
+      bandwidth_hz: 20000000.0
+      tx_power_dbm: 0.0
       antenna:
-        type: ant.directional.v1
+        type: ant.isotropic.v1
         version: 1.0.0
-        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+        params: {}
       protocol_stack:
         type: mac.tdma.v1
         version: 1.0.0
-        params: {frame_duration_s: 0.2, slots_per_frame: 256}
+        params:
+          frame_duration_s: 0.00072
+          slots_per_frame: 1
+          tx_slots: []
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+    - interface_id: rf1
+      band_center_hz: 5765000000.0
+      bandwidth_hz: 20000000.0
+      tx_power_dbm: 0.0
+      antenna:
+        type: ant.isotropic.v1
+        version: 1.0.0
+        params: {}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params:
+          frame_duration_s: 0.00072
+          slots_per_frame: 1
+          tx_slots: []
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+    - interface_id: rf2
+      band_center_hz: 5790000000.0
+      bandwidth_hz: 20000000.0
+      tx_power_dbm: 0.0
+      antenna:
+        type: ant.isotropic.v1
+        version: 1.0.0
+        params: {}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params:
+          frame_duration_s: 0.00072
+          slots_per_frame: 1
+          tx_slots: []
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+    - interface_id: rf3
+      band_center_hz: 5815000000.0
+      bandwidth_hz: 20000000.0
+      tx_power_dbm: 0.0
+      antenna:
+        type: ant.isotropic.v1
+        version: 1.0.0
+        params: {}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params:
+          frame_duration_s: 0.00072
+          slots_per_frame: 1
+          tx_slots: []
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+    - interface_id: rf4
+      band_center_hz: 5840000000.0
+      bandwidth_hz: 20000000.0
+      tx_power_dbm: 0.0
+      antenna:
+        type: ant.isotropic.v1
+        version: 1.0.0
+        params: {}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params:
+          frame_duration_s: 0.00072
+          slots_per_frame: 1
+          tx_slots: []
       per_table_ref: null
       channel_mode: physical_model
       extra_protocol_stacks: []
@@ -157,18 +251,49 @@ node_profiles:
       protocol_stack:
         type: mac.tdma.v1
         version: 1.0.0
-        params: {frame_duration_s: 0.2, slots_per_frame: 256}
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
       per_table_ref: null
       channel_mode: physical_model
       extra_protocol_stacks: []
-  bj-vehicle-east:
-    profile_id: bj-vehicle-east
+  bj-pedestrian-000:
+    profile_id: bj-pedestrian-000
     role: terminal
     mobility:
-      type: mob.linear.v1
+      type: mob.waypoints.v1
       version: 1.0.0
       params:
-        velocity_mps: [8.333, 0.0, 0.0]
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [0.0, -84.426, 0.0]
+        - [-0.119, -85.332, 0.0]
+        - [-0.469, -86.176, 0.0]
+        - [-1.025, -86.901, 0.0]
+        - [-1.75, -87.457, 0.0]
+        - [-2.594, -87.807, 0.0]
+        - [-3.5, -87.926, 0.0]
+        - [-130.5, -87.926, 0.0]
+        - [-131.406, -87.807, 0.0]
+        - [-132.25, -87.457, 0.0]
+        - [-132.975, -86.901, 0.0]
+        - [-133.531, -86.176, 0.0]
+        - [-133.881, -85.332, 0.0]
+        - [-134.0, -84.426, 0.0]
+        - [-134.0, 26.574, 0.0]
+        - [-133.881, 27.48, 0.0]
+        - [-133.531, 28.324, 0.0]
+        - [-132.975, 29.049, 0.0]
+        - [-132.25, 29.605, 0.0]
+        - [-131.406, 29.955, 0.0]
+        - [-130.5, 30.074, 0.0]
+        - [-3.5, 30.074, 0.0]
+        - [-2.594, 29.955, 0.0]
+        - [-1.75, 29.605, 0.0]
+        - [-1.025, 29.049, 0.0]
+        - [-0.469, 28.324, 0.0]
+        - [-0.119, 27.48, 0.0]
+        - [0.0, 26.574, 0.0]
+        speed_mps: 1.155
+        closed_loop: true
     interfaces:
     - interface_id: rf0
       band_center_hz: 12000000000.0
@@ -181,18 +306,49 @@ node_profiles:
       protocol_stack:
         type: mac.tdma.v1
         version: 1.0.0
-        params: {frame_duration_s: 0.2, slots_per_frame: 256}
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
       per_table_ref: null
       channel_mode: physical_model
       extra_protocol_stacks: []
-  bj-vehicle-west:
-    profile_id: bj-vehicle-west
+  bj-pedestrian-010:
+    profile_id: bj-pedestrian-010
     role: terminal
     mobility:
-      type: mob.linear.v1
+      type: mob.waypoints.v1
       version: 1.0.0
       params:
-        velocity_mps: [-8.333, 0.0, 0.0]
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [-103.752, 0.0, 0.0]
+        - [-104.658, -0.119, 0.0]
+        - [-105.502, -0.469, 0.0]
+        - [-106.227, -1.025, 0.0]
+        - [-106.783, -1.75, 0.0]
+        - [-107.133, -2.594, 0.0]
+        - [-107.252, -3.5, 0.0]
+        - [-107.252, -114.5, 0.0]
+        - [-107.133, -115.406, 0.0]
+        - [-106.783, -116.25, 0.0]
+        - [-106.227, -116.975, 0.0]
+        - [-105.502, -117.531, 0.0]
+        - [-104.658, -117.881, 0.0]
+        - [-103.752, -118.0, 0.0]
+        - [23.248, -118.0, 0.0]
+        - [24.154, -117.881, 0.0]
+        - [24.998, -117.531, 0.0]
+        - [25.723, -116.975, 0.0]
+        - [26.279, -116.25, 0.0]
+        - [26.629, -115.406, 0.0]
+        - [26.748, -114.5, 0.0]
+        - [26.748, -3.5, 0.0]
+        - [26.629, -2.594, 0.0]
+        - [26.279, -1.75, 0.0]
+        - [25.723, -1.025, 0.0]
+        - [24.998, -0.469, 0.0]
+        - [24.154, -0.119, 0.0]
+        - [23.248, 0.0, 0.0]
+        speed_mps: 1.588
+        closed_loop: true
     interfaces:
     - interface_id: rf0
       band_center_hz: 12000000000.0
@@ -205,17 +361,49 @@ node_profiles:
       protocol_stack:
         type: mac.tdma.v1
         version: 1.0.0
-        params: {frame_duration_s: 0.2, slots_per_frame: 256}
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
       per_table_ref: null
       channel_mode: physical_model
       extra_protocol_stacks: []
-  bj-vehicle-standing:
-    profile_id: bj-vehicle-standing
+  bj-pedestrian-020:
+    profile_id: bj-pedestrian-020
     role: terminal
     mobility:
-      type: mob.static.v1
+      type: mob.waypoints.v1
       version: 1.0.0
-      params: {}
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [62.96, 0.0, 0.0]
+        - [63.866, 0.119, 0.0]
+        - [64.71, 0.469, 0.0]
+        - [65.435, 1.025, 0.0]
+        - [65.991, 1.75, 0.0]
+        - [66.341, 2.594, 0.0]
+        - [66.46, 3.5, 0.0]
+        - [66.46, 114.5, 0.0]
+        - [66.341, 115.406, 0.0]
+        - [65.991, 116.25, 0.0]
+        - [65.435, 116.975, 0.0]
+        - [64.71, 117.531, 0.0]
+        - [63.866, 117.881, 0.0]
+        - [62.96, 118.0, 0.0]
+        - [-64.04, 118.0, 0.0]
+        - [-64.946, 117.881, 0.0]
+        - [-65.79, 117.531, 0.0]
+        - [-66.515, 116.975, 0.0]
+        - [-67.071, 116.25, 0.0]
+        - [-67.421, 115.406, 0.0]
+        - [-67.54, 114.5, 0.0]
+        - [-67.54, 3.5, 0.0]
+        - [-67.421, 2.594, 0.0]
+        - [-67.071, 1.75, 0.0]
+        - [-66.515, 1.025, 0.0]
+        - [-65.79, 0.469, 0.0]
+        - [-64.946, 0.119, 0.0]
+        - [-64.04, 0.0, 0.0]
+        speed_mps: 1.696
+        closed_loop: true
     interfaces:
     - interface_id: rf0
       band_center_hz: 12000000000.0
@@ -228,7 +416,887 @@ node_profiles:
       protocol_stack:
         type: mac.tdma.v1
         version: 1.0.0
-        params: {frame_duration_s: 0.2, slots_per_frame: 256}
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-030:
+    profile_id: bj-pedestrian-030
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [0.0, -91.664, 0.0]
+        - [0.119, -92.57, 0.0]
+        - [0.469, -93.414, 0.0]
+        - [1.025, -94.139, 0.0]
+        - [1.75, -94.695, 0.0]
+        - [2.594, -95.045, 0.0]
+        - [3.5, -95.164, 0.0]
+        - [130.5, -95.164, 0.0]
+        - [131.406, -95.045, 0.0]
+        - [132.25, -94.695, 0.0]
+        - [132.975, -94.139, 0.0]
+        - [133.531, -93.414, 0.0]
+        - [133.881, -92.57, 0.0]
+        - [134.0, -91.664, 0.0]
+        - [134.0, 19.336, 0.0]
+        - [133.881, 20.242, 0.0]
+        - [133.531, 21.086, 0.0]
+        - [132.975, 21.811, 0.0]
+        - [132.25, 22.367, 0.0]
+        - [131.406, 22.717, 0.0]
+        - [130.5, 22.836, 0.0]
+        - [3.5, 22.836, 0.0]
+        - [2.594, 22.717, 0.0]
+        - [1.75, 22.367, 0.0]
+        - [1.025, 21.811, 0.0]
+        - [0.469, 21.086, 0.0]
+        - [0.119, 20.242, 0.0]
+        - [0.0, 19.336, 0.0]
+        speed_mps: 1.404
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-040:
+    profile_id: bj-pedestrian-040
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [103.527, 0.0, 0.0]
+        - [104.433, -0.119, 0.0]
+        - [105.277, -0.469, 0.0]
+        - [106.002, -1.025, 0.0]
+        - [106.558, -1.75, 0.0]
+        - [106.908, -2.594, 0.0]
+        - [107.027, -3.5, 0.0]
+        - [107.027, -114.5, 0.0]
+        - [106.908, -115.406, 0.0]
+        - [106.558, -116.25, 0.0]
+        - [106.002, -116.975, 0.0]
+        - [105.277, -117.531, 0.0]
+        - [104.433, -117.881, 0.0]
+        - [103.527, -118.0, 0.0]
+        - [-23.473, -118.0, 0.0]
+        - [-24.379, -117.881, 0.0]
+        - [-25.223, -117.531, 0.0]
+        - [-25.948, -116.975, 0.0]
+        - [-26.504, -116.25, 0.0]
+        - [-26.854, -115.406, 0.0]
+        - [-26.973, -114.5, 0.0]
+        - [-26.973, -3.5, 0.0]
+        - [-26.854, -2.594, 0.0]
+        - [-26.504, -1.75, 0.0]
+        - [-25.948, -1.025, 0.0]
+        - [-25.223, -0.469, 0.0]
+        - [-24.379, -0.119, 0.0]
+        - [-23.473, 0.0, 0.0]
+        speed_mps: 1.02
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-050:
+    profile_id: bj-pedestrian-050
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [-50.027, 0.0, 0.0]
+        - [-50.933, 0.119, 0.0]
+        - [-51.777, 0.469, 0.0]
+        - [-52.502, 1.025, 0.0]
+        - [-53.058, 1.75, 0.0]
+        - [-53.408, 2.594, 0.0]
+        - [-53.527, 3.5, 0.0]
+        - [-53.527, 114.5, 0.0]
+        - [-53.408, 115.406, 0.0]
+        - [-53.058, 116.25, 0.0]
+        - [-52.502, 116.975, 0.0]
+        - [-51.777, 117.531, 0.0]
+        - [-50.933, 117.881, 0.0]
+        - [-50.027, 118.0, 0.0]
+        - [76.973, 118.0, 0.0]
+        - [77.879, 117.881, 0.0]
+        - [78.723, 117.531, 0.0]
+        - [79.448, 116.975, 0.0]
+        - [80.004, 116.25, 0.0]
+        - [80.354, 115.406, 0.0]
+        - [80.473, 114.5, 0.0]
+        - [80.473, 3.5, 0.0]
+        - [80.354, 2.594, 0.0]
+        - [80.004, 1.75, 0.0]
+        - [79.448, 1.025, 0.0]
+        - [78.723, 0.469, 0.0]
+        - [77.879, 0.119, 0.0]
+        - [76.973, 0.0, 0.0]
+        speed_mps: 1.49
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-060:
+    profile_id: bj-pedestrian-060
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [0.0, -72.628, 0.0]
+        - [-0.119, -73.534, 0.0]
+        - [-0.469, -74.378, 0.0]
+        - [-1.025, -75.103, 0.0]
+        - [-1.75, -75.659, 0.0]
+        - [-2.594, -76.009, 0.0]
+        - [-3.5, -76.128, 0.0]
+        - [-130.5, -76.128, 0.0]
+        - [-131.406, -76.009, 0.0]
+        - [-132.25, -75.659, 0.0]
+        - [-132.975, -75.103, 0.0]
+        - [-133.531, -74.378, 0.0]
+        - [-133.881, -73.534, 0.0]
+        - [-134.0, -72.628, 0.0]
+        - [-134.0, 38.372, 0.0]
+        - [-133.881, 39.278, 0.0]
+        - [-133.531, 40.122, 0.0]
+        - [-132.975, 40.847, 0.0]
+        - [-132.25, 41.403, 0.0]
+        - [-131.406, 41.753, 0.0]
+        - [-130.5, 41.872, 0.0]
+        - [-3.5, 41.872, 0.0]
+        - [-2.594, 41.753, 0.0]
+        - [-1.75, 41.403, 0.0]
+        - [-1.025, 40.847, 0.0]
+        - [-0.469, 40.122, 0.0]
+        - [-0.119, 39.278, 0.0]
+        - [0.0, 38.372, 0.0]
+        speed_mps: 1.745
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-070:
+    profile_id: bj-pedestrian-070
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [0.0, 17.258, 0.0]
+        - [-0.119, 18.164, 0.0]
+        - [-0.469, 19.008, 0.0]
+        - [-1.025, 19.733, 0.0]
+        - [-1.75, 20.289, 0.0]
+        - [-2.594, 20.639, 0.0]
+        - [-3.5, 20.758, 0.0]
+        - [-130.5, 20.758, 0.0]
+        - [-131.406, 20.639, 0.0]
+        - [-132.25, 20.289, 0.0]
+        - [-132.975, 19.733, 0.0]
+        - [-133.531, 19.008, 0.0]
+        - [-133.881, 18.164, 0.0]
+        - [-134.0, 17.258, 0.0]
+        - [-134.0, -93.742, 0.0]
+        - [-133.881, -94.648, 0.0]
+        - [-133.531, -95.492, 0.0]
+        - [-132.975, -96.217, 0.0]
+        - [-132.25, -96.773, 0.0]
+        - [-131.406, -97.123, 0.0]
+        - [-130.5, -97.242, 0.0]
+        - [-3.5, -97.242, 0.0]
+        - [-2.594, -97.123, 0.0]
+        - [-1.75, -96.773, 0.0]
+        - [-1.025, -96.217, 0.0]
+        - [-0.469, -95.492, 0.0]
+        - [-0.119, -94.648, 0.0]
+        - [0.0, -93.742, 0.0]
+        speed_mps: 1.536
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-080:
+    profile_id: bj-pedestrian-080
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [64.35, 0.0, 0.0]
+        - [65.256, 0.119, 0.0]
+        - [66.1, 0.469, 0.0]
+        - [66.825, 1.025, 0.0]
+        - [67.381, 1.75, 0.0]
+        - [67.731, 2.594, 0.0]
+        - [67.85, 3.5, 0.0]
+        - [67.85, 114.5, 0.0]
+        - [67.731, 115.406, 0.0]
+        - [67.381, 116.25, 0.0]
+        - [66.825, 116.975, 0.0]
+        - [66.1, 117.531, 0.0]
+        - [65.256, 117.881, 0.0]
+        - [64.35, 118.0, 0.0]
+        - [-62.65, 118.0, 0.0]
+        - [-63.556, 117.881, 0.0]
+        - [-64.4, 117.531, 0.0]
+        - [-65.125, 116.975, 0.0]
+        - [-65.681, 116.25, 0.0]
+        - [-66.031, 115.406, 0.0]
+        - [-66.15, 114.5, 0.0]
+        - [-66.15, 3.5, 0.0]
+        - [-66.031, 2.594, 0.0]
+        - [-65.681, 1.75, 0.0]
+        - [-65.125, 1.025, 0.0]
+        - [-64.4, 0.469, 0.0]
+        - [-63.556, 0.119, 0.0]
+        - [-62.65, 0.0, 0.0]
+        speed_mps: 1.637
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-090:
+    profile_id: bj-pedestrian-090
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [0.0, -95.481, 0.0]
+        - [0.119, -96.387, 0.0]
+        - [0.469, -97.231, 0.0]
+        - [1.025, -97.956, 0.0]
+        - [1.75, -98.512, 0.0]
+        - [2.594, -98.862, 0.0]
+        - [3.5, -98.981, 0.0]
+        - [130.5, -98.981, 0.0]
+        - [131.406, -98.862, 0.0]
+        - [132.25, -98.512, 0.0]
+        - [132.975, -97.956, 0.0]
+        - [133.531, -97.231, 0.0]
+        - [133.881, -96.387, 0.0]
+        - [134.0, -95.481, 0.0]
+        - [134.0, 15.519, 0.0]
+        - [133.881, 16.425, 0.0]
+        - [133.531, 17.269, 0.0]
+        - [132.975, 17.994, 0.0]
+        - [132.25, 18.55, 0.0]
+        - [131.406, 18.9, 0.0]
+        - [130.5, 19.019, 0.0]
+        - [3.5, 19.019, 0.0]
+        - [2.594, 18.9, 0.0]
+        - [1.75, 18.55, 0.0]
+        - [1.025, 17.994, 0.0]
+        - [0.469, 17.269, 0.0]
+        - [0.119, 16.425, 0.0]
+        - [0.0, 15.519, 0.0]
+        speed_mps: 1.471
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-100:
+    profile_id: bj-pedestrian-100
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [118.153, 0.0, 0.0]
+        - [119.059, -0.119, 0.0]
+        - [119.903, -0.469, 0.0]
+        - [120.628, -1.025, 0.0]
+        - [121.184, -1.75, 0.0]
+        - [121.534, -2.594, 0.0]
+        - [121.653, -3.5, 0.0]
+        - [121.653, -114.5, 0.0]
+        - [121.534, -115.406, 0.0]
+        - [121.184, -116.25, 0.0]
+        - [120.628, -116.975, 0.0]
+        - [119.903, -117.531, 0.0]
+        - [119.059, -117.881, 0.0]
+        - [118.153, -118.0, 0.0]
+        - [-8.847, -118.0, 0.0]
+        - [-9.753, -117.881, 0.0]
+        - [-10.597, -117.531, 0.0]
+        - [-11.322, -116.975, 0.0]
+        - [-11.878, -116.25, 0.0]
+        - [-12.228, -115.406, 0.0]
+        - [-12.347, -114.5, 0.0]
+        - [-12.347, -3.5, 0.0]
+        - [-12.228, -2.594, 0.0]
+        - [-11.878, -1.75, 0.0]
+        - [-11.322, -1.025, 0.0]
+        - [-10.597, -0.469, 0.0]
+        - [-9.753, -0.119, 0.0]
+        - [-8.847, 0.0, 0.0]
+        speed_mps: 1.738
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-110:
+    profile_id: bj-pedestrian-110
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [-42.199, 0.0, 0.0]
+        - [-43.105, 0.119, 0.0]
+        - [-43.949, 0.469, 0.0]
+        - [-44.674, 1.025, 0.0]
+        - [-45.23, 1.75, 0.0]
+        - [-45.58, 2.594, 0.0]
+        - [-45.699, 3.5, 0.0]
+        - [-45.699, 114.5, 0.0]
+        - [-45.58, 115.406, 0.0]
+        - [-45.23, 116.25, 0.0]
+        - [-44.674, 116.975, 0.0]
+        - [-43.949, 117.531, 0.0]
+        - [-43.105, 117.881, 0.0]
+        - [-42.199, 118.0, 0.0]
+        - [84.801, 118.0, 0.0]
+        - [85.707, 117.881, 0.0]
+        - [86.551, 117.531, 0.0]
+        - [87.276, 116.975, 0.0]
+        - [87.832, 116.25, 0.0]
+        - [88.182, 115.406, 0.0]
+        - [88.301, 114.5, 0.0]
+        - [88.301, 3.5, 0.0]
+        - [88.182, 2.594, 0.0]
+        - [87.832, 1.75, 0.0]
+        - [87.276, 1.025, 0.0]
+        - [86.551, 0.469, 0.0]
+        - [85.707, 0.119, 0.0]
+        - [84.801, 0.0, 0.0]
+        speed_mps: 1.118
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-120:
+    profile_id: bj-pedestrian-120
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [0.0, -133.037, 0.0]
+        - [-0.119, -133.943, 0.0]
+        - [-0.469, -134.787, 0.0]
+        - [-1.025, -135.512, 0.0]
+        - [-1.75, -136.068, 0.0]
+        - [-2.594, -136.418, 0.0]
+        - [-3.5, -136.537, 0.0]
+        - [-290.5, -136.537, 0.0]
+        - [-291.406, -136.418, 0.0]
+        - [-292.25, -136.068, 0.0]
+        - [-292.975, -135.512, 0.0]
+        - [-293.531, -134.787, 0.0]
+        - [-293.881, -133.943, 0.0]
+        - [-294.0, -133.037, 0.0]
+        - [-294.0, 121.963, 0.0]
+        - [-293.881, 122.869, 0.0]
+        - [-293.531, 123.713, 0.0]
+        - [-292.975, 124.438, 0.0]
+        - [-292.25, 124.994, 0.0]
+        - [-291.406, 125.344, 0.0]
+        - [-290.5, 125.463, 0.0]
+        - [-3.5, 125.463, 0.0]
+        - [-2.594, 125.344, 0.0]
+        - [-1.75, 124.994, 0.0]
+        - [-1.025, 124.438, 0.0]
+        - [-0.469, 123.713, 0.0]
+        - [-0.119, 122.869, 0.0]
+        - [0.0, 121.963, 0.0]
+        speed_mps: 1.121
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-130:
+    profile_id: bj-pedestrian-130
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [0.0, 35.149, 0.0]
+        - [-0.119, 36.055, 0.0]
+        - [-0.469, 36.899, 0.0]
+        - [-1.025, 37.624, 0.0]
+        - [-1.75, 38.18, 0.0]
+        - [-2.594, 38.53, 0.0]
+        - [-3.5, 38.649, 0.0]
+        - [-290.5, 38.649, 0.0]
+        - [-291.406, 38.53, 0.0]
+        - [-292.25, 38.18, 0.0]
+        - [-292.975, 37.624, 0.0]
+        - [-293.531, 36.899, 0.0]
+        - [-293.881, 36.055, 0.0]
+        - [-294.0, 35.149, 0.0]
+        - [-294.0, -219.851, 0.0]
+        - [-293.881, -220.757, 0.0]
+        - [-293.531, -221.601, 0.0]
+        - [-292.975, -222.326, 0.0]
+        - [-292.25, -222.882, 0.0]
+        - [-291.406, -223.232, 0.0]
+        - [-290.5, -223.351, 0.0]
+        - [-3.5, -223.351, 0.0]
+        - [-2.594, -223.232, 0.0]
+        - [-1.75, -222.882, 0.0]
+        - [-1.025, -222.326, 0.0]
+        - [-0.469, -221.601, 0.0]
+        - [-0.119, -220.757, 0.0]
+        - [0.0, -219.851, 0.0]
+        speed_mps: 1.295
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-pedestrian-140:
+    profile_id: bj-pedestrian-140
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [33.825, 0.0, 0.0]
+        - [34.731, 0.119, 0.0]
+        - [35.575, 0.469, 0.0]
+        - [36.3, 1.025, 0.0]
+        - [36.856, 1.75, 0.0]
+        - [37.206, 2.594, 0.0]
+        - [37.325, 3.5, 0.0]
+        - [37.325, 258.5, 0.0]
+        - [37.206, 259.406, 0.0]
+        - [36.856, 260.25, 0.0]
+        - [36.3, 260.975, 0.0]
+        - [35.575, 261.531, 0.0]
+        - [34.731, 261.881, 0.0]
+        - [33.825, 262.0, 0.0]
+        - [-253.175, 262.0, 0.0]
+        - [-254.081, 261.881, 0.0]
+        - [-254.925, 261.531, 0.0]
+        - [-255.65, 260.975, 0.0]
+        - [-256.206, 260.25, 0.0]
+        - [-256.556, 259.406, 0.0]
+        - [-256.675, 258.5, 0.0]
+        - [-256.675, 3.5, 0.0]
+        - [-256.556, 2.594, 0.0]
+        - [-256.206, 1.75, 0.0]
+        - [-255.65, 1.025, 0.0]
+        - [-254.925, 0.469, 0.0]
+        - [-254.081, 0.119, 0.0]
+        - [-253.175, 0.0, 0.0]
+        speed_mps: 1.684
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-vehicle-00:
+    profile_id: bj-vehicle-00
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [0.0, -443.099, 0.0]
+        - [-0.416, -446.257, 0.0]
+        - [-1.634, -449.199, 0.0]
+        - [-3.573, -451.726, 0.0]
+        - [-6.1, -453.665, 0.0]
+        - [-9.042, -454.883, 0.0]
+        - [-12.2, -455.299, 0.0]
+        - [-792.2, -455.299, 0.0]
+        - [-795.358, -454.883, 0.0]
+        - [-798.3, -453.665, 0.0]
+        - [-800.827, -451.726, 0.0]
+        - [-802.766, -449.199, 0.0]
+        - [-803.984, -446.257, 0.0]
+        - [-804.4, -443.099, 0.0]
+        - [-804.4, 112.901, 0.0]
+        - [-803.984, 116.059, 0.0]
+        - [-802.766, 119.001, 0.0]
+        - [-800.827, 121.528, 0.0]
+        - [-798.3, 123.467, 0.0]
+        - [-795.358, 124.685, 0.0]
+        - [-792.2, 125.101, 0.0]
+        - [-12.2, 125.101, 0.0]
+        - [-9.042, 124.685, 0.0]
+        - [-6.1, 123.467, 0.0]
+        - [-3.573, 121.528, 0.0]
+        - [-1.634, 119.001, 0.0]
+        - [-0.416, 116.059, 0.0]
+        - [0.0, 112.901, 0.0]
+        speed_mps: 8.235
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-vehicle-10:
+    profile_id: bj-vehicle-10
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [0.0, 184.273, 0.0]
+        - [0.532, 188.311, 0.0]
+        - [2.09, 192.073, 0.0]
+        - [4.569, 195.304, 0.0]
+        - [7.8, 197.783, 0.0]
+        - [11.562, 199.341, 0.0]
+        - [15.6, 199.873, 0.0]
+        - [475.6, 199.873, 0.0]
+        - [479.638, 199.341, 0.0]
+        - [483.4, 197.783, 0.0]
+        - [486.631, 195.304, 0.0]
+        - [489.11, 192.073, 0.0]
+        - [490.668, 188.311, 0.0]
+        - [491.2, 184.273, 0.0]
+        - [491.2, -83.727, 0.0]
+        - [490.668, -87.765, 0.0]
+        - [489.11, -91.527, 0.0]
+        - [486.631, -94.758, 0.0]
+        - [483.4, -97.237, 0.0]
+        - [479.638, -98.795, 0.0]
+        - [475.6, -99.327, 0.0]
+        - [15.6, -99.327, 0.0]
+        - [11.562, -98.795, 0.0]
+        - [7.8, -97.237, 0.0]
+        - [4.569, -94.758, 0.0]
+        - [2.09, -91.527, 0.0]
+        - [0.532, -87.765, 0.0]
+        - [0.0, -83.727, 0.0]
+        speed_mps: 12.556
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-vehicle-20:
+    profile_id: bj-vehicle-20
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [0.0, -297.333, 0.0]
+        - [0.266, -299.352, 0.0]
+        - [1.045, -301.233, 0.0]
+        - [2.285, -302.848, 0.0]
+        - [3.9, -304.088, 0.0]
+        - [5.781, -304.867, 0.0]
+        - [7.8, -305.133, 0.0]
+        - [627.8, -305.133, 0.0]
+        - [629.819, -304.867, 0.0]
+        - [631.7, -304.088, 0.0]
+        - [633.315, -302.848, 0.0]
+        - [634.555, -301.233, 0.0]
+        - [635.334, -299.352, 0.0]
+        - [635.6, -297.333, 0.0]
+        - [635.6, 114.667, 0.0]
+        - [635.334, 116.686, 0.0]
+        - [634.555, 118.567, 0.0]
+        - [633.315, 120.182, 0.0]
+        - [631.7, 121.422, 0.0]
+        - [629.819, 122.201, 0.0]
+        - [627.8, 122.467, 0.0]
+        - [7.8, 122.467, 0.0]
+        - [5.781, 122.201, 0.0]
+        - [3.9, 121.422, 0.0]
+        - [2.285, 120.182, 0.0]
+        - [1.045, 118.567, 0.0]
+        - [0.266, 116.686, 0.0]
+        - [0.0, 114.667, 0.0]
+        speed_mps: 11.766
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
+      per_table_ref: null
+      channel_mode: physical_model
+      extra_protocol_stacks: []
+  bj-vehicle-30:
+    profile_id: bj-vehicle-30
+    role: terminal
+    mobility:
+      type: mob.waypoints.v1
+      version: 1.0.0
+      params:
+        waypoints_m:
+        - [0.0, 0.0, 0.0]
+        - [-529.971, 0.0, 0.0]
+        - [-531.11, -0.15, 0.0]
+        - [-532.171, -0.589, 0.0]
+        - [-533.082, -1.289, 0.0]
+        - [-533.782, -2.2, 0.0]
+        - [-534.221, -3.261, 0.0]
+        - [-534.371, -4.4, 0.0]
+        - [-534.371, -128.4, 0.0]
+        - [-534.221, -129.539, 0.0]
+        - [-533.782, -130.6, 0.0]
+        - [-533.082, -131.511, 0.0]
+        - [-532.171, -132.211, 0.0]
+        - [-531.11, -132.65, 0.0]
+        - [-529.971, -132.8, 0.0]
+        - [250.029, -132.8, 0.0]
+        - [251.168, -132.65, 0.0]
+        - [252.229, -132.211, 0.0]
+        - [253.14, -131.511, 0.0]
+        - [253.84, -130.6, 0.0]
+        - [254.279, -129.539, 0.0]
+        - [254.429, -128.4, 0.0]
+        - [254.429, -4.4, 0.0]
+        - [254.279, -3.261, 0.0]
+        - [253.84, -2.2, 0.0]
+        - [253.14, -1.289, 0.0]
+        - [252.229, -0.589, 0.0]
+        - [251.168, -0.15, 0.0]
+        - [250.029, 0.0, 0.0]
+        speed_mps: 11.099
+        closed_loop: true
+    interfaces:
+    - interface_id: rf0
+      band_center_hz: 12000000000.0
+      bandwidth_hz: 250000000.0
+      tx_power_dbm: 33.0
+      antenna:
+        type: ant.directional.v1
+        version: 1.0.0
+        params: {max_gain_db: 35.0, beamwidth_3db_deg: 3.0, front_to_back_db: 30.0, pointing_el_deg: 90.0}
+      protocol_stack:
+        type: mac.tdma.v1
+        version: 1.0.0
+        params: {frame_duration_s: 0.05, slots_per_frame: 50}
       per_table_ref: null
       channel_mode: physical_model
       extra_protocol_stacks: []
@@ -239,155 +1307,143 @@ nodes:
     subnet_ids: []
     position_m: [0.0, 0.0, 20.0]
     metadata: {terminal_type: feeder_station}
+  core:
+    node_id: core
+    profile_id: bj-core
+    subnet_ids: [bj-backhaul]
+    position_m: [-19.0, 88.0, 65.0]
+    metadata: {terminal_type: core_gateway, district: 中央创新区}
   ped-000:
     node_id: ped-000
-    profile_id: bj-pedestrian
+    profile_id: bj-pedestrian-000
     subnet_ids: [bj-air]
     position_m: [-253.0, 244.926, 1.5]
     metadata: {terminal_type: pedestrian, route_id: walk-00, route_phase: '0.06438', speed_mps: '1.155'}
-  ped-008:
-    node_id: ped-008
-    profile_id: bj-pedestrian
+  ped-010:
+    node_id: ped-010
+    profile_id: bj-pedestrian-010
     subnet_ids: [bj-air]
-    position_m: [-133.204, 157.0, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-01, route_phase: '0.426287', speed_mps: '1.669'}
-  ped-016:
-    node_id: ped-016
-    profile_id: bj-pedestrian
+    position_m: [-119.748, 275.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-01, route_phase: '0.791633', speed_mps: '1.588'}
+  ped-020:
+    node_id: ped-020
+    profile_id: bj-pedestrian-020
     subnet_ids: [bj-air]
-    position_m: [-67.0, 269.464, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-02, route_phase: '0.729845', speed_mps: '1.088'}
-  ped-024:
-    node_id: ped-024
-    profile_id: bj-pedestrian
+    position_m: [160.54, 157.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-03, route_phase: '0.373556', speed_mps: '1.696'}
+  ped-030:
+    node_id: ped-030
+    profile_id: bj-pedestrian-030
     subnet_ids: [bj-air]
-    position_m: [387.0, 222.113, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-04, route_phase: '0.110194', speed_mps: '1.776'}
-  ped-032:
-    node_id: ped-032
-    profile_id: bj-pedestrian
-    subnet_ids: [bj-air]
-    position_m: [-284.465, 13.0, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-05, route_phase: '0.443838', speed_mps: '1.667'}
+    position_m: [-387.0, 108.164, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-05, route_phase: '0.049842', speed_mps: '1.404'}
   ped-040:
     node_id: ped-040
-    profile_id: bj-pedestrian
+    profile_id: bj-pedestrian-040
     subnet_ids: [bj-air]
     position_m: [-200.027, 131.0, 1.5]
     metadata: {terminal_type: pedestrian, route_id: walk-06, route_phase: '0.792085', speed_mps: '1.02'}
-  ped-048:
-    node_id: ped-048
-    profile_id: bj-pedestrian
+  ped-050:
+    node_id: ped-050
+    profile_id: bj-pedestrian-050
     subnet_ids: [bj-air]
-    position_m: [227.0, 53.764, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-08, route_phase: '0.159095', speed_mps: '1.501'}
-  ped-056:
-    node_id: ped-056
-    profile_id: bj-pedestrian
+    position_m: [146.527, 13.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-08, route_phase: '0.39953', speed_mps: '1.49'}
+  ped-060:
+    node_id: ped-060
+    profile_id: bj-pedestrian-060
     subnet_ids: [bj-air]
-    position_m: [313.281, 13.0, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-09, route_phase: '0.358977', speed_mps: '1.254'}
-  ped-064:
-    node_id: ped-064
-    profile_id: bj-pedestrian
+    position_m: [-253.0, -54.872, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-10, route_phase: '0.088074', speed_mps: '1.745'}
+  ped-070:
+    node_id: ped-070
+    profile_id: bj-pedestrian-070
     subnet_ids: [bj-air]
-    position_m: [-348.595, -13.0, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-10, route_phase: '0.815043', speed_mps: '1.688'}
-  ped-072:
-    node_id: ped-072
-    profile_id: bj-pedestrian
-    subnet_ids: [bj-air]
-    position_m: [67.0, -79.415, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-12, route_phase: '0.137364', speed_mps: '1.126'}
+    position_m: [-93.0, -33.758, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-11, route_phase: '0.699274', speed_mps: '1.536'}
   ped-080:
     node_id: ped-080
-    profile_id: bj-pedestrian
+    profile_id: bj-pedestrian-080
     subnet_ids: [bj-air]
     position_m: [159.15, -131.0, 1.5]
     metadata: {terminal_type: pedestrian, route_id: walk-13, route_phase: '0.370764', speed_mps: '1.637'}
-  ped-088:
-    node_id: ped-088
-    profile_id: bj-pedestrian
+  ped-090:
+    node_id: ped-090
+    profile_id: bj-pedestrian-090
     subnet_ids: [bj-air]
-    position_m: [253.0, -20.643, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-14, route_phase: '0.725612', speed_mps: '1.743'}
-  ped-096:
-    node_id: ped-096
-    profile_id: bj-pedestrian
+    position_m: [-387.0, -176.019, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-15, route_phase: '0.042178', speed_mps: '1.471'}
+  ped-100:
+    node_id: ped-100
+    profile_id: bj-pedestrian-100
     subnet_ids: [bj-air]
-    position_m: [-93.0, -206.119, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-16, route_phase: '0.102628', speed_mps: '1.683'}
-  ped-104:
-    node_id: ped-104
-    profile_id: bj-pedestrian
+    position_m: [-214.653, -157.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-16, route_phase: '0.762712', speed_mps: '1.738'}
+  ped-110:
+    node_id: ped-110
+    profile_id: bj-pedestrian-110
     subnet_ids: [bj-air]
-    position_m: [49.076, -275.0, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-17, route_phase: '0.471032', speed_mps: '1.314'}
-  ped-112:
-    node_id: ped-112
-    profile_id: bj-pedestrian
-    subnet_ids: [bj-air]
-    position_m: [93.0, -161.422, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-18, route_phase: '0.732081', speed_mps: '1.471'}
+    position_m: [138.699, -275.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-18, route_phase: '0.415251', speed_mps: '1.118'}
   ped-120:
     node_id: ped-120
-    profile_id: bj-pedestrian
+    profile_id: bj-pedestrian-120
     subnet_ids: [bj-air]
     position_m: [-93.0, 149.537, 1.5]
     metadata: {terminal_type: pedestrian, route_id: walk-20, route_phase: '0.115238', speed_mps: '1.121'}
-  ped-128:
-    node_id: ped-128
-    profile_id: bj-pedestrian
+  ped-130:
+    node_id: ped-130
+    profile_id: bj-pedestrian-130
     subnet_ids: [bj-air]
-    position_m: [89.064, -275.0, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-21, route_phase: '0.378441', speed_mps: '1.001'}
-  ped-136:
-    node_id: ped-136
-    profile_id: bj-pedestrian
+    position_m: [227.0, -51.649, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-21, route_phase: '0.70375', speed_mps: '1.295'}
+  ped-140:
+    node_id: ped-140
+    profile_id: bj-pedestrian-140
     subnet_ids: [bj-air]
-    position_m: [-227.0, 250.481, 1.5]
-    metadata: {terminal_type: pedestrian, route_id: walk-22, route_phase: '0.716527', speed_mps: '1.444'}
+    position_m: [349.675, -131.0, 1.5]
+    metadata: {terminal_type: pedestrian, route_id: walk-23, route_phase: '0.469415', speed_mps: '1.684'}
   veh-00:
     node_id: veh-00
-    profile_id: bj-vehicle-standing
+    profile_id: bj-vehicle-00
     subnet_ids: [bj-air]
     position_m: [402.2, 165.099, 1.5]
-    metadata: {terminal_type: vehicle, direction: south, route_id: road-00, route_phase: '0.048031', speed_mps: '8.235'}
-  veh-08:
-    node_id: veh-08
-    profile_id: bj-vehicle-standing
+    metadata: {terminal_type: vehicle, route_id: road-00, route_phase: '0.048031', speed_mps: '8.235'}
+  veh-10:
+    node_id: veh-10
+    profile_id: bj-vehicle-10
     subnet_ids: [bj-air]
-    position_m: [240.745, -1.251, 1.5]
-    metadata: {terminal_type: vehicle, direction: west, route_id: road-02, route_phase: '0.196309', speed_mps: '11.512'}
-  veh-16:
-    node_id: veh-16
-    profile_id: bj-vehicle-standing
+    position_m: [-245.6, 93.727, 1.5]
+    metadata: {terminal_type: vehicle, route_id: road-02, route_phase: '0.569614', speed_mps: '12.556'}
+  veh-20:
+    node_id: veh-20
+    profile_id: bj-vehicle-20
     subnet_ids: [bj-air]
-    position_m: [-77.8, 125.56, 1.5]
-    metadata: {terminal_type: vehicle, direction: south, route_id: road-04, route_phase: '0.114333', speed_mps: '10.387'}
-  veh-24:
-    node_id: veh-24
-    profile_id: bj-vehicle-standing
+    position_m: [-237.8, 19.333, 1.5]
+    metadata: {terminal_type: vehicle, route_id: road-05, route_phase: '0.060053', speed_mps: '11.766'}
+  veh-30:
+    node_id: veh-30
+    profile_id: bj-vehicle-30
     subnet_ids: [bj-air]
-    position_m: [245.6, 20.47, 1.5]
-    metadata: {terminal_type: vehicle, direction: south, route_id: road-06, route_phase: '0.155804', speed_mps: '12.452'}
+    position_m: [139.971, 138.4, 1.5]
+    metadata: {terminal_type: vehicle, route_id: road-07, route_phase: '0.711277', speed_mps: '11.099'}
   cam-00:
     node_id: cam-00
     profile_id: bj-camera
     subnet_ids: [bj-air]
     position_m: [-378.0, 273.0, 4.4]
     metadata: {terminal_type: fixed_camera}
-  cam-08:
-    node_id: cam-08
+  cam-10:
+    node_id: cam-10
     profile_id: bj-camera
     subnet_ids: [bj-air]
-    position_m: [179.0, 129.0, 4.4]
+    position_m: [-362.0, -15.0, 4.4]
     metadata: {terminal_type: fixed_camera}
-  cam-16:
-    node_id: cam-16
+  cam-20:
+    node_id: cam-20
     profile_id: bj-camera
     subnet_ids: [bj-air]
-    position_m: [-171.0, -159.0, 4.4]
+    position_m: [-346.0, -273.0, 4.4]
     metadata: {terminal_type: fixed_camera}
   sat-1:
     node_id: sat-1
@@ -424,57 +1480,73 @@ nodes:
     position_m: [0.0, 0.0, 0.0]
     metadata: {}
     orbit: {shell_id: shell-550-53, plane_index: 17, satellite_index: 19}
+  sat-6:
+    node_id: sat-6
+    profile_id: satellite
+    subnet_ids: []
+    position_m: [0.0, 0.0, 0.0]
+    metadata: {}
+    orbit: {shell_id: shell-550-53, plane_index: 66, satellite_index: 0}
+  sat-7:
+    node_id: sat-7
+    profile_id: satellite
+    subnet_ids: []
+    position_m: [0.0, 0.0, 0.0]
+    metadata: {}
+    orbit: {shell_id: shell-550-53, plane_index: 65, satellite_index: 0}
+  sat-8:
+    node_id: sat-8
+    profile_id: satellite
+    subnet_ids: []
+    position_m: [0.0, 0.0, 0.0]
+    metadata: {}
+    orbit: {shell_id: shell-550-53, plane_index: 64, satellite_index: 0}
 logical_links:
   ped-000>sat-1: {link_id: ped-000>sat-1, src_node_id: ped-000, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
   ped-000>sat-2: {link_id: ped-000>sat-2, src_node_id: ped-000, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-008>sat-1: {link_id: ped-008>sat-1, src_node_id: ped-008, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-008>sat-2: {link_id: ped-008>sat-2, src_node_id: ped-008, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-016>sat-1: {link_id: ped-016>sat-1, src_node_id: ped-016, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-016>sat-2: {link_id: ped-016>sat-2, src_node_id: ped-016, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-024>sat-1: {link_id: ped-024>sat-1, src_node_id: ped-024, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-024>sat-2: {link_id: ped-024>sat-2, src_node_id: ped-024, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-032>sat-1: {link_id: ped-032>sat-1, src_node_id: ped-032, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-032>sat-2: {link_id: ped-032>sat-2, src_node_id: ped-032, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-010>sat-1: {link_id: ped-010>sat-1, src_node_id: ped-010, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-010>sat-2: {link_id: ped-010>sat-2, src_node_id: ped-010, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-020>sat-1: {link_id: ped-020>sat-1, src_node_id: ped-020, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-020>sat-2: {link_id: ped-020>sat-2, src_node_id: ped-020, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-030>sat-1: {link_id: ped-030>sat-1, src_node_id: ped-030, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-030>sat-2: {link_id: ped-030>sat-2, src_node_id: ped-030, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
   ped-040>sat-1: {link_id: ped-040>sat-1, src_node_id: ped-040, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
   ped-040>sat-2: {link_id: ped-040>sat-2, src_node_id: ped-040, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-048>sat-1: {link_id: ped-048>sat-1, src_node_id: ped-048, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-048>sat-2: {link_id: ped-048>sat-2, src_node_id: ped-048, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-056>sat-1: {link_id: ped-056>sat-1, src_node_id: ped-056, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-056>sat-2: {link_id: ped-056>sat-2, src_node_id: ped-056, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-064>sat-1: {link_id: ped-064>sat-1, src_node_id: ped-064, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-064>sat-2: {link_id: ped-064>sat-2, src_node_id: ped-064, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-072>sat-1: {link_id: ped-072>sat-1, src_node_id: ped-072, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-072>sat-2: {link_id: ped-072>sat-2, src_node_id: ped-072, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-050>sat-1: {link_id: ped-050>sat-1, src_node_id: ped-050, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-050>sat-2: {link_id: ped-050>sat-2, src_node_id: ped-050, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-060>sat-1: {link_id: ped-060>sat-1, src_node_id: ped-060, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-060>sat-2: {link_id: ped-060>sat-2, src_node_id: ped-060, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-070>sat-1: {link_id: ped-070>sat-1, src_node_id: ped-070, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-070>sat-2: {link_id: ped-070>sat-2, src_node_id: ped-070, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
   ped-080>sat-1: {link_id: ped-080>sat-1, src_node_id: ped-080, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
   ped-080>sat-2: {link_id: ped-080>sat-2, src_node_id: ped-080, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-088>sat-1: {link_id: ped-088>sat-1, src_node_id: ped-088, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-088>sat-2: {link_id: ped-088>sat-2, src_node_id: ped-088, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-096>sat-1: {link_id: ped-096>sat-1, src_node_id: ped-096, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-096>sat-2: {link_id: ped-096>sat-2, src_node_id: ped-096, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-104>sat-1: {link_id: ped-104>sat-1, src_node_id: ped-104, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-104>sat-2: {link_id: ped-104>sat-2, src_node_id: ped-104, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-112>sat-1: {link_id: ped-112>sat-1, src_node_id: ped-112, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-112>sat-2: {link_id: ped-112>sat-2, src_node_id: ped-112, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-090>sat-1: {link_id: ped-090>sat-1, src_node_id: ped-090, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-090>sat-2: {link_id: ped-090>sat-2, src_node_id: ped-090, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-100>sat-1: {link_id: ped-100>sat-1, src_node_id: ped-100, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-100>sat-2: {link_id: ped-100>sat-2, src_node_id: ped-100, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-110>sat-1: {link_id: ped-110>sat-1, src_node_id: ped-110, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-110>sat-2: {link_id: ped-110>sat-2, src_node_id: ped-110, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
   ped-120>sat-1: {link_id: ped-120>sat-1, src_node_id: ped-120, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
   ped-120>sat-2: {link_id: ped-120>sat-2, src_node_id: ped-120, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-128>sat-1: {link_id: ped-128>sat-1, src_node_id: ped-128, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-128>sat-2: {link_id: ped-128>sat-2, src_node_id: ped-128, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  ped-136>sat-1: {link_id: ped-136>sat-1, src_node_id: ped-136, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  ped-136>sat-2: {link_id: ped-136>sat-2, src_node_id: ped-136, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-130>sat-1: {link_id: ped-130>sat-1, src_node_id: ped-130, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-130>sat-2: {link_id: ped-130>sat-2, src_node_id: ped-130, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  ped-140>sat-1: {link_id: ped-140>sat-1, src_node_id: ped-140, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  ped-140>sat-2: {link_id: ped-140>sat-2, src_node_id: ped-140, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
   veh-00>sat-1: {link_id: veh-00>sat-1, src_node_id: veh-00, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
   veh-00>sat-2: {link_id: veh-00>sat-2, src_node_id: veh-00, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  veh-08>sat-1: {link_id: veh-08>sat-1, src_node_id: veh-08, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  veh-08>sat-2: {link_id: veh-08>sat-2, src_node_id: veh-08, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  veh-16>sat-1: {link_id: veh-16>sat-1, src_node_id: veh-16, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  veh-16>sat-2: {link_id: veh-16>sat-2, src_node_id: veh-16, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  veh-24>sat-1: {link_id: veh-24>sat-1, src_node_id: veh-24, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  veh-24>sat-2: {link_id: veh-24>sat-2, src_node_id: veh-24, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  veh-10>sat-1: {link_id: veh-10>sat-1, src_node_id: veh-10, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  veh-10>sat-2: {link_id: veh-10>sat-2, src_node_id: veh-10, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  veh-20>sat-1: {link_id: veh-20>sat-1, src_node_id: veh-20, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  veh-20>sat-2: {link_id: veh-20>sat-2, src_node_id: veh-20, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  veh-30>sat-1: {link_id: veh-30>sat-1, src_node_id: veh-30, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  veh-30>sat-2: {link_id: veh-30>sat-2, src_node_id: veh-30, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
   cam-00>sat-1: {link_id: cam-00>sat-1, src_node_id: cam-00, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
   cam-00>sat-2: {link_id: cam-00>sat-2, src_node_id: cam-00, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  cam-08>sat-1: {link_id: cam-08>sat-1, src_node_id: cam-08, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  cam-08>sat-2: {link_id: cam-08>sat-2, src_node_id: cam-08, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
-  cam-16>sat-1: {link_id: cam-16>sat-1, src_node_id: cam-16, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
-  cam-16>sat-2: {link_id: cam-16>sat-2, src_node_id: cam-16, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  cam-10>sat-1: {link_id: cam-10>sat-1, src_node_id: cam-10, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  cam-10>sat-2: {link_id: cam-10>sat-2, src_node_id: cam-10, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  cam-20>sat-1: {link_id: cam-20>sat-1, src_node_id: cam-20, src_interface_id: rf0, dst_node_id: sat-1, dst_interface_id: service, link_role: service}
+  cam-20>sat-2: {link_id: cam-20>sat-2, src_node_id: cam-20, src_interface_id: rf0, dst_node_id: sat-2, dst_interface_id: service, link_role: service}
+  gw>core: {link_id: gw>core, src_node_id: gw, src_interface_id: rf1, dst_node_id: core, dst_interface_id: rf0, link_role: backbone}
   sat-1>gw: {link_id: sat-1>gw, src_node_id: sat-1, src_interface_id: feeder, dst_node_id: gw, dst_interface_id: rf0, link_role: feeder}
   sat-2>gw: {link_id: sat-2>gw, src_node_id: sat-2, src_interface_id: feeder, dst_node_id: gw, dst_interface_id: rf0, link_role: feeder}
   isl:sat-1>sat-3: {link_id: 'isl:sat-1>sat-3', src_node_id: sat-1, src_interface_id: isl, dst_node_id: sat-3, dst_interface_id: isl, link_role: inter_satellite}
@@ -483,63 +1555,57 @@ logical_links:
   isl:sat-4>sat-3: {link_id: 'isl:sat-4>sat-3', src_node_id: sat-4, src_interface_id: isl, dst_node_id: sat-3, dst_interface_id: isl, link_role: inter_satellite}
   isl:sat-4>sat-5: {link_id: 'isl:sat-4>sat-5', src_node_id: sat-4, src_interface_id: isl, dst_node_id: sat-5, dst_interface_id: isl, link_role: inter_satellite}
   isl:sat-5>sat-4: {link_id: 'isl:sat-5>sat-4', src_node_id: sat-5, src_interface_id: isl, dst_node_id: sat-4, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-2>sat-6: {link_id: 'isl:sat-2>sat-6', src_node_id: sat-2, src_interface_id: isl, dst_node_id: sat-6, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-6>sat-2: {link_id: 'isl:sat-6>sat-2', src_node_id: sat-6, src_interface_id: isl, dst_node_id: sat-2, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-6>sat-7: {link_id: 'isl:sat-6>sat-7', src_node_id: sat-6, src_interface_id: isl, dst_node_id: sat-7, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-7>sat-6: {link_id: 'isl:sat-7>sat-6', src_node_id: sat-7, src_interface_id: isl, dst_node_id: sat-6, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-7>sat-8: {link_id: 'isl:sat-7>sat-8', src_node_id: sat-7, src_interface_id: isl, dst_node_id: sat-8, dst_interface_id: isl, link_role: inter_satellite}
+  isl:sat-8>sat-7: {link_id: 'isl:sat-8>sat-7', src_node_id: sat-8, src_interface_id: isl, dst_node_id: sat-7, dst_interface_id: isl, link_role: inter_satellite}
 traffic_flows:
   ped-000-up:
     flow_id: ped-000-up
     src_node_id: ped-000
-    dst_node_id: gw
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-008-up:
-    flow_id: ped-008-up
-    src_node_id: ped-008
-    dst_node_id: gw
+  ped-010-up:
+    flow_id: ped-010-up
+    src_node_id: ped-010
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-016-up:
-    flow_id: ped-016-up
-    src_node_id: ped-016
-    dst_node_id: gw
+  ped-020-up:
+    flow_id: ped-020-up
+    src_node_id: ped-020
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-024-up:
-    flow_id: ped-024-up
-    src_node_id: ped-024
-    dst_node_id: gw
+  ped-030-up:
+    flow_id: ped-030-up
+    src_node_id: ped-030
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
-    start_s: 0.0
-    stop_s: 2260.0
-    packet_size_bytes: 64
-    mcs: 0
-  ped-032-up:
-    flow_id: ped-032-up
-    src_node_id: ped-032
-    dst_node_id: gw
-    model:
-      type: traffic.poisson.v1
-      version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
@@ -547,59 +1613,47 @@ traffic_flows:
   ped-040-up:
     flow_id: ped-040-up
     src_node_id: ped-040
-    dst_node_id: gw
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-048-up:
-    flow_id: ped-048-up
-    src_node_id: ped-048
-    dst_node_id: gw
+  ped-050-up:
+    flow_id: ped-050-up
+    src_node_id: ped-050
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-056-up:
-    flow_id: ped-056-up
-    src_node_id: ped-056
-    dst_node_id: gw
+  ped-060-up:
+    flow_id: ped-060-up
+    src_node_id: ped-060
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-064-up:
-    flow_id: ped-064-up
-    src_node_id: ped-064
-    dst_node_id: gw
+  ped-070-up:
+    flow_id: ped-070-up
+    src_node_id: ped-070
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
-    start_s: 0.0
-    stop_s: 2260.0
-    packet_size_bytes: 64
-    mcs: 0
-  ped-072-up:
-    flow_id: ped-072-up
-    src_node_id: ped-072
-    dst_node_id: gw
-    model:
-      type: traffic.poisson.v1
-      version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
@@ -607,59 +1661,47 @@ traffic_flows:
   ped-080-up:
     flow_id: ped-080-up
     src_node_id: ped-080
-    dst_node_id: gw
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-088-up:
-    flow_id: ped-088-up
-    src_node_id: ped-088
-    dst_node_id: gw
+  ped-090-up:
+    flow_id: ped-090-up
+    src_node_id: ped-090
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-096-up:
-    flow_id: ped-096-up
-    src_node_id: ped-096
-    dst_node_id: gw
+  ped-100-up:
+    flow_id: ped-100-up
+    src_node_id: ped-100
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-104-up:
-    flow_id: ped-104-up
-    src_node_id: ped-104
-    dst_node_id: gw
+  ped-110-up:
+    flow_id: ped-110-up
+    src_node_id: ped-110
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
-    start_s: 0.0
-    stop_s: 2260.0
-    packet_size_bytes: 64
-    mcs: 0
-  ped-112-up:
-    flow_id: ped-112-up
-    src_node_id: ped-112
-    dst_node_id: gw
-    model:
-      type: traffic.poisson.v1
-      version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
@@ -667,35 +1709,35 @@ traffic_flows:
   ped-120-up:
     flow_id: ped-120-up
     src_node_id: ped-120
-    dst_node_id: gw
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-128-up:
-    flow_id: ped-128-up
-    src_node_id: ped-128
-    dst_node_id: gw
+  ped-130-up:
+    flow_id: ped-130-up
+    src_node_id: ped-130
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  ped-136-up:
-    flow_id: ped-136-up
-    src_node_id: ped-136
-    dst_node_id: gw
+  ped-140-up:
+    flow_id: ped-140-up
+    src_node_id: ped-140
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 1.0}
+      params: {rate_pps: 2.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
@@ -703,47 +1745,47 @@ traffic_flows:
   veh-00-up:
     flow_id: veh-00-up
     src_node_id: veh-00
-    dst_node_id: gw
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 3.0}
+      params: {rate_pps: 6.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  veh-08-up:
-    flow_id: veh-08-up
-    src_node_id: veh-08
-    dst_node_id: gw
+  veh-10-up:
+    flow_id: veh-10-up
+    src_node_id: veh-10
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 3.0}
+      params: {rate_pps: 6.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  veh-16-up:
-    flow_id: veh-16-up
-    src_node_id: veh-16
-    dst_node_id: gw
+  veh-20-up:
+    flow_id: veh-20-up
+    src_node_id: veh-20
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 3.0}
+      params: {rate_pps: 6.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  veh-24-up:
-    flow_id: veh-24-up
-    src_node_id: veh-24
-    dst_node_id: gw
+  veh-30-up:
+    flow_id: veh-30-up
+    src_node_id: veh-30
+    dst_node_id: core
     model:
       type: traffic.poisson.v1
       version: 1.0.0
-      params: {rate_pps: 3.0}
+      params: {rate_pps: 6.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
@@ -751,36 +1793,36 @@ traffic_flows:
   cam-00-up:
     flow_id: cam-00-up
     src_node_id: cam-00
-    dst_node_id: gw
+    dst_node_id: core
     model:
       type: traffic.cbr.v1
       version: 1.0.0
-      params: {rate_pps: 4.0}
+      params: {rate_pps: 8.0}
     start_s: 0.0
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  cam-08-up:
-    flow_id: cam-08-up
-    src_node_id: cam-08
-    dst_node_id: gw
+  cam-10-up:
+    flow_id: cam-10-up
+    src_node_id: cam-10
+    dst_node_id: core
     model:
       type: traffic.cbr.v1
       version: 1.0.0
-      params: {rate_pps: 4.0}
-    start_s: 0.0
+      params: {rate_pps: 8.0}
+    start_s: 0.10416666666666667
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
-  cam-16-up:
-    flow_id: cam-16-up
-    src_node_id: cam-16
-    dst_node_id: gw
+  cam-20-up:
+    flow_id: cam-20-up
+    src_node_id: cam-20
+    dst_node_id: core
     model:
       type: traffic.cbr.v1
       version: 1.0.0
-      params: {rate_pps: 4.0}
-    start_s: 0.0
+      params: {rate_pps: 8.0}
+    start_s: 0.20833333333333334
     stop_s: 2260.0
     packet_size_bytes: 64
     mcs: 0
@@ -806,3 +1848,4 @@ output_level: sampled_trace
 base_seed: 42
 constellation_ref: starlink-gen1-regenerative@1.0.0
 ground_origin: {latitude_deg: 30.0, longitude_deg: 120.0}
+load_level: within_capacity

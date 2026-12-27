@@ -4,9 +4,10 @@ experiments"; Q28, Q29, Q44, Q45): the park's terminals by satellite alone over 
 The documents are under ``scenarios_examples/leo_regen/``, written by the module beside them. Each
 runs for minutes, so the quality gate does not run them whole: these tests write the documents
 again and hold them to their builder, check what each case declares against the second experiment
-whose main case they share, run each kind of case as far as the passage of the park's satellite
-with one terminal and read the path its packets took — among them what stops the transparent relay
-case, which is what the case declares and not the satellite's side of its path — hold the command
+whose main case they share, run each kind of case with one terminal as far as the passages of the
+park's satellites and read the path its packets took — among them what stops the transparent relay
+case, which is what the case declares and not the satellite's side of its path, and that over the
+Regenerative Payload the second passage reaches the station as the first does — hold the command
 of the measures to what a run records, and tie the figures recorded to the runs the documents make.
 """
 
@@ -14,9 +15,9 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import subprocess
 import sys
-from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from presets_examples.venues import campus_binjiang as park_builder
 from scenarios_examples.leo_park import build as park_build
 from scenarios_examples.leo_regen import build, measures
 from wsim.cli.main import app
@@ -40,15 +42,24 @@ from wsim.contracts import (
 )
 from wsim.contracts.models import BuildPlan
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
+from wsim.runtime import (
+    packet_trace_uri,
+    read_event_trace_parquet,
+    read_packet_trace_parquet,
+    trace_uri,
+)
 from wsim.runtime.runner import derive_run_id
 from wsim.scheduler import official_plugins
+from wsim.store import SqliteArtifactStore
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "scenarios_examples"
 RESULTS = EXAMPLES / "results" / "leo_regen_measures.csv"
 README = EXAMPLES / "leo_regen" / "README.md"
 DESIGN_NOTE = Path(__file__).resolve().parents[2] / "docs" / "design" / "ntn-link-tier.md"
-#: The instant by which a short cut has lived through the passage of the park's satellite.
+#: The instants by which a short cut has lived through the passage of the park's first satellite,
+#: and through that of its second.
 PASSAGE_S = 1412.0
+SECOND_PASSAGE_S = 2252.0
 
 
 def compiled(spec: ScenarioSpec) -> BuildPlan:
@@ -79,9 +90,38 @@ def run_through_the_command_line(spec: ScenarioSpec, store_root: Path) -> RunMan
     return RunManifest.model_validate_json(result.stdout)
 
 
-def one_terminal_to_the_passage(spec: ScenarioSpec) -> ScenarioSpec:
-    """A case cut down to one pedestrian and as far as the passage of the park's satellite: the
-    same sky, the same station and the same traffic."""
+def packet_records_of(store_root: Path, manifest: RunManifest) -> tuple[PacketEventRecord, ...]:
+    """The packet records of a run, as the store holds them, verified against its checksum."""
+    with SqliteArtifactStore(store_root) as store:
+        digest = manifest.artifact_checksums["packet_trace"]
+        path = store.verify_file_sha256(packet_trace_uri(digest), digest)
+    return read_packet_trace_parquet(path)
+
+
+def route_readings_of(
+    store_root: Path, manifest: RunManifest, satellite: str, until_s: float
+) -> Any:
+    """The last reading of the rule of routing for ``satellite`` that a run traced by ``until_s``;
+    its payload, as the event carried it."""
+    with SqliteArtifactStore(store_root) as store:
+        digest = manifest.artifact_checksums["event_trace"]
+        path = store.verify_file_sha256(trace_uri("event_trace", digest), digest)
+        events = read_event_trace_parquet(path)
+    readings = [
+        event
+        for event in events
+        if event.event_kind == "satellite_route"
+        and event.target_id == f"node:{satellite}"
+        and event.sim_time_s <= until_s
+    ]
+    assert readings, f"the run traced no reading of the rule for {satellite} by {until_s} s"
+    return readings[-1].payload
+
+
+def one_terminal_to_the_passage(spec: ScenarioSpec, until_s: float = PASSAGE_S) -> ScenarioSpec:
+    """A case cut down to one pedestrian and as far as ``until_s``: by default past the passage of
+    the park's first satellite, and with ``SECOND_PASSAGE_S`` past both passages — the same sky,
+    the same station and the same traffic."""
     kept = {"ped-000"}
 
     def names(node_id: str) -> bool:
@@ -89,7 +129,7 @@ def one_terminal_to_the_passage(spec: ScenarioSpec) -> ScenarioSpec:
 
     return spec.model_copy(
         update={
-            "duration_s": PASSAGE_S,
+            "duration_s": until_s,
             "nodes": {key: node for key, node in spec.nodes.items() if names(key)},
             "logical_links": {
                 key: link
@@ -97,7 +137,7 @@ def one_terminal_to_the_passage(spec: ScenarioSpec) -> ScenarioSpec:
                 if names(link.src_node_id) and names(link.dst_node_id)
             },
             "traffic_flows": {
-                key: flow.model_copy(update={"stop_s": PASSAGE_S})
+                key: flow.model_copy(update={"stop_s": until_s})
                 for key, flow in spec.traffic_flows.items()
                 if names(flow.src_node_id) and names(flow.dst_node_id)
             },
@@ -105,9 +145,9 @@ def one_terminal_to_the_passage(spec: ScenarioSpec) -> ScenarioSpec:
     )
 
 
-#: A short cut of a case: six seconds, before any satellite passes over the park, with four
-#: pedestrians, a vehicle and a camera — the first of each kind the case keeps.
-SHORT_CUT_TERMINALS = ("cam-00", "ped-000", "ped-008", "ped-016", "veh-00")
+#: A short cut of a case: six seconds, before any satellite passes over the park, with the first
+#: pedestrians, the first vehicle and the first camera the case keeps.
+SHORT_CUT_TERMINALS = ("cam-00", "ped-000", "ped-010", "ped-020", "veh-00")
 SHORT_CUT_DURATION_S = 6.0
 
 
@@ -169,20 +209,40 @@ def test_the_documents_are_what_the_builder_writes(tmp_path: Path) -> None:
 
 
 def test_the_cases_are_the_second_experiment_s_main_case_under_two_payloads() -> None:
-    """Every case keeps the second experiment's 25 terminals, standing where it places them, its
-    traffic to the Feeder Station and its policy of handover. All declare the same five
-    satellites; the direct cases feed the station from the two over the park, as the second
-    experiment does, and the relay cases from the satellite three planes away. A transparent case
-    declares no ``Inter-Satellite Link``; a regenerative one declares the chain of three."""
+    """Every case keeps what the second experiment's main case keeps, on the park as it was
+    rebuilt: its 22 terminals — one in ten of each kind of the park's — with the ``Node Profile``
+    the park gives each, so that they walk and drive on their routes; its traffic, which ends at
+    the park's core gateway; its policy of handover; and its Feeder Station, with the backhaul by
+    which the station hands a packet on to the core. All declare the same eight satellites: the two
+    whose beams pass over the park, and three more next to each of them towards the lower planes,
+    the last of which feeds the station in the relay cases. The direct cases feed the station from
+    the two over the park, as the second experiment does, and the relay cases from the two three
+    planes away, one in each passage. A transparent case declares no ``Inter-Satellite Link``; a
+    regenerative one declares a chain of three from each satellite over the park to the satellite
+    that feeds the station."""
     reference = park_build.satellite_only_case()
+    their_station = reference.node_profiles[park_build.FEEDER_STATION_PROFILE_ID]
+    their_backhaul = reference.logical_links[park_build.feeder_backhaul().link_id]
     for payload, fed_by in build.DOCUMENTS:
         case = build.case(payload, fed_by)
         assert terminals_of(case) == terminals_of(reference)
-        assert len(terminals_of(case)) == 25
+        assert len(terminals_of(case)) == 22
         assert case.traffic_flows == reference.traffic_flows
+        assert {flow.dst_node_id for flow in case.traffic_flows.values()} == {park_builder.CORE_ID}
         assert case.plugin_bindings == reference.plugin_bindings
         assert case.duration_s == reference.duration_s == park_build.DURATION_S
         assert case.environment == reference.environment
+        assert case.ground_origin == reference.ground_origin
+        station = case.node_profiles[park_build.FEEDER_STATION_PROFILE_ID]
+        if fed_by == "direct":
+            assert station == their_station
+        else:
+            # Aimed elsewhere, the station keeps the second experiment's backhaul to the core.
+            assert station.interfaces[1:] == their_station.interfaces[1:]
+        backbone = [
+            link for link in case.logical_links.values() if link.link_role is LinkRole.BACKBONE
+        ]
+        assert backbone == [their_backhaul]
         orbits = {node.orbit for node in case.nodes.values() if node.orbit is not None}
         assert {(orbit.shell_id, orbit.plane_index, orbit.satellite_index) for orbit in orbits} == {
             (park_build.SHELL_ID, 20, 19),
@@ -190,6 +250,9 @@ def test_the_cases_are_the_second_experiment_s_main_case_under_two_payloads() ->
             (park_build.SHELL_ID, 19, 19),
             (park_build.SHELL_ID, 18, 19),
             (park_build.SHELL_ID, 17, 19),
+            (park_build.SHELL_ID, 66, 0),
+            (park_build.SHELL_ID, 65, 0),
+            (park_build.SHELL_ID, 64, 0),
         }
         service = [
             link for link in case.logical_links.values() if link.link_role is LinkRole.SERVICE
@@ -200,9 +263,10 @@ def test_the_cases_are_the_second_experiment_s_main_case_under_two_payloads() ->
             for satellite in ("sat-1", "sat-2")
         }
         feeder = [link for link in case.logical_links.values() if link.link_role is LinkRole.FEEDER]
-        fed_by_satellites = {"direct": {"sat-1", "sat-2"}, "relay": {"sat-5"}}[fed_by]
+        fed_by_satellites = {"direct": {"sat-1", "sat-2"}, "relay": {"sat-5", "sat-8"}}[fed_by]
         assert {link.src_node_id for link in feeder} == fed_by_satellites
         assert {link.dst_node_id for link in feeder} == {park_build.FEEDER_STATION_ID}
+        assert {link.dst_interface_id for link in feeder} == {"rf0"}
         links = [
             link
             for link in case.logical_links.values()
@@ -213,11 +277,13 @@ def test_the_cases_are_the_second_experiment_s_main_case_under_two_payloads() ->
             if payload == "transparent"
             else {
                 (source, target)
-                for first, second in zip(build.CHAIN, build.CHAIN[1:], strict=False)
+                for chain in build.CHAINS.values()
+                for first, second in zip(chain, chain[1:], strict=False)
                 for source, target in ((first, second), (second, first))
             }
         )
         assert {(link.src_node_id, link.dst_node_id) for link in links} == expected
+        assert {chain[-1] for chain in build.CHAINS.values()} == {"sat-5", "sat-8"}
         plan = compiled(case)
         assert plan.constellation is not None
         assert plan.constellation.payload == payload
@@ -227,19 +293,35 @@ def test_the_cases_are_the_second_experiment_s_main_case_under_two_payloads() ->
         )
 
 
-def test_the_station_in_the_relay_cases_is_aimed_at_the_satellite_that_feeds_it() -> None:
+def test_the_station_in_the_relay_cases_is_aimed_at_the_satellites_that_feed_it() -> None:
     """The dish of the station in the relay cases is aimed where the satellite three planes away
-    stands from the park in the middle of the passage, by the mathematics of orbits."""
-    azimuth_deg, elevation_deg = build.feeder_satellite_direction()
+    stands from the park in the middle of the first passage, by the mathematics of orbits; the
+    satellite that feeds the station in the second passage stands in the same quarter of the sky,
+    within the dish's width of the aim, so that the one dish serves both."""
+    azimuth_deg, elevation_deg = build.feeder_satellite_direction("sat-5", at_s=1398.5)
     assert azimuth_deg == pytest.approx(build.FEEDER_SATELLITE_AZIMUTH_DEG, abs=0.01)
     assert elevation_deg == pytest.approx(build.FEEDER_SATELLITE_ELEVATION_DEG, abs=0.01)
     assert elevation_deg >= 10.0  # above the constellation's minimum elevation
+    second_azimuth_deg, second_elevation_deg = build.feeder_satellite_direction(
+        "sat-8", at_s=2249.8
+    )
+    assert second_elevation_deg >= 10.0
+    off_axis = math.degrees(
+        math.acos(
+            math.sin(math.radians(elevation_deg)) * math.sin(math.radians(second_elevation_deg))
+            + math.cos(math.radians(elevation_deg))
+            * math.cos(math.radians(second_elevation_deg))
+            * math.cos(math.radians(azimuth_deg - second_azimuth_deg))
+        )
+    )
 
     profile = build.station_profile(fed_from_afar=True)
-    (dish,) = profile.interfaces
+    dish, backhaul = profile.interfaces
+    assert (dish.interface_id, backhaul.interface_id) == ("rf0", "rf1")
     assert dish.antenna.params["pointing_az_deg"] == build.FEEDER_SATELLITE_AZIMUTH_DEG
     assert dish.antenna.params["pointing_el_deg"] == build.FEEDER_SATELLITE_ELEVATION_DEG
-    (zenith,) = build.station_profile(fed_from_afar=False).interfaces
+    assert off_axis < dish.antenna.params["beamwidth_3db_deg"] / 2.0
+    (zenith,) = build.station_profile(fed_from_afar=False).interfaces[:1]
     assert zenith.antenna.params["pointing_el_deg"] == 90.0
 
 
@@ -266,42 +348,86 @@ def runner() -> CliRunner:
 # ---------------------------------------------------------------------------
 
 
-def test_over_the_regenerative_payload_a_packet_reaches_a_station_fed_from_afar() -> None:
-    """One pedestrian until the passage: its satellite has no ``Feeder Link`` of its own, and the
-    rule sends its packets over three ``Inter-Satellite Link`` s and then down to the station,
-    judged on each of the five legs; some of those offered in the passage are delivered end to
-    end, and the rest are refused before the air with ``LINK_OUTAGE``."""
-    adapter = adapter_of(one_terminal_to_the_passage(build.case("regenerative", "relay")))
-    adapter.step_until(PASSAGE_S)
+#: How a packet of a passage is carried to the core in the relay cases over the Regenerative
+#: Payload, by the satellite that serves the park then: up to it, over three ``Inter-Satellite
+#: Link`` s, down to the station and on over its backhaul — the last leg of the second experiment.
+RELAY_PATHS = {
+    "sat-1": (
+        ("ped-000", "sat-1"),
+        ("sat-1", "sat-3"),
+        ("sat-3", "sat-4"),
+        ("sat-4", "sat-5"),
+        ("sat-5", park_build.FEEDER_STATION_ID),
+        (park_build.FEEDER_STATION_ID, park_builder.CORE_ID),
+    ),
+    "sat-2": (
+        ("ped-000", "sat-2"),
+        ("sat-2", "sat-6"),
+        ("sat-6", "sat-7"),
+        ("sat-7", "sat-8"),
+        ("sat-8", park_build.FEEDER_STATION_ID),
+        (park_build.FEEDER_STATION_ID, park_builder.CORE_ID),
+    ),
+}
 
-    hops = hops_of(adapter)
-    delivered = {
-        record.lineage.flow_packet_id
-        for record in adapter.collect_results().packet_records
-        if record.delivered_e2e
-    }
-    assert delivered
-    for packet_id in delivered:
-        assert hops[packet_id] == [
-            ("ped-000", "sat-1"),
-            ("sat-1", "sat-3"),
-            ("sat-3", "sat-4"),
-            ("sat-4", "sat-5"),
-            ("sat-5", park_build.FEEDER_STATION_ID),
-        ], packet_id
-    refused = Counter(
-        record.failure_reason
-        for record in adapter.collect_results().packet_records
-        if record.failure_reason is not None
+
+def legs_of(hops: list[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
+    """The path a packet took, from the records of its hops in order: a leg the engine sent again
+    because its first transmission failed stands once in the path, as it stands once on the way."""
+    legs: list[tuple[str, str]] = []
+    for hop in hops:
+        if not legs or legs[-1] != hop:
+            legs.append(hop)
+    return tuple(legs)
+
+
+def test_over_the_regenerative_payload_each_passage_reaches_a_station_fed_from_afar(
+    tmp_path: Path,
+) -> None:
+    """One pedestrian until the end of the second passage, run through the command line: the
+    handover between satellites is the policy's decision, and a run made by the adapter alone makes
+    none, so the terminal would stay with the satellite of the first passage. In each passage the
+    satellite serving it has no ``Feeder Link`` of its own, and the rule sends its packets over
+    three ``Inter-Satellite Link`` s and then down to the station — by one chain in the first
+    passage and by the other in the second — judged on each of the five legs, some of them sent
+    again when a transmission failed; the station hands each on to the core. Some of the packets
+    offered in each passage are delivered end to end, and the others are refused before the air
+    with ``LINK_OUTAGE``. The earlier fourth experiment declared the first chain alone, and its
+    second passage reached no station; this holds the repair."""
+    store_root = tmp_path / "store"
+    manifest = run_through_the_command_line(
+        one_terminal_to_the_passage(build.case("regenerative", "relay"), SECOND_PASSAGE_S),
+        store_root,
     )
-    assert set(refused) == {FailureReasonCode.LINK_OUTAGE}
-    routes = [
-        event.payload
-        for event in adapter.collect_trace_events()
-        if event.event_kind == "satellite_route" and event.target_id == "node:sat-1"
-    ]
-    assert routes[-1]["hops"] == 3 and routes[-1]["next_hop_node_id"] == "sat-3"
-    assert routes[-1]["delay_s"] == pytest.approx(0.01034, rel=1e-3)
+    records = packet_records_of(store_root, manifest)
+    hops: dict[str, list[tuple[str, str]]] = {}
+    for record in records:
+        hops.setdefault(record.lineage.flow_packet_id, []).append(
+            (record.src_node_id, record.dst_node_id)
+        )
+    delivered = {record.lineage.flow_packet_id for record in records if record.delivered_e2e}
+    paths: dict[str, set[tuple[tuple[str, str], ...]]] = {}
+    for packet_id in delivered:
+        serving = hops[packet_id][0][1]
+        paths.setdefault(serving, set()).add(legs_of(hops[packet_id]))
+    assert set(paths) == {"sat-1", "sat-2"}
+    for serving, path in RELAY_PATHS.items():
+        assert paths[serving] == {path}, serving
+    # Nothing that goes on the air is lost: every packet not delivered was refused before the air,
+    # while no beam held the terminal.
+    lost = {record.lineage.flow_packet_id for record in records} - delivered
+    assert lost
+    assert {
+        record.failure_reason for record in records if record.lineage.flow_packet_id in lost
+    } == {FailureReasonCode.LINK_OUTAGE}
+
+    # The rule of routing, read in the middle of each passage for the satellite that serves the
+    # park then: three hops over the chain towards the station, by the first satellite of it.
+    for serving, next_hop, at_s in (("sat-1", "sat-3", 1398.5), ("sat-2", "sat-6", 2249.8)):
+        reading = route_readings_of(store_root, manifest, serving, at_s)
+        assert reading["hops"] == 3 and reading["next_hop_node_id"] == next_hop
+        # Three links of about 523 km: 5.2 ms of travel and the rest a wait for a satellite's slot.
+        assert reading["delay_s"] == pytest.approx(0.01034, rel=0.05)
 
 
 def test_over_the_transparent_payload_the_same_station_gives_the_terminal_nothing() -> None:
@@ -327,43 +453,61 @@ def test_the_transparent_relay_is_stopped_by_what_the_case_declares() -> None:
     """The transparent relay case delivers nothing because the station declares no ``Feeder Link``
     from the satellites over the park, and not because the satellite's side of the radio path
     fails. With those two links declared and the station's dish left aimed where the relay case
-    aims it — at ``sat-5``, so that a satellite at the zenith gets 30 dB less than in the direct
-    case, where the dish is at the zenith — the packets of the passage go on the air and reach the
-    station, weakly: fewer are delivered than in the direct case, which delivers every packet it
-    puts on the air. The README sets the figures out."""
+    aims it — at ``sat-5``, so that a satellite over the park gets 30 dB less than in the direct
+    case, where the dish is at the zenith — the packets of the passage go on the air and are
+    delivered, weakly: received on the satellite path at least 25 dB below the direct case, with
+    the less effective SINR. The direct case delivers every packet it puts on the air. What the
+    aim costs besides power is a matter of the channel's draw, which the README sets out."""
     relay = one_terminal_to_the_passage(build.case("transparent", "relay"))
     declared = relay.model_copy(
         update={"logical_links": {**relay.logical_links, **build.feeder_links(("sat-1", "sat-2"))}}
     )
 
-    def on_the_air(spec: ScenarioSpec) -> tuple[list[PacketEventRecord], list[float]]:
-        """The records of the run that went on the air, and the power each of them received."""
+    def through_the_satellite_path(
+        spec: ScenarioSpec,
+    ) -> tuple[set[str], set[str], list[float], list[float]]:
+        """Of a run to the passage: the packets it delivered end to end; the packets it put on the
+        air on the satellite path — from the terminal to the station, the one radio path of a
+        ``Transparent Payload``; and the power and the effective SINR each transmission on that path
+        was received at."""
         adapter = adapter_of(spec)
         adapter.step_until(PASSAGE_S)
-        records: list[PacketEventRecord] = []
+        every = adapter.collect_results().packet_records
+        on_the_path: set[str] = set()
         powers: list[float] = []
-        for record in adapter.collect_results().packet_records:
-            if record.rx_power_dbm is not None:
-                records.append(record)
-                powers.append(record.rx_power_dbm)
-        return records, powers
+        sinrs: list[float] = []
+        for record in every:
+            if (
+                record.src_node_id != "ped-000"
+                or record.rx_power_dbm is None
+                or record.effective_sinr_db is None
+            ):
+                continue
+            on_the_path.add(record.lineage.flow_packet_id)
+            powers.append(record.rx_power_dbm)
+            sinrs.append(record.effective_sinr_db)
+        return delivered_of(every), on_the_path, powers, sinrs
 
-    weak, weak_power = on_the_air(declared)
-    direct, direct_power = on_the_air(
+    weak_delivered, weak_on_the_path, weak_power, weak_sinr = through_the_satellite_path(declared)
+    direct_delivered, direct_on_the_path, direct_power, direct_sinr = through_the_satellite_path(
         one_terminal_to_the_passage(build.case("transparent", "direct"))
     )
-    assert weak and direct
-    assert 0 < len(delivered_of(weak)) < len(delivered_of(direct))
-    assert delivered_of(direct) == {record.lineage.flow_packet_id for record in direct}
-    # The dish's front-to-back ratio: the same satellite, the same leg, 30 dB less at the station.
+    assert weak_on_the_path and direct_on_the_path
+    # The radio path carries the packets: some of those put on the air reach the core in the weak
+    # case, and every one does in the direct case.
+    assert weak_on_the_path & weak_delivered
+    assert direct_on_the_path == direct_delivered
+    # The dish's front-to-back ratio: the same satellite, the same path, 30 dB less at the station.
     assert max(weak_power) < min(direct_power) - 25.0
+    assert max(weak_sinr) < max(direct_sinr)
 
 
 def test_with_the_station_over_the_park_both_payloads_deliver_the_packets_of_the_passage() -> None:
     """One pedestrian until the passage with the station fed from the satellites over the park:
     both payloads deliver the packets offered while the beams hold the terminal — the transparent
-    one with one record, at the station; the regenerative one with one at the satellite and one at
-    the station — and refuse the others alike, before the air."""
+    one with one record of the radio path, from the terminal to the station; the regenerative one
+    with one a leg of it, at the satellite and at the station — and the station hands each on to
+    the core over its backhaul alike; both refuse the others before the air."""
     paths = {}
     for payload in ("transparent", "regenerative"):
         adapter = adapter_of(one_terminal_to_the_passage(build.case(payload, "direct")))
@@ -376,13 +520,15 @@ def test_with_the_station_over_the_park_both_payloads_deliver_the_packets_of_the
             FailureReasonCode.LINK_OUTAGE
         }
 
-    # A path is the list of a packet's records, each a pair: a transparent packet has one record,
-    # from the terminal to the station; a regenerative one has one a leg.
-    assert set(tuple(hops) for hops in paths["transparent"].values()) == {
-        (("ped-000", park_build.FEEDER_STATION_ID),)
+    # A path is the list of a packet's records, each a pair. Over a transparent path the engine
+    # judges a packet once, at the station, and writes one record from the terminal to it; over a
+    # regenerative one it writes one a leg. The last leg is the park's in both.
+    station, core = park_build.FEEDER_STATION_ID, park_builder.CORE_ID
+    assert set(map(tuple, paths["transparent"].values())) == {
+        (("ped-000", station), (station, core))
     }
-    assert set(tuple(hops) for hops in paths["regenerative"].values()) == {
-        (("ped-000", "sat-1"), ("sat-1", park_build.FEEDER_STATION_ID))
+    assert set(map(tuple, paths["regenerative"].values())) == {
+        (("ped-000", "sat-1"), ("sat-1", station), (station, core))
     }
 
 
@@ -477,7 +623,7 @@ def test_the_figures_recorded_are_those_of_the_runs_the_documents_make() -> None
         assert row["run_id"] == run_ids[spec.scenario_id]
         assert int(row["base_seed"]) == spec.base_seed
         assert float(row["duration_s"]) == park_build.DURATION_S
-        assert int(row["terminals"]) == 25
+        assert int(row["terminals"]) == 22
         assert row["satellite_payload"] == payload
         assert row["inter_satellite_links"] == str(payload == "regenerative")
 
