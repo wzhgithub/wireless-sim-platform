@@ -27,11 +27,13 @@ import os
 import queue
 import select
 import signal
+import socket
 import subprocess
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import IO, Any, NamedTuple
+from io import BufferedReader
+from typing import IO, Any, NamedTuple, Protocol, cast
 
 from wsim.contracts import EngineExecutionError, EngineUnavailableError, WsimError
 from wsim.engine_lena.protocol import (
@@ -73,6 +75,48 @@ class _EndOfStream(NamedTuple):
     """Put on the stdout queue when the engine's output can no longer be read."""
 
     reason: str
+
+
+class EngineConversation(Protocol):
+    """What the adapter asks of its conversation with one engine, whoever carries it.
+
+    :class:`LenaProcess` is the conversation with a process the gateway started — the runner on the
+    host, or a container for the run. :class:`~wsim.engine_lena.service.LenaServiceSession` is the
+    same conversation with a run the engine service serves (ADR-0016). Both end the run before
+    they raise an error that says the engine failed.
+    """
+
+    def start(self, *, run_id: str, seed: int) -> Hello: ...
+
+    def request(self, command: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]: ...
+
+    def close(self) -> int | None: ...
+
+    @property
+    def alive(self) -> bool: ...
+
+    @property
+    def exit_code(self) -> int | None: ...
+
+    @property
+    def stderr(self) -> str: ...
+
+
+def read_chunk(stream: IO[bytes] | socket.socket) -> bytes | None:
+    """Read what an engine, or the engine service, has written on ``stream``.
+
+    Returns the bytes, ``b""`` when nothing arrived in the moment it waited, or ``None`` when the
+    other end closed the stream. The wait is short and repeated, so that a thread calling this
+    never sits in a read it cannot leave.
+    """
+    if not _POSIX:  # select waits for sockets only there; the engine is a POSIX process
+        if isinstance(stream, socket.socket):
+            return stream.recv(_READ_CHUNK_BYTES) or None
+        return bytes(cast(BufferedReader, stream).read1(_READ_CHUNK_BYTES)) or None
+    ready, _, _ = select.select([stream], [], [], _POLL_INTERVAL_S)
+    if not ready:
+        return b""
+    return os.read(stream.fileno(), _READ_CHUNK_BYTES) or None
 
 
 def _deadline_error(command: str, budget: float) -> EngineExecutionError:
@@ -504,21 +548,7 @@ class LenaProcess:
                 self._readers.append(thread)
                 self._reader_streams.append((thread, stream))
 
-    @staticmethod
-    def _read_chunk(stream: IO[bytes]) -> bytes | None:
-        """Read what the engine has written.
-
-        Returns the bytes, ``b""`` when nothing arrived in the moment the thread waited, or
-        ``None`` when the engine closed its end of the pipe. The wait is short and repeated, so
-        that the thread never sits in a read it cannot leave.
-        """
-        if not _POSIX:  # select waits for sockets only there; the engine is a POSIX process
-            chunk = stream.read1(_READ_CHUNK_BYTES)  # type: ignore[attr-defined]
-            return bytes(chunk) or None
-        ready, _, _ = select.select([stream], [], [], _POLL_INTERVAL_S)
-        if not ready:
-            return b""
-        return os.read(stream.fileno(), _READ_CHUNK_BYTES) or None
+    _read_chunk = staticmethod(read_chunk)
 
     def _pump_stdout(self, stream: IO[bytes]) -> None:
         """Hand the waiting thread every complete line the engine writes, then one end marker."""

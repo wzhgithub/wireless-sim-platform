@@ -21,8 +21,10 @@ run / reproduce
 Two engine backends, and no standing-in
     A job says which ``Engine Backend`` it asks for (ADR-0013). ``python_ref`` is the engine in
     ``wsim.engine_ref``; ``ns3_5g_lena`` is the containerized ``ns-3 + 5G-LENA``, reached through a
-    :class:`~wsim.engine_lena.LenaBackendConfig` the host was given. The executor builds the engine
-    that was asked for and no other: one that cannot be run on the host raises
+    :class:`~wsim.engine_lena.LenaBackendConfig` the host was given — as a service of its own
+    beside the gateway (ADR-0016), as a program on the host, or as one container per run. The
+    executor builds the engine that was asked for and no other: one that cannot be run on the host
+    raises
     :class:`~wsim.contracts.EngineUnavailableError` before anything starts, and a job that asked
     for it is never run on the Python engine in its place, because whoever reads its result would
     take it for the containerized engine's.

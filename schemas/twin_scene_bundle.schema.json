@@ -728,6 +728,11 @@
           "title": "Remove Ids",
           "type": "object"
         },
+        "requires_sionna_rt": {
+          "default": false,
+          "title": "Requires Sionna Rt",
+          "type": "boolean"
+        },
         "scenario_id": {
           "minLength": 1,
           "title": "Scenario Id",

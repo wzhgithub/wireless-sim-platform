@@ -3,6 +3,8 @@
 Public seams
 ------------
 * :func:`compile_scenario` — ``ScenarioSpec`` + ``EngineCapabilityManifest`` → ``BuildPlan``.
+* :func:`check_host_requirements` — a scenario that requires Sionna RT is refused on a host
+  without it, before anything of it is materialized.
 * :func:`expand_presets` — strict ID-keyed ``ScenarioPreset`` composition.
 * :func:`expand_control_scope` — ``ControlScope`` → sorted canonical target ids.
 * :func:`resolve_control_dag` — backbone + custom ``ControlStage`` topological order.
@@ -35,6 +37,10 @@ Rules that fail closed
   ``Materializer`` *and* an implementation in ``materialized_plugins``.
 * A Materialized Plugin invocation receives, as ``upstream_assets`` (keyed by ``asset_id``),
   exactly the bound assets its params name.
+* A scenario that sets ``requires_sionna_rt`` is refused, with ``CapabilityMismatchError``, on a
+  host without Sionna RT — before anything of it is materialized, so that nothing falls back to
+  the built-in ray caster. The host is asked through the Sionna RT adapter's own probe unless the
+  caller says whether it has Sionna RT.
 * An injected lookup mapping is authoritative; the ``ArtifactStore`` is consulted only for
   mappings that were omitted. Assets fetched from the store have their content digest
   re-verified.
@@ -63,6 +69,7 @@ from wsim.compiler.control_scope import (
 )
 from wsim.compiler.facade import build_plan_digest_payload, compile_scenario
 from wsim.compiler.presets import expand_presets, load_preset_file
+from wsim.compiler.requirements import check_host_requirements
 
 __all__ = [
     "DEFAULT_CONTROL_BACKBONE",
@@ -70,6 +77,7 @@ __all__ = [
     "GLOBAL_TARGET_ID",
     "blackboard_owner_key",
     "build_plan_digest_payload",
+    "check_host_requirements",
     "compile_scenario",
     "expand_control_scope",
     "expand_presets",

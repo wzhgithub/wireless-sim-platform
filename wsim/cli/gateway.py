@@ -3,13 +3,21 @@
 On the compute host (the x64 + RTX 5090 server holding the authoritative store)::
 
     wsim gateway create-administrator alice   # once, before any user exists
-    wsim gateway serve --host 0.0.0.0 --port 8000 --gpu-worker-slots 4
+    wsim gateway serve --host 0.0.0.0 --port 8000 --gpu-worker-slots 4 \
+        --lena-socket /var/lib/wsim-engine/engine.sock --lena-work-dir /var/lib/wsim-engine
 
 ``create-administrator`` opens the first account of the host and prints one access token for it
 and the path of the gateway's certificate. The gateway serves HTTPS only, with an
 administrator-configured certificate (``--tls-certfile``/``--tls-keyfile``) or, when none is
 configured, a self-signed one the platform generates under ``--tls-dir`` — its path is printed at
 start-up, so a client can trust it.
+
+``serve`` runs every job on the Python engine unless the host was told how to reach the
+containerized ``ns-3 + 5G-LENA`` engine, which is reached in one of three ways: as a service of
+its own beside the gateway (``--lena-socket`` with ``--lena-work-dir``, ADR-0016), as a program on
+the host (``--lena-binary``), or as one container per run that the gateway starts from an image
+pinned by digest (``--lena-image``). Without one of them a job that asks for that engine is
+refused with ``ENGINE_UNAVAILABLE``.
 
 On the authoring host (a DGX Spark workstation, where scenarios are written and agents work)::
 
@@ -53,6 +61,7 @@ from wsim.cli.common import (
     register_remote_presets,
 )
 from wsim.contracts import JobStatus, SchemaValidationError
+from wsim.engine_lena import LenaBackendConfig
 from wsim.gateway import (
     DEFAULT_HOST,
     DEFAULT_PORT,
@@ -98,6 +107,38 @@ TLS_DIR: Path | None = typer.Option(
     help=(
         "Directory of the generated self-signed certificate"
         " (default: a 'tls' directory under the store root)."
+    ),
+)
+LENA_BINARY: Path | None = typer.Option(
+    None,
+    "--lena-binary",
+    help=(
+        "Run the ns-3 + 5G-LENA engine from a wsim-lena-runner installed on this host."
+        " Jobs that ask for it run on it; they are never run on the Python engine instead."
+    ),
+)
+LENA_IMAGE: str | None = typer.Option(
+    None,
+    "--lena-image",
+    help=(
+        "Run the ns-3 + 5G-LENA engine from this image, pinned by digest, in one container per"
+        " run. Needs the Docker client on this host."
+    ),
+)
+LENA_SOCKET: Path | None = typer.Option(
+    None,
+    "--lena-socket",
+    help=(
+        "Reach the ns-3 + 5G-LENA engine as a service of its own, on its socket file."
+        " Given together with --lena-work-dir."
+    ),
+)
+LENA_WORK_DIR: Path | None = typer.Option(
+    None,
+    "--lena-work-dir",
+    help=(
+        "The work directory the gateway and the ns-3 + 5G-LENA engine service both mount,"
+        " at the same path in both. Given together with --lena-socket."
     ),
 )
 SCENARIO_OPTION: Path | None = typer.Option(
@@ -168,11 +209,18 @@ def serve(
     gpu_worker_slots: int = GPU_WORKER_SLOTS,
     max_job_workers: int = MAX_JOB_WORKERS,
     log_level: str = LOG_LEVEL,
+    lena_binary: Path | None = LENA_BINARY,
+    lena_image: str | None = LENA_IMAGE,
+    lena_socket: Path | None = LENA_SOCKET,
+    lena_work_dir: Path | None = LENA_WORK_DIR,
 ) -> None:
     """Run the Remote Job Gateway on this host (the authoritative compute host) until Ctrl-C.
 
     HTTPS only: with ``--tls-certfile`` and ``--tls-keyfile`` the configured pair is served;
     without them a self-signed certificate is generated under ``--tls-dir`` and its path printed.
+
+    The ns-3 + 5G-LENA engine is reached the way one of ``--lena-socket``, ``--lena-binary`` and
+    ``--lena-image`` names; given none of them, a job that asks for that engine is refused.
     """
     root = store_root if store_root is not None else default_store_root()
     ssl_certfile, ssl_keyfile = serving_material(
@@ -185,6 +233,9 @@ def serve(
         root,
         gpu_worker_slots=gpu_worker_slots,
         max_job_workers=max_job_workers,
+        lena_config=lena_backend(
+            binary=lena_binary, image=lena_image, socket=lena_socket, work_dir=lena_work_dir
+        ),
     )
     serve_gateway(
         application,
@@ -194,6 +245,51 @@ def serve(
         ssl_certfile=ssl_certfile,
         ssl_keyfile=ssl_keyfile,
     )
+
+
+def lena_backend(
+    *,
+    binary: Path | None,
+    image: str | None,
+    socket: Path | None,
+    work_dir: Path | None,
+) -> LenaBackendConfig | None:
+    """The containerized ``ns-3 + 5G-LENA`` engine the serve command was told how to reach.
+
+    One of the three ways may be named: a program on the host, an image the gateway starts for
+    each run, or a service of its own, which is named by its socket and by the work directory the
+    gateway and the service both mount. ``None`` when none was named.
+
+    @raises SchemaValidationError: when two ways are named at once, or the service is named by
+        its socket without its work directory or the other way round.
+    """
+    named = [
+        flag
+        for flag, given in (
+            ("--lena-binary", binary),
+            ("--lena-image", image),
+            ("--lena-socket", socket),
+        )
+        if given is not None
+    ]
+    if len(named) > 1:
+        raise SchemaValidationError(
+            f"the ns-3 + 5G-LENA engine is reached in one way, not {' and '.join(named)}",
+            details={"reason": "one_way_to_the_engine", "given": named},
+        )
+    if (socket is None) != (work_dir is None):
+        raise SchemaValidationError(
+            "--lena-socket and --lena-work-dir are given together: the engine service is named by"
+            " its socket and by the work directory the gateway and the service both mount",
+            details={"reason": "engine_service_half_named"},
+        )
+    if binary is not None:
+        return LenaBackendConfig.binary(binary)
+    if image is not None:
+        return LenaBackendConfig.docker(image)
+    if socket is not None and work_dir is not None:
+        return LenaBackendConfig.service(socket, work_dir)
+    return None
 
 
 def generated_names() -> tuple[str, ...]:

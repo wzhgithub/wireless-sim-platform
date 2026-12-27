@@ -329,6 +329,9 @@ def test_a_run_manifest_from_before_the_twin_reads_as_it_did() -> None:
         "engine_backend": "python_ref",
         "venue_ref": None,
         "window_ms": 100,
+        # Data Origin (ADR-0016) came later still: a run from before it says nothing of tracers.
+        "tracers": [],
+        "tracer_fallback_reasons": [],
     }
 
 
@@ -371,6 +374,9 @@ def test_a_job_submitted_as_the_console_submitted_it_reads_as_it_did() -> None:
     assert restored.scenario == ScenarioSpec.model_validate(JOB_SUBMIT_BEFORE_THE_TWIN["scenario"])
     assert restored.model_dump(mode="json") == {
         **JOB_SUBMIT_BEFORE_THE_TWIN,
+        # Data Origin (ADR-0016) came later still: a scenario from before does not require
+        # Sionna RT.
+        "scenario": {**SCENARIO_BEFORE_THE_TWIN, "requires_sionna_rt": False},
         "submitted_host": "dgx-spark",
         "experiment": None,
         "parent_run_id": None,
@@ -409,10 +415,15 @@ def test_an_engine_backend_is_one_of_the_two_the_platform_runs(
 
 
 def test_a_scenario_spec_is_what_it_was() -> None:
-    """A venue is described by a document of its own: nothing of it was added to a scenario."""
+    """A venue is described by a document of its own: nothing of it was added to a scenario. The
+    one field a scenario gained since is Data Origin's (ADR-0016), ``requires_sionna_rt``, which a
+    scenario from before has at its default."""
     restored = ScenarioSpec.model_validate(SCENARIO_BEFORE_THE_TWIN)
 
-    assert restored.model_dump(mode="json") == SCENARIO_BEFORE_THE_TWIN
+    assert restored.model_dump(mode="json") == {
+        **SCENARIO_BEFORE_THE_TWIN,
+        "requires_sionna_rt": False,
+    }
     assert list(ScenarioSpec.model_fields) == [
         "scenario_id",
         "version",
@@ -431,7 +442,28 @@ def test_a_scenario_spec_is_what_it_was() -> None:
         "remove_ids",
         "output_level",
         "base_seed",
+        "requires_sionna_rt",
     ]
+
+
+def test_a_scenario_requires_sionna_rt_only_when_it_says_so() -> None:
+    """``requires_sionna_rt`` is false unless set, so a scenario written before the field existed
+    reads as it did. Set, it says that the scenario requires Sionna RT. The schema the console and
+    an external tool read shows the field with its default and asks for none of it."""
+    assert ScenarioSpec.model_validate(SCENARIO_BEFORE_THE_TWIN).requires_sionna_rt is False
+
+    requiring = ScenarioSpec.model_validate(
+        {**SCENARIO_BEFORE_THE_TWIN, "requires_sionna_rt": True}
+    )
+
+    assert requiring.requires_sionna_rt is True
+    schema = schema_of("scenario_spec.schema.json")
+    assert schema["properties"]["requires_sionna_rt"] == {
+        "default": False,
+        "title": "Requires Sionna Rt",
+        "type": "boolean",
+    }
+    assert "requires_sionna_rt" not in schema["required"]
 
 
 def test_a_run_may_now_say_which_engine_ran_it_where_and_in_what_windows() -> None:
