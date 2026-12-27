@@ -111,7 +111,7 @@ export function PrbAllocationBar({ spans, blocks = BLOCKS_IN_A_SLOT }: { readonl
 /** One node's blocks and packets in one window, slot by slot. */
 export function NodeDetailPanel({ detail, loading, windowStartS, slotsPerWindow, slotIndex, slotTimeS, className }: NodeDetailPanelProps): ReactElement {
   return (
-    <Panel label="逐时隙明细" level={3} description="这一窗口内该节点的资源块分配与逐包记录。" className={className}>
+    <Panel label="逐时隙明细" level={3} description="这一窗口内该节点的资源块分配与逐包记录，由仿真引擎在这一次运行里计算，不是估算。" className={className}>
       {loading && (
         <p role="status" className="flex items-center gap-2 text-sm leading-5 text-muted-foreground">
           <Spinner />

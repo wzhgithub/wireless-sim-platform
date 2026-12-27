@@ -68,7 +68,7 @@ export const SHIPPED_VENUES: readonly ShippedVenue[] = [
     venueId: "lab-studio",
     name: "实验室",
     kind: "indoor_lab",
-    holds: "17.85 m × 6.90 m · 2 路现场设备 · 14 份预计算射线场与实测步行记录",
+    holds: "17.85 m × 6.90 m · 2 路现场设备 · 11 份预计算射线场与 3 次合成参考步行",
     preset: false,
     wayIn: intoWorkbench("lab-studio", "打开实验室工作台"),
   },

@@ -96,7 +96,13 @@ VENUE_NAME = "实验室"
 #: and a store seeded before keeps the earlier one beside it.
 VENUE_VERSION = "1.1.0"
 SCENARIO_ID = VENUE_ID
-BUNDLE_ID = "lab-studio-patrol"
+#: The scene names its venue by version, so the scene of the laboratory whose walks are marked is
+#: not the scene of the laboratory as it was first shipped: the store keeps the name of a scene
+#: for the content it was first stored with, as it keeps a version of a venue, and a scene of the
+#: park that changes is shipped under a name of its own, named for what is new in it. This one is
+#: so named for its walks, and is stored beside ``lab-studio-patrol`` in a store seeded before its
+#: walks were marked.
+BUNDLE_ID = "lab-studio-patrol-marked-walks"
 SEED = 7
 
 #: Every built-in scene runs a minute, which is six hundred statistics windows of 100 ms.

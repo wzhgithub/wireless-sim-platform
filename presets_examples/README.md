@@ -413,22 +413,45 @@ of what it was fitted to in its own `field_origin` and `measurement_origin`.
 Because a venue is stored under a version for the content it was first stored with, the
 laboratory with its walks marked is version `1.1.0`. A store seeded before keeps `1.0.0`, whose
 walks are named as measured walks were and say nothing of what made them — their `method` is
-empty, as a recorded walk's is — and keeps the scene `lab-studio-patrol` as it was first stored,
-which names that version; the gateway starts on such a store and seeds `1.1.0` beside the earlier
-version.
+empty, as a recorded walk's is. The store keeps the name of a scene the same way, so the
+laboratory's scene, which names its venue by version, has shipped under a name of its own since
+its walks were marked: `lab-studio-patrol-marked-walks`, beside `lab-studio-patrol` in a store
+seeded before. The gateway starts on such a store, seeds `1.1.0` and the scene that names it
+beside the earlier version and the earlier scene, and refuses nothing: the earlier scene is kept
+as it is.
 
-On such a store the laboratory a coverage field is computed for is still the earlier one, since a
-field is computed for the version of the venue that the scene it is asked of names, and the scene
-kept under `lab-studio-patrol` names `1.0.0`. A calibration of that field is then fitted to the
-earlier version's walks — by `POST /api/v1/twin/coverage?calibrated=true`, which takes the
-version from the field, or by `venue_version` in `POST /api/v1/twin/coverage/calibration` or
-`asset_version` in `POST /api/v1/twin/coverage/bias-regression` when either names `1.0.0`. Nothing
-marks those walks, so the calibration is answered as `recorded`, as if a campaign had measured
-them. That is not so: the readings are the same program-made ones as `1.1.0` ships, under another
-label. The marked walks are had by naming `1.1.0` in either request, or on a store seeded anew.
-That the kept scene gives way to the one this build ships is not a change to the marking of the
-walks: it needs the laboratory's scene to ship under a name of its own, as the park's rebuilt
-scenes do, or the seeding to replace a scene it shipped before.
+A coverage field asked of no scene in particular is computed for the scene of the venue that
+names its newest version — `lab-studio-patrol-marked-walks` on either store — and its
+calibration, by `POST /api/v1/twin/coverage?calibrated=true` or by
+`POST /api/v1/twin/coverage/calibration`, is answered as made on synthetic reference data. The
+kept scene `lab-studio-patrol` still names `1.0.0`: named in a request (`?bundle_id=`), it opens
+the laboratory as that build shipped it, and a calibration asked of `venue_version` `1.0.0`, or
+by `asset_version` in `POST /api/v1/twin/coverage/bias-regression`, is fitted to the earlier
+version's walks and answered as `recorded`, since nothing marks those. That is not so: the
+readings are the same program-made ones as `1.1.0` ships, under another label. The marked walks
+are had by naming `1.1.0`, or the scene that names it.
+
+### The vocabularies the console offers
+
+`venues/terminology.py` builds the five vocabularies the gateway seeds (`TerminologyProfile`s):
+the platform's own words, 平台规范, as `GLOSSARY.md` names each of the forty terms, and the four
+alias packs of the design's terminology table — 滨江科创园, 实验室工作台, 课题四 / 3GPP and
+高速异构 — in which a subject's own words stand for each term. A word the design's table filed
+under a term whose thing it does not name is left out, as the record's correction 3 found them: a
+blockage by a building and a propagation path are not a `Logical Link`, SINR and a propagation
+loss are not the received power, a serving cell is not a `Cell Handover`, and the name of one term
+is never filed under another. So is every name `GLOSSARY.md` says to avoid, in English (`gNB`,
+`UE`) and in Chinese (the bare 资源块 and 吞吐量, a heatmap, 传播场, 负载). Where a subject's every
+word for a term was left out, the vocabulary carries the platform's own name for it, as it does
+where the table leaves a cell empty.
+
+The console keeps a copy of each pack of its own, to label things with before the gateway
+answers (`web/src/twin/terminology/builtinProfiles.ts`), and of two vocabularies offered under
+one id it shows the one with the greater version. The builder and the console's copy of each
+alias pack therefore say the same words at the same version, `1.1.0`, and
+`tests/test_twin_store/test_terminology.py` holds them to each other. A store seeded before the
+correction keeps `1.0.0`, whose words are the table's as it was first read; the gateway starts on
+such a store, seeds `1.1.0` beside it, and the console shows the newer.
 
 ## What the engine reaches of the page's conclusions, and what it does not
 

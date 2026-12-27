@@ -5,16 +5,28 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { SessionProvider } from "../../session/SessionContext"
 import { FakeGateway } from "../../testing/fakeGateway"
 import type { TerminologyProfileJson, TerminologyProfileResponseJson } from "../api/types"
-import { BUILTIN_TERMINOLOGY_PROFILES, CANONICAL_TERMS } from "./builtinProfiles"
+import { BUILTIN_TERMINOLOGY_PROFILES, CANONICAL_PROFILE_ID, CANONICAL_TERMS, PLAIN_PROFILE_ID } from "./builtinProfiles"
 import { TerminologyProvider, useTerminology } from "./TerminologyProvider"
 import type { Terminology } from "./TerminologyProvider"
 import { TerminologyImport, TerminologySwitcher } from "./TerminologySwitcher"
 import { termKey } from "./termKey"
 
-/** The ids the task brief spells them with; the platform stores the same vocabularies with hyphens. */
+/** The ids the task brief spells the design's five with; the platform stores the same vocabularies with hyphens. */
 const BRIEF_IDS = ["canonical", "campus_binjiang", "lab_workbench", "subject4_3gpp", "high_speed_hetero"]
+/** The ids of the vocabularies the console ships: the design's five, each found by its id. */
+const DESIGN_IDS = ["canonical", "campus-binjiang", "lab-workbench", "subject-4-3gpp", "high-speed-hetero"]
 const SHIPPED_IDS = BUILTIN_TERMINOLOGY_PROFILES.map((profile) => profile.profile_id)
+const SHIPPED_COUNT = SHIPPED_IDS.length
 
+const shipped = (profileId: string): TerminologyProfileJson => {
+  const profile = BUILTIN_TERMINOLOGY_PROFILES.find((candidate) => candidate.profile_id === profileId)
+  if (profile === undefined) {
+    throw new Error(`no vocabulary shipped as ${profileId}`)
+  }
+  return profile
+}
+
+const PLAIN_TERMINAL = "终端"
 const CANONICAL_TERMINAL = "Terminal Node (终端节点)"
 
 let terminology: Terminology | null = null
@@ -46,36 +58,48 @@ afterEach(() => {
 })
 
 describe("the terminology the console labels things with", () => {
-  it("labels things in the platform's own words until a person chooses another vocabulary", () => {
+  it("opens on plain Chinese, with nothing chosen on this browser", () => {
     renderTerminology(new FakeGateway())
 
-    expect(screen.getByText(CANONICAL_TERMINAL)).toBeDefined()
-    expect(terminology?.profileId).toBe("canonical")
+    expect(screen.getByText(PLAIN_TERMINAL)).toBeDefined()
+    expect(terminology?.profileId).toBe(PLAIN_PROFILE_ID)
+    // The platform's own words are the other choice, offered second.
+    expect(shipped(PLAIN_PROFILE_ID).aliases["terminal node"]).toEqual(["终端"])
+    expect(terminology?.profiles.map((profile) => profile.profile_id)).toEqual(SHIPPED_IDS)
   })
 
-  it("switches across the five vocabularies the platform ships, under their ids however they are spelled", async () => {
+  it("keeps the choice of the platform's canonical terms for the next visit", async () => {
+    const first = renderTerminology(new FakeGateway())
+
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "术语显示风格" }), CANONICAL_PROFILE_ID)
+
+    expect(screen.getByText(CANONICAL_TERMINAL)).toBeDefined()
+    expect(terminology?.profileId).toBe(CANONICAL_PROFILE_ID)
+    first.unmount()
+
+    // Nothing is chosen in the console itself on the next visit: the one remembered stands.
+    renderTerminology(new FakeGateway())
+    expect(screen.getByText(CANONICAL_TERMINAL)).toBeDefined()
+    expect(terminology?.profileId).toBe(CANONICAL_PROFILE_ID)
+  })
+
+  it("switches across every vocabulary the platform ships, under their ids however they are spelled", async () => {
     renderTerminology(new FakeGateway())
     const select = screen.getByRole("combobox", { name: "术语显示风格" })
 
     expect(within(select).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(SHIPPED_IDS)
 
     for (const [index, briefId] of BRIEF_IDS.entries()) {
-      const shipped = BUILTIN_TERMINOLOGY_PROFILES[index]
-      if (shipped === undefined) {
-        throw new Error(`no vocabulary at ${index}`)
-      }
+      const design = shipped(DESIGN_IDS[index] ?? "")
       // An id spelled with underscores names the vocabulary the platform stores with hyphens.
       act(() => terminology?.setProfileId(briefId))
 
-      expect(terminology?.profileId).toBe(shipped.profile_id)
-      expect(terminology?.t("Terminal Node")).toBe(shipped.aliases["terminal node"]?.[0])
+      expect(terminology?.profileId).toBe(design.profile_id)
+      expect(terminology?.t("Terminal Node")).toBe(design.aliases["terminal node"]?.[0])
     }
 
     // The control itself chooses by the id the vocabulary is stored under.
-    const campus = SHIPPED_IDS[1]
-    if (campus === undefined) {
-      throw new Error("no second vocabulary shipped")
-    }
+    const campus = "campus-binjiang"
     await userEvent.selectOptions(select, campus)
     expect(terminology?.profileId).toBe(campus)
   })
@@ -99,7 +123,7 @@ describe("the terminology the console labels things with", () => {
 
     const first = terminology?.t("terminal node")
     expect(terminology?.t("Ｔｅｒｍｉｎａｌ\u200b NODE")).toBe(first)
-    expect(first).toBe(BUILTIN_TERMINOLOGY_PROFILES[2]?.aliases["terminal node"]?.[0])
+    expect(first).toBe(shipped("lab-workbench").aliases["terminal node"]?.[0])
   })
 
   it("keeps the person signed in the only thing called a user, under every vocabulary", () => {
@@ -151,12 +175,9 @@ describe("the vocabularies the gateway stores", () => {
     expect(terminology?.t("User")).toBe("值班研究员")
   })
 
-  it("take the place of the platform's own copy when the gateway has a newer one", async () => {
+  it("take the place of the console's copy when the gateway has a newer one", async () => {
     const gateway = new FakeGateway()
-    const [canonical] = BUILTIN_TERMINOLOGY_PROFILES
-    if (canonical === undefined) {
-      throw new Error("no vocabulary shipped")
-    }
+    const canonical = shipped(CANONICAL_PROFILE_ID)
     serveProfiles(gateway, [
       stored(
         { ...canonical, version: "2.0.0", aliases: { ...canonical.aliases, "terminal node": ["Terminal Node (终端)"] } },
@@ -164,9 +185,33 @@ describe("the vocabularies the gateway stores", () => {
       ),
     ])
     renderTerminology(gateway)
+    await waitFor(() => expect(terminology?.hydration).toBe("ready"))
 
-    await waitFor(() => expect(terminology?.t("Terminal Node")).toBe("Terminal Node (终端)"))
-    expect(terminology?.hydration).toBe("ready")
+    // The console still opens on the plain words; the platform's own, when chosen, are the gateway's newer copy.
+    expect(terminology?.t("Terminal Node")).toBe(PLAIN_TERMINAL)
+    act(() => terminology?.setProfileId(CANONICAL_PROFILE_ID))
+    expect(terminology?.t("Terminal Node")).toBe("Terminal Node (终端)")
+  })
+
+  it("do not take the place of the console's corrected copy when the gateway stores an older one under the same id", async () => {
+    // A gateway seeded before the packs were corrected answers the design's table as it was: a
+    // station filed as a handover, and a blockage as a link. The console's copy, at its own version,
+    // stands over it, so the correction is what a person reads.
+    const gateway = new FakeGateway()
+    const campus = shipped("campus-binjiang")
+    const earlier: TerminologyProfileJson = {
+      ...campus,
+      version: "1.0.0",
+      aliases: { ...campus.aliases, "cell handover": ["移动切换", "服务基站"], "logical link": ["接入连线", "直视", "楼宇遮挡"] },
+    }
+    serveProfiles(gateway, [stored(earlier, null)])
+    renderTerminology(gateway)
+    await waitFor(() => expect(terminology?.hydration).toBe("ready"))
+
+    act(() => terminology?.setProfileId("campus-binjiang"))
+    expect(terminology?.profiles.find((profile) => profile.profile_id === "campus-binjiang")?.version).toBe("1.1.0")
+    expect(terminology?.t("Cell Handover")).toBe("移动切换")
+    expect(terminology?.t("Logical Link")).toBe("接入连线")
   })
 
   it.each([
@@ -178,8 +223,8 @@ describe("the vocabularies the gateway stores", () => {
     gateway.answer("GET", "/api/v1/twin/terminology", () => ({ status, body: { error_code: code, message: "no", details: {} } }))
     renderTerminology(gateway)
 
-    expect(await screen.findByText(CANONICAL_TERMINAL)).toBeDefined()
-    expect(within(screen.getByRole("combobox", { name: "术语显示风格" })).getAllByRole("option")).toHaveLength(5)
+    expect(await screen.findByText(PLAIN_TERMINAL)).toBeDefined()
+    expect(within(screen.getByRole("combobox", { name: "术语显示风格" })).getAllByRole("option")).toHaveLength(SHIPPED_COUNT)
     expect(terminology?.hydration).toBe("failed")
   })
 
@@ -189,7 +234,7 @@ describe("the vocabularies the gateway stores", () => {
     renderTerminology(gateway)
 
     await waitFor(() => expect(terminology?.hydration).toBe("failed"))
-    expect(within(screen.getByRole("combobox", { name: "术语显示风格" })).getAllByRole("option")).toHaveLength(5)
+    expect(within(screen.getByRole("combobox", { name: "术语显示风格" })).getAllByRole("option")).toHaveLength(SHIPPED_COUNT)
   })
 })
 
@@ -230,7 +275,7 @@ describe("a vocabulary imported in the console", () => {
   ])("is refused when it calls a terminal %s, and the vocabulary in use stays", async (_what, labels) => {
     renderTerminology(new FakeGateway())
     act(() => terminology?.setProfileId("lab-workbench"))
-    const labelBefore = screen.getByText(BUILTIN_TERMINOLOGY_PROFILES[2]?.aliases["terminal node"]?.[0] ?? "none")
+    const labelBefore = screen.getByText(shipped("lab-workbench").aliases["terminal node"]?.[0] ?? "none")
 
     await userEvent.upload(
       screen.getByLabelText("导入别名表"),
@@ -242,7 +287,7 @@ describe("a vocabulary imported in the console", () => {
     expect(alert.textContent).toContain(labels[0])
     expect(terminology?.profileId).toBe("lab-workbench")
     expect(screen.getByText(labelBefore.textContent ?? "")).toBeDefined()
-    expect(within(screen.getByRole("combobox", { name: "术语显示风格" })).getAllByRole("option")).toHaveLength(5)
+    expect(within(screen.getByRole("combobox", { name: "术语显示风格" })).getAllByRole("option")).toHaveLength(SHIPPED_COUNT)
   })
 
   it("is refused when the file is not JSON, and says so without changing anything", async () => {
@@ -252,6 +297,6 @@ describe("a vocabulary imported in the console", () => {
 
     const alert = await screen.findByRole("alert")
     expect(alert.textContent).toContain("JSON")
-    expect(terminology?.profileId).toBe("canonical")
+    expect(terminology?.profileId).toBe(PLAIN_PROFILE_ID)
   })
 })

@@ -543,8 +543,9 @@ def twin_router(
         calibrated: bool = Query(default=False),
     ) -> CoverageFieldResponse:
         """The reference-signal power over a grid, from the stations of one of the venue's scenes
-        (named by ``?session_id=`` or ``?bundle_id=``; else the first the platform ships). An
-        estimate by a link budget, labelled with who traced it.
+        (named by ``?session_id=`` or ``?bundle_id=``; else, of the venue's scenes, the one that
+        names its newest version, and refused where the venue has no scene). An estimate by a link
+        budget, labelled with who traced it.
 
         With ``?calibrated=true`` the field is answered with its ``Calibration`` against the
         venue's walks applied — fitted now if the gateway holds none for it yet, and otherwise the

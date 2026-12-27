@@ -39,6 +39,26 @@ this README (which names utilities only to speak of them).
   names of the pages — is written in Chinese, with the vocabulary of `GLOSSARY.md` and the design
   summary (用户, 管理员, 登录, 作业, 试验, 运行, 场景, 实测数据, 审计记录). Code, identifiers,
   comments and test names are in English.
+- **Plain words by default** (`src/twin/terminology/`, the record's Q12, ADR-0014 "plain words").
+  The console opens on the vocabulary 平实中文, which names each canonical term in plain Chinese —
+  基站, 终端, 行人, 车辆, 机器狗 — and keeps the word the glossary gives a term wherever that word
+  is already plain (数字孪生, 现场, 小区切换, 覆盖场). 平台规范, the platform's own words as
+  `GLOSSARY.md` names each term (`Terminal Node (终端节点)`), stays as the other choice of the
+  terminology setting, and a choice is remembered in the browser. The four alias packs of the
+  design's terminology table follow them. Their copies in the console (`builtinProfiles.ts`) are
+  corrected where the table filed a word under a term whose thing it does not name: a blockage by a
+  building and a propagation path are not a `Logical Link`, the ratio of signal to interference and
+  noise and a propagation loss are not the received power, and the name of one term is never filed
+  under another (`glossary.test.ts` reads every pack against `GLOSSARY.md` itself). A name the
+  glossary says to avoid is left out of every pack in its Chinese reading as well as in English:
+  the bare 资源块, 吞吐量, a heatmap (热图, 场强热图), 传播场 and 负载, which the glossary's lists
+  name in English alone. A corrected
+  copy carries a version of its own, and of two vocabularies offered under one id — the console's
+  copy and one the gateway stores — the one with the greater version stands; so a gateway seeded
+  before the correction, which answers the earlier words under the same id, does not put them back.
+  The builder of the vocabularies the gateway seeds (`presets_examples/venues/terminology.py`)
+  makes the same words at the same versions, and `tests/test_twin_store/test_terminology.py` holds
+  the builder and these copies to each other.
 - **The gateway client.** A page sends every request through `src/api/gatewayClient.ts`
   (`useGatewayClient()`), never with a bare `fetch`. The client carries the session cookie
   (`credentials: "include"`) and the `X-CSRF-Token` header on every state-changing request, and
@@ -239,6 +259,24 @@ wears the same colour in both. It is drawn in the manner of the reference pages 
   mast, three panels and a tag that names it; a click on a mark picks its node, and a click
   anywhere in a station's tag picks the station — over whatever stands behind the tag. Each
   station has a colour of its own, and its terminals and their access lines wear it too.
+- **A core gateway is drawn and named apart from the stations.** A station no terminal is linked
+  to — the park's core, to which its five stations hand what they receive over their backhauls —
+  is a node of its own kind in the scene (`core` in `src/twin/shared/twinScene.ts`), told from the
+  stations by the scenario's `Logical Links` (`linksOf`, which the opening view, the workbench and
+  the corridor pass to `buildTwinScene`): a link with a terminal at one end names the station at its
+  other end as one a terminal reaches, and a link between two stations says nothing of access. In
+  the scene it is a cabinet with a short mast, not a mast carrying antenna panels; on the plan a
+  cabinet and not a mast; its tag and its line read 核心网关, where a station's tag is its own name.
+  It takes no station's colour, so the five stations keep five colours of their own, and the
+  opening view lists it under 核心网关 and counts it with neither the stations nor the terminals.
+  A page that knows no links tells the core by the cast instead: a run's cast carries each node's
+  type (`terminal_type`), and the park's scenario types its core `core_gateway`. The playback of a
+  run (`PlaybackMode`) knows the run's venue and its cast and nothing of the scenario's links — the
+  playback's metadata (`PlaybackMeta`) carries none, and no route returns a run's scenario — and
+  tells the park's core by that type, so a park run's core gateway is drawn there as it is in the
+  opening view. Where neither a link nor a type says so, every station is drawn as a station. The
+  stations' page of the playback's dock still lists the core among the stations, as the gateway's
+  window lists every node of a station's role.
 - **Access lines** are drawn in the station's colour, bright for the station or the terminal
   chosen on the page, with dots of traffic that run towards the station for uplink and away from
   it for downlink, as many of them as the traffic's rate. The dots are an illustration, and a word
@@ -262,7 +300,10 @@ What a page passes the viewport (`Viewport3D`, which keeps every property it had
   `coverageOfDelta(delta)` for a difference against a baseline (`coverageOverlay.ts`); for a
   throughput field it gives `mostMbps`, the top of the scale. The field is drawn with the legend
   beside it, over the same ground as the plan lays the same cells and in the colours the plan
-  gives them, and the legend says who computed the field when the page says (`source`). The colour
+  gives them, and the legend says who computed the field as the gateway's answer names it
+  (`coverageOriginWords` in `src/twin/shared/coverageSource.ts`: Sionna RT, the built-in ray
+  caster, a measurement — and, where the host fell back from Sionna RT, both the one asked and the
+  one that traced). The colour
   of a point is decided in one place for the plan and the scene alike
   (`src/twin/shared/coverageColours.ts`: `coverageColour` for a field, `deltaColour` for a
   difference); neither the plan's arithmetic (`workbench/coverageMath.ts`) nor the scene's
@@ -288,10 +329,79 @@ the terminal shared between the two ways as the scenario's flows share it. The w
 corridor pass it.
 
 The workbench (`WorkbenchMode`) lays its coverage field over the scene as it lays it over the
-plan: the field, its difference from the one kept as the baseline, or the field with a measured
-walk's fit applied — whichever layer is chosen — in the colours the plan gives each point. Its
-layers are offered over the scene as over the plan (覆盖场 and 图例 in both; 编辑手柄 on the plan
-alone, where the editors work), so the field can be hidden from the scene or the plan at once.
+plan: the field — as computed, or with its Calibration applied while the calibration is switched
+on — or its difference from the one kept as the baseline, whichever layer is chosen, in the colours
+the plan gives each point. Its layers are offered over the scene as over the plan (覆盖场 and 图例
+in both; 编辑手柄 on the plan alone, where the editors work), so the field can be hidden from the
+scene or the plan at once.
+
+## Where a number comes from, and the calibration
+
+- **A metric of a run says who computed it.** The number cards of the workbench and of a
+  playback carry the badge of the data origin (`ConfidenceBadge`): the engine's statistic — with
+  the engine that computed it — an estimate shown while the exact result is awaited, or a Live
+  Site's report as it happened. The inspectors of a station and of a terminal, and the panel of a
+  node's slots, say in a sentence that their numbers are the engine's statistics of the run and
+  not estimates; a terminal's serving station, which the access lines are drawn from, is the
+  engine's own finding.
+- **Every field of the Run Data Center's dictionary says what stands behind it.** The gateway
+  answers the Data Origin of each field beside it (`origin`, `GET /api/v1/twin/data-dictionary`),
+  and the field dictionary shows it in a column of its own, 数据来源 (`FieldDictionary.tsx`): which
+  of the five things the glossary names stands behind the value and who computed it, in Chinese —
+  配置, 由几何推导, 仿真引擎统计 · 仿真引擎, 由真实采集数据资产推导 · 实测, 网络身份或事件 — and an
+  estimate is marked 估算, so that it is never read as an exact value (`fieldOriginWords`). A field
+  that is not a quantity — an identifier, a digest, a unit, a statement of confidence — has nothing
+  behind it, the gateway answers no origin for it, and the column says so with a dash. The CSV
+  download writes the origin in the gateway's own words in three columns (`origin_kind`,
+  `origin_computed_by`, `origin_is_estimate`), and the JSON download keeps each field whole.
+- **Who computed a coverage field** is read from the gateway's answer alone, never chosen by the
+  console: the field's `source` names who traced it and its grid's `method` names who was asked.
+  The panel, the legend in the dock and the drawer of the data origin all take their words from
+  `coverageOriginWords` (`src/twin/shared/coverageSource.ts`), and say beside every field that it
+  is an estimate — a link budget, not a run of the engine. A field asked of Sionna RT on a host
+  without it is answered by the built-in ray caster, and the console says both. The drawer of the
+  data origin says of the field shown how far it may be trusted, and of that field alone: the
+  boundary of its own confidence level (`confidenceBoundary`) — of the field as computed, that the
+  model's numbers were not calibrated against any measurement — and, while the calibrated field is
+  shown, what its Calibration was made against (`calibratedFieldBoundary`). Walks a campaign
+  recorded make it trustworthy near the measured points; walks made as synthetic reference data
+  bring nothing measured, and the drawer says so — it never calls a calibrated field uncalibrated,
+  nor one fitted to program-made walks calibrated against a measurement.
+- **The console names no tracer until a person chooses one.** The grid of a request for a coverage
+  field carries `method` only where the 射线追踪方法 control names a tracer; otherwise the gateway
+  traces the field with the best one the host has — Sionna RT where it is installed (ADR-0016) —
+  and the console reads who traced it from the answer.
+- **The Calibration is the gateway's** (the record's Q5). Of a field as computed of which the
+  console holds no Calibration it asks `POST /api/v1/twin/coverage/calibration` and shows the fit's
+  error on the readings held out of it (the Hold-out Error) beside the field's error on the same
+  readings before any calibration, with how many readings were held out and how they were chosen.
+  The field is asked for again whenever the scene may have changed — 重算射线, each turn of the
+  switch, each edit — and the gateway keeps one id for one field, the digest of its values and of
+  its grid: a field it answers again as the scene stands is the same field, and the Calibration
+  already read of it (of that id, in that venue and version) stays on show (`useCoverageField.ts`
+  keeps it); it is let go of for a field of another id, venue or version, whose own is read, and
+  one whose reading the gateway refused is read again as the field is computed again. The switch
+  校准 asks the field with `?calibrated=true`, and the gateway answers it with the Calibration
+  applied, so that switching the calibration on and off fits nothing again; the legend then names
+  the field as the calibrated one and the tracer of the model under it. A venue with no walk is
+  answered as not calibrated, the panel says 未校准 and offers no switch; each walk the venue ships
+  is still fitted on its own for its chart, with the same errors per walk.
+- **A place is opened at its newest version.** The store keeps a version of a venue, and the name
+  of a scene, for the content each was first stored with, so a place stored again under a new
+  version — the laboratory's walks marked as synthetic reference data — ships its scene under a
+  name of its own, and a store seeded before keeps the earlier scene beside it. The console offers
+  a place at the newest version the gateway stores for it (`venueChoices`, versions compared as
+  numbers in `src/lib/version.ts`), and opens it with the scene that names that version
+  (`newestSceneOf`), never with the one kept under the earlier name; where two scenes of a place
+  share a name, the scene picker tells them apart by the version each names. The Calibration of a
+  field is asked of the version the field's answer names.
+- **A walk made by a program is marked so.** A walk whose `method` names what made it
+  (`synthetic_reference`) is 合成参考数据 wherever the console names it — in the list of the
+  venue's data, in the chart of the walks and in the word for what a calibration was made against
+  (合成参考数据（未接入实测）) — and a recorded walk's `method` is empty. The card of a place on the
+  places' overview says the same of what it ships: the laboratory's names its walks 3 次合成参考步行,
+  and no card calls a walk a measurement. The engine's numbers are statistics and are called so:
+  the inspectors' own descriptions say 接收质量与业务统计, never 测量.
 
 ## Testing
 
@@ -299,6 +409,13 @@ The tests drive the console the way a user does, with `@testing-library/react` i
 starts a real gateway: `src/testing/fakeGateway.ts` stands in for the network with the gateway's
 documented answers, and later stages fake their own routes the same way
 (`gateway.answer("GET", "/api/v1/jobs", () => ({ status: 200, body: [job] }))`).
+
+The workbench's page tests run against `src/twin/workbench/workbenchStandIn.ts`, a stand-in for
+the gateway's twin routes that keeps the state the gateway keeps — sessions and their edits, jobs,
+venues stored, coverage fields — and holds the page to the gateway's rules. Among them: a coverage
+field keeps one id for one ask, as the gateway's id is the digest of the field's values and of its
+grid, so a field asked for again as the scene and the grid stand is answered as the same field; a
+field asked for calibrated is kept under the computed field's id with `-calibrated`.
 
 The routes whose answers depend on state and whose paths name a user or a token
 (`/api/v1/users/{user_id}`, the access tokens, the audit records, the host status) do not fit a

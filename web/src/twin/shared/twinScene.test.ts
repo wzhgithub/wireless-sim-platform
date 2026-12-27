@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { HANDOVER, OCCLUSION, playbackFrameFixture, playbackMetaFixture, stationId, terminalId, terminalSampleFixture, venueFixture } from "../api/twinFixtures"
-import { buildTwinScene, linkTrafficOf, trafficFlowsOf } from "./twinScene"
+import { buildTwinScene, describeSceneNode, linkTrafficOf, linksOf, nodeKindWord, trafficFlowsOf } from "./twinScene"
+import { nodeColour, stationOrderOf } from "./nodeGlyphs"
 
 const venue = venueFixture()
 const meta = playbackMetaFixture({ stationCount: 2, terminalCount: 4 })
@@ -155,6 +156,76 @@ describe("the scene the viewports draw", () => {
     const xs = bare.nodes.map((node) => node.position[0])
     expect(bare.bounds.minX).toBeLessThan(Math.min(...xs))
     expect(bare.bounds.maxX).toBeGreaterThan(Math.max(...xs))
+  })
+})
+
+describe("a core gateway: a station no terminal is linked to", () => {
+  const twoStations = playbackMetaFixture({ stationCount: 2, terminalCount: 4 })
+  const terminals = twoStations.nodes.filter((node) => node.role === "terminal").map((node) => node.node_id)
+  // Every terminal is linked to the first station alone, and the second is joined to the first by
+  // a backhaul: the shape the park has, with its five stations and the core they hand on to.
+  const links = [...terminals.map((id) => ({ from: id, to: stationId(1) })), { from: stationId(1), to: stationId(2) }]
+  /** The same cast with the second station typed as the park's core is: the gateway lists a run's node with the type its scenario gives it. */
+  const castWithACore = (): typeof twoStations => ({
+    ...twoStations,
+    nodes: twoStations.nodes.map((node) => (node.node_id === stationId(2) ? { ...node, terminal_type: "core_gateway" } : node)),
+  })
+
+  it("is drawn as a core apart from the stations when the page passes the scenario's links, and takes no station's colour", () => {
+    const scene = buildTwinScene({ venue, meta: twoStations, frame: null, selectedNodeId: null, links })
+
+    expect(scene.nodes.find((node) => node.id === stationId(2))?.kind).toBe("core")
+    expect(scene.nodes.find((node) => node.id === stationId(1))?.kind).toBe("station")
+    // The stations keep their colours among themselves: the core is not one of them.
+    expect(stationOrderOf(scene)).toEqual([stationId(1)])
+    expect(nodeKindWord("core")).toBe("核心网关")
+    expect(nodeColour(scene.nodes.find((node) => node.id === stationId(2)) ?? scene.nodes[0]!, { palette: ["#111111", "#222222"], primary: "#000000", error: "#ff0000" } as never)).not.toBe("#111111")
+  })
+
+  it("is named in a line of its own, and is not a station", () => {
+    const scene = buildTwinScene({ venue, meta: twoStations, frame: null, selectedNodeId: null, links })
+    const core = scene.nodes.find((node) => node.id === stationId(2))
+
+    expect(core === undefined ? "" : describeSceneNode(core)).toContain("核心网关")
+    expect(core === undefined ? "" : describeSceneNode(core)).not.toContain("基站")
+  })
+
+  it("is told by the type the cast gives it where a page passes no links, as the playback of a run does", () => {
+    // A run's cast names the park's core by its type, and the playback knows no links: the scene
+    // reads the core off the cast alone, and draws it as the links would have told it.
+    const scene = buildTwinScene({ venue, meta: castWithACore(), frame: null, selectedNodeId: null })
+
+    expect(scene.nodes.find((node) => node.id === stationId(2))?.kind).toBe("core")
+    expect(scene.nodes.find((node) => node.id === stationId(1))?.kind).toBe("station")
+    expect(stationOrderOf(scene)).toEqual([stationId(1)])
+    const core = scene.nodes.find((node) => node.id === stationId(2))
+    expect(core === undefined ? "" : describeSceneNode(core)).toContain("核心网关")
+
+    // Where the links are passed as well, they and the type say the same of the park's core.
+    const byBoth = buildTwinScene({ venue, meta: castWithACore(), frame: null, selectedNodeId: null, links })
+    expect(byBoth.nodes.filter((node) => node.kind === "core").map((node) => node.id)).toEqual([stationId(2)])
+  })
+
+  it("is none where the page passes no links, or links that join no terminal to any station", () => {
+    // Without the scenario's links the scene cannot tell a core from a station another terminal is linked to,
+    // unless the cast types it as one.
+    expect(buildTwinScene({ venue, meta: twoStations, frame: null, selectedNodeId: null }).nodes.find((node) => node.id === stationId(2))?.kind).toBe("station")
+    expect(buildTwinScene({ venue, meta: twoStations, frame: null, selectedNodeId: null, links: [] }).nodes.find((node) => node.id === stationId(2))?.kind).toBe("station")
+    // A backhaul alone says nothing of access: with no terminal linked, no station is a core.
+    expect(buildTwinScene({ venue, meta: twoStations, frame: null, selectedNodeId: null, links: [{ from: stationId(1), to: stationId(2) }] }).nodes.every((node) => node.kind !== "core")).toBe(true)
+  })
+
+  it("reads the scenario's Logical Links as the scene needs them, and passes over what is not a link", () => {
+    const table = {
+      "ue-1-up": { src_node_id: "ue-1", dst_node_id: "gnb-1", role: "access" },
+      "gnb-1-core": { src_node_id: "gnb-1", dst_node_id: "core", role: "backbone" },
+      broken: { src_node_id: "ue-2" },
+    }
+    expect(linksOf(table)).toEqual([
+      { from: "ue-1", to: "gnb-1" },
+      { from: "gnb-1", to: "core" },
+    ])
+    expect(linksOf(undefined)).toEqual([])
   })
 })
 

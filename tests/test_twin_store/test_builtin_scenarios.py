@@ -89,7 +89,7 @@ BUNDLE_IDS = (
     "campus-binjiang-handover-over-capacity",
     "campus-small-walk",
     "campus-walk",
-    "lab-studio-patrol",
+    "lab-studio-patrol-marked-walks",
     "factory-demo-agv-inspection",
     "factory-demo-field-reconstruction",
     "factory-demo-video-backhaul",
@@ -662,7 +662,7 @@ def test_the_lab_scene_holds_the_two_live_base_stations_its_venue_locks(
 def test_the_lab_scene_never_schedules_a_change_to_the_live_site(
     bundles: Mapping[str, TwinSceneBundle], venues: Mapping[str, TwinVenue]
 ) -> None:
-    scene = bundles["lab-studio-patrol"]
+    scene = bundles["lab-studio-patrol-marked-walks"]
     locked = set(venues["lab-studio"].site_boundary.locked_node_ids)
     changed = {action.target_id for action in scene.timeline_actions if action.kind != "sample"}
 

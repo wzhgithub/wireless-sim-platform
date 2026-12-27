@@ -1,16 +1,30 @@
 /**
- * The five vocabularies the platform ships, as the console falls back to them.
+ * The vocabularies the platform ships, as the console falls back to them.
  *
- * This is a copy of what `presets_examples/venues/terminology.py` builds
- * (`build_builtin_terminology_profiles`), made from that file's own output: the platform's own
- * words first, then the alias packs of 滨江科创园, 实验室工作台, 课题四 / 3GPP and 高速异构, each
- * covering the same forty terms. A term is kept under the key `termKey` gives it, and a label as
- * the contract keeps it (NFKC, without format characters).
+ * The first is the plain one (the record's Q12, ADR-0014 "plain words"): each canonical term in
+ * plain Chinese — 基站, 终端, 行人, 车辆, 机器狗 — which the console opens on. The second is the
+ * platform's own words, as `GLOSSARY.md` names each term, kept as a choice for whoever reads the
+ * console beside the glossary. The four after them are the alias packs of the design's terminology
+ * table — 滨江科创园, 实验室工作台, 课题四 / 3GPP and 高速异构 — each covering the same forty terms
+ * with a subject's own words. A term is kept under the key `termKey` gives it, and a label as the
+ * contract keeps it (NFKC, without format characters).
+ *
+ * The alias packs were made from what `presets_examples/venues/terminology.py` builds, and then
+ * corrected where the table filed a word under a term whose thing it does not name (the record's
+ * correction 3, U9): a blockage by a building and a propagation path are not a `Logical Link`, the
+ * ratio of signal to interference and noise and a propagation loss are not the received power, and
+ * the name of one term is not filed under another. A name the glossary lists as one to avoid is
+ * left out as well, even where a subject used it for the thing: no pack files `gNB` for a base
+ * station or `UE` for a terminal, and none files the bare 资源块, 吞吐量 or a heatmap, which are
+ * the Chinese the glossary's lists are read in. `./glossary.test.ts` reads every pack against
+ * `GLOSSARY.md` itself, in its English names and in their Chinese readings. The builder makes the
+ * same words at the same versions, and `tests/test_twin_store/test_terminology.py` holds this file
+ * to it. A pack corrected here carries a version of its own, so that it stands over the copy a
+ * gateway seeded before the correction answers under the same id (`offeredProfiles`).
  *
  * The console labels things with these the moment it opens. What the gateway stores under
- * GET /api/v1/twin/terminology takes the place of a copy with the same id and adds to them.
- *
- * When `terminology.py` changes, make this file again from it rather than editing it by hand.
+ * GET /api/v1/twin/terminology is offered beside them, and takes the place of a copy with the same
+ * id when its version is not older.
  */
 
 import type { TerminologyProfileJson } from "../api/types"
@@ -59,8 +73,60 @@ export const CANONICAL_TERMS: readonly string[] = [
   "JobStatus",
 ]
 
-/** The five vocabularies the platform ships, the platform's own first; the first is always there. */
+/** The id of the plain vocabulary, which the console opens on; and of the platform's own, kept as the other choice. */
+export const PLAIN_PROFILE_ID = "plain-chinese"
+export const CANONICAL_PROFILE_ID = "canonical"
+
+/** The vocabularies the platform ships: the plain one first, which is always there, then the platform's own and the alias packs. */
 export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...TerminologyProfileJson[]] = [
+  {
+    profile_id: "plain-chinese",
+    version: "1.0.0",
+    name: "平实中文",
+    description: "平实的中文：基站、终端、行人、车辆、机器狗。需要对照术语表时，换用「平台规范」。",
+    aliases: {
+      "digital twin": ["数字孪生"],
+      "live site": ["现场"],
+      "twin venue": ["场所"],
+      "scenario_canonical_digest": ["场景摘要"],
+      "run": ["运行"],
+      "twinscenebundle": ["场景"],
+      "job": ["作业"],
+      "user": ["用户"],
+      "terminal node": ["终端"],
+      "base station": ["基站"],
+      "control knob": ["可调参数"],
+      "antennagaingrid": ["天线增益图"],
+      "cell handover": ["小区切换"],
+      "logical link": ["逻辑链路"],
+      "venue obstacle": ["遮挡物"],
+      "mob.waypoints.v1": ["路线"],
+      "trafficflowspec": ["业务流"],
+      "effective throughput": ["有效吞吐量"],
+      "physical resource block": ["物理资源块"],
+      "queue_depth": ["排队深度"],
+      "attempt_id": ["发送尝试"],
+      "rx_power_dbm": ["接收功率"],
+      "interference coupling": ["干扰耦合"],
+      "fault": ["故障"],
+      "control policy plugin": ["控制策略"],
+      "collected data asset": ["采集数据"],
+      "experimentspec": ["试验规格"],
+      "baseline_run_id": ["对照运行"],
+      "confidencelevel": ["置信级别"],
+      "simulation engine": ["仿真引擎"],
+      "job pipeline": ["作业流程"],
+      "realtime ingest": ["实时数据接入"],
+      "window_ms": ["统计窗口"],
+      "observables": ["指标"],
+      "base_seed": ["随机种子"],
+      "twin snapshot": ["孪生快照"],
+      "artifact export": ["导出"],
+      "web console": ["控制台"],
+      "coverage field": ["覆盖场"],
+      "jobstatus": ["作业状态"],
+    },
+  },
   {
     profile_id: "canonical",
     version: "1.0.0",
@@ -111,7 +177,7 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
   },
   {
     profile_id: "campus-binjiang",
-    version: "1.0.0",
+    version: "1.1.0",
     name: "滨江科创园",
     description: "The words the Binjiang science park's operators use.",
     aliases: {
@@ -127,16 +193,16 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
       "base station": ["楼顶基站", "服务站", "站点"],
       "control knob": ["基站参数"],
       "antennagaingrid": ["全向", "定向天线"],
-      "cell handover": ["移动切换", "接入变化", "服务基站"],
-      "logical link": ["接入连线", "直视", "楼宇遮挡"],
+      "cell handover": ["移动切换", "接入变化"],
+      "logical link": ["接入连线"],
       "venue obstacle": ["楼宇", "道路", "河流", "树木"],
       "mob.waypoints.v1": ["闭环轨迹", "路线"],
       "trafficflowspec": ["业务(视频/监控/普通)"],
-      "effective throughput": ["吞吐量", "有效速率"],
-      "physical resource block": ["负载", "资源利用率"],
+      "effective throughput": ["有效吞吐量", "有效速率"],
+      "physical resource block": ["物理资源块"],
       "queue_depth": ["排队包数"],
       "attempt_id": ["重传"],
-      "rx_power_dbm": ["RSRP", "SINR", "传播损耗"],
+      "rx_power_dbm": ["RSRP"],
       "interference coupling": ["同频干扰"],
       "fault": ["关闭基站", "开启基站"],
       "control policy plugin": ["调度/切换策略"],
@@ -159,7 +225,7 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
   },
   {
     profile_id: "lab-workbench",
-    version: "1.0.0",
+    version: "1.1.0",
     name: "实验室工作台",
     description: "The words the laboratory's researchers use at the workbench.",
     aliases: {
@@ -171,43 +237,43 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
       "twinscenebundle": ["实验方案", "实验场景库", "实验时间轴"],
       "job": ["运行路线", "运行记录"],
       "user": ["登录操作员"],
-      "terminal node": ["机器狗", "AGV", "探针", "UE"],
+      "terminal node": ["机器狗", "AGV", "探针"],
       "base station": ["发射分支", "RRU", "基站"],
       "control knob": ["工参"],
       "antennagaingrid": ["天线模式", "全向", "定向面板"],
       "cell handover": ["分支选择", "切换优化"],
-      "logical link": ["传播路径", "遮挡路径"],
+      "logical link": ["逻辑链路"],
       "venue obstacle": ["遮挡物", "障碍", "隔断", "设备"],
       "mob.waypoints.v1": ["航点", "步行轨迹", "运行路线", "驻留"],
       "trafficflowspec": ["多路视频回传", "并发业务"],
-      "effective throughput": ["吞吐量", "有效吞吐量"],
+      "effective throughput": ["有效吞吐量"],
       "physical resource block": ["资源池", "资源竞争"],
       "queue_depth": ["待发队列", "排队数据"],
-      "attempt_id": ["协议重传", "误块率"],
-      "rx_power_dbm": ["参考信号估值", "链路预算"],
+      "attempt_id": ["协议重传"],
+      "rx_power_dbm": ["参考信号估值", "接收功率"],
       "interference coupling": ["邻区干扰", "注入邻区干扰"],
       "fault": ["基站开关", "全开", "全关"],
       "control policy plugin": ["调控方案", "调控策略", "策略分支"],
-      "collected data asset": ["实测", "历史测量", "实测偏置回归"],
+      "collected data asset": ["实测", "历史测量"],
       "experimentspec": ["模型预测", "验证与推演"],
       "baseline_run_id": ["设为对照", "参考场", "基准"],
       "confidencelevel": ["演示模型", "模型预测", "Sionna RT 预计算", "项目归档"],
-      "simulation engine": ["算法引擎", "重算射线", "ns-3 归档", "Sionna"],
+      "simulation engine": ["算法引擎", "ns-3 归档"],
       "job pipeline": ["微服务", "调用链", "追踪编号", "服务编排", "扩容"],
-      "realtime ingest": ["数据接入", "采集器", "事件", "entity_id", "绑定实时位置"],
+      "realtime ingest": ["数据接入", "采集器", "entity_id", "绑定实时位置"],
       "window_ms": ["统计窗", "驻留采样", "采样点", "采样比例"],
       "observables": ["指标", "读数", "迷你曲线"],
       "base_seed": ["随机种子"],
-      "twin snapshot": ["快照", "场景库", "运行记录", "导出导入场景"],
+      "twin snapshot": ["快照"],
       "artifact export": ["导出本次预测 CSV", "导出对照", "导出 250 窗"],
       "web console": ["场景工作台", "演示区", "离线工作台"],
-      "coverage field": ["覆盖场", "传播场", "热图", "内场覆盖", "有效覆盖率"],
+      "coverage field": ["覆盖场", "内场覆盖"],
       "jobstatus": ["待运行", "已暂停", "已完成", "正在计算"],
     },
   },
   {
     profile_id: "subject-4-3gpp",
-    version: "1.0.0",
+    version: "1.1.0",
     name: "课题四 / 3GPP",
     description: "The words of research subject four, in 3GPP's terms.",
     aliases: {
@@ -220,19 +286,19 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
       "job": ["本轮"],
       "user": ["登录操作员"],
       "terminal node": ["虚拟终端", "行人 A", "终端 B"],
-      "base station": ["基站", "服务小区", "gNB"],
+      "base station": ["基站"],
       "control knob": ["基站工参"],
       "antennagaingrid": ["天线方向图"],
-      "cell handover": ["接入切换", "切换迟滞", "触发时长"],
-      "logical link": ["无线路径", "建筑遮挡"],
+      "cell handover": ["接入切换"],
+      "logical link": ["逻辑链路"],
       "venue obstacle": ["中心楼", "园区建筑"],
       "mob.waypoints.v1": ["行人步行路线"],
       "trafficflowspec": ["业务到达速率", "上行", "下行"],
       "effective throughput": ["上行速率", "上行总吞吐量"],
-      "physical resource block": ["PRB", "等效 PRB", "每时隙 50 PRB"],
+      "physical resource block": ["PRB", "等效 PRB"],
       "queue_depth": ["上行排队"],
-      "attempt_id": ["HARQ ACK/NACK", "传输块"],
-      "rx_power_dbm": ["RSRP", "SINR", "RSRQ"],
+      "attempt_id": ["HARQ 传输"],
+      "rx_power_dbm": ["RSRP"],
       "interference coupling": ["固定干扰", "干扰增量"],
       "fault": ["基站故障与恢复"],
       "control policy plugin": ["上行调度策略(等权轮询/行人 A 优先)"],
@@ -255,7 +321,7 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
   },
   {
     profile_id: "high-speed-hetero",
-    version: "1.0.0",
+    version: "1.1.0",
     name: "高速异构",
     description: "The words the high-speed heterogeneous network team uses.",
     aliases: {
@@ -267,20 +333,20 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
       "twinscenebundle": ["扫参试验", "想定方案"],
       "job": ["作业任务", "执行记录"],
       "user": ["平台用户"],
-      "terminal node": ["异构终端", "高速终端", "UE"],
-      "base station": ["gNB", "接入基站", "双接口中继"],
+      "terminal node": ["异构终端", "高速终端"],
+      "base station": ["接入基站", "双接口中继"],
       "control knob": ["射频工参"],
       "antennagaingrid": ["定向波束", "相控阵天线"],
-      "cell handover": ["Event A3 切换", "服务小区"],
-      "logical link": ["逻辑链路", "无线传播路径"],
+      "cell handover": ["Event A3 切换"],
+      "logical link": ["逻辑链路"],
       "venue obstacle": ["地形与遮挡体"],
       "mob.waypoints.v1": ["高速航线", "车载轨迹"],
       "trafficflowspec": ["异构业务流"],
       "effective throughput": ["端到端有效吞吐量"],
-      "physical resource block": ["NR PRB 资源块", "时隙"],
+      "physical resource block": ["NR PRB 资源块"],
       "queue_depth": ["缓冲区排队深度"],
-      "attempt_id": ["HARQ 重传", "BLER"],
-      "rx_power_dbm": ["RSRP", "RSRQ", "SINR"],
+      "attempt_id": ["HARQ 重传"],
+      "rx_power_dbm": ["RSRP"],
       "interference coupling": ["协同干扰", "宽带/脉冲干扰"],
       "fault": ["节点毁伤", "链路中断"],
       "control policy plugin": ["智能调控策略", "MARL 策略"],
@@ -297,7 +363,7 @@ export const BUILTIN_TERMINOLOGY_PROFILES: readonly [TerminologyProfileJson, ...
       "twin snapshot": ["状态快照", "想定库"],
       "artifact export": ["轨迹与指标导出"],
       "web console": ["仿真工作台"],
-      "coverage field": ["空间覆盖场", "场强热图"],
+      "coverage field": ["空间覆盖场"],
       "jobstatus": ["在线", "失联", "运行中", "已暂停"],
     },
   },

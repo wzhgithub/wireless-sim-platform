@@ -7,6 +7,7 @@ import { scenarioFixture, withoutKeys, workbenchBundleFixture, workbenchVenueFix
 import type { TwinSceneBundleJson } from "../api/types"
 import {
   BIAS_REGRESSION_PATH,
+  COVERAGE_CALIBRATION_PATH,
   COMPARE_PATH,
   COVERAGE_DELTA_PATH,
   COVERAGE_PATH,
@@ -17,6 +18,7 @@ import {
   buildWorkbenchCsv,
   compareRuns,
   computeCoverage,
+  coverageCalibration,
   coverageDelta,
   estimateEdit,
   fetchRunHistory,
@@ -24,6 +26,7 @@ import {
   gltfDownloadPath,
   gltfUploadProblem,
   jobPath,
+  newestSceneOf,
   openSession,
   readSceneBundleFile,
   recomputeEdit,
@@ -192,6 +195,38 @@ describe("the workbench's readers", () => {
     })
     await fetchRunHistory(client)
     expect(client.request).toHaveBeenCalledWith("GET", "/api/v1/runs?limit=50")
+  })
+})
+
+describe("the scene a place is opened with", () => {
+  const summary = (bundleId: string, version: string) => ({ bundle_id: bundleId, name: "实验室", venue_id: "lab-studio", venue_version: version, sha256: "a".repeat(64), owner_user_id: null, created_at: "2026-12-25T08:00:00Z" })
+
+  it("is the one that names the place's newest version, and not the one listed first that an earlier build kept under its name", () => {
+    // A store seeded before the laboratory's walks were marked holds both scenes; the gateway lists them by id.
+    const scenes = [summary("lab-studio-patrol", "1.0.0"), summary("lab-studio-patrol-marked-walks", "1.1.0")]
+    expect(newestSceneOf(scenes)?.bundle_id).toBe("lab-studio-patrol-marked-walks")
+    // Versions compare as numbers, not as text.
+    expect(newestSceneOf([summary("a", "1.10.0"), summary("b", "1.9.0")])?.bundle_id).toBe("a")
+    // Of one version, the first listed.
+    expect(newestSceneOf([summary("a", "2.0.0"), summary("b", "2.0.0")])?.bundle_id).toBe("a")
+    expect(newestSceneOf([])).toBeNull()
+  })
+})
+
+describe("the calibration of a coverage field", () => {
+  it("is asked of the gateway by the venue's id, the venue's version and the field's id", async () => {
+    const client = clientAnswering({ calibrated: false })
+    await coverageCalibration(client, { venue_id: "lab-studio", venue_version: "1.1.0", field_id: "coverage-1" })
+    expect(client.request).toHaveBeenCalledWith("POST", COVERAGE_CALIBRATION_PATH, { venue_id: "lab-studio", venue_version: "1.1.0", field_id: "coverage-1" })
+  })
+
+  it("asks a coverage field with its Calibration applied only when asked to", async () => {
+    const client = clientAnswering({ field_id: "coverage-1" })
+    const body = { venue_id: "lab-studio", grid: { bounds_m: [0, 10, 0, 6] as const, step_m: 1, height_m: 1.5 } }
+    await computeCoverage(client, body, { sessionId: "s1" })
+    await computeCoverage(client, body, { sessionId: "s1", calibrated: true })
+    expect(client.request).toHaveBeenNthCalledWith(1, "POST", "/api/v1/twin/coverage?session_id=s1", body)
+    expect(client.request).toHaveBeenNthCalledWith(2, "POST", "/api/v1/twin/coverage?session_id=s1&calibrated=true", body)
   })
 })
 

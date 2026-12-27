@@ -212,7 +212,8 @@ class GatewayService:
         ``executor`` given.
 
         The gateway opens the twin tables and the realtime tables of its store, and puts what the
-        platform ships into the former.
+        platform ships into the former. A job still recorded as running — it was running when a
+        gateway before this one stopped — is marked interrupted by a restart here, first of all.
         """
         if scheduler is not None and executor is not None and scheduler.executor is not executor:
             raise ValueError("the scheduler must be the one that runs on the gateway's executor")
@@ -238,6 +239,7 @@ class GatewayService:
             scheduler if scheduler is not None else ExperimentScheduler(executor=self._executor)
         )
         self._store = store
+        self._mark_interrupted_jobs()
         self._host_arch = host_arch if host_arch is not None else detect_cpu_arch()
         device = detect_compute_device()
         self._gpu_model = gpu_model if gpu_model is not None else device.gpu_model
@@ -269,6 +271,25 @@ class GatewayService:
             f"{type(self).__name__}({self._store!r}, host_arch={self._host_arch.value!r},"
             f" gpu_worker_slots={self._gpu_worker_slots})"
         )
+
+    def _mark_interrupted_jobs(self) -> None:
+        """Mark the jobs that were running when the gateway before this one stopped (ADR-0016).
+
+        A job runs on a worker of the gateway's own process, so one still recorded as running
+        when a gateway starts was running when the gateway before it stopped, and nothing is left
+        to end it. Each is recorded as failed by a restart, before this gateway admits any job, so
+        that it is never waited for forever: it may be submitted again, or resumed from the last
+        checkpoint. A gateway that stopped cleanly left none, and the first gateway over a store
+        finds none.
+        """
+        interrupted = self._store.interrupt_running_jobs()
+        if interrupted:
+            _logger.warning(
+                "%d job(s) were running when the gateway stopped and are marked interrupted by a"
+                " restart: %s",
+                len(interrupted),
+                ", ".join(job.job_id for job in interrupted),
+            )
 
     # -- what the host is and holds -----------------------------------------------
 
@@ -1441,7 +1462,9 @@ def seed_builtin_catalog(twin_store: TwinStore) -> bool:
     kept as it is and the shipped one is not stored: a scene of the library is never replaced.
     The gateway writes which scene that was and whose stands under its name, and stores the rest,
     so that a store seeded by an earlier build — or one where a user has a scene under a name the
-    platform now ships a scene under — does not stop the gateway from starting.
+    platform now ships a scene under — does not stop the gateway from starting. A scene the
+    platform changes is therefore shipped under a name of its own, as the park's and the
+    laboratory's are, and is stored beside the one the store kept under the earlier name.
     """
     try:
         from presets_examples.venues import build_builtin_catalog, store_precomputed_fields

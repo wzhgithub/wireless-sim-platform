@@ -7,7 +7,8 @@
  * page can show it, and says "—" or nothing where the answer does not say.
  */
 
-import type { PlaybackDetailResponseJson, PlaybackFrameJson, PlaybackMetaJson } from "../api/types"
+import type { DataOriginJson, PlaybackDetailResponseJson, PlaybackFrameJson, PlaybackMetaJson } from "../api/types"
+import { coverageOriginWords } from "../shared/coverageSource"
 import { SLOT_SECONDS } from "../playback/PlaybackEngine"
 import type { AlgorithmBenchmarkResultJson, AlgorithmMetricJson } from "../api/types"
 import type { DataDictionaryFieldJson, DataDictionarySourceJson, DataRunManifestJson } from "./datacenterApi"
@@ -224,10 +225,52 @@ export function filterFields(
   })
 }
 
+/** The five things that can stand behind a value, as the glossary names them under Data Origin, in Chinese. */
+const ORIGIN_KIND_WORD: Readonly<Record<DataOriginJson["kind"], string>> = {
+  configuration: "配置",
+  geometry: "由几何推导",
+  engine_statistic: "仿真引擎统计",
+  collected_data: "由真实采集数据资产推导",
+  network_event: "网络身份或事件",
+}
+
+/** Who computed a value, where the gateway's word for it is not a tracer's: the engine, a measurement or an estimate. */
+const COMPUTER_WORD: Readonly<Record<string, string>> = { simulation_engine: "仿真引擎", measurement: "实测", estimate: "估算" }
+
+/**
+ * Who computed a value, in the console's words. A tracer is named as every page names it — the one
+ * table of those words, `coverageOriginWords` — and a word the console has not heard of is written
+ * as the gateway gives it.
+ */
+const computedByWord = (computedBy: string): string => COMPUTER_WORD[computedBy] ?? coverageOriginWords(computedBy, computedBy).computedBy
+
+/**
+ * What stands behind a field of the dictionary, in words a person reads: which of the five stands
+ * behind it, who computed it, and — where another was asked and this one answered — who was asked.
+ * An estimate is marked as one, so that it is never read as an exact value. Nothing stands behind a
+ * field that is not a quantity, and null is answered for it.
+ */
+export function fieldOriginWords(origin: DataOriginJson | null): string | null {
+  if (origin === null) {
+    return null
+  }
+  const words = [ORIGIN_KIND_WORD[origin.kind]]
+  if (origin.computed_by !== "") {
+    const asked = origin.asked_of === null ? "" : `（请求由 ${computedByWord(origin.asked_of)} 计算，这台主机上没有它）`
+    words.push(`${computedByWord(origin.computed_by)}${asked}`)
+  }
+  if (origin.is_estimate && origin.computed_by !== "estimate") {
+    words.push("估算")
+  }
+  return words.join(" · ")
+}
+
 /**
  * A dictionary field as a row of a download. A sample that is a number stays a number, so that a
  * negative one is written as the number it is and not as a text a spreadsheet would guard; a
- * nested one is written as JSON, so that it stays whole.
+ * nested one is written as JSON, so that it stays whole. What stands behind the field is written
+ * in the gateway's own words, as the rest of the row is, and in three cells left empty for a field
+ * that is not a quantity.
  */
 export function fieldRow(field: DataDictionaryFieldJson): readonly (string | number | boolean | null | undefined)[] {
   const value = field.sample
@@ -239,8 +282,8 @@ export function fieldRow(field: DataDictionaryFieldJson): readonly (string | num
         : value === null || value === undefined
           ? ""
           : JSON.stringify(value)
-  return [field.source_id, field.path, field.type, field.unit ?? "", field.description, sample]
+  return [field.source_id, field.path, field.type, field.unit ?? "", field.description, sample, field.origin?.kind ?? "", field.origin?.computed_by ?? "", field.origin === null ? "" : field.origin.is_estimate]
 }
 
-/** The columns a download of the field table names, in the dictionary's own order. */
-export const FIELD_EXPORT_COLUMNS: readonly string[] = ["source_id", "path", "type", "unit", "description", "sample"]
+/** The columns a download of the field table names, in the dictionary's own order: what stands behind a field comes last, as it does in the dictionary. */
+export const FIELD_EXPORT_COLUMNS: readonly string[] = ["source_id", "path", "type", "unit", "description", "sample", "origin_kind", "origin_computed_by", "origin_is_estimate"]

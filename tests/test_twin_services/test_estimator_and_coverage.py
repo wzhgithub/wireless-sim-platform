@@ -177,7 +177,7 @@ def rsrp_of(estimate: dict[str, Any], node_id: str) -> float:
 
 
 def test_an_estimate_says_of_itself_that_it_is_one_and_repeats_itself_exactly() -> None:
-    scene = SCENES["lab-studio-patrol"]
+    scene = SCENES["lab-studio-patrol-marked-walks"]
     venue = VENUES["lab-studio"]
     estimator = LiveEstimator()
 
@@ -195,7 +195,7 @@ def test_an_estimate_says_of_itself_that_it_is_one_and_repeats_itself_exactly() 
         assert terminal["prb_used"] >= 0 and terminal["effective_throughput_mbps"] >= 0.0
 
 
-@pytest.mark.parametrize("bundle_id", ["lab-studio-patrol", "campus-small-walk"])
+@pytest.mark.parametrize("bundle_id", ["lab-studio-patrol-marked-walks", "campus-small-walk"])
 def test_an_estimate_answers_well_inside_fifty_milliseconds(bundle_id: str) -> None:
     """On a venue the size of a laboratory or a small campus the estimate is made at once."""
     scene = SCENES[bundle_id]
@@ -514,7 +514,7 @@ def test_a_walk_measured_in_the_laboratory_bring_its_field_closer_to_what_was_me
     read = lambda uri, digest: store.verify_file_sha256(uri, digest).read_bytes()  # noqa: E731
     service = CoverageService()
     grid = CoverageGridSpec(bounds_m=lab.bounds_m[:4], step_m=1.0)
-    field = service.field(lab, grid, SCENES["lab-studio-patrol"].scenario)
+    field = service.field(lab, grid, SCENES["lab-studio-patrol-marked-walks"].scenario)
     walk = service.measured_walk_of(lab, "walk-test-1", read)
     assert walk and len(walk.points) > 20
 

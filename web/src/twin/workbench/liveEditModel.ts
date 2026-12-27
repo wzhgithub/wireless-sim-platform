@@ -23,6 +23,7 @@
 
 import type {
   BindingMapJson,
+  CoverageGridRequestJson,
   LiveEditPatchJson,
   NodeRole,
   TimelineActionJson,
@@ -806,16 +807,22 @@ export function coverageCellCount(bounds: readonly [number, number, number, numb
   return (Math.floor((maxX - minX) / step) + 1) * (Math.floor((maxY - minY) / step) + 1)
 }
 
-/** The grid a coverage field is computed over: the venue's own ground, at the finest step that keeps the grid small. */
+/**
+ * The grid a coverage field is computed over: the venue's own ground, at the finest step that
+ * keeps the grid small. The tracer is named only where a person chose one: a grid that names none
+ * is traced by the best one the host has, Sionna RT where it is installed, and the gateway fills
+ * the method in.
+ */
 export function coverageGridFor(
   venue: TwinVenueJson,
-  options: { readonly heightM?: number; readonly method?: "builtin_ray_caster" | "sionna_rt"; readonly stepM?: number } = {},
-): { readonly bounds_m: readonly [number, number, number, number]; readonly step_m: number; readonly height_m: number; readonly method: "builtin_ray_caster" | "sionna_rt" } {
+  options: { readonly heightM?: number; readonly method?: "builtin_ray_caster" | "sionna_rt" | null; readonly stepM?: number } = {},
+): CoverageGridRequestJson {
   const [minX, maxX, minY, maxY] = venue.bounds_m
   const bounds_m: [number, number, number, number] = [minX, maxX, minY, maxY]
   const step_m =
     options.stepM ?? GRID_STEPS.find((step) => coverageCellCount(bounds_m, step) <= MAX_COVERAGE_CELLS) ?? GRID_STEPS[GRID_STEPS.length - 1] ?? 1000
-  return { bounds_m, step_m, height_m: options.heightM ?? 1.5, method: options.method ?? "builtin_ray_caster" }
+  const method = options.method ?? null
+  return method === null ? { bounds_m, step_m, height_m: options.heightM ?? 1.5 } : { bounds_m, step_m, height_m: options.heightM ?? 1.5, method }
 }
 
 /**

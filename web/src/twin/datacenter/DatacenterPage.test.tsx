@@ -5,7 +5,7 @@ import { SessionProvider } from "../../session/SessionContext"
 import { FakeGateway } from "../../testing/fakeGateway"
 import type { FakeRequest } from "../../testing/fakeGateway"
 import { playbackDetailFixture, playbackFramesPageFixture, playbackMetaFixture } from "../api/twinFixtures"
-import type { AlgorithmBenchmarkResultJson, PlaybackDetailResponseJson, RealtimeEventRecordJson } from "../api/types"
+import type { AlgorithmBenchmarkResultJson, DataOriginJson, PlaybackDetailResponseJson, RealtimeEventRecordJson } from "../api/types"
 import { captureSavedFiles } from "./testDownloads"
 import type { SavedFiles } from "./testDownloads"
 import { mcFmResultFixture, raCtcResultFixture, virtRtResultFixture } from "../algorithms/algorithmsFixtures"
@@ -25,7 +25,7 @@ import {
   snapshotListFixture,
   snapshotResponseFixture,
 } from "./datacenterFixtures"
-import { errorRowsOf, slotNumberOf } from "./datacenterLogic"
+import { errorRowsOf, fieldOriginWords, slotNumberOf } from "./datacenterLogic"
 import { DatacenterPage } from "./DatacenterPage"
 
 /**
@@ -124,8 +124,8 @@ function renderDatacenter(gateway: FakeGateway, path = `/twin/datacenter?run_id=
   )
 }
 
-/** The name of the control that chooses a terminal: the platform's own word for one, as the default vocabulary gives it. */
-const TERMINAL_LABEL = /^Terminal Node \(/
+/** The name of the control that chooses a terminal: the plain word for one, as the default vocabulary gives it. */
+const TERMINAL_LABEL = /^终端/
 
 const requestsTo = (gateway: FakeGateway, method: string, path: string): FakeRequest[] =>
   gateway.requests.filter((request) => request.method === method && request.path.startsWith(path))
@@ -166,8 +166,8 @@ describe("the field dictionary", () => {
     renderDatacenter(gateway)
 
     const table = await screen.findByRole("table", { name: "字段字典表" })
-    // One row of column names, then one for each of the dictionary's eight fields.
-    expect(within(table).getAllByRole("row")).toHaveLength(9)
+    // One row of column names, then one for each of the dictionary's nine fields.
+    expect(within(table).getAllByRole("row")).toHaveLength(10)
     expect(table.textContent).toContain("terminals[].rsrp_dbm")
     expect(table.textContent).toContain("knobs.node.enabled.value")
     expect(table.textContent).toContain("events[].payload")
@@ -196,11 +196,39 @@ describe("the field dictionary", () => {
 
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索字段" }), { target: { value: "" } })
     fireEvent.change(screen.getByRole("combobox", { name: "数据来源" }), { target: { value: "packet_trace" } })
-    expect(within(screen.getByRole("table", { name: "字段字典表" })).getAllByRole("row")).toHaveLength(4)
+    expect(within(screen.getByRole("table", { name: "字段字典表" })).getAllByRole("row")).toHaveLength(5)
 
     fireEvent.change(screen.getByRole("combobox", { name: "数据来源" }), { target: { value: "" } })
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索字段" }), { target: { value: "nothing named so" } })
     expect(screen.getByText(/没有符合这些条件的字段/)).toBeDefined()
+  })
+
+  it("says of each field what stands behind it, as the gateway's answer does, and of a field that is not a quantity that nothing does", async () => {
+    const gateway = new FakeGateway()
+    serve(gateway)
+    renderDatacenter(gateway)
+    const table = await screen.findByRole("table", { name: "字段字典表" })
+
+    // The glossary's Data Origin is its own column, beside the kind of data a field lies in.
+    expect(within(table).getAllByRole("columnheader").map((header) => header.textContent)).toContain("数据来源")
+    const cellsOf = (path: string): readonly string[] => {
+      // The row of the field asked for, among the rows of the body; the row of column names has no cells.
+      for (const row of within(table).getAllByRole("row")) {
+        const cells = within(row).queryAllByRole("cell")
+        if (cells[0]?.textContent === path) {
+          return cells.map((cell) => cell.textContent ?? "")
+        }
+      }
+      throw new Error(`the dictionary lists no field ${path}`)
+    }
+    // A hop's power is a quantity the engine counted in the run: the five kinds and who computed it, in Chinese.
+    expect(cellsOf("rx_power_dbm")).toEqual(["rx_power_dbm", "Packet trace", "number", "dBm", "=HYPERLINK(\"http://x\")", "仿真引擎统计 · 仿真引擎", "查看样例"])
+    expect(cellsOf("events[].payload").at(-2)).toBe("网络身份或事件")
+    expect(cellsOf("knobs.node.enabled.value").at(-2)).toBe("配置")
+    // An identifier names a flow; it is not a quantity, the gateway answers no origin for it, and the page says none.
+    expect(cellsOf("flow_id").at(-2)).toBe("—")
+    // The dictionary stays the backend's own: the page reads each origin off its answer.
+    expect(gateway.requests.filter((request) => request.path === DICTIONARY_PATH)).toHaveLength(1)
   })
 
   it("shows a field's sample as JSON", async () => {
@@ -227,7 +255,10 @@ describe("the field dictionary", () => {
       status: 200,
       body: {
         ...dictionary,
-        fields: [...dictionary.fields, { source_id: "playback_frame", path: "rx_power_dbm", type: "number", unit: "dBm", description: "A terminal's received power over a window.", sample: -70.25 }],
+        fields: [
+          ...dictionary.fields,
+          { source_id: "playback_frame", path: "rx_power_dbm", type: "number", unit: "dBm", description: "A terminal's received power over a window.", sample: -70.25, origin: { kind: "engine_statistic", computed_by: "simulation_engine", asked_of: null, is_estimate: false, note: "" } },
+        ],
       },
     }))
     renderDatacenter(gateway)
@@ -253,15 +284,60 @@ describe("the field dictionary", () => {
 
     await waitFor(() => expect(saved.names).toEqual(["data-dictionary.csv", "data-dictionary.json"]))
     const csv = await saved.textOf("data-dictionary.csv")
-    expect(csv).toContain("source_id,path,type,unit,description,sample")
+    expect(csv).toContain("source_id,path,type,unit,description,sample,origin_kind,origin_computed_by,origin_is_estimate")
     // A description and a sample that begin as formulas do are written with an apostrophe; a negative number is not.
     expect(csv).toContain(`'=HYPERLINK(""http://x"")`)
     expect(csv).toContain(`'+SUM(A1:A9)`)
     expect(csv).toContain(",-88.5")
     expect(csv).not.toContain(",-'88.5")
-    const json = JSON.parse(await saved.textOf("data-dictionary.json")) as { fields: { path: string }[]; sources: { schema_sha256: string }[] }
+    // What stands behind a field is written in the gateway's own words, as the rest of its row is.
+    expect(csv).toContain(",engine_statistic,simulation_engine,false\n")
+    expect(csv).toContain(",network_event,,false\n")
+    // An identifier is not a quantity: nothing stands behind it, and the three cells are left empty.
+    expect(csv).toContain("packet_trace,flow_id,string,,The flow a packet belongs to.,flow-1,,,\n")
+    const json = JSON.parse(await saved.textOf("data-dictionary.json")) as {
+      fields: { path: string; origin: { kind: string; computed_by: string } | null }[]
+      sources: { schema_sha256: string }[]
+    }
     expect(json.fields.map((field) => field.path)).toContain("events[].payload")
     expect(json.sources[1]?.schema_sha256).toBe("2".repeat(64))
+    // The JSON keeps each field whole, as the gateway answered it.
+    expect(json.fields.find((field) => field.path === "rx_power_dbm")?.origin).toEqual({ kind: "engine_statistic", computed_by: "simulation_engine", asked_of: null, is_estimate: false, note: "" })
+    expect(json.fields.find((field) => field.path === "flow_id")?.origin).toBeNull()
+  })
+})
+
+describe("what stands behind a field of the dictionary, in words", () => {
+  const origin = (kind: DataOriginJson["kind"], computedBy = "", estimate = false, askedOf: string | null = null): DataOriginJson => ({
+    kind,
+    computed_by: computedBy,
+    asked_of: askedOf,
+    is_estimate: estimate,
+    note: "",
+  })
+
+  it("names each of the five things the glossary says can stand behind a value, and who computed it, in Chinese", () => {
+    expect(fieldOriginWords(origin("configuration"))).toBe("配置")
+    expect(fieldOriginWords(origin("engine_statistic", "simulation_engine"))).toBe("仿真引擎统计 · 仿真引擎")
+    expect(fieldOriginWords(origin("network_event"))).toBe("网络身份或事件")
+    expect(fieldOriginWords(origin("collected_data", "measurement"))).toBe("由真实采集数据资产推导 · 实测")
+    expect(fieldOriginWords(origin("geometry", "sionna_rt", true))).toBe("由几何推导 · Sionna RT · 估算")
+  })
+
+  it("marks an estimate as one, so that it is never read as an exact value", () => {
+    // A coverage field's values and a station recommendation are link budgets over geometry: estimates, whatever traced them.
+    expect(fieldOriginWords(origin("geometry", "", true))).toBe("由几何推导 · 估算")
+    expect(fieldOriginWords(origin("geometry", "builtin_ray_caster", true))).toBe("由几何推导 · 内置射线投射器 · 估算")
+    // An engine statistic is not an estimate, and is not marked as one.
+    expect(fieldOriginWords(origin("engine_statistic", "simulation_engine"))).not.toContain("估算")
+  })
+
+  it("says when a field was asked of a tracer this host did not have, and another traced it", () => {
+    expect(fieldOriginWords(origin("geometry", "builtin_ray_caster", true, "sionna_rt"))).toBe("由几何推导 · 内置射线投射器（请求由 Sionna RT 计算，这台主机上没有它） · 估算")
+  })
+
+  it("says of nothing, for a field that is not a quantity", () => {
+    expect(fieldOriginWords(null)).toBeNull()
   })
 })
 
@@ -489,7 +565,7 @@ describe("why a metric moved", () => {
 
     const metric = screen.getByRole("combobox", { name: "指标" })
     fireEvent.change(metric, { target: { value: "sinr_db" } })
-    fireEvent.change(await screen.findByRole("combobox", { name: /分析的Terminal Node/ }), { target: { value: "ue-002" } })
+    fireEvent.change(await screen.findByRole("combobox", { name: "分析的终端" }), { target: { value: "ue-002" } })
     fireEvent.click(screen.getByRole("button", { name: "分析原因" }))
 
     await waitFor(() => expect(requestsTo(gateway, "GET", CORRELATION_PATH).at(-1)?.path).toBe(`${CORRELATION_PATH}?metric=sinr_db&node_id=ue-002`))
