@@ -105,7 +105,6 @@ from wsim.contracts.twin import (
     PlaybackDetailResponse,
     PlaybackFramesPage,
     PlaybackMeta,
-    Ratio,
     StationRecommendationRequest,
     StationRecommendationResponse,
     TwinFrozenModel,
@@ -120,7 +119,11 @@ from wsim.gateway.twin_analysis import CompareRunsRequest, CoverageDeltaRequest
 from wsim.store.identity import UserRecord
 from wsim.twin.compare import CompareRunsResponse
 from wsim.twin.pipeline import DataDictionary
-from wsim.twin.replay import MAX_WINDOW_MS
+from wsim.twin.replay import (
+    MAX_WINDOW_MS,
+    RunResourcesResponse,
+    StationResourcesResponse,
+)
 
 __all__ = [
     "AlgorithmCompareRequest",
@@ -148,35 +151,6 @@ class AlgorithmCompareRequest(TwinFrozenModel):
     """What the algorithms are run on; the same input for each."""
     params: dict[str, Any] = {}
     """One set of parameters, given to every algorithm."""
-
-
-class StationResourcesResponse(TwinFrozenModel):
-    """What one ``Base Station`` of a run was granted and carried over the whole run.
-
-    ``prb_granted`` counts the ``Physical Resource Block`` s its scheduler granted and
-    ``prb_available`` those of every slot of the run. ``resource_utilisation`` is the share of the
-    latter that were granted — the measure of the windowed playback, over the whole run — and
-    ``carrying_efficiency_bytes_per_prb`` the payload delivered on its grants divided by their
-    number of blocks: for a station that grants the uplink, what it sent its terminals and what its
-    terminals sent it and it handed on; for any other station, what it sent that arrived. It is
-    absent when it was granted none.
-    """
-
-    node_id: str = Field(min_length=1)
-    prb_granted: int = Field(ge=0)
-    prb_available: float = Field(ge=0.0)
-    resource_utilisation: Ratio = 0.0
-    payload_delivered_bytes: int = Field(ge=0)
-    carrying_efficiency_bytes_per_prb: float | None = None
-    """``None`` for a station that granted no blocks: there is nothing to divide its payload by."""
-
-
-class RunResourcesResponse(TwinFrozenModel):
-    """A run's stations' resources over the whole run, and how many ``Cell Handover`` it had."""
-
-    run_id: str = Field(min_length=1)
-    handover_count: int = Field(ge=0)
-    stations: tuple[StationResourcesResponse, ...] = ()
 
 
 class AlgorithmRegisterRequest(TwinFrozenModel):

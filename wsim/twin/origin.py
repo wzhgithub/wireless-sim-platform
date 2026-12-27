@@ -186,11 +186,16 @@ _BY_PATH: dict[tuple[str, str], DataOrigin] = {
     **{("playback_frame", name): _CONFIGURATION for name in ("window_index", "start_s", "stop_s")},
     **{("realtime_event", name): _CONFIGURATION for name in ("schema_version", "source_kind")},
     ("coverage_field", "values"): _FIELD,
+    ("correlation", "window_idx"): _CONFIGURATION,
     **{
         ("coverage_delta", name): _FIELD
         for name in ("delta_db", "mean_delta_db", "min_delta_db", "max_delta_db")
     },
 }
+
+#: The fields that are not a quantity though their name does not say so: a coverage field's
+#: ``source`` is itself the origin of its values, and says nothing about anything else.
+_NOT_A_QUANTITY_FIELDS = frozenset({("coverage_field", "source")})
 
 #: The names a link's two ends and its stations go by. They are identities, but what the engine
 #: decided and traced: a terminal's ``Serving Base Station`` is the engine's own finding.
@@ -219,6 +224,8 @@ def origin_of(source_id: str, path: str) -> DataOrigin | None:
     chosen = _BY_PATH.get((source_id, path))
     if chosen is not None:
         return chosen
+    if (source_id, path) in _NOT_A_QUANTITY_FIELDS:
+        return None
     name = path.rsplit(".", 1)[-1].replace("[]", "")
     if (
         source_id != "realtime_event"

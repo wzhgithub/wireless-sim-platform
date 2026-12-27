@@ -40,6 +40,7 @@ from wsim.twin.coverage import (
 )
 from wsim.twin.estimator import LiveEstimator  # noqa: F401  (the catalog's scenes are valid for it)
 from wsim.twin.origin import DataOrigin, origin_of_field
+from wsim.twin.pipeline import DataDictionaryService
 
 TWIN = "/api/v1/twin"
 #: The readings of one walk: one at every column of the grid's middle line, y = 0.
@@ -387,3 +388,68 @@ def test_a_field_asked_for_without_calibration_CARRIES_NONE() -> None:
     assert field.confidence_level is ConfidenceLevel.MODEL_ASSUMPTION
     assert origin_of_field(field).computed_by == "builtin_ray_caster"
     assert "calibrat" not in origin_of_field(field).note
+
+
+# --------------------------------------------------------------------------
+# The Data Origin of every quantity the gateway gives
+# --------------------------------------------------------------------------
+
+
+def test_every_field_of_the_dictionary_SAYS_WHAT_STANDS_BEHIND_IT_IN_THE_GLOSSARYS_TERMS() -> None:
+    dictionary = DataDictionaryService().dictionary()
+    origins = {(field.source_id, field.path): field.origin for field in dictionary.fields}
+
+    assert ("playback_frame", "terminals[].rsrp_dbm") in origins
+    for (source_id, path), origin in origins.items():
+        leaf = path.rsplit(".", 1)[-1].removesuffix("[]")
+        # Only what is not a quantity at all is without an origin: an identifier, a digest, a
+        # unit, a version, the name of a quantity or of an engine, a statement of confidence, or
+        # a coverage field's own source, which is itself the origin of its values.
+        assert (
+            origin is not None
+            or leaf.endswith(("_id", "_sha256", "_digest"))
+            or leaf
+            in {
+                "schema_version",
+                "unit",
+                "metric",
+                "engine_backend",
+                "confidence_level",
+                "source",
+            }
+        ), (source_id, path, origin)
+        if origin is not None:
+            assert origin.kind in {
+                "configuration",
+                "geometry",
+                "engine_statistic",
+                "collected_data",
+                "network_event",
+            }, (source_id, path)
+
+    def origin_in(source_id: str, path: str) -> DataOrigin:
+        """The origin of one field that has one: the test stops here if it has none."""
+        origin = origins[source_id, path]
+        assert origin is not None, (source_id, path)
+        return origin
+
+    # A quantity of a run is the engine's own statistic and never an estimate...
+    assert origin_in("playback_frame", "terminals[].rsrp_dbm") == DataOrigin(
+        kind="engine_statistic", computed_by="simulation_engine"
+    )
+    assert origin_in("packet_trace", "effective_sinr_db").is_estimate is False
+    assert (
+        origin_in("run_resources", "stations[].carrying_efficiency_bytes_per_prb").kind
+        == "engine_statistic"
+    )
+    # ...a coverage field is a derivation from geometry and an estimate, whoever traced it...
+    assert origin_in("coverage_field", "values") == DataOrigin(
+        kind="geometry", is_estimate=True, note="who traced it is the field's own source"
+    )
+    # ...a fit is a derivation from a Collected Data Asset...
+    assert origin_in("bias_regression", "held_out_mae_db").kind == "collected_data"
+    # ...and a realtime event is the site's own report.
+    assert origin_in("realtime_event", "events[].payload").kind == "network_event"
+    # An identifier is not a quantity: nothing stands behind it.
+    assert origins["coverage_field", "field_id"] is None
+    assert origins["run_resources", "run_id"] is None

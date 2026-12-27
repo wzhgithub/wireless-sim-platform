@@ -48,6 +48,7 @@ from typing import Any, Protocol
 import numpy as np
 import numpy.typing as npt
 import pyarrow.parquet as pq
+from pydantic import Field
 
 from wsim.contracts import (
     BuildPlan,
@@ -76,8 +77,10 @@ from wsim.contracts.twin import (
     PlaybackMeta,
     PlaybackNodeInfo,
     PrbAllocationEntry,
+    Ratio,
     StationWindowSample,
     TerminalWindowSample,
+    TwinFrozenModel,
 )
 from wsim.engine_ref.primitives import build_mobility
 from wsim.runtime.trace import (
@@ -98,7 +101,9 @@ __all__ = [
     "AggregatedRun",
     "AggregationCache",
     "RunDirectory",
+    "RunResourcesResponse",
     "StationResources",
+    "StationResourcesResponse",
     "TwinReplayService",
     "aggregate_run",
     "read_run_traces",
@@ -387,6 +392,40 @@ class StationResources:
         if self.prb_granted <= 0:
             return None
         return self.payload_delivered_bytes / self.prb_granted
+
+
+# ---------------------------------------------------------------------------
+# What a run's stations were granted and carried, as the gateway answers it
+# ---------------------------------------------------------------------------
+
+
+class StationResourcesResponse(TwinFrozenModel):
+    """What one ``Base Station`` of a run was granted and carried over the whole run.
+
+    ``prb_granted`` counts the ``Physical Resource Block`` s its scheduler granted and
+    ``prb_available`` those of every slot of the run. ``resource_utilisation`` is the share of the
+    latter that were granted — the measure of the windowed playback, over the whole run — and
+    ``carrying_efficiency_bytes_per_prb`` the payload delivered on its grants divided by their
+    number of blocks: for a station that grants the uplink, what it sent its terminals and what its
+    terminals sent it and it handed on; for any other station, what it sent that arrived. It is
+    absent when it was granted none.
+    """
+
+    node_id: str = Field(min_length=1)
+    prb_granted: int = Field(ge=0)
+    prb_available: float = Field(ge=0.0)
+    resource_utilisation: Ratio = 0.0
+    payload_delivered_bytes: int = Field(ge=0)
+    carrying_efficiency_bytes_per_prb: float | None = None
+    """``None`` for a station that granted no blocks: there is nothing to divide its payload by."""
+
+
+class RunResourcesResponse(TwinFrozenModel):
+    """A run's stations' resources over the whole run, and how many ``Cell Handover`` it had."""
+
+    run_id: str = Field(min_length=1)
+    handover_count: int = Field(ge=0)
+    stations: tuple[StationResourcesResponse, ...] = ()
 
 
 def _blocks_available(run: AggregatedRun, node_id: str) -> float:
