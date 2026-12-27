@@ -248,7 +248,11 @@ def test_a_terminal_sees_the_beam_and_the_power_of_a_satellite_it_is_not_linked_
         holding = beam_index_by_the_orbits(constellation, "overhead", 0, 0, place, at_s)
         assert beam == holding
         if beam is not None:
-            assert -60.0 < view.extra["satellite_rx_power_dbm"][OVERHEAD] < -30.0
+            # About −76 dBm at the zenith for the S-band handheld at 550 km over 20 MHz, a few
+            # decibels less towards the rim of the footprint: the satellite's EIRP density, which
+            # holds the gain of its antenna, less the losses of the path (the tests of the beams
+            # set the figure beside the link budget of TR 38.821).
+            assert -90.0 < view.extra["satellite_rx_power_dbm"][OVERHEAD] < -70.0
         seen.append(-1 if beam is None else beam)
 
     assert seen[0] == 0

@@ -356,22 +356,28 @@ def received_power_dbm(
     *,
     eirp_density_dbw_per_mhz: float,
     bandwidth_hz: float,
-    beam_gain_db: float,
     downlink_hz: float,
     terminal_rx_gain_db: float,
     slant_range_m: float,
     elevation_deg: float,
     latitude_deg: float,
+    beam_gain_db: float = 0.0,
 ) -> float:
     """The power a terminal receives on the downlink from a satellite's beam, in dBm, under a clear
     sky and in line of sight, by the functions of :mod:`wsim.engine_ref.ntn_channel`.
 
-    The satellite emits its EIRP density (TR 38.821 Tables 6.1.1.1-1 and -2, per beam) over the
-    channel the terminal receives in; the beam's gain towards the terminal and the terminal's own
-    antenna gain are added; the free space loss at the slant range, the attenuation of the gases
+    The satellite emits in the beam the terminal stands in the EIRP density of TR 38.821 Tables
+    6.1.1.1-1 and 6.1.1.1-2 — per beam, and holding the gain of the satellite's antenna, as an EIRP
+    does — over the channel the terminal receives in. ``beam_gain_db`` is the gain of the beam
+    towards the terminal *about its greatest gain*, by the antenna pattern of TR 38.811 clause
+    6.4.1: nothing at the axis of the beam, about 3 dB less at a corner of its cell. The gain of
+    the satellite's antenna is in the EIRP density and is not added a second time. The terminal's
+    own antenna gain is added; the free space loss at the slant range, the attenuation of the gases
     and the scintillations at the elevation — the ionosphere in S band, the troposphere elsewhere,
     as the link budget of TR 38.821 Table 6.1.3.3-1 takes them — are taken. No shadowing is drawn:
-    this is the median figure a policy compares candidates by.
+    this is the median figure a policy compares candidates by, the one
+    :func:`~wsim.engine_ref.ntn_channel.calibration_link_budget` gives the terminal at the axis of
+    a beam under a clear sky.
     """
     eirp_dbm = eirp_density_dbw_per_mhz + 10.0 * math.log10(bandwidth_hz / 1e6) + 30.0
     frequency_hz = downlink_hz
@@ -701,7 +707,9 @@ class SatelliteGeometry:
             power = received_power_dbm(
                 eirp_density_dbw_per_mhz=payload.eirp_density_dbw_per_mhz,
                 bandwidth_hz=bandwidth_hz,
-                beam_gain_db=beam.gain_db,
+                # The EIRP density holds the beam's greatest gain: what the beam adds off its
+                # axis is its pattern about that gain.
+                beam_gain_db=beam.gain_db - payload.tx_max_gain_db,
                 downlink_hz=BAND_FREQUENCIES[self._constellation.service_band].downlink_hz,
                 terminal_rx_gain_db=self._terminal.rx_gain_db(
                     BAND_FREQUENCIES[self._constellation.service_band].downlink_hz

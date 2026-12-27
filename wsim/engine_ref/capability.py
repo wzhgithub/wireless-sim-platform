@@ -526,8 +526,8 @@ OBSERVABLES: dict[str, dict[str, Any]] = {
         " each satellite it observes, under a clear sky in line of sight, by the channel and the"
         " link"
         " budget of TR 38.811 and TR 38.821 for the constellation's band: the satellite's EIRP"
-        " density over the node's channel, the gain of the beam the node stands in, the free"
-        " space"
+        " density over the node's channel — which holds the gain of the satellite's antenna — the"
+        " gain of the beam the node stands in about that gain, the free space"
         " loss, the gases and the scintillations, and the gain of the terminal's antenna. A"
         " satellite in no beam of which the node stands is left out.",
     },

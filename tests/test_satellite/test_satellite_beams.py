@@ -17,7 +17,12 @@ from typing import Any
 import jsonschema
 import numpy as np
 import pytest
-from test_engine_and_golden_phy.support import ScenarioBuilder, interface, profile
+from test_engine_and_golden_phy.support import (
+    ScenarioBuilder,
+    interface,
+    knob_commit,
+    profile,
+)
 from test_engine_ref_twin.test_checkpoint_resume import assert_resumed_metrics
 
 from presets_examples.constellations import (
@@ -31,10 +36,17 @@ from test_satellite.support import (
     beam_index_by_the_orbits,
     orbiting_constellation,
     satellite_node,
+    single_pass_scenario,
     two_satellite_constellation,
 )
 from wsim.compiler import compile_scenario
-from wsim.contracts import LinkRole, NodeRole, RadioInterfaceSpec, ScenarioSpec
+from wsim.contracts import (
+    FailureReasonCode,
+    LinkRole,
+    NodeRole,
+    RadioInterfaceSpec,
+    ScenarioSpec,
+)
 from wsim.contracts.constellation import (
     PARK_LATITUDE_DEG,
     PARK_LONGITUDE_DEG,
@@ -43,11 +55,21 @@ from wsim.contracts.constellation import (
 from wsim.contracts.models import GroundOrigin
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.engine_ref.beams import beam_layout, layout_of, satellite_axes, uv_coordinates
-from wsim.engine_ref.ntn_channel import SatelliteParameterSet, beam_boresights, payload_parameters
+from wsim.engine_ref.ntn_channel import (
+    SatelliteParameterSet,
+    beam_boresights,
+    calibration_cases,
+    calibration_link_budget,
+    payload_parameters,
+)
 from wsim.engine_ref.orbits import ground_position_m, local_axes, satellite_state, to_local_frame
+from wsim.runtime.checkpoint import read_checkpoint
 
 SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"
 OVERHEAD_PHASE_DEG = 30.0
+#: ``(center_hz, bandwidth_hz)`` of a link in Ka band: the feeder band of the test constellation,
+#: and the band of the cases of TR 38.821 that serve a VSAT from a low orbit.
+KA_BAND = (20e9, 20e6)
 #: Where the terminal of the sweep stands: three kilometres east of the ground track, so that
 #: it crosses the edges of the cells and not the corners where three cells meet.
 TERMINAL_EAST_M = 3_000.0
@@ -406,14 +428,73 @@ def test_a_terminal_sees_the_power_it_receives_from_its_satellite_fall_as_it_lea
     received = [power for power in powers if power is not None]
     assert len(received) > 20
     assert powers[-1] is None
-    # The S-band handheld under Set 1 at 550 km receives about −46 dBm over 20 MHz near the
-    # zenith: the coupling loss of TR 38.821 Table 6.1.1.2-1 is 123.7 dB at its median there.
-    assert max(received) == pytest.approx(-46.0, abs=1.5)
+    # The S-band handheld under Set 1 at 550 km receives about −76 dBm over 20 MHz near the
+    # zenith: the satellite's EIRP density of TR 38.821 Table 6.1.1.1-1, 34 dBW/MHz for a beam,
+    # already holds the gain of the satellite's antenna, and the beam adds its pattern about
+    # that gain — nothing at its axis, 3 dB less at a cell's corner. The link budget beside it is
+    # the test below. At the park's latitude there is no ionospheric scintillation.
+    assert max(received) == pytest.approx(-76.4, abs=1.5)
     # The cells are laid out so that a terminal is never far below the power at the centre of a
     # beam: the corners of a cell stand on the half-power contour, 3 dB down, and the slant range
     # changes little over a footprint. The power varies by more than half a decibel over the pass
     # and by less than four.
     assert max(received) - min(received) == pytest.approx(2.5, abs=0.8)
+
+
+#: A latitude within 20° of the magnetic equator, where TR 38.811 clause 6.6.6.1.4 takes the
+#: ionospheric scintillation of S band — as the link budget of TR 38.821 does — and where the
+#: engine, which reads the terminal's own latitude, takes it too.
+EQUATORIAL_LATITUDE_DEG = 10.0
+
+
+@pytest.mark.parametrize(
+    ("band", "frequencies", "case_id", "level_dbm"),
+    [
+        ("S", S_BAND, "SC9", -79.3),  # the handheld: no antenna gain of its own
+        ("Ka", KA_BAND, "SC6", -87.6),  # the VSAT: an antenna of 39.8 dBi at 20 GHz
+    ],
+)
+def test_the_power_a_terminal_receives_at_the_axis_of_a_beam_is_the_link_budget_of_tr_38_821(
+    band: str, frequencies: tuple[float, float], case_id: str, level_dbm: float
+) -> None:
+    """The power the engine says a terminal receives at the centre of a beam is the one the link
+    budget of TR 38.821 clause 6.1.3 gives the same terminal at the same place, as the channel
+    module computes it (:func:`~wsim.engine_ref.ntn_channel.calibration_link_budget`): the
+    satellite's EIRP density over the channel — which holds the gain of its antenna — less the free
+    space loss, the gases and the scintillations, plus the gain of the terminal's antenna. The gain
+    of the satellite's antenna is in the EIRP and is not added a second time for the beam; counted
+    twice, the figure stands above the budget by that gain — 30 dB for Set 1 in S band.
+
+    The terminal stands within 20° of the magnetic equator, where the ionospheric scintillation of
+    S band is taken, as the budget takes it; the satellite stands at the terminal's zenith at
+    600 km, the orbit of LEO-600; the channel is 20 MHz wide. The budget holds a shadowing margin
+    back for a handheld — 3 dB in Table 6.1.3.3-1 — a margin of design and not a loss of the
+    median link: the engine's figure is the median one, under a clear sky, and is the budget's
+    received power with that margin given back."""
+    sky = orbiting_constellation(
+        altitude_km=600.0, phase_offset_deg=EQUATORIAL_LATITUDE_DEG
+    ).model_copy(update={"service_band": band})
+    spec = single_pass_scenario(
+        duration_s=0.1, ground_band=frequencies, satellite_band=frequencies
+    ).model_copy(
+        update={
+            "ground_origin": GroundOrigin(
+                latitude_deg=EQUATORIAL_LATITUDE_DEG, longitude_deg=PARK_LONGITUDE_DEG
+            )
+        }
+    )
+    adapter = prepared(spec, sky)
+    case = next(item for item in calibration_cases() if item.case_id == case_id)
+    budget = calibration_link_budget(
+        case, direction="downlink", channel_bandwidth_hz=frequencies[1], elevation_deg=90.0
+    )
+
+    view = ue_view(adapter)
+
+    assert view.extra["satellite_beam_index"] == {"sat-1": 0}  # the central beam, at its axis
+    median_dbm = budget.received_power_dbm + budget.shadowing_margin_db
+    assert view.extra["satellite_rx_power_dbm"]["sat-1"] == pytest.approx(median_dbm, abs=0.05)
+    assert median_dbm == pytest.approx(level_dbm, abs=0.2)
 
 
 # ---------------------------------------------------------------------------
@@ -577,9 +658,6 @@ def test_a_terminal_in_no_beam_of_a_satellite_is_granted_none_of_its_blocks() ->
 # A link the beams do not carry
 # ---------------------------------------------------------------------------
 
-#: The feeder band of the test constellation.
-KA_BAND = (20e9, 20e6)
-
 
 def ofdma_interface(
     interface_id: str, band: tuple[float, float], *, tx_power_dbm: float = 20.0
@@ -710,11 +788,16 @@ def test_a_link_between_two_satellites_is_granted_blocks_from_the_interface_s_ow
 
 
 def uplink_scenario(
-    terminals: dict[str, float], *, duration_s: float = 0.2, rate_pps: float = 1000.0
+    terminals: dict[str, float],
+    *,
+    duration_s: float = 0.2,
+    rate_pps: float = 1000.0,
+    start_s: float = 0.0,
 ) -> ScenarioSpec:
     """Terminals sending packets up to one satellite at the zenith of the park, from Radio
     Interfaces that schedule ``mac.prb_ofdma.v1``: each stands ``value`` metres east of the park,
-    under its key, and sends ``rate_pps`` packets a second over its own ``Service Link``."""
+    under its key, and sends ``rate_pps`` packets a second over its own ``Service Link``, the first
+    at ``start_s``."""
     builder = ScenarioBuilder("uplink-cells", duration_s=duration_s)
     builder.with_propagation("prop.log_distance.v1", exponent=1.0)
     builder.with_profiles(
@@ -732,7 +815,13 @@ def uplink_scenario(
             node_id, "rf0", "sat-1", "service", link_id=f"up-{node_id}", role=LinkRole.SERVICE
         )
         builder.with_flow(
-            f"from-{node_id}", node_id, "sat-1", rate_pps=rate_pps, packet_size_bytes=64, mcs=0
+            f"from-{node_id}",
+            node_id,
+            "sat-1",
+            rate_pps=rate_pps,
+            packet_size_bytes=64,
+            mcs=0,
+            start_s=start_s,
         )
     builder.nodes["sat-1"] = satellite_node()
     return builder.build().model_copy(update={"constellation_ref": TEST_CONSTELLATION_REF})
@@ -815,6 +904,50 @@ def test_a_terminal_is_granted_uplink_blocks_only_while_a_beam_of_its_satellite_
     ]
     assert delivered_at
     assert min(delivered_at) >= held[0]
+
+
+def planned_slots_of(adapter: ReferenceDiscreteEventAdapter, path: Path) -> dict[str, int]:
+    """How many slots each interface scheduling ``mac.prb_ofdma.v1`` has planned, as a checkpoint
+    of the run says."""
+    _, digest = adapter.save_checkpoint(path)
+    interfaces = read_checkpoint(path, digest).state["interfaces"]
+    return {
+        target: fields["prb"]["planned_slots"]
+        for target, fields in interfaces
+        if "prb" in fields and fields["prb"]["planned_slots"] > 0
+    }
+
+
+def test_a_slot_that_opens_on_an_empty_queue_is_the_last_one_an_interface_plans(
+    tmp_path: Path,
+) -> None:
+    """A slot is armed while a packet waits, and the packet can leave the queue before its slot:
+    here a change of the terminal's route, taking effect at the frame boundary just before the
+    slot, leaves it with no route, and the packet is dropped. The slot then opens on an empty
+    queue. That is the last slot the interface plans — as it was before a node's packets could
+    wait for a beam — and not the first of one empty plan for every slot to the end of the run:
+    nothing waits, and a plan over nothing is time spent for nothing. The terminal's stream sends
+    one packet, which is recorded as stopped by an override naming a satellite it is not linked
+    to; a checkpoint at the end of the run counts the slots planned."""
+    spec = uplink_scenario({"ue": 0.0}, duration_s=0.2, rate_pps=5.0, start_s=0.0095)
+    adapter = prepared(spec)
+
+    adapter.step_until(0.0095)  # the packet waits; the slot armed for it opens at 0.010 s
+    assert adapter.snapshot_views(["node:ue"])["node:ue"].queue_depth == 1
+    adapter.apply_knob_commit(
+        knob_commit(
+            "node:ue",
+            "routing.next_hop",
+            {"dst_node_id": "sat-1", "next_hop_node_id": "sat-2", "reason": "the route changed"},
+            apply_at_s=0.0095,  # takes effect at the frame boundary of 0.010 s, before the slot
+        )
+    )
+    adapter.step_until(spec.duration_s)
+
+    assert adapter.snapshot_views(["node:ue"])["node:ue"].queue_depth == 0
+    reasons = [record.failure_reason for record in adapter.collect_results().packet_records]
+    assert reasons == [FailureReasonCode.UNREGISTERED]  # the terminal is linked to sat-1 alone
+    assert planned_slots_of(adapter, tmp_path / "end.json") == {"iface:ue:rf0": 1}
 
 
 def test_a_satellite_of_one_beam_grants_blocks_only_within_that_beam() -> None:

@@ -246,10 +246,12 @@ def on_prb_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     plan_slot(world, interface)
     state = interface.prb
     assert state is not None
-    if not state.grants:
-        # Nothing waiting can be sent in this slot — a service link whose node on the ground
-        # stands in no beam of the satellite. The next slot is looked at when it opens, and not
-        # this one again.
+    if not state.grants and interface.queue:
+        # Something waits that cannot be sent in this slot — a service link whose node on the
+        # ground stands in no beam of the satellite. The next slot is looked at when it opens, and
+        # not this one again. An empty queue plans no further slot: the packet it waited for left
+        # the queue before the slot, and the chain ends here as it did before packets could wait
+        # for a beam (traffic.schedule_next returns at once).
         params = interface.mac
         assert isinstance(params, PrbOfdmaParams)
         world.schedule(
