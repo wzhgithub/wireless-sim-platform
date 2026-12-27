@@ -244,6 +244,11 @@ the ground. Both write `routing.next_hop` on the terminal, so a scenario binds o
 a terminal and the compiler refuses both. The policy is `centralized`, reads no clock, draws no
 random number and keeps what it remembers in the state it returns.
 
+The policy is in the platform's default catalogue, `wsim.scheduler.official_plugins()`: its
+manifest and its implementation are both served there, as those of every other control policy
+are. A scenario that binds it by its id and version therefore needs no plugin set of its own — it
+runs from the command line, in the gateway and in an experiment as it is.
+
 For every terminal in its scope it reads the engine's view of it: which satellite serves it, the
 power it receives on the downlink from each satellite whose beams hold it, the elevation of each
 satellite it observes, whether each is visible, and the satellites a `Logical Link` joins it to. A
@@ -315,7 +320,10 @@ assert report["totals"]["packets_delivered"] <= report["totals"]["packets_sent"]
 The boundary tests of these plugins live in `tests/test_control_and_replay/`
 (`test_reference_plugins.py` for GC-6, `test_gc4_control_loop.py` for GC-4,
 `test_official_preset_plugins.py` for the two preset controllers and the delivery report), those of
-the measured-replay plugin in `tests/test_store_and_materializer/test_measured_replay.py`, and the
+the measured-replay plugin in `tests/test_store_and_materializer/test_measured_replay.py`, those of
+the handover between satellites in `tests/test_satellite/test_satellite_handover_policy.py` — which
+holds too the guard that the default catalogue implements every control policy it declares, and
+that a scenario binding the policy runs under it — and the
 bundles they serve in `tests/test_compiler/test_official_presets.py` and
 `tests/test_gateway_and_cli/test_examples.py`:
 

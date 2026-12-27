@@ -753,18 +753,7 @@ def test_two_runs_with_one_seed_give_the_same_handover() -> None:
 # The platform's default catalogue of plugins
 # ---------------------------------------------------------------------------
 
-#: Marked expected to fail, strictly, until the coordinator registers the policy's implementation
-#: in ``wsim/scheduler/official.py`` — a file outside the whitelist of the task that built the
-#: policy. The strict mark turns the test red the moment that is done, so that the mark is then
-#: removed and the test stands as the guard it is meant to be.
-BLOCKED_ON_DEFAULT_CATALOGUE = pytest.mark.xfail(
-    strict=True,
-    reason="wsim/scheduler/official.py, the platform's default catalogue, is outside the whitelist"
-    " of the task: it serves the policy's manifest and not yet its implementation",
-)
 
-
-@BLOCKED_ON_DEFAULT_CATALOGUE
 def test_the_default_catalogue_serves_an_implementation_of_every_control_policy_it_declares() -> (
     None
 ):
@@ -786,7 +775,6 @@ def test_the_default_catalogue_serves_an_implementation_of_every_control_policy_
     assert catalog.control_plugins[KEY] is SatelliteHandoverPolicy
 
 
-@BLOCKED_ON_DEFAULT_CATALOGUE
 def test_a_scenario_binding_the_policy_runs_under_the_platforms_default_catalogue(
     tmp_path: Any,
 ) -> None:
