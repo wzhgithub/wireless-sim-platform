@@ -80,7 +80,7 @@ from .support import (
 )
 from .test_a_terrestrial_scenario_is_unchanged import digest_of
 from .test_delay_of_propagation import SIGNAL_ARRIVED, bent_pipe_delays_s
-from .test_satellite_node import prepared
+from .test_satellite_node import compile_satellite_plan, prepared
 
 SPEED_OF_LIGHT_MPS = 299_792_458.0
 AIRTIME_S = PhyConfig().airtime_s(64, 0)
@@ -561,3 +561,55 @@ def test_a_state_written_in_the_layout_before_the_arrivals_is_refused(tmp_path: 
 
     with pytest.raises(SchemaValidationError, match="layout"):
         ReferenceDiscreteEventAdapter().load_checkpoint(path, hashlib.sha256(data).hexdigest())
+
+
+def test_a_packet_travelling_at_the_cut_is_delivered_after_the_resume_as_if_it_never_happened(
+    tmp_path: Path,
+) -> None:
+    """The run is cut at 2 ms, with the terminal's first packet between the satellite and the
+    gateway: its transmission is over and its reception has not begun. The resumed run delivers it
+    as the uninterrupted run did — the checkpoint keeps the generation time of a packet whose
+    signal travels — and what it reports from the cut on is what the whole run reported after it."""
+    spec = dish_gateway_scenario(duration_s=0.06, uplink_pps=100.0)
+    whole = prepared(spec)
+    whole.step_until(0.06)
+    cut = prepared(spec)
+    cut.step_until(0.002)
+    path = tmp_path / "cut.json"
+    time_s, sha256 = cut.save_checkpoint(path)
+    assert cut.collect_results().packet_records == ()  # nothing has arrived yet
+
+    resumed = ReferenceDiscreteEventAdapter()
+    resumed.load_checkpoint(path, sha256)
+    resumed.prepare(compile_satellite_plan(spec), {}, 42)
+    resumed.step_until(0.06)
+
+    before = cut.collect_results()
+    uninterrupted = whole.collect_results()
+    output = resumed.collect_results()
+    (first,) = output.packet_records[:1]
+    assert time_s == pytest.approx(0.002)
+    assert first.lineage.flow_packet_id == "uplink#000001"
+    assert first.delivered_hop is True
+    assert output.metrics_summary == uninterrupted.metrics_summary
+    assert uninterrupted.metrics_summary.total_e2e_packets_delivered > 0
+    assert (
+        list(output.packet_records)
+        == list(uninterrupted.packet_records)[len(before.packet_records) :]
+    )
+    events = resumed.collect_trace_events()
+    assert list(events) == list(whole.collect_trace_events())[len(cut.collect_trace_events()) :]
+
+
+def test_a_node_outside_the_pattern_of_the_satellites_beams_has_no_link_and_is_no_candidate() -> (
+    None
+):
+    """A node 500 km north of the sub-satellite point sees the satellite at 45 degrees, well above
+    the mask, but stands far outside the nineteen beams about the nadir. The pair is not refused
+    as one without a loss authority: it simply has no link, and nothing couples between the two."""
+    adapter = prepared(two_places_under_ntn(places={"far": (0.0, 500_000.0, 1.5)}))
+
+    view = adapter.snapshot_views([node_target("far")])[node_target("far")].extra
+    assert view["satellite_visible"]["sat-1"] is True
+    assert 40.0 < view["satellite_elevation_deg"]["sat-1"] < 50.0
+    assert {(edge.src_id, edge.dst_id) for edge in adapter.coupling_edges()} == set()

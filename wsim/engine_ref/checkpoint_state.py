@@ -361,7 +361,14 @@ def _measurement_state(world: SimulationWorld) -> dict[str, Any]:
 
 
 def _packets_in_flight(world: SimulationWorld) -> dict[str, QueuedPacket]:
-    """The flow packets that are queued somewhere or on the air, by flow packet id."""
+    """The flow packets that are queued somewhere, on the air, or whose signal travels, by flow
+    packet id.
+
+    Where the signal travels (ADR-0015, "Delay and Doppler") a packet leaves the air before its
+    reception ends: between the two it is neither queued nor on the air, and only its reception
+    holds it. Its generation time is kept with the others, or a delivery after a resume would have
+    none to measure its delay from.
+    """
     packets: dict[str, QueuedPacket] = {}
     for interface in world.interfaces:
         for packet in interface.queue:
@@ -369,6 +376,10 @@ def _packets_in_flight(world: SimulationWorld) -> dict[str, QueuedPacket]:
     for tx in world.active:
         if tx.packet is not None:
             packets[tx.packet.lineage.flow_packet_id] = tx.packet
+    for reception in world.receptions:
+        travelling = reception.transmission.packet
+        if travelling is not None:
+            packets[travelling.lineage.flow_packet_id] = travelling
     return packets
 
 
