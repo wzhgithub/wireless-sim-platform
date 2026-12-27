@@ -13,7 +13,11 @@ compile
 control
     When the plan schedules ``Control Policy Plugin`` instances, a
     :class:`~wsim.runtime.TickBatchedControlBridge` runs them, checking each manifest against the
-    lock the plan holds. A plan that schedules none runs uncontrolled.
+    lock the plan holds. A plan that schedules none runs uncontrolled. One that schedules a policy
+    in ``shared_gpu_pool`` isolation is served by a :class:`~wsim.contracts.GpuInferencePool`: the
+    one handed to the run, or — for a run made on its own, as ``wsim run`` makes one — a pool of a
+    single slot the executor builds from the registry of this host and closes when the run ends
+    (:meth:`RunExecutor.inference_pool`).
 run / reproduce
     A fresh engine per run (engines hold one world each), under the frozen
     ``LIVE_REEXEC`` / ``ACTION_LOG_REPLAY`` contract of :func:`~wsim.runtime.reproduce_run`.
@@ -43,7 +47,8 @@ from __future__ import annotations
 
 import tempfile
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -59,11 +64,13 @@ from wsim.contracts import (
     EngineUnavailableError,
     PluginManifest,
     ReplayMode,
+    ResourceNotFoundError,
     RunManifest,
     ScenarioSpec,
     SchemaValidationError,
     WsimError,
 )
+from wsim.contracts.enums import ExecutionIsolation
 from wsim.contracts.protocols import (
     ArtifactStore,
     ControlStepHook,
@@ -74,6 +81,7 @@ from wsim.contracts.protocols import (
 from wsim.engine_lena import LenaBackendConfig, LenaContainerEngineAdapter, probe_lena_backend
 from wsim.engine_lena.backend import require_available
 from wsim.engine_ref import ReferenceDiscreteEventAdapter
+from wsim.gpu_pool import SharedGpuInferencePool
 from wsim.materializer import MaterializationRunner
 from wsim.runtime import TickBatchedControlBridge, locked_manifests, reproduce_run
 from wsim.runtime.runner import SimulationRunner, derive_run_id
@@ -531,6 +539,55 @@ class RunExecutor:
             run_id=run_id,
         )
 
+    @contextmanager
+    def inference_pool(
+        self, plan: BuildPlan, store: ArtifactStore
+    ) -> Iterator[GpuInferencePool | None]:
+        """The pool of inference a run of ``plan`` builds for itself when none is handed to it.
+
+        A plan that schedules no ``Control Policy Plugin`` in ``shared_gpu_pool`` isolation needs
+        no pool: ``None`` is yielded, and nothing of one — not even the search for this host's
+        device — touches the run. A plan that schedules one gets a pool of a single slot, built
+        from the registry of this host as the scheduler builds an experiment's: one run submits
+        one batch at a time, so one slot is all it can use. The pool is closed when the run
+        leaves the block, by its success or by its failure.
+
+        @raises ResourceNotFoundError: when the registry of this host holds no factory for a
+            pooled policy of the plan. That is refused here, before any engine starts: the pool
+            would fail every batch of the run, and the bridge would answer each with a fallback
+            action — a run that looks finished and was never controlled.
+        """
+        pooled = [
+            manifest
+            for manifest in self.control_manifests(plan, store).values()
+            if manifest.isolation is ExecutionIsolation.SHARED_GPU_POOL
+        ]
+        if not pooled:
+            yield None
+            return
+        unregistered = sorted(
+            {
+                f"{manifest.plugin_id}@{manifest.version}"
+                for manifest in pooled
+                if (manifest.plugin_id, manifest.version) not in self._plugins.pool_policies
+            }
+        )
+        if unregistered:
+            raise ResourceNotFoundError(
+                "no policy is registered in the run's inference pool for"
+                f" {', '.join(unregistered)}; add a factory to PluginCatalog.pool_policies",
+                details={"reason": "policy_not_registered", "plugins": unregistered},
+            )
+        pool = SharedGpuInferencePool(
+            max_slots=1,
+            policies=dict(self._plugins.pool_policies),
+            pool_id=f"run:{plan.build_plan_digest[:16]}",
+        )
+        try:
+            yield pool
+        finally:
+            pool.close()
+
     # -- execute ----------------------------------------------------------------
 
     def execute(
@@ -711,7 +768,13 @@ class RunExecutor:
         engine_backend: EngineBackendKind = EngineBackendKind.PYTHON_REF,
     ) -> RunManifest:
         """Compile ``scenario`` for ``engine_backend`` and execute it once; returns the archived
-        ``RunManifest``."""
+        ``RunManifest``.
+
+        A policy of the plan in ``shared_gpu_pool`` isolation is served by ``gpu_pool`` when one
+        is given — a supplied pool is not closed here — and otherwise by a pool of a single slot
+        built for this run from the registry of this host, and closed when the run ends
+        (:meth:`inference_pool`). A plan that schedules no such policy is given no pool at all.
+        """
         plan = self.compile(
             scenario,
             store,
@@ -719,7 +782,10 @@ class RunExecutor:
             materializer=materializer,
             engine_backend=engine_backend,
         )
-        return self.execute(plan, store, gpu_pool=gpu_pool, engine_backend=engine_backend)
+        if gpu_pool is not None:
+            return self.execute(plan, store, gpu_pool=gpu_pool, engine_backend=engine_backend)
+        with self.inference_pool(plan, store) as pool:
+            return self.execute(plan, store, gpu_pool=pool, engine_backend=engine_backend)
 
     def reproduce(
         self,
