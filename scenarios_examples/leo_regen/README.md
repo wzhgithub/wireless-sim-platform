@@ -81,6 +81,76 @@ The regenerative direct case was run once more after its radios were freed to se
 of their frame; each of the other three cases was run a second time to be measured, and the store
 found every second attempt computing what the first had — the same run id and the same record.
 
+**The figures.** The four runs were made with seed 42 and archived; the command below reads their
+measures, and `../results/leo_regen_measures.csv` keeps them as a document, one row a run. The run
+ids are those the platform derives from each document alone, so the figures beside them are the
+figures of these documents:
+
+| Case | Run |
+| --- | --- |
+| `transparent_direct.yaml` | `run-bd35fa1487cd2cffe7b6d4b745753a53` |
+| `regenerative_direct.yaml` | `run-cfcc1b2b769275962dd96a19490d125b` |
+| `transparent_relay.yaml` | `run-c038f1b08b8bd845e1857d29c6a51684` |
+| `regenerative_relay.yaml` | `run-b8359236e3b1918fdc412706170c35ff` |
+
+| Measure | leo-park-transparent-direct (bd35fa14) | leo-park-regenerative-direct (cfcc1b2b) | leo-park-transparent-relay (c038f1b0) | leo-park-regenerative-relay (b8359236) |
+| --- | --- | --- | --- | --- |
+| Payload | transparent | regenerative | transparent | regenerative |
+| Mean share of time with service | 0.0029 | 0.0029 | 0.0029 | 0.0029 |
+| Mean seconds without service, a terminal | 2253.6 s | 2253.6 s | 2253.6 s | 2253.6 s |
+| Worst seconds without service, a terminal | 2253.7 s | 2253.7 s | 2253.7 s | 2253.7 s |
+| Changes of satellite, a terminal | 1.00 | 1.00 | 1.00 | 1.00 |
+| Changes of beam, a terminal | 6.00 | 6.00 | 6.00 | 6.00 |
+| Changes of station, a terminal | 0.00 | 0.00 | 0.00 | 0.00 |
+| Throughput delivered, the park | 65 bit/s | 65 bit/s | 0 bit/s | 42 bit/s |
+| Throughput delivered, a terminal | 3 bit/s | 3 bit/s | 0 bit/s | 2 bit/s |
+| Delay of a delivered packet | 135.89 ms | 137.20 ms | — | 157.10 ms |
+| Share of packets lost | 0.9970 | 0.9970 | 1.0000 | 0.9981 |
+| Packets offered / delivered | 95,423 / 288 | 95,423 / 288 | 95,423 / 0 | 95,423 / 186 |
+| Terminals | 25 | 25 | 25 | 25 |
+| Service read from | manifest | manifest | manifest | manifest |
+| Hops of a delivered packet | 1.00 | 2.00 | — | 5.00 |
+
+What the comparison says, under the assumptions above:
+
+* **The service is the same in all four cases, and the payload has no part in it.** A terminal has
+  service for 6.4 s of the 2,260 — the two passages of the park's satellites — with 2,253.6 s
+  without, one change of satellite and six of beam, alike in every case. The beams say where a
+  terminal is served, as the second experiment found; the payload says whether the packets offered
+  in those seconds reach the station.
+* **With the station fed from the satellites over the park, judging twice costs 1.3 ms and not a
+  packet.** Both payloads deliver the same 288 of the 95,423 packets offered — 186 in the first
+  passage and 102 in the second, every packet that goes on the air while a beam holds its terminal.
+  The transparent one carries each as one radio path, judged once at the station: 135.89 ms, the
+  second experiment's figure, its row in the CSV the same figure for figure. The regenerative one
+  judges it at the satellite and again on the `Feeder Link` down: two hops, 137.20 ms. On the same
+  186 packets of the first passage the means are 142.12 ms and 143.43 ms.
+* **With the station fed from afar, the transparent payload carries nothing and the regenerative
+  one carries every packet it is given a way for.** Over the `Transparent Payload` no packet goes
+  on the air; the reason is set out below. Over the `Regenerative Payload` the 186 packets of the
+  first passage — the same 186 the direct cases deliver, second by second — travel five legs each,
+  the terminal's uplink, three `Inter-Satellite Link` s and the `Feeder Link` of 1,603 km, and are
+  judged on each. The three links between satellites carry all 186 without a failure, at −66.4 dBm
+  and an effective SINR of 22.6 dB: an ideal link. The long `Feeder Link` is the weak leg: −79.8
+  dBm and 9.2 dB at the station, where the direct case has −56 dBm and 33 dB, so 28 of its 214
+  transmissions fail their CRC; 26 of the packets go again — 24 once and 2 twice, 7 to 8 ms later —
+  and none of the 186 is lost.
+* **The second passage is carried by neither payload in the relay cases, because the case declares
+  no way from its satellite.** The 102 packets of the second passage, which the direct cases
+  deliver, are refused before the air in both relay cases: `sat-2`, which serves the park then, has
+  no `Feeder Link` and no `Inter-Satellite Link`, the chain being declared from `sat-1` alone, so
+  it reaches no station — `LINK_OUTAGE` at the terminal over the `Regenerative Payload`, and
+  `NO_ROUTE` over the `Transparent Payload`. That is the case's declaration and not the radio's,
+  and it is why the regenerative relay delivers 186 and not 288.
+* **The delay of the relay is the delay of its legs.** The mean of the regenerative relay is 157.10
+  ms over its 186 packets; on the same packets the regenerative direct case has 143.43 ms and the
+  transparent direct case 142.12 ms, so the three links and the farther station cost 13.7 ms and
+  15.0 ms. The least delay of each run shows the legs without the park's access frame: 4.37 ms
+  over the transparent path, 5.32 ms when the satellite forwards, and 17.82 ms over the five legs —
+  8.7 ms over the three links, 2.9 ms a leg (1.7 ms of travel and the rest a wait for the
+  satellite's slot), and 3.8 ms more on a `Feeder Link` 1,053 km longer than the direct one. As in
+  the second experiment, the park's access frame sets the mean.
+
 **Why the transparent relay case delivers nothing.** The case is built as the experiment means it,
 and nothing in it was bent, to make it deliver or not to deliver. What stops its packets is the
 rule of the model for a `Transparent Payload` together with what the relay cases declare. The rule

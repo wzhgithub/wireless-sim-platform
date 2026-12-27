@@ -7,7 +7,8 @@ again and hold them to their builder, check what each case declares against the 
 whose main case they share, run each kind of case as far as the passage of the park's satellite
 with one terminal and read the path its packets took — among them what stops the transparent relay
 case, which is what the case declares and not the satellite's side of its path — hold the command
-of the measures to what a run records."""
+of the measures to what a run records, and tie the figures recorded to the runs the documents make.
+"""
 
 from __future__ import annotations
 
@@ -33,14 +34,19 @@ from wsim.contracts import (
     LinkRole,
     NodeRole,
     PacketEventRecord,
+    ReplayMode,
     RunManifest,
     ScenarioSpec,
 )
 from wsim.contracts.models import BuildPlan
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
+from wsim.runtime.runner import derive_run_id
 from wsim.scheduler import official_plugins
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "scenarios_examples"
+RESULTS = EXAMPLES / "results" / "leo_regen_measures.csv"
+README = EXAMPLES / "leo_regen" / "README.md"
+DESIGN_NOTE = Path(__file__).resolve().parents[2] / "docs" / "design" / "ntn-link-tier.md"
 #: The instant by which a short cut has lived through the passage of the park's satellite.
 PASSAGE_S = 1412.0
 
@@ -442,3 +448,39 @@ def the_command(*arguments: str) -> str:
         text=True,
     )
     return completed.stdout
+
+
+# ---------------------------------------------------------------------------
+# The figures recorded
+# ---------------------------------------------------------------------------
+
+
+def test_the_figures_recorded_are_those_of_the_runs_the_documents_make() -> None:
+    """The results document names the run of each case by the id the platform gives it from its
+    document alone, so the figures beside the ids are the figures of these documents; the README
+    and the design note name the same runs."""
+    rows = {
+        (row["scenario_id"]): row
+        for row in csv.DictReader(RESULTS.read_text(encoding="utf-8").splitlines())
+    }
+    run_ids = {}
+    for payload, fed_by in build.DOCUMENTS:
+        spec = build.case(payload, fed_by)
+        run_ids[spec.scenario_id] = derive_run_id(
+            compiled(spec),
+            ReferenceDiscreteEventAdapter(),
+            replay_mode=ReplayMode.LIVE_REEXEC,
+            parent_run_id=None,
+            experiment_id=None,
+        )
+        row = rows[spec.scenario_id]
+        assert row["run_id"] == run_ids[spec.scenario_id]
+        assert int(row["base_seed"]) == spec.base_seed
+        assert float(row["duration_s"]) == park_build.DURATION_S
+        assert int(row["terminals"]) == 25
+        assert row["satellite_payload"] == payload
+        assert row["inter_satellite_links"] == str(payload == "regenerative")
+
+    text = README.read_text(encoding="utf-8") + DESIGN_NOTE.read_text(encoding="utf-8")
+    for run_id in run_ids.values():
+        assert run_id in text
