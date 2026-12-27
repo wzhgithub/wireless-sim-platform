@@ -145,7 +145,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--card) 88%, transparent);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--shadow-card);
   color: var(--foreground);
   font-size: 0.8125rem;
   backdrop-filter: blur(8px);

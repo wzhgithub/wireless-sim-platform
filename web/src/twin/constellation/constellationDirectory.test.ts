@@ -5,7 +5,9 @@ import { GROUND_COLOUR_TOKENS, SHELL_COLOUR_TOKENS } from "./colours"
 import { LAND } from "./continents"
 
 const DIRECTORY = "src/twin/constellation"
-const STYLESHEET_OF_THE_CONSOLE = "src/index.css"
+/** The stylesheets where the console's design tokens are defined: the tokens themselves, and the
+ * names the console's own stylesheet gives some of them. */
+const STYLESHEETS_OF_THE_CONSOLE = ["src/ui/tokens.css", "src/index.css"]
 
 /** Every file of the component's directory, by its path from the console's root. */
 function filesUnder(directory: string): string[] {
@@ -59,7 +61,7 @@ describe("the Constellation View's directory", () => {
   })
 
   it("takes every colour from the console's design tokens by name, and defines no token of its own", () => {
-    const tokens = tokensOf(textOf(STYLESHEET_OF_THE_CONSOLE))
+    const tokens = new Set(STYLESHEETS_OF_THE_CONSOLE.flatMap((path) => [...tokensOf(textOf(path))]))
     for (const token of [...SHELL_COLOUR_TOKENS, ...Object.values(GROUND_COLOUR_TOKENS)]) {
       expect(tokens.has(token)).toBe(true)
     }
