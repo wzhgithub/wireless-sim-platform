@@ -846,6 +846,57 @@ def test_a_checkpoint_written_in_another_layout_is_refused() -> None:
 
 
 # ---------------------------------------------------------------------------
+# A declaration that cannot time a block over the path
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("terminal_timing", "gateway_timing"),
+    [
+        ({}, {"k_offset_slots": 1, "k1_slots": [0]}),
+        ({"k_offset_slots": 1, "k2_slots": [0]}, {}),
+        ({}, {"k_offset_slots": 1}),
+        ({"k_offset_slots": 1}, {}),
+    ],
+)
+def test_a_declaration_too_small_for_the_round_trip_of_the_orbit_is_refused(
+    terminal_timing: dict[str, Any], gateway_timing: dict[str, Any]
+) -> None:
+    """A declaration inside the sets of Release 17 can be too small for the path. With the
+    scheduling offset at one slot, neither the HARQ-ACK timing nor the PUSCH timing lets a terminal
+    of a beam at 550 km meet its processing time over the round trip (TS 38.214 Tables 5.3-1 and
+    6.4-1), so no grant could name a slot for its block. The world refuses the scenario when it is
+    built and names the orbit; before, a downlink stopped on an assertion and an uplink sent
+    nothing and recorded nothing."""
+    spec = timed_uplink_scenario(
+        terminal_timing=terminal_timing,
+        gateway_timing=gateway_timing,
+        duration_s=0.03,
+        uplink_pps=100.0,
+        downlink_pps=100.0,
+    )
+    with pytest.raises(SchemaValidationError, match="satellite 'sat-1' at 550 km") as refused:
+        prepared(spec)
+    assert refused.value.details["parameter"] == "ntn_timing.k_offset_slots"
+
+
+def test_the_least_declaration_that_covers_the_round_trip_carries_traffic_both_ways() -> None:
+    """Eight slots of scheduling offset with one of HARQ-ACK timing and one of PUSCH timing is the
+    least that covers the round trip at 550 km with the processing times, and it is accepted."""
+    adapter = run(
+        timed_uplink_scenario(
+            terminal_timing={"k_offset_slots": 8, "k1_slots": [1], "k2_slots": [1]},
+            gateway_timing={"k_offset_slots": 8, "k1_slots": [1]},
+            duration_s=0.05,
+            uplink_pps=100.0,
+            downlink_pps=100.0,
+        )
+    )
+    delivered = [record for record in records_of(adapter) if record.delivered_hop]
+    assert {record.src_node_id for record in delivered} == {"ue", "gw"}
+
+
+# ---------------------------------------------------------------------------
 # A terminal that transmits in slots of its own
 # ---------------------------------------------------------------------------
 

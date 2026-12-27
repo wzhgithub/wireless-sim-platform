@@ -453,21 +453,117 @@ class InterfaceTiming:
 def attach(world: SimulationWorld) -> None:
     """Give every Radio Interface that declares the timing its state, once the world has its links.
 
-    Each interface's declaration is resolved with the constellation the scenario names. Nothing is
-    built where the world has no constellation: the compiler refuses the declaration there."""
+    Each interface's declaration is resolved with the constellation the scenario names, and is
+    refused if it cannot time a transport block over the satellites the interface is linked to
+    (:func:`refuse_what_cannot_time_the_path`). Nothing is built where the world has no
+    constellation: the compiler refuses the declaration there."""
     constellation = world.plan.constellation
     if constellation is None:
         return
     for interface in world.interfaces:
         if declared_params_of(interface) is not None:
-            interface.timing = InterfaceTiming(
-                declaration_of(
+            downlink = interface.node.role in BASE_STATION_ROLES
+            declaration = declaration_of(interface, constellation.timing, downlink=downlink)
+            refuse_what_cannot_time_the_path(world, interface, declaration, downlink=downlink)
+            interface.timing = InterfaceTiming(declaration, world)
+
+
+def _satellites_linked_to(world: SimulationWorld, interface: InterfaceRuntime) -> list[str]:
+    """The ``Satellite Node`` s a ``Logical Link`` of ``interface`` joins it to, in id order: over
+    its ``Service Link`` s or its ``Feeder Link`` s alike."""
+    mine = (interface.node.node_id, interface.interface_id)
+    found: set[str] = set()
+    for link in world.logical.links.values():
+        ends = (
+            (link.src_node_id, link.src_interface_id),
+            (link.dst_node_id, link.dst_interface_id),
+        )
+        for end, other in (ends, ends[::-1]):
+            if end == mine and world.nodes[other[0]].is_satellite:
+                found.add(other[0])
+    return sorted(found)
+
+
+def _cannot_time(
+    interface: InterfaceRuntime,
+    satellite_id: str,
+    altitude_km: float,
+    parameter: str,
+    least: int,
+    k_offset: int,
+    round_trip_s: float,
+    symbols: int,
+    slot: float,
+) -> SchemaValidationError:
+    """The refusal of a declaration that cannot time a block over ``satellite_id``: it names the
+    orbit, what the declaration gives and what the path and the processing time need."""
+    needs_ms = (round_trip_s + symbols / SYMBOLS_PER_SLOT * slot + N_TA_OFFSET_TC * TC_S) * 1e3
+    return SchemaValidationError(
+        f"the timing declared on interface '{interface.target_id}' cannot time a transport block"
+        f" over satellite '{satellite_id}' at {altitude_km:g} km: {parameter} at most {least}"
+        f" with the scheduling offset K_offset = {k_offset} gives {least + k_offset} slots, where"
+        f" the round trip of {round_trip_s * 1e3:.3f} ms and {symbols} symbols of processing"
+        f" need {needs_ms:.3f} ms",
+        details={"reason": "invalid_parameter", "parameter": f"ntn_timing.{parameter}"},
+    )
+
+
+def refuse_what_cannot_time_the_path(
+    world: SimulationWorld,
+    interface: InterfaceRuntime,
+    declaration: TimingDeclaration,
+    *,
+    downlink: bool,
+) -> None:
+    """Refuse a declaration that no transport block can be timed under over the satellites the
+    interface is linked to, before the run starts.
+
+    A block is timed by an offset and the scheduling offset together: the HARQ-ACK timing ``K1``
+    for a block the interface sends down, the PUSCH timing ``K2`` for a block it sends up, each
+    with ``K_offset`` (TS 38.213 clause 9.1.2; TS 38.214, the clauses on PUSCH timing). The
+    greatest of the declared set, with the scheduling offset — the declared one, or the one the
+    round trip at the reference point of a beam gives — must let the terminal meet its processing
+    time over that beam; a declaration that gives less leaves a block that no grant can name, and
+    the run could neither send nor repeat it. The beams are those of the satellites linked to the
+    interface, read where the world stands when it is built."""
+    slot = slot_s(interface)
+    parameter = "k1_slots" if downlink else "k2_slots"
+    symbols = PDSCH_DECODE_SYMBOLS if downlink else PUSCH_PREPARE_SYMBOLS
+    declared = declaration.k1_slots if downlink else declaration.k2_slots
+    constellation = world.plan.constellation
+    assert constellation is not None
+    for satellite_id in _satellites_linked_to(world, interface):
+        gateway_id = gateway_of(world, satellite_id)
+        if gateway_id is None:
+            continue  # the satellite has no Feeder Link: no block takes a path over it
+        altitude_km = world.satellites.altitude_of(satellite_id)
+        layout = layout_of(constellation, altitude_km, band=constellation.service_band)
+        feeder_delay_s = _delay_s(world, satellite_id, gateway_id, world.now)
+        for boresight in layout.boresights:
+            u, v = (float(value) for value in boresight)
+            slant_range_m, _ = ray_from_satellite(u, v, altitude_km * 1000.0)
+            round_trip_s = 2.0 * (slant_range_m / SPEED_OF_LIGHT_MPS + feeder_delay_s)
+            if declaration.k_offset_slots is not None:
+                k_offset = declaration.k_offset_slots
+            else:
+                k_offset = min(
+                    max(math.ceil(round_trip_s / slot - 1e-9), K_OFFSET_RANGE_SLOTS[0]),
+                    K_OFFSET_RANGE_SLOTS[1],
+                )
+            if (max(declared) + k_offset) * slot < (
+                round_trip_s + symbols / SYMBOLS_PER_SLOT * slot + N_TA_OFFSET_TC * TC_S
+            ):
+                raise _cannot_time(
                     interface,
-                    constellation.timing,
-                    downlink=interface.node.role in BASE_STATION_ROLES,
-                ),
-                world,
-            )
+                    satellite_id,
+                    altitude_km,
+                    parameter if declaration.k_offset_slots is None else "k_offset_slots",
+                    max(declared),
+                    k_offset,
+                    round_trip_s,
+                    symbols,
+                    slot,
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -664,6 +760,34 @@ def slot_index_at(world: SimulationWorld, interface: InterfaceRuntime, at_s: flo
 # ---------------------------------------------------------------------------
 
 
+def _cannot_time_path(
+    world: SimulationWorld,
+    interface: InterfaceRuntime,
+    route: TimingRoute,
+    path: TimingPath,
+    k_offset: int,
+    *,
+    downlink: bool,
+) -> SchemaValidationError:
+    """The refusal of a declaration that cannot time a block over ``path``, for a run that finds
+    it after the world was built: the geometry has moved since."""
+    timing = interface.timing
+    assert timing is not None
+    declaration = timing.declaration
+    parameter = "k1_slots" if downlink else "k2_slots"
+    return _cannot_time(
+        interface,
+        route.satellite_id,
+        world.satellites.altitude_of(route.satellite_id),
+        parameter if declaration.k_offset_slots is None else "k_offset_slots",
+        max(declaration.k1_slots if downlink else declaration.k2_slots),
+        k_offset,
+        path.round_trip_s,
+        PDSCH_DECODE_SYMBOLS if downlink else PUSCH_PREPARE_SYMBOLS,
+        slot_s(interface),
+    )
+
+
 def admit(
     world: SimulationWorld, interface: InterfaceRuntime, packet: QueuedPacket
 ) -> QueuedPacket:
@@ -687,9 +811,10 @@ def admit(
     k_offset = k_offset_of(world, interface, path, world.now)
     k2 = k2_of(timing.declaration, path, k_offset, length)
     if k2 is None:
-        # No declared K2 lets the terminal prepare its transmission over this path: the grant
-        # cannot be made, and the packet waits as one whose terminal stands in no beam.
-        return replace(packet, earliest_slot=K_OFFSET_RANGE_SLOTS[1] + K2_RANGE_SLOTS[1] + 1)
+        # No declared K2 lets the terminal prepare its transmission over this path, so no grant can
+        # be made: the declaration cannot time a block here. The world refused it where it could
+        # (refuse_what_cannot_time_the_path); the geometry has moved since.
+        raise _cannot_time_path(world, interface, route, path, k_offset, downlink=False)
     request_arrives_s = world.now + path.round_trip_s / 2.0
     grant_slot = math.ceil(request_arrives_s / length - 1e-12)
     return replace(packet, earliest_slot=grant_slot + k2 + k_offset)
@@ -845,7 +970,11 @@ def timing_of_departure(
         if route.uplink
         else k1_of(timing.declaration, path, k_offset, length)
     )
-    assert offset is not None, "a transport block was sent that no declared timing can repeat"
+    if offset is None:
+        # No declared offset lets the terminal meet its processing time over this path, so the
+        # block can neither be acknowledged nor repeated: the declaration cannot time a block
+        # here. The world refused it where it could; the geometry has moved since.
+        raise _cannot_time_path(world, interface, route, path, k_offset, downlink=not route.uplink)
     return SentTiming(slot, offset, k_offset, path.round_trip_s, route.uplink)
 
 
