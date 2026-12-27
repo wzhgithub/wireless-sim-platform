@@ -114,6 +114,9 @@ PART=wsim
 NAME_LABEL=app.kubernetes.io/name
 GATEWAY=wsim-gateway
 ENGINE=wsim-engine
+#: The name of the engine's service in the file of Docker Compose, which is not the name of its
+#: container: a command of Compose names services.
+ENGINE_SERVICE=engine
 ADMINISTRATOR_SECRET=wsim-administrator
 TLS_SECRET=wsim-gateway-tls
 STORE_CLAIM=wsim-store
@@ -2471,7 +2474,7 @@ compose_services() {
     # The Compose services that are stopped while the store is worked on: the gateway's, and the
     # engine's where it is installed, which is started again with the gateway.
     printf '%s' gateway
-    [ -z "$ENGINE_IMAGE" ] || printf ' %s' "$ENGINE"
+    [ -z "$ENGINE_IMAGE" ] || printf ' %s' "$ENGINE_SERVICE"
 }
 
 stop_the_gateway() {
@@ -2958,10 +2961,10 @@ command_selfcheck() {
     if [ -n "$ENGINE_IMAGE" ]; then
         if [ "$TARGET" != kubernetes ]; then
             # The engine is a service without a port: that it runs is what Compose says of it.
-            run docker compose -f "$COMPOSE_FILE" ps --status running engine
+            run docker compose -f "$COMPOSE_FILE" ps --status running "$ENGINE_SERVICE"
             if [ "$STATUS" -ne 0 ] || [[ $OUTPUT != *"$ENGINE"* ]]; then
                 fail "第二个引擎的容器没有在运行（$(said)）" \
-                    "运行 docker compose -f $COMPOSE_FILE logs engine 看原因；确认镜像 $ENGINE_IMAGE 在这台服务器上；排除之后运行 docker compose -f $COMPOSE_FILE up -d engine，再重新运行 bash install.sh selfcheck"
+                    "运行 docker compose -f $COMPOSE_FILE logs $ENGINE_SERVICE 看原因；确认镜像 $ENGINE_IMAGE 在这台服务器上；排除之后运行 docker compose -f $COMPOSE_FILE up -d $ENGINE_SERVICE，再重新运行 bash install.sh selfcheck"
             fi
         fi
         say "第二个引擎在运行（$ENGINE_IMAGE）。"

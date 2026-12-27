@@ -45,6 +45,10 @@ write_settings = installer_tests.write_settings
 documents = installer_tests.documents
 object_named = installer_tests.object_named
 gateway_pod = installer_tests.gateway_pod
+calls_matching = installer_tests.calls_matching
+GIVEN_PASSWORD = installer_tests.GIVEN_PASSWORD
+ADMINISTRATOR_EXISTS = installer_tests.ADMINISTRATOR_EXISTS
+TAR_STREAM = installer_tests.TAR_STREAM
 
 ENGINE_IMAGE = f"wsim/ns3-lena:5.4@sha256:{'a1' * 32}"
 
@@ -377,3 +381,37 @@ def test_without_the_engine_the_gateway_is_told_of_no_engine(tmp_path: Path) -> 
     assert set(compose["services"]) == {"gateway"}
     assert set(compose["volumes"]) == {"wsim-store"}
     assert "depends_on" not in compose["services"]["gateway"]
+
+
+def test_a_backup_under_docker_compose_with_the_engine_stops_and_starts_the_engine_by_its_name(
+    tmp_path: Path,
+) -> None:
+    # Under Docker Compose the store is copied while the gateway's container is stopped, and
+    # the engine's with it, which is started again with the gateway afterwards. Both are named
+    # as the Compose file names their services.
+    rig = Installer(tmp_path)
+    installer_tests.server_with_compose(rig)
+    settings = write_settings(rig, ENGINE_IMAGE=ENGINE_IMAGE)
+    assert rig.install("install", settings=settings, password=GIVEN_PASSWORD).status == 0
+    compose = ["compose", "-f", str(rig.output / "compose.yaml")]
+    rig.stub("docker", [*compose, "stop"], "")
+    rig.stub("docker", [*compose, "start"], "")
+    rig.stub("docker", ["run"], TAR_STREAM)
+    rig.stub(
+        "docker",
+        [*compose, "exec", "-T", "gateway", "wsim", "gateway", "create-administrator"],
+        "",
+        status=1,
+        error=ADMINISTRATOR_EXISTS,
+    )
+    before = len(rig.calls())
+
+    backup = rig.install("backup")
+
+    assert backup.status == 0, backup.text
+    asked = [
+        call[len(compose) + 1 :]
+        for call in calls_matching(rig.calls()[before:], "docker", *compose)
+    ]
+    assert ["stop", "gateway", "engine"] in asked, asked
+    assert ["start", "gateway", "engine"] in asked, asked
