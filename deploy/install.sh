@@ -4,8 +4,9 @@
 #   bash install.sh check     [--settings FILE] [--output DIR]
 #   bash install.sh install   [--settings FILE] [--output DIR] [--dry-run] [--yes]
 #   bash install.sh upgrade   [--settings FILE] [--output DIR] [--yes]
+#   bash install.sh rollback  [--settings FILE] [--output DIR] [--dry-run] [--yes]
 #   bash install.sh backup    [--output DIR]
-#   bash install.sh restore   [--output DIR] [what restore.sh beside it takes]
+#   bash install.sh restore   [--output DIR] COPY
 #   bash install.sh selfcheck [--output DIR]
 #
 # One command, four acts: it installs the platform and upgrades it while keeping the store, copies
@@ -23,6 +24,14 @@
 # container toolkit are installed only with the owner's answer; a driver and the GPU Operator are
 # never installed, and a driver too old for the GPU stack stops the installation.
 #
+# Upgrades and rollbacks (ADR-0016). Before the gateway of a new version starts, the installer
+# copies the store. A rollback starts the previous images on that copy: it keeps the store the
+# newer version wrote as an archive first, so that no record is lost, writes the copy back into
+# the store, and applies the previous images. The store carries the mark of the version that wrote
+# it, and a gateway refuses to open a store a newer version wrote, which is why a rollback cannot
+# start the previous images on the newer store. A copy is made, and written back, only while the
+# gateway is stopped: the installer stops it, and refuses to go on when it cannot.
+#
 # What it writes is for the owner of the platform, in Chinese (Q48: the owner runs it and returns
 # what it prints). At a failure it says which step failed, why, and what to do next.
 #
@@ -31,9 +40,9 @@
 #                     not given. install.settings.example beside it explains every setting.
 #   --output DIR      where the files of the installation are written: the precheck's report, the
 #                     objects, the Compose file, copies of the store and the installation record.
-#                     ./wsim-install by default. upgrade, backup and selfcheck read the record
-#                     from there.
-#   --dry-run         (install, upgrade) write the files and change nothing.
+#                     ./wsim-install by default. upgrade, rollback, backup, restore and selfcheck
+#                     read the record from there.
+#   --dry-run         (install, upgrade, rollback) write the files and change nothing.
 #   --yes             answer yes beforehand to the questions the installation may ask.
 #
 # The password of the first administrator comes from the environment variable WSIM_ADMIN_PASSWORD,
@@ -146,16 +155,20 @@ install.settings 放在同一个目录里运行。它只依赖 bash 和 Linux �
              配置文件，应用其中一种，创建第一个管理员，注册镜像自带的预设包，运行自检，
              最后打印控制台的地址。
   upgrade    升级平台：先复制一份数据目录，再按同一条命令安装，保留数据、用户和管理员。
+  rollback   回退平台：新版本有问题时，回到升级前的镜像。先把新版本写过的数据目录另存一份
+             （不丢弃任何记录），再把升级前复制的那一份写回数据目录，然后按升级前的镜像安装。
   backup     复制一份数据目录。复制期间网关会暂停。
-  restore    从一份副本恢复数据目录（由 install.sh 旁边的 restore.sh 完成）。
-  selfcheck  检查平台是否正常运行，GPU 和 Sionna RT 是否可用。
+  restore    把一份副本写回数据目录（COPY 是副本的路径，例如 backups/wsim-store-….tar）。
+             数据目录里现有的内容被副本取代；写回期间网关会暂停，写回后自动重新启动。
+  selfcheck  检查平台是否正常运行：网关应答，数据目录可以打开，GPU 和 Sionna RT 可以使用，
+             第二个引擎在运行。
 
 选项
   --settings FILE   设置文件。不指定时，用本脚本旁边的 install.settings。
   --output DIR      写入安装文件的目录：预检报告、Kubernetes 对象、Compose 配置、数据目录的
                     副本和安装记录。默认是当前目录下的 wsim-install。
-  --dry-run         （install、upgrade）只写出配置文件，不复制数据目录，不向集群应用，也不启动
-                    或停止任何东西。
+  --dry-run         （install、upgrade、rollback）只写出配置文件，不复制数据目录，不向集群
+                    应用，也不启动或停止任何东西。
   --yes             对“是否安装 NVIDIA 设备插件 / 容器工具包”的询问预先回答“是”。
   -h, --help        显示这段说明。
 
@@ -705,12 +718,12 @@ decide() {
     if [ "$S_TARGET" = auto ] && [ "$TARGET" = compose ] && report_has "- kubectl 客户端："; then
         say "注意：这台机器上有 kubectl，但集群没有应答，所以改用 Docker Compose。要用 Kubernetes 时，先让集群可以访问，再重新运行。"
     fi
-    if [ "$SUBCOMMAND" = upgrade ] && [ "$TARGET" = compose ] && [ -z "${WSIM_ADMIN_PASSWORD-}" ]; then
+    if [ "$SUBCOMMAND" != install ] && [ "$TARGET" = compose ] && [ -z "${WSIM_ADMIN_PASSWORD-}" ]; then
         # Nothing keeps the administrator's password from one run to the next under Docker Compose,
         # as the cluster's secret does on Kubernetes: without it the bundles the new image ships
         # with cannot be registered. Said here, while nothing has been changed and the owner can
-        # still stop and give it.
-        say "注意：没有给出管理员口令（环境变量 $PASSWORD_ENV）。升级之后，镜像自带的预设包不会重新注册；要注册它们，请在重新运行这条命令前，把管理员 $S_ADMIN_USERNAME 的口令写进 $PASSWORD_ENV。"
+        # still stop and give it. An upgrade and a rollback alike.
+        say "注意：没有给出管理员口令（环境变量 $PASSWORD_ENV）。${SUBCOMMAND} 之后，镜像自带的预设包不会重新注册；要注册它们，请在重新运行这条命令前，把管理员 $S_ADMIN_USERNAME 的口令写进 $PASSWORD_ENV。"
     fi
 }
 
@@ -1653,6 +1666,9 @@ write_record() {
             VARIANT "$VARIANT" \
             IMAGE "$IMAGE" \
             PREVIOUS_IMAGE "$PREVIOUS_IMAGE" \
+            PREVIOUS_ENGINE_IMAGE "$PREVIOUS_ENGINE_IMAGE" \
+            UPGRADE_COPY "$UPGRADE_COPY" \
+            ROLLBACK_COPY "$ROLLBACK_COPY" \
             IMAGES "$IMAGES" \
             REGISTRY "$S_REGISTRY" \
             IMAGE_ARCHIVES "$S_IMAGE_ARCHIVES" \
@@ -1690,6 +1706,12 @@ PASSWORD_SOURCE=
 ADMINISTRATOR_PASSWORD_KNOWN=1
 UPGRADE=0
 PODS_OUTPUT=
+#: The copy made before an upgrade, which a rollback writes back, and the copy a rollback made of
+#: the store the newer version wrote. Both empty when there is none.
+UPGRADE_COPY=
+ROLLBACK_COPY=
+#: The engine's image before an upgrade, which a rollback starts again; empty when there is none.
+PREVIOUS_ENGINE_IMAGE=
 
 set_paths() {
     KUBECTL_FILE=$OUTPUT_DIR/kubernetes.yaml
@@ -2080,6 +2102,9 @@ next_step_for_the_pod() {
         *ImagePullBackOff*|*ErrImagePull*)
             printf '%s' "网关的镜像 $IMAGE 不在节点上，或者拉取失败。把镜像导入每一个节点（名字与上面的完全一致），或者在设置文件里写 REGISTRY，指向集群能访问的镜像仓库；也可以运行 kubectl -n $S_NAMESPACE describe pod <Pod 的名字> 看原因。然后重新运行"
             ;;
+        *CrashLoopBackOff*)
+            printf '%s' "网关启动之后又退出了。运行 kubectl -n $S_NAMESPACE logs deployment/$GATEWAY 看原因。日志说数据目录由更新的版本写过（STORE_WRITTEN_BY_NEWER_VERSION）时，这个镜像不打开新版本写过的数据目录：把镜像升级到那个版本或者更新的版本；或者运行 bash install.sh rollback 回退（它会先复制数据目录）；或者用 bash install.sh restore 写回由这个版本或者更早的版本写过的副本"
+            ;;
         *Pending*)
             if [ "$VARIANT" = gpu ]; then
                 printf '%s' "带 GPU 依赖的镜像在等一个提供 GPU 的节点。确认 NVIDIA 设备插件在每个 GPU 节点上运行（见预检报告），或者不用 GPU 时在设置文件里写 VARIANT=cpu。然后重新运行"
@@ -2180,6 +2205,49 @@ print(f"torch {torch.__version__}, cuda {torch.version.cuda}, gpu {name}, sionna
 sys.exit(0 if available else 1)
 PROGRAM
 
+IFS= read -r -d '' CONFIRM_STORE <<'PROGRAM' || true
+# confirms the gateway answers and the store opens, in the gateway's container.
+import pathlib
+import socket
+import ssl
+import sqlite3
+import sys
+
+from wsim.store.version import version_that_wrote
+
+port, directory = int(sys.argv[1]), pathlib.Path(sys.argv[2])
+# The gateway is asked where its own probe asks it. Its health route wants a signed-in user, so
+# what is looked for is an answer, whatever its status: a gateway that refuses a request is a
+# gateway that answers.
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+context.check_hostname = False
+context.verify_mode = ssl.CERT_NONE
+try:
+    connection = context.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=10))
+    connection.sendall(b"GET /api/v1/health HTTP/1.0\r\nHost: localhost\r\n\r\n")
+    status_line = connection.recv(1024).split(b"\r\n")[0].decode("ascii", "replace")
+    connection.close()
+except OSError as error:
+    print(f"gateway: no answer ({error})")
+    sys.exit(1)
+if not status_line.startswith("HTTP/"):
+    print(f"gateway: answered {status_line!r}, which is not HTTP")
+    sys.exit(1)
+status = status_line.split(" ")[1] if len(status_line.split(" ")) > 1 else "?"
+# The store's database is opened read-only, beside the gateway that has it open: nothing here
+# writes to it. The mark beside it says which version wrote the store.
+try:
+    database = sqlite3.connect(f"file:{directory / 'authority.sqlite3'}?mode=ro", uri=True)
+    jobs = database.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+    users = database.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    database.close()
+except sqlite3.Error as error:
+    print(f"gateway: HTTP {status}; store: does not open ({error})")
+    sys.exit(1)
+written_by = version_that_wrote(directory) or "a version earlier than the mark"
+print(f"gateway: HTTP {status}; store: opens, {jobs} jobs, {users} users, written by wsim {written_by}")
+PROGRAM
+
 set_exec() {
     # How a program is run in the gateway's container: EXEC reads what the installer gives it,
     # EXEC_NOINPUT reads nothing.
@@ -2277,95 +2345,227 @@ confirm_gpu() {
     phase "确认 GPU 和 Sionna RT 可以使用"
     run "${EXEC_NOINPUT[@]}" python -c "$CONFIRM_GPU"
     if [ "$STATUS" -ne 0 ]; then
-        fail "带 GPU 依赖的镜像已经安装，但网关的容器里用不了 GPU 或者 Sionna RT（$(said)）" \
-            "确认 GPU 节点上装有 NVIDIA 容器工具包，并且 NVIDIA 设备插件在运行（见预检报告）；看网关的日志；不用 GPU 时，在设置文件里写 VARIANT=cpu 之后重新安装"
+        # The program prints its line only once Sionna RT is imported: whether it did says which
+        # of the two is missing.
+        case $OUTPUT in
+            *"sionna.rt imported"*)
+                fail "带 GPU 依赖的镜像已经安装，但网关的容器里用不了 GPU（$(said)）" \
+                    "确认 GPU 节点上装有 NVIDIA 容器工具包，并且 NVIDIA 设备插件在运行（见预检报告）；看网关的日志；不用 GPU 时，在设置文件里写 VARIANT=cpu 之后重新安装"
+                ;;
+            *)
+                fail "带 GPU 依赖的镜像已经安装，但网关的容器里导入不了 Sionna RT（$(said)）" \
+                    "看网关的日志；重新运行 bash install.sh selfcheck 再确认一次；不用 GPU 时，在设置文件里写 VARIANT=cpu 之后重新安装"
+                ;;
+        esac
     fi
     say "$OUTPUT"
 }
 
-# ---- Copying the store ---------------------------------------------------------------------------------
+# ---- Copying the store, and writing a copy back ---------------------------------------------------------
+#
+# A copy of the store is made, and written back, only while no gateway has the store open: the
+# installer stops the gateway first, and refuses to go on with the store when it cannot be sure
+# the gateway is gone. Under Kubernetes the gateway's deployment is scaled to 0 and its pod is
+# waited for until it is deleted; a pod that mounts the claim and idles is then worked through by
+# kubectl exec. Under Docker Compose the gateway's containers are stopped, and a container that
+# mounts the store's volume and runs the gateway's image does the work.
+
+#: The user the gateway runs as in its image: the files written back under Docker Compose are
+#: given to it, as the container that writes them runs as root to mount the volume.
+GATEWAY_USER=10001
+
+#: What the pod that writes a copy back into the store runs: what the store holds is removed,
+#: then the copy is read from the command's input into its place.
+WRITE_BACK="find $STORE_DIR -mindepth 1 -delete && tar -xf - -C $STORE_DIR"
+
+gateway_stopped_next() {
+    # gateway_stopped_next IMAGE: what to do when the gateway was stopped for the store to be
+    # worked on and the command failed before the store was changed: the version that is still
+    # installed is started again with IMAGE, then the command is run again.
+    if [ "$TARGET" = kubernetes ]; then
+        printf '%s' "网关已经停止（副本数为 0），数据目录没有改动。要先用现在的版本恢复服务，运行 kubectl -n $S_NAMESPACE scale deployment/$GATEWAY --replicas=1。确认数据卷已经绑定（kubectl -n $S_NAMESPACE get pvc），并且镜像 $1 在节点上；然后重新运行这条命令"
+    else
+        printf '%s' "网关的容器已经停止，数据目录没有改动。要先用现在的版本恢复服务，运行 docker compose -f $COMPOSE_FILE start $(compose_services)。确认镜像 $1 在这台服务器上；然后重新运行这条命令"
+    fi
+}
+
+compose_services() {
+    # The Compose services that are stopped while the store is worked on: the gateway's, and the
+    # engine's where it is installed, which is started again with the gateway.
+    printf '%s' gateway
+    [ -z "$ENGINE_IMAGE" ] || printf ' %s' "$ENGINE"
+}
+
+stop_the_gateway() {
+    # stop_the_gateway NEXT-STEP: the gateway is stopped, so that no gateway has the store open
+    # while it is copied or written back. The store is not touched until the gateway is known to
+    # be gone: where it cannot be stopped the command stops here, with NEXT-STEP.
+    local next=$1 services
+    if [ "$TARGET" = kubernetes ]; then
+        checked "$next" kubectl -n "$S_NAMESPACE" scale "deployment/$GATEWAY" --replicas=0
+        # Scaling to 0 is not stopping: the pod that ran may still be ending, still writing.
+        checked "$next" kubectl -n "$S_NAMESPACE" wait --for=delete pod -l "$NAME_LABEL=$GATEWAY" --timeout=300s
+    else
+        read -r -a services <<< "$(compose_services)"
+        checked "$next" docker compose -f "$COMPOSE_FILE" stop "${services[@]}"
+    fi
+}
+
+gateway_started_next() {
+    # What to do when the gateway was to run again and did not: start it by hand, and look at
+    # why it does not run.
+    if [ "$TARGET" = kubernetes ]; then
+        printf '%s' "运行 kubectl -n $S_NAMESPACE scale deployment/$GATEWAY --replicas=1 让网关重新运行；没有起来时，运行 kubectl -n $S_NAMESPACE describe pod <Pod 的名字> 和 kubectl -n $S_NAMESPACE logs deployment/$GATEWAY 看原因（数据目录由更新的版本写过时，网关会拒绝打开它，见日志），然后重新运行 bash install.sh selfcheck"
+    else
+        printf '%s' "运行 docker compose -f $COMPOSE_FILE start $(compose_services) 让网关重新运行；没有起来时，运行 docker compose -f $COMPOSE_FILE logs gateway 看原因（数据目录由更新的版本写过时，网关会拒绝打开它，见日志），然后重新运行 bash install.sh selfcheck"
+    fi
+}
+
+start_the_gateway() {
+    # start_the_gateway NEXT-STEP: the gateway runs again after the store was worked on.
+    local next=$1 services
+    if [ "$TARGET" = kubernetes ]; then
+        checked "$next" kubectl -n "$S_NAMESPACE" scale "deployment/$GATEWAY" --replicas=1
+    else
+        read -r -a services <<< "$(compose_services)"
+        checked "$next" docker compose -f "$COMPOSE_FILE" start "${services[@]}"
+    fi
+}
+
+copy_pod() {
+    # copy_pod IMAGE NEXT-STEP: a pod that mounts the store's claim and idles, for the store to be
+    # read out of, or written into, through kubectl exec. One left by a run that failed is
+    # removed first. Neither creating the pod nor running a command in it waits for its
+    # container: the pod is waited for until it runs.
+    local next=$2
+    run kubectl -n "$S_NAMESPACE" delete pod "$COPY_POD" --ignore-not-found --wait=true
+    checked "$next" kubectl -n "$S_NAMESPACE" run "$COPY_POD" --image "$1" --restart=Never \
+        --overrides "$(copy_pod_overrides "$1")"
+    checked "$next" kubectl -n "$S_NAMESPACE" wait --for=condition=Ready "pod/$COPY_POD" --timeout=300s
+}
+
+remove_copy_pod() {
+    run kubectl -n "$S_NAMESPACE" delete pod "$COPY_POD" --wait=false
+}
 
 copy_pod_overrides() {
-    # copy_pod_overrides IMAGE: the pod that reads the store out. It mounts the claim and runs the
-    # given image, which has tar and coreutils; it is given no token and no privilege. Its own
-    # command only keeps it running: the store is read out of it by kubectl exec, whose output
-    # reaches the installer. A pod that ran the tar as its command would write the store to its
-    # own log and end at once, before anything could read it. The pod that writes a store back
-    # (restore) idles the same way.
+    # copy_pod_overrides IMAGE: the pod that reads the store out, or writes it back. It mounts the
+    # claim and runs the given image, which has tar and coreutils; it is given no token and no
+    # privilege. Its own command only keeps it running: the store is read out of it, or written
+    # into it, by kubectl exec, whose output or input reaches the installer. A pod that ran the
+    # tar as its command would write the store to its own log and end at once, before anything
+    # could read it.
     cat <<OVERRIDES
 {"spec":{"restartPolicy":"Never","automountServiceAccountToken":false,"securityContext":{"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001},"containers":[{"name":"$COPY_POD","image":"$1","imagePullPolicy":"IfNotPresent","command":["sleep","infinity"],"volumeMounts":[{"name":"store","mountPath":"$STORE_DIR"}],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}],"volumes":[{"name":"store","persistentVolumeClaim":{"claimName":"$STORE_CLAIM"}}]}}
 OVERRIDES
 }
 
+prepare_the_backups_directory() {
+    # Where the copies of the store go. A copy is the store entire: the gateway's private key and
+    # every user's record of a password. The directory of the copies is the owner's alone, also one
+    # that a run before left readable by every user, and each copy is written readable by the
+    # owner alone, whatever the permissions this run started with.
+    checked "无法创建存放副本的目录。确认 $OUTPUT_DIR 可以写入之后重新运行" mkdir -p "$OUTPUT_DIR/backups"
+    checked "无法把存放副本的目录 $OUTPUT_DIR/backups 改成只有当前用户可以读取。确认这个目录属于当前用户之后重新运行；必要时删除它，安装程序会重新创建它" \
+        chmod 700 "$OUTPUT_DIR/backups"
+}
+
 copy_store() {
-    # copy_store START-AGAIN: a copy of the store as a tar archive under the output directory,
-    # made while no gateway writes to the store. START-AGAIN is 1 when the gateway is to run again
-    # afterwards (a backup), and 0 when what follows starts the new gateway (an upgrade). The copy
-    # is the store's own filesystem: the tar stays on it, so that nothing mounted within the store
-    # would be carried along.
-    local start_again=$1
+    # copy_store START-AGAIN [SUFFIX]: a copy of the store as a tar archive under the output
+    # directory, made while no gateway writes to the store; the archive is COPY_ARCHIVE
+    # afterwards. START-AGAIN is 1 when the gateway is to run again afterwards (a backup), and 0
+    # when what follows starts the gateway (an upgrade, a rollback). SUFFIX tells copies apart by
+    # what they were made for. The copy is the store's own filesystem: the tar stays on it, so
+    # that nothing mounted within the store would be carried along.
+    local start_again=$1 suffix=${2:-}
     phase "复制数据目录"
     # The image the copy is made with: the one the installation before ran, where there is one
     # (an upgrade), else the one of this installation. The gateway ran it on this node, so it is
     # there; the new image of an upgrade may not have reached the node yet.
     local copy_image=$IMAGE
     [ -z "$PREVIOUS_IMAGE" ] || copy_image=$PREVIOUS_IMAGE
-    local archive=$OUTPUT_DIR/backups/wsim-store-$(now).tar next status services
-    checked "无法创建存放副本的目录。确认 $OUTPUT_DIR 可以写入之后重新运行" mkdir -p "$OUTPUT_DIR/backups"
-    # A copy is the store entire: the gateway's private key and every user's record of a
-    # password. The directory of the copies is the owner's alone, also one that a run before
-    # left readable by every user, and each copy is written readable by the owner alone,
-    # whatever the permissions this run started with.
-    checked "无法把存放副本的目录 $OUTPUT_DIR/backups 改成只有当前用户可以读取。确认这个目录属于当前用户之后重新运行；必要时删除它，安装程序会重新创建它" \
-        chmod 700 "$OUTPUT_DIR/backups"
-    local mask
+    local archive=$OUTPUT_DIR/backups/wsim-store-$(now)$suffix.tar next mask
+    prepare_the_backups_directory
+    next=$(gateway_stopped_next "$copy_image")
     mask=$(umask)
     umask 077
+    stop_the_gateway "$next"
     if [ "$TARGET" = kubernetes ]; then
-        # The gateway is stopped first, so that the store is copied as it lies, and it stays
-        # stopped when the copy fails: the next step says so, and how the version that is still
-        # installed is started again. A pod that mounts the claim then waits, running, until the
-        # store is read out of it through kubectl, into the archive.
-        next="网关已经停止（副本数为 0），数据目录没有改动。要先用原来的版本恢复服务，运行 kubectl -n $S_NAMESPACE scale deployment/$GATEWAY --replicas=1。确认数据卷已经绑定（kubectl -n $S_NAMESPACE get pvc），并且镜像 $copy_image 在节点上；然后重新运行这条命令"
-        checked "$next" kubectl -n "$S_NAMESPACE" scale "deployment/$GATEWAY" --replicas=0
-        run kubectl -n "$S_NAMESPACE" wait --for=delete pod -l "$NAME_LABEL=$GATEWAY" --timeout=300s
-        run kubectl -n "$S_NAMESPACE" delete pod "$COPY_POD" --ignore-not-found --wait=true
-        checked "$next" kubectl -n "$S_NAMESPACE" run "$COPY_POD" --image "$copy_image" --restart=Never \
-            --overrides "$(copy_pod_overrides "$copy_image")"
-        # Neither creating the pod nor running a command in it waits for its container: the pod is
-        # waited for until it runs.
-        checked "$next" kubectl -n "$S_NAMESPACE" wait --for=condition=Ready "pod/$COPY_POD" --timeout=300s
+        copy_pod "$copy_image" "$next"
         kubectl -n "$S_NAMESPACE" exec "$COPY_POD" -- tar --one-file-system cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
-        status=$?
-        if [ "$status" -ne 0 ]; then
+        if [ "$?" -ne 0 ]; then
+            remove_copy_pod
             fail "读出数据目录失败（$(said_from_file "$archive.errors")）" "$next"
         fi
         rm -f "$archive.errors"
         checked "$next" kubectl -n "$S_NAMESPACE" delete pod "$COPY_POD" --wait=false
         if [ "$start_again" -eq 1 ]; then
-            checked "$next" kubectl -n "$S_NAMESPACE" scale "deployment/$GATEWAY" --replicas=1
+            start_the_gateway "$(gateway_started_next)"
         fi
     else
-        # The gateway's containers are stopped first, so that the store is copied as it lies, and
-        # they stay stopped when the copy fails: the next step says so. A container that mounts
-        # the store's volume and runs the gateway's image reads it out into the archive.
-        services=(gateway)
-        [ -z "$ENGINE_IMAGE" ] || services+=(engine)
-        next="网关的容器已经停止，数据目录没有改动。要先用原来的版本恢复服务，运行 docker compose -f $COMPOSE_FILE start ${services[*]}。确认镜像 $copy_image 在这台服务器上；然后重新运行这条命令"
-        checked "$next" docker compose -f "$COMPOSE_FILE" stop "${services[@]}"
+        # A container that mounts the store's volume and runs the gateway's image reads it out
+        # into the archive.
         docker run --rm --user root --network none --volume "wsim-store:$STORE_DIR:ro" \
             --entrypoint tar "$copy_image" --one-file-system cf - -C "$STORE_DIR" . >"$archive" 2>"$archive.errors"
-        status=$?
-        if [ "$status" -ne 0 ]; then
+        if [ "$?" -ne 0 ]; then
             fail "读出数据目录失败（$(said_from_file "$archive.errors")）" "$next"
         fi
         rm -f "$archive.errors"
         if [ "$start_again" -eq 1 ]; then
-            checked "$next" docker compose -f "$COMPOSE_FILE" start "${services[@]}"
+            start_the_gateway "$(gateway_started_next)"
         fi
     fi
     umask "$mask"
+    COPY_ARCHIVE=$archive
     say "数据目录的副本：$archive"
+}
+
+restore_store() {
+    # restore_store ARCHIVE START-AGAIN [KEPT]: the store is replaced by what ARCHIVE holds, with
+    # the gateway stopped; START-AGAIN is as for copy_store. What the store held is removed first
+    # and the archive is read into its place, so a write-back that fails midway leaves the store
+    # incomplete: the failure says so, and names the copies that hold everything, ARCHIVE and
+    # KEPT, the archive a rollback made of the store it replaces.
+    local archive=$1 start_again=$2 kept=${3:-} next image=$IMAGE
+    phase "恢复数据目录"
+    [ -r "$archive" ] || fail "找不到副本 $archive，或者它不可读" \
+        "给出 bash install.sh backup 或者升级、回退之前写下的副本的路径（它们在 $OUTPUT_DIR/backups 里）；副本不在了时，联系工程师"
+    next=$(gateway_stopped_next "$image")
+    after="副本 $archive 没有改动，重新运行这条命令就可以重新写回"
+    [ -z "$kept" ] || after="$after；新版本写过的数据目录保存在 $kept，没有丢失"
+    if [ "$TARGET" = kubernetes ]; then
+        # The pod that writes the store back mounts the claim and runs as the gateway's user; the
+        # archive reaches it through the exec's input.
+        stop_the_gateway "$next"
+        copy_pod "$image" "$next"
+        kubectl -n "$S_NAMESPACE" exec -i "$COPY_POD" -- sh -c "$WRITE_BACK" <"$archive" >"$archive.errors" 2>&1
+        if [ "$?" -ne 0 ]; then
+            remove_copy_pod
+            fail "把副本 $archive 写回数据目录没有完成（$(said_from_file "$archive.errors")）。数据目录现在是不完整的，网关已经停止" \
+                "$after。要先用原来的版本恢复服务，也可以重新运行这条命令"
+        fi
+        rm -f "$archive.errors"
+        checked "$next" kubectl -n "$S_NAMESPACE" delete pod "$COPY_POD" --wait=false
+        if [ "$start_again" -eq 1 ]; then
+            start_the_gateway "$(gateway_started_next)"
+        fi
+    else
+        # The container that writes the store back mounts the store's volume and runs the
+        # gateway's image as root, to mount it; the files are then given to the gateway's user.
+        stop_the_gateway "$next"
+        docker run --rm -i --user root --network none --volume "wsim-store:$STORE_DIR" \
+            --entrypoint sh "$image" -c "$WRITE_BACK && chown -R $GATEWAY_USER:$GATEWAY_USER $STORE_DIR" \
+            <"$archive" >"$archive.errors" 2>&1
+        if [ "$?" -ne 0 ]; then
+            fail "把副本 $archive 写回数据目录没有完成（$(said_from_file "$archive.errors")）。数据目录现在可能是不完整的，网关的容器已经停止" \
+                "$after。要先用原来的版本恢复服务，运行 docker compose -f $COMPOSE_FILE start $(compose_services)；或者重新运行这条命令"
+        fi
+        rm -f "$archive.errors"
+        if [ "$start_again" -eq 1 ]; then
+            start_the_gateway "$(gateway_started_next)"
+        fi
+    fi
+    say "已经把副本 $archive 写回数据目录。"
 }
 
 said_from_file() {
@@ -2428,7 +2628,12 @@ command_check() {
 
 print_done() {
     say ""
-    say "平台已经安装好。"
+    if [ "$SUBCOMMAND" = rollback ]; then
+        say "平台已经回退到镜像 $IMAGE。"
+        say "新版本写过的数据目录保存为：$ROLLBACK_COPY（没有丢弃任何记录）"
+    else
+        say "平台已经安装好。"
+    fi
     say "控制台地址：$CONSOLE_ADDRESS"
     say "安装记录：$RECORD"
     say "Kubernetes 的对象：$KUBECTL_FILE"
@@ -2437,11 +2642,22 @@ print_done() {
 }
 
 command_install() {
-    # install and upgrade are one command: the upgrade copies the store first and keeps it.
+    # install, upgrade and rollback are one command: the upgrade copies the store first and the
+    # rollback starts the previous images on that copy, so the store and its users are kept.
     load_settings
     run_the_precheck
     decide
     check_the_driver
+    if [ "$SUBCOMMAND" = rollback ]; then
+        # The images a rollback starts are those the record names, which are on the nodes
+        # because they ran there; the archives and the registry of the settings are not asked for.
+        S_IMAGE_ARCHIVES=
+        S_REGISTRY=
+        # A rollback keeps the store and its users as an upgrade does: an administrator that
+        # exists is left as it is, and bundles that cannot be registered are warned of.
+        UPGRADE=1
+        prepare_rollback
+    fi
     verify
     if [ "$DRY_RUN" -eq 1 ]; then
         if [ "${#PROBLEMS[@]}" -gt 0 ]; then
@@ -2452,16 +2668,38 @@ command_install() {
         if [ "${#PROBLEMS[@]}" -gt 0 ]; then
             fail "安装需要的东西还不齐全（见上面的清单）" "按每一项的下一步处理之后，重新运行这条命令"
         fi
-        import_images
-        answer_the_offers
+        if [ "$SUBCOMMAND" != rollback ]; then
+            import_images
+            answer_the_offers
+        fi
     fi
     if [ "$SUBCOMMAND" = upgrade ]; then
         UPGRADE=1
         require_record
         PREVIOUS_IMAGE=$(record_value IMAGE)
+        PREVIOUS_ENGINE_IMAGE=$(record_value ENGINE_IMAGE)
+        ROLLBACK_COPY=$(record_value ROLLBACK_COPY)
+        UPGRADE_COPY=
         # A dry run changes nothing, so it does not copy the store either: the copy stops the
         # gateway, and a dry run starts nothing again.
-        [ "$DRY_RUN" -eq 1 ] || copy_store 0
+        if [ "$DRY_RUN" -eq 0 ]; then
+            copy_store 0
+            UPGRADE_COPY=$COPY_ARCHIVE
+        fi
+    elif [ "$SUBCOMMAND" = rollback ] && [ "$DRY_RUN" -eq 0 ]; then
+        # The store the newer version wrote is kept before it is replaced, so that no record is
+        # lost; then the copy of the upgrade is written back, and what follows starts the previous
+        # gateway on it. Both are made with the image that is running, the newer one, which is on
+        # the node; IMAGE still names it here.
+        copy_store 0 -before-rollback
+        ROLLBACK_COPY=$COPY_ARCHIVE
+        restore_store "$UPGRADE_COPY" 0 "$ROLLBACK_COPY"
+        UPGRADE_COPY=
+    fi
+    if [ "$SUBCOMMAND" = rollback ]; then
+        IMAGE=$ROLLBACK_IMAGE
+        ENGINE_IMAGE=$ROLLBACK_ENGINE_IMAGE
+        S_ENGINE_IMAGE=$ROLLBACK_ENGINE_IMAGE
     fi
     set_exec
     render_everything
@@ -2475,9 +2713,12 @@ command_install() {
         fi
         say ""
         say "这是 --dry-run：配置文件已经写出，没有向集群应用任何东西，也没有启动任何东西。"
-        [ "$SUBCOMMAND" != upgrade ] || say "数据目录也没有复制，网关仍在运行。"
+        case $SUBCOMMAND in
+            upgrade) say "数据目录也没有复制，网关仍在运行。" ;;
+            rollback) say "数据目录没有另存，也没有写回，网关仍在运行。" ;;
+        esac
         say "安装之后的控制台地址：$CONSOLE_ADDRESS"
-        say "正式安装：bash install.sh install --settings $SETTINGS --output $OUTPUT_DIR"
+        say "正式安装：bash install.sh $SUBCOMMAND --settings $SETTINGS --output $OUTPUT_DIR"
         exit 0
     fi
     apply_and_start
@@ -2489,39 +2730,108 @@ command_install() {
     print_done
 }
 
+prepare_rollback() {
+    # What a rollback needs from the record of the installation, read before anything is changed:
+    # the images that ran before the upgrade, and the copy the upgrade made. They become the
+    # images of this installation.
+    phase "读取回退所需的安装记录"
+    require_record
+    ROLLBACK_IMAGE=$(record_value PREVIOUS_IMAGE)
+    ROLLBACK_ENGINE_IMAGE=$(record_value PREVIOUS_ENGINE_IMAGE)
+    UPGRADE_COPY=$(record_value UPGRADE_COPY)
+    if [ -z "$ROLLBACK_IMAGE" ]; then
+        fail "安装记录里没有可以回退到的版本：这次安装之后还没有升级过" \
+            "新版本的问题要在升级之后才能用回退解决；数据目录有问题时，用 bash install.sh restore 写回一份副本"
+    fi
+    if [ -z "$UPGRADE_COPY" ]; then
+        fail "安装记录里没有升级前复制的数据目录，回退需要在它上面启动旧版本" \
+        "用 bash install.sh restore 写回一份由升级前的版本写过的副本（例如 $OUTPUT_DIR/backups 里的副本），写回后用 bash install.sh upgrade --dry-run 查看安装记录；或者联系工程师"
+    fi
+    if [ ! -f "$UPGRADE_COPY" ]; then
+        fail "升级前复制的数据目录 $UPGRADE_COPY 不在了，没有它就不能回退（旧版本不打开新版本写过的数据目录）" \
+        "找到这份副本，放回原来的路径；找不到时，用 bash install.sh restore 写回另一份由升级前的版本写过的副本"
+    fi
+    say "回退到镜像：$ROLLBACK_IMAGE"
+    [ -z "$ROLLBACK_ENGINE_IMAGE" ] || say "第二个引擎的镜像：$ROLLBACK_ENGINE_IMAGE"
+    say "写回升级前的数据目录：$UPGRADE_COPY"
+}
+
 command_backup() {
     load_record
     copy_store 1
-    say "恢复数据目录：bash install.sh restore（由 restore.sh 完成）。"
+    say "把这份副本写回数据目录：bash install.sh restore $COPY_ARCHIVE"
+}
+
+command_restore() {
+    # restore COPY: the store is replaced by what the copy holds, with the gateway stopped, and
+    # the gateway is started again and waited for: one that refuses the store, because a newer
+    # version wrote it, is said so here rather than left for the owner to find.
+    if [ ${#PASSTHROUGH[@]} -ne 1 ]; then
+        usage_error "restore 后面要写一份副本的路径，例如 bash install.sh restore wsim-install/backups/wsim-store-….tar"
+    fi
+    load_record
+    restore_store "${PASSTHROUGH[0]}" 1
+    if [ "$TARGET" = kubernetes ]; then
+        confirm_running
+    else
+        confirm_compose_healthy
+    fi
+    say "数据目录已经由副本 ${PASSTHROUGH[0]} 取代。运行 bash install.sh selfcheck 确认平台运行正常。"
+}
+
+confirm_compose_healthy() {
+    # Whether the gateway's container runs and is healthy, as Compose says of its service.
+    run docker compose -f "$COMPOSE_FILE" ps gateway
+    if [ "$STATUS" -ne 0 ] || [[ $OUTPUT != *healthy* ]]; then
+        fail "网关的容器没有在正常运行（$(said)）" "$(gateway_started_next)"
+    fi
 }
 
 command_selfcheck() {
+    # Whether the platform is healthy (Q47): the gateway runs, answers, and its store opens; the
+    # GPU is seen and Sionna RT imports where the variant has them; the second engine runs where
+    # it is installed. A check that fails says which one, and what to do next.
     load_record
     set_exec
     phase "状态自检"
     if [ "$TARGET" != kubernetes ]; then
-        run docker compose -f "$COMPOSE_FILE" ps
-        if [ "$STATUS" -ne 0 ] || [[ $OUTPUT != *healthy* ]]; then
-            fail "网关的容器没有在正常运行（$(said)）" \
-                "运行 docker compose -f $COMPOSE_FILE ps 和 docker compose -f $COMPOSE_FILE logs gateway 看原因；用 bash install.sh upgrade 重新启动"
-        fi
+        confirm_compose_healthy
     fi
     confirm_running
+    if [ -n "$ENGINE_IMAGE" ]; then
+        if [ "$TARGET" != kubernetes ]; then
+            # The engine is a service without a port: that it runs is what Compose says of it.
+            run docker compose -f "$COMPOSE_FILE" ps --status running engine
+            if [ "$STATUS" -ne 0 ] || [[ $OUTPUT != *"$ENGINE"* ]]; then
+                fail "第二个引擎的容器没有在运行（$(said)）" \
+                    "运行 docker compose -f $COMPOSE_FILE logs engine 看原因；确认镜像 $ENGINE_IMAGE 在这台服务器上；排除之后运行 docker compose -f $COMPOSE_FILE up -d engine，再重新运行 bash install.sh selfcheck"
+            fi
+        fi
+        say "第二个引擎在运行（$ENGINE_IMAGE）。"
+    fi
+    confirm_the_store
     confirm_gpu
     say "平台运行正常。"
 }
 
-delegate_to() {
-    # delegate_to NAME ARGUMENTS...: a script named NAME beside the installer completes the
-    # sub-command when it is there; it is run with the arguments, and its exit status is the
-    # installer's. Without the script the caller says what the owner can do.
-    local script=$HERE/$1.sh
-    shift
-    if [ -f "$script" ]; then
-        "$BASH" "$script" "$@"
-        exit $?
+confirm_the_store() {
+    # The gateway answers where its probe asks it, and the store opens: a program in the gateway's
+    # container does both, and says which version wrote the store.
+    phase "确认网关应答和数据目录可以打开"
+    run "${EXEC_NOINPUT[@]}" python -c "$CONFIRM_STORE" "$S_PORT" "$STORE_DIR"
+    if [ "$STATUS" -ne 0 ]; then
+        case $OUTPUT in
+            *"store: does not open"*)
+                fail "网关在应答，但数据目录打不开（$(said)）" \
+                    "看网关的日志（kubectl -n $S_NAMESPACE logs deployment/$GATEWAY，或者 docker compose -f $COMPOSE_FILE logs gateway）；确认数据卷已经绑定、以普通用户运行时文件有权限；数据目录损坏时，用 bash install.sh restore 写回一份副本"
+                ;;
+            *)
+                fail "网关没有应答（$(said)）" \
+                    "看网关的日志（kubectl -n $S_NAMESPACE logs deployment/$GATEWAY，或者 docker compose -f $COMPOSE_FILE logs gateway）；网关还在启动时，等一会儿再运行 bash install.sh selfcheck"
+                ;;
+        esac
     fi
-    return 1
+    say "$OUTPUT"
 }
 
 parse_options() {
@@ -2573,12 +2883,12 @@ parse_options() {
 
 main() {
     if [ $# -eq 0 ]; then
-        usage_error "要先写子命令：check、install、upgrade、backup、restore 或 selfcheck"
+        usage_error "要先写子命令：check、install、upgrade、rollback、backup、restore 或 selfcheck"
     fi
     SUBCOMMAND=$1
     shift
     case $SUBCOMMAND in
-        check|install|upgrade|backup|restore|selfcheck) ;;
+        check|install|upgrade|rollback|backup|restore|selfcheck) ;;
         -h|--help)
             usage
             exit 0
@@ -2589,13 +2899,9 @@ main() {
     set_paths
     case $SUBCOMMAND in
         check) command_check ;;
-        install|upgrade) command_install ;;
+        install|upgrade|rollback) command_install ;;
         backup) command_backup ;;
-        restore)
-            delegate_to restore "${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}" --output "$OUTPUT_DIR" || fail \
-                "从副本恢复数据目录还没有实现（它由后面的任务完成）" \
-                "在恢复实现之前，可以用 docker load 或 kubectl 手工处理 $OUTPUT_DIR/backups 里的副本，或者联系工程师"
-            ;;
+        restore) command_restore ;;
         selfcheck) command_selfcheck ;;
     esac
 }

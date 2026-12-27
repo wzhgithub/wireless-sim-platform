@@ -85,6 +85,7 @@ CHANGING_COMMANDS = frozenset(
 #: the first words of that line.
 REGISTRATION_PROGRAM = "# registers the Scenario Preset bundles the image ships with"
 GPU_PROGRAM = "# confirms the GPU and Sionna RT can be used in the gateway"
+STORE_PROGRAM = "# confirms the gateway answers and the store opens"
 
 #: How one run of the installer is given a terminal, as the one the owner runs it from is: the
 #: program is started with the name of a pseudo-terminal of the test's, makes that terminal the
@@ -2045,12 +2046,13 @@ def programs_in(text: str) -> dict[str, str]:
 def test_the_programs_run_in_the_gateway_are_python_that_compiles() -> None:
     programs = programs_in(INSTALLER.read_text(encoding="utf-8"))
 
-    assert set(programs) == {"REGISTER_PRESETS", "CONFIRM_GPU"}, list(programs)
+    assert set(programs) == {"REGISTER_PRESETS", "CONFIRM_GPU", "CONFIRM_STORE"}, list(programs)
     for name, source in programs.items():
         compile(source, name, "exec")
     # The stubs tell the programs apart by their first words.
     assert programs["REGISTER_PRESETS"].startswith(REGISTRATION_PROGRAM)
     assert programs["CONFIRM_GPU"].startswith(GPU_PROGRAM)
+    assert programs["CONFIRM_STORE"].startswith(STORE_PROGRAM)
 
 
 def free_port() -> int:
@@ -2322,20 +2324,13 @@ def test_restore_backup_and_selfcheck_have_their_entrances_in_the_one_command(
         run = empty.install(subcommand)
         assert run.status != 0, run.text
         assert "安装记录" in run.text
-    restore = empty.install("restore", "--to", "later")
+    restore = empty.install("restore", str(tmp_path / "a-copy.tar"))
     assert restore.status != 0, restore.text
-    assert "恢复" in restore.text and "后面的任务" in restore.text
-    # A script beside the installer completes a sub-command: it is called with what the owner
-    # gave, and its exit status is the installer's.
-    completed = Installer(tmp_path / "completed")
-    deploy = completed.root / "deploy"
-    deploy.mkdir()
-    shutil.copy(INSTALLER, deploy / "install.sh")
-    shutil.copy(DEPLOY / "precheck.sh", deploy / "precheck.sh")
-    (deploy / "restore.sh").write_text('#!/bin/bash\necho "restore.sh was given: $*"\nexit 7\n')
-    run = completed.install("restore", "--to", "later", installer=deploy / "install.sh")
-    assert run.status == 7, run.text
-    assert "restore.sh was given: --to later --output" in run.text
+    assert "安装记录" in restore.text
+    # restore brings back the copy it is named; without one it says how it is used.
+    without_a_copy = empty.install("restore")
+    assert without_a_copy.status == 2, without_a_copy.text
+    assert "restore" in without_a_copy.err and "副本" in without_a_copy.err
 
 
 def test_settings_that_cannot_be_used_are_refused_before_anything_runs(tmp_path: Path) -> None:

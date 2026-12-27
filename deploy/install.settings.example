@@ -6,6 +6,10 @@
 #   bash install.sh check     先用这份设置运行预检，看安装需要的东西是否齐全
 #   bash install.sh install   安装
 #   bash install.sh upgrade   升级（先复制数据目录，保留数据）
+#   bash install.sh rollback  回退到升级前的镜像（先另存新版本写过的数据目录）
+#   bash install.sh backup    复制一份数据目录
+#   bash install.sh restore   把一份副本写回数据目录（后面写副本的路径）
+#   bash install.sh selfcheck 检查平台是否正常运行
 #
 # 说明详见 deploy/README.md。
 
