@@ -278,9 +278,9 @@ describe("the 作业 page's layout", () => {
     renderPageAt(gateway, "/jobs")
 
     const table = await screen.findByRole("table", { name: "作业" })
-    // The row of numbers is found by the one name nothing else on the page has; its cards are its
-    // own children, each with the number's name first.
-    const row = screen.getByText("运行中").parentElement!.parentElement!
+    // The row of numbers is found by the one name nothing else on the page has: the name's run, its
+    // line, then the card; its cards are the row's own children, each with the number's name first.
+    const row = screen.getByText("运行中").parentElement!.parentElement!.parentElement!
     const cards = Array.from(row.children) as HTMLElement[]
     expect(cards.map((card) => card.firstElementChild?.textContent)).toEqual(["运行中", "排队中", "已完成", "失败"])
     // Each number stands at the end of its name's line: a tally, not a tall card.

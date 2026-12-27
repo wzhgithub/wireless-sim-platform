@@ -108,7 +108,10 @@ this README (which names utilities only to speak of them).
   the page's heading (`PageHeader`), a card and a named panel (`Card`, `Panel`), the numbers a page
   leads with (`StatGrid`, `StatCard`, on the tint of what each number says; drawn `inline`, a number
   stands at the end of its name's line — a tally a listing counts, which does not push the list
-  down), a table of records and the fields of one record (`DataTable`, `DescriptionList`, which
+  down — and where the name alone is wider than the card, the number takes a line of its own and
+  the name is cut with an ellipsis, by a run of its own inside its line: a flex container has no
+  inline content for the browser to cut), a table of records and the fields of one record
+  (`DataTable`, `DescriptionList`, which
   `stacked` reads as a strip: each value under its name, as many to a line as the window has room
   for, the fields sharing the whole line they make), what a form offers at its foot (`FormActions`,
   by which every form of the console places its main action), the state of a thing in a word and the

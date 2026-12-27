@@ -245,10 +245,12 @@ export function StatCard({
       )}
     >
       {/* The name is cut with an ellipsis only where it alone is wider than the card; a name beside its
-          number is never cut: the number wraps below first. On its own line, the name never shrinks. */}
+          number is never cut: the number wraps below first. On its own line, the name never shrinks.
+          The ellipsis is drawn by the name's own run: this line is a flex container, which may carry
+          an icon beside the name, and a flex container has no inline content of its own to cut. */}
       <p
         className={cn(
-          "flex min-w-0 items-center gap-1.5 truncate text-field font-medium",
+          "flex min-w-0 items-center gap-1.5 text-field font-medium",
           !inline && "shrink-0",
           plain ? "text-muted-foreground" : word,
         )}
@@ -258,7 +260,7 @@ export function StatCard({
             {icon}
           </span>
         )}
-        {label}
+        <span className="min-w-0 truncate">{label}</span>
       </p>
       <p className={cn("text-figure font-heading tracking-[-0.6px] whitespace-nowrap", inline && "ml-auto shrink-0", word)}>{value}</p>
     </div>
