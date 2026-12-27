@@ -28,8 +28,8 @@ from wsim.store import SeededRng
 
 #: The canonical digest of the two-cluster network of the first test, made from the seed 42
 #: without monitors. It is the digest the network always had: the fields a scenario gained since
-#: (``requires_sionna_rt``, ADR-0016; those of ADR-0015) are left out of what a scenario writes
-#: while they are unset.
+#: (``requires_sionna_rt``, ADR-0016; those of ADR-0015; the ``Load Level`` of Q37) are left out
+#: of what a scenario writes while they are unset.
 SMALL_NETWORK_DIGEST = "396f92b81696969c082d96c03e035d46b5b5aa6bc899855bcdf59d4523d36573"
 
 

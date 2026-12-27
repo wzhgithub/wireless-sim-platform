@@ -4,6 +4,7 @@ checkpoint."""
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -13,14 +14,20 @@ from fastapi.testclient import TestClient
 from test_gateway_and_cli.support import EngineProbe
 
 from plugins_examples.twin_algorithms import mc_fm_manifest
+from presets_examples.venues import build_builtin_catalog
+from presets_examples.venues.lab_studio import VENUE_VERSION as LAB_VERSION
 from wsim.contracts import (
     PluginKind,
+    TwinSceneBundle,
+    TwinVenue,
     sha256_canonical,
 )
 from wsim.gateway import GatewayService, create_gateway_app
 from wsim.scheduler import RunExecutor
 from wsim.store import SqliteArtifactStore
+from wsim.store.twin_store import BuiltinCatalog, TwinStore
 
+from .conftest import Accounts, bearer, open_service
 from .support import (
     base_run_of,
     envelope,
@@ -33,13 +40,29 @@ from .support import (
 CSRF_HEADER = "X-CSRF-Token"
 
 
+def park_of(catalog: BuiltinCatalog) -> tuple[TwinVenue, TwinSceneBundle]:
+    """The park's venue and the scene the platform ships in it, from ``catalog``."""
+    venue = next(venue for venue in catalog.venues if venue.venue_id == "campus-binjiang")
+    scene = next(bundle for bundle in catalog.bundles if bundle.venue.venue_id == venue.venue_id)
+    return venue, scene
+
+
+def warnings_of(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """What the gateway's own module wrote at ``WARNING``, one message per record."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING and record.name == "wsim.gateway.service"
+    ]
+
+
 # --------------------------------------------------------------------------
 # The catalog the gateway seeds
 # --------------------------------------------------------------------------
 
 
 def test_the_gateway_seeds_what_the_platform_ships_when_it_opens(as_alice: TestClient) -> None:
-    """Four venues of the Digital Twin and the corridor of the high-speed preset, nine scenes and
+    """Four venues of the Digital Twin and the corridor of the high-speed preset, eleven scenes and
     five vocabularies are there for the first user who asks."""
     venues = as_alice.get("/api/v1/twin/venues").json()["venues"]
     assert {venue["venue_id"] for venue in venues} == {
@@ -51,7 +74,7 @@ def test_the_gateway_seeds_what_the_platform_ships_when_it_opens(as_alice: TestC
     }
     assert all(venue["owner_user_id"] is None for venue in venues)
     scenes = as_alice.get("/api/v1/twin/scenes").json()["bundles"]
-    assert len(scenes) == 9 and all(scene["owner_user_id"] is None for scene in scenes)
+    assert len(scenes) == 11 and all(scene["owner_user_id"] is None for scene in scenes)
     profiles = as_alice.get("/api/v1/twin/terminology").json()["profiles"]
     assert {profile["profile"]["profile_id"] for profile in profiles} == {
         "canonical",
@@ -60,9 +83,87 @@ def test_the_gateway_seeds_what_the_platform_ships_when_it_opens(as_alice: TestC
         "subject-4-3gpp",
         "high-speed-hetero",
     }
-    lab = as_alice.get("/api/v1/twin/venues/lab-studio/versions/1.0.0").json()
+    lab = as_alice.get(f"/api/v1/twin/venues/lab-studio/versions/{LAB_VERSION}").json()
     assert lab["venue"]["site_boundary"]["locked_node_ids"] == ["rru-live-1", "rru-live-2"]
     assert lab["sha256"] == sha256_canonical(lab["venue"])
+
+
+def test_the_gateway_starts_on_a_store_seeded_with_an_earlier_scene_under_a_shipped_name(
+    store: SqliteArtifactStore, accounts: Accounts, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A scene of the library is kept and never replaced. A store seeded by an earlier build
+    therefore holds that build's scene under the name this build ships a changed scene under —
+    the park's terminals move now, where they stood still — and refuses the shipped one. The
+    gateway says which scene it could not store and why, starts all the same, still reads the
+    earlier scene under that name, and puts the rest of what the platform ships into the store.
+
+    The earlier scene is the shipped one under another description: all the store can tell of a
+    scene is its name, its content and that it is the platform's own, with no owner.
+    """
+    catalog = build_builtin_catalog()
+    venue, shipped = park_of(catalog)
+    earlier = shipped.model_copy(update={"description": "上一版交付的滨江科创园场景。"})
+    with TwinStore(store) as twin:
+        twin.save_venue(venue)
+        twin.save_scene_bundle(earlier)
+
+    with caplog.at_level(logging.WARNING, logger="wsim.gateway.service"):
+        service = open_service(store)
+    try:
+        assert service.twin_store.get_scene_bundle(shipped.bundle_id) == earlier
+        assert service.twin_store.get_scene_bundle_record(shipped.bundle_id).owner_user_id is None
+        # The scene after the refused one in the catalog, and every vocabulary, are stored too.
+        assert [item.bundle_id for item in service.twin_store.list_scene_bundles()] == sorted(
+            bundle.bundle_id for bundle in catalog.bundles
+        )
+        assert len(service.twin_store.list_venues()) == len(catalog.venues)
+        assert len(service.twin_store.list_terminology_profiles()) == len(catalog.profiles)
+        client = TestClient(
+            create_gateway_app(service=service), headers=bearer(store, accounts.alice)
+        )
+        read = client.get(f"/api/v1/twin/scenes/{shipped.bundle_id}")
+        assert read.status_code == 200, read.text
+        assert read.json()["bundle"] == earlier.model_dump(mode="json")
+        assert read.json()["owner_user_id"] is None and read.json()["sha256"] == sha256_canonical(
+            earlier
+        )
+    finally:
+        service.close()
+
+    [said] = warnings_of(caplog)
+    assert shipped.bundle_id in said
+    assert sha256_canonical(earlier) in said and sha256_canonical(shipped) in said
+
+
+def test_the_gateway_starts_when_a_user_s_scene_stands_under_a_shipped_name(
+    store: SqliteArtifactStore, accounts: Accounts, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A user may have saved a scene of their own under the name the platform only now ships a
+    scene under. The user's scene is kept, as anyone's is, and the gateway says whose scene
+    stands in the way as it starts without the shipped one under that name."""
+    catalog = build_builtin_catalog()
+    venue, shipped = park_of(catalog)
+    alice = accounts.alice
+    mine = shipped.model_copy(update={"description": "Alice 自己的滨江科创园场景。"})
+    with TwinStore(store) as twin:
+        twin.save_venue(venue)
+        twin.save_scene_bundle(
+            mine, owner_user_id=alice.user_id, requester_user_id=alice.user_id, is_admin=False
+        )
+
+    with caplog.at_level(logging.WARNING, logger="wsim.gateway.service"):
+        service = open_service(store)
+    try:
+        record = service.twin_store.get_scene_bundle_record(
+            shipped.bundle_id, requester_user_id=alice.user_id, is_admin=False
+        )
+        assert record.bundle == mine and record.owner_user_id == alice.user_id
+        assert len(service.twin_store.list_scene_bundles()) == len(catalog.bundles)
+    finally:
+        service.close()
+
+    [said] = warnings_of(caplog)
+    assert shipped.bundle_id in said and alice.user_id in said
 
 
 def test_a_seeded_gateway_makes_the_high_speed_preset_live(as_alice: TestClient) -> None:

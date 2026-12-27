@@ -24,6 +24,7 @@ from wsim.contracts.enums import (
     JobStatus,
     KnobTargetLevel,
     LinkRole,
+    LoadLevel,
     MaterializedIrKind,
     NodeRole,
     OutOfRangePolicy,
@@ -451,6 +452,13 @@ class ScenarioSpec(FrozenModel):
     ``satellite_carrier_doppler_residual_hz`` (ADR-0015, "Delay and Doppler"); it changes nothing
     the engine computes.
     """
+    # The Load Level (Q37). The field has a default, and is left out of what a scenario writes
+    # while it is ``None`` (by the serializer below), so that a scenario written before it reads
+    # as it did and keeps the digest it had.
+    load_level: LoadLevel | None = None
+    """The ``Load Level`` the scenario's traffic was built for, when it states one (Q37); ``None``
+    when it does not. The engine does not read it: it scales nothing, and a preset that offers
+    several levels builds a scenario for each."""
 
     @model_serializer(mode="wrap")
     def _leave_out_what_a_scenario_does_not_name(
@@ -466,6 +474,8 @@ class ScenarioSpec(FrozenModel):
                 written.pop("ground_origin", None)
             if self.doppler_residual_hz is None:
                 written.pop("doppler_residual_hz", None)
+            if self.load_level is None:
+                written.pop("load_level", None)
         return written
 
 

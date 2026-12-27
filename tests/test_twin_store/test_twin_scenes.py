@@ -258,7 +258,7 @@ def test_a_scene_of_a_place_without_a_live_site_is_stored_whatever_nodes_it_has(
 def test_the_boundary_of_a_live_site_is_read_from_the_stored_venue(twin: TwinStore) -> None:
     twin.save_venue(build_lab_venue())
 
-    boundary = twin.get_site_boundary("lab-studio", "1.0.0")
+    boundary = twin.get_site_boundary("lab-studio", build_lab_venue().version)
 
     assert boundary == LAB_BOUNDARY
     assert boundary.boundary_statement == "不修改现场设备"

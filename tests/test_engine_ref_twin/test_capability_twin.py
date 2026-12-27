@@ -1,8 +1,9 @@
 """The reference ``Engine Capability Manifest`` grows for the Digital Twin without losing anything.
 
-Seam S1: the three ``Engine Primitive`` the Digital Twin added, and the mobility of an orbit that
-the satellite line added (ADR-0015), compile through ``compile_scenario`` and their parameters are
-refused there when invalid; Seam S2: a scenario naming each of the first three runs on
+Seam S1: the four ``Engine Primitive`` the Digital Twin and the appearance line added, and the
+mobility of an orbit and the channel of TR 38.811 that the satellite line added (ADR-0015),
+compile through ``compile_scenario`` and their parameters are refused there when invalid; Seam S2:
+a scenario naming each of the first four runs on
 ``ReferenceDiscreteEventAdapter``.
 """
 
@@ -20,6 +21,7 @@ from wsim.contracts import (
     DirtyGraphKind,
     KnobTargetLevel,
     ModelSpecRef,
+    NodeRole,
     PrimitiveCategory,
     SchemaValidationError,
 )
@@ -51,6 +53,8 @@ NEW_PRIMITIVES = {
     "mob.waypoints.v1": PrimitiveCategory.MOBILITY,
     "prop.doppler_fast_fading.v1": PrimitiveCategory.CHANNEL,
     "mac.prb_ofdma.v1": PrimitiveCategory.MAC,
+    # The appearance line (Q37, Q38): the uplink a station grants its terminals.
+    "mac.ul_grant.v1": PrimitiveCategory.MAC,
     # Satellites (ADR-0015): the mobility of an orbit, built per node from the constellation,
     # and the channel of TR 38.811 between a satellite and the ground.
     "mob.orbit.v1": PrimitiveCategory.MOBILITY,
@@ -142,7 +146,7 @@ def knobs_of() -> dict[str, Any]:
     return {knob.knob_id: knob for knob in reference_capability_manifest().knobs}
 
 
-def test_the_manifest_keeps_its_sixteen_primitives_and_adds_five() -> None:
+def test_the_manifest_keeps_its_sixteen_primitives_and_adds_six() -> None:
     manifest = reference_capability_manifest()
 
     declared = {item.primitive_id: (item.category, item.version) for item in manifest.primitives}
@@ -253,10 +257,12 @@ def link_scenario(
     propagation_params: dict[str, Any] | None = None,
     stack: str = "mac.tdma.v1",
     stack_params: dict[str, Any] | None = None,
+    receiver_role: NodeRole = NodeRole.TERMINAL,
 ) -> Any:
     """One link ``a -> b`` whose profiles, environment and MAC name the given primitives.
 
-    The MAC is mounted on both ends, so the sender's interface is the one that schedules.
+    The MAC is mounted on both ends, so the sender's interface is the one that schedules — unless
+    the receiver is a station (``receiver_role``), which then schedules for both.
     """
     builder = ScenarioBuilder("new-primitive", duration_s=0.2)
     builder.with_propagation(propagation, **(propagation_params or {"exponent": 3.0}))
@@ -268,7 +274,7 @@ def link_scenario(
             stack=stack,
             stack_params=stack_params,
         ),
-        access_profile("receiver", stack=stack, stack_params=stack_params),
+        access_profile("receiver", receiver_role, stack=stack, stack_params=stack_params),
     )
     builder.with_node("a", "sender", position=(0.0, 0.0, 1.5))
     builder.with_node("b", "receiver", position=(60.0, 0.0, 1.5))
@@ -340,6 +346,19 @@ WAYPOINTS = {"waypoints_m": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], "speed_mps": 1.
             link_scenario(stack="mac.prb_ofdma.v1", stack_params={"max_tx_attempts": 0}),
             "protocol_stack",
         ),
+        (
+            link_scenario(stack="mac.ul_grant.v1", stack_params={"scheduler": "priority"}),
+            "protocol_stack",
+        ),
+        (link_scenario(stack="mac.ul_grant.v1", stack_params={"total_prbs": 0}), "protocol_stack"),
+        (
+            link_scenario(stack="mac.ul_grant.v1", stack_params={"slot_duration_s": 0.0}),
+            "protocol_stack",
+        ),
+        (
+            link_scenario(stack="mac.ul_grant.v1", stack_params={"max_tx_attempts": 0}),
+            "protocol_stack",
+        ),
     ],
     ids=[
         "one-waypoint",
@@ -353,6 +372,10 @@ WAYPOINTS = {"waypoints_m": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], "speed_mps": 1.
         "no-prbs",
         "zero-slot",
         "zero-attempts",
+        "granted-priority-order",
+        "granted-no-prbs",
+        "granted-zero-slot",
+        "granted-zero-attempts",
     ],
 )
 def test_invalid_parameters_of_a_new_primitive_are_refused_at_compile_time(
@@ -387,6 +410,14 @@ def test_invalid_parameters_of_a_new_primitive_are_refused_at_compile_time(
                 stack="mac.prb_ofdma.v1", stack_params={"total_prbs": 20, "scheduler": "rr"}
             ),
         ),
+        (
+            "mac.ul_grant.v1",
+            link_scenario(
+                stack="mac.ul_grant.v1",
+                stack_params={"total_prbs": 20, "scheduler": "pf"},
+                receiver_role=NodeRole.GATEWAY,
+            ),
+        ),
     ],
 )
 def test_every_new_primitive_compiles_and_runs_on_the_reference_engine(
@@ -407,6 +438,17 @@ def test_every_new_primitive_compiles_and_runs_on_the_reference_engine(
         record.delivered_hop or record.failure_reason in MAC_FAILURES | PHY_FAILURES
         for record in records
     )
+
+
+def test_the_identifier_the_compiler_pairs_a_station_and_its_terminals_by_is_the_engines() -> None:
+    """The Scenario Compiler cannot import the engine, so it keeps the identifier of the MAC a
+    station grants its uplink by of its own; it is the one the engine declares."""
+    from wsim.compiler import STATION_GRANTED_UPLINK_MAC
+
+    assert STATION_GRANTED_UPLINK_MAC == "mac.ul_grant.v1"
+    assert STATION_GRANTED_UPLINK_MAC in {
+        primitive.primitive_id for primitive in reference_capability_manifest().primitives
+    }
 
 
 def test_a_new_primitive_is_pinned_by_its_version() -> None:

@@ -76,8 +76,9 @@ CONSOLE_TWIN_ROUTES = (
     "/twin/demos",
 )
 
-#: The nodes of each of the two large scenes, by the role of each one's profile.
-CAMPUS_NODES = {"gateway": 5, "terminal": 200}
+#: The nodes of each of the two large scenes, by the role of each one's profile. The campus has
+#: five base stations, which carry its cells, and the core gateway they hand its traffic to.
+CAMPUS_NODES = {"gateway": 1, "relay": 5, "terminal": 200}
 CORRIDOR_NODES = {
     "gateway": 20,
     "terminal": 1_000,
@@ -223,7 +224,8 @@ def test_a_virtual_site_from_its_venue_to_its_playback_a_live_edit_and_its_expor
     assert [frame["window_index"] for frame in page.json()["frames"]] == list(range(10))
     assert page.json()["total_frames"] == windows and page.json()["next_from_idx"] == 10
     first = page.json()["frames"][0]
-    assert first["network"] and len(first["stations"]) == CAMPUS_NODES["gateway"]
+    stations = CAMPUS_NODES["gateway"] + CAMPUS_NODES["relay"]
+    assert first["network"] and len(first["stations"]) == stations
     assert len(first["terminals"]) == CAMPUS_NODES["terminal"]
     detail = as_alice.get(
         f"{TWIN}/runs/{run_id}/playback/detail", params={"node_id": "bs-0", "window_idx": 5}
