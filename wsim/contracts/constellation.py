@@ -93,9 +93,12 @@ NTN_TIMING_PARAMETER = "ntn_timing"
 #: The scheduling offset ``K_offset``, in slots of the 15 kHz numerology:
 #: ``cellSpecificKoffset-r17`` of TS 38.331, ``INTEGER (1..1023)``.
 NTN_K_OFFSET_RANGE_SLOTS: tuple[int, int] = (1, 1023)
-#: The HARQ-ACK timing ``K1``, in slots: ``dl-DataToUL-ACK-r17`` of TS 38.331, a list of at most
-#: eight values, each in ``-1..127``.
-NTN_K1_RANGE_SLOTS: tuple[int, int] = (-1, 127)
+#: The HARQ-ACK timing ``K1``, in slots: the two sets Release 17 keeps for a non-terrestrial network
+#: (TS 38.331, the field descriptions of ``PUCCH-Config``: "``dl-DataToUL-ACK-v1700`` is applicable
+#: for NTN and ``dl-DataToUL-ACK-r17`` is applicable for FR2-2"): ``dl-DataToUL-ACK``, 0 to 15, and
+#: ``dl-DataToUL-ACK-v1700``, 16 to 31 — a list of at most eight values. ``dl-DataToUL-ACK-r17``
+#: (−1 to 127) is for FR2-2 and is not accepted here.
+NTN_K1_RANGE_SLOTS: tuple[int, int] = (0, 31)
 NTN_K1_MAX_VALUES = 8
 #: The PUSCH timing ``K2``, in slots, and the rows of the default allocation of TS 38.214 Table
 #: 6.1.2.1.1-2: ``j``, ``j+1``, ``j+2`` and ``j+3``, where ``j`` is one slot at 15 kHz for a
@@ -202,9 +205,10 @@ class NtnTiming(ConstellationFrozenModel):
     TS 38.331. Left out, it is the least number of slots that covers the round trip between the
     gateway and the reference point of the beam a terminal stands in."""
     k1_slots: tuple[int, ...] | None = Field(default=None, min_length=1, max_length=8)
-    """The HARQ-ACK timing ``K1`` a terminal may be given, in slots: ``dl-DataToUL-ACK-r17`` of
-    TS 38.331, at most eight values from -1 to 127. Left out, it is one slot: with ``K_offset``
-    covering the round trip, the smallest value is the one that meets the decoding time."""
+    """The HARQ-ACK timing ``K1`` a terminal may be given, in slots: ``dl-DataToUL-ACK`` (0 to 15)
+    or ``dl-DataToUL-ACK-v1700`` (16 to 31) of TS 38.331, the two sets for a non-terrestrial
+    network, at most eight values. Left out, it is one slot: with ``K_offset`` covering the round
+    trip, the smallest value is the one that meets the decoding time."""
     k2_slots: tuple[int, ...] | None = Field(default=None, min_length=1, max_length=16)
     """The PUSCH timing ``K2`` a grant may name, in slots, each from 0 to 32 (TS 38.214). Left out,
     it is ``j`` to ``j+3`` of Table 6.1.2.1.1-2 with ``j = 1``."""
@@ -232,8 +236,8 @@ class NtnTiming(ConstellationFrozenModel):
             NTN_K1_RANGE_SLOTS[0] <= slot <= NTN_K1_RANGE_SLOTS[1] for slot in value
         ):
             raise ValueError(
-                "the HARQ-ACK timing K1 is a list of values from -1 to 127 slots"
-                f" (dl-DataToUL-ACK-r17), not {list(value)}"
+                "the HARQ-ACK timing K1 is a list of values from 0 to 31 slots (dl-DataToUL-ACK"
+                f" and dl-DataToUL-ACK-v1700, TS 38.331), not {list(value)}"
             )
         return value
 

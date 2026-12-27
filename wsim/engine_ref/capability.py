@@ -155,8 +155,9 @@ def _ntn_timing_schema() -> dict[str, Any]:
                 "items": _integer(minimum=NTN_K1_RANGE_SLOTS[0], maximum=NTN_K1_RANGE_SLOTS[1]),
                 "minItems": 1,
                 "maxItems": NTN_K1_MAX_VALUES,
-                "description": "The HARQ-ACK timing K1 the terminal may be given, in slots"
-                " (dl-DataToUL-ACK-r17, TS 38.331). [1] when omitted.",
+                "description": "The HARQ-ACK timing K1 the terminal may be given, in slots: a"
+                " value of dl-DataToUL-ACK (0 to 15) or of dl-DataToUL-ACK-v1700 (16 to 31),"
+                " the two sets TS 38.331 keeps for a non-terrestrial network. [1] when omitted.",
             },
             "k2_slots": {
                 "type": "array",

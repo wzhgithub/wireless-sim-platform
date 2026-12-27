@@ -159,7 +159,9 @@ def test_the_timing_declares_the_sets_release_17_tabulates() -> None:
     """Every set is the one the specifications print: the scheduling offset and the HARQ timing of
     Release 17 for a non-terrestrial network, and the counts of HARQ processes."""
     assert ntn_timing.K_OFFSET_RANGE_SLOTS == (1, 1023)  # cellSpecificKoffset-r17, TS 38.331
-    assert ntn_timing.K1_RANGE_SLOTS == (-1, 127)  # dl-DataToUL-ACK-r17, TS 38.331
+    # dl-DataToUL-ACK, 0 to 15, and dl-DataToUL-ACK-v1700, 16 to 31: the two sets a non-terrestrial
+    # network is configured with. dl-DataToUL-ACK-r17, −1 to 127, is for FR2-2 (TS 38.331).
+    assert ntn_timing.K1_RANGE_SLOTS == (0, 31)
     assert ntn_timing.K1_MAX_VALUES == 8
     assert ntn_timing.K2_RANGE_SLOTS == (0, 32)
     assert ntn_timing.DEFAULT_K2_SLOTS == (1, 2, 3, 4)  # TS 38.214 Table 6.1.2.1.1-2, j = 1
@@ -388,6 +390,38 @@ def _retransmission_waits(adapter: ReferenceDiscreteEventAdapter) -> set[int]:
 LONG_OFFSET_SLOTS = 26
 
 
+def test_a_harq_ack_timing_of_the_larger_set_for_a_non_terrestrial_network_times_the_downlink() -> (
+    None
+):
+    """``dl-DataToUL-ACK-v1700`` keeps the values 16 to 31 for a non-terrestrial network (TS
+    38.331). A gateway that declares no offset but that set acknowledges a downlink block received
+    in slot ``r`` in slot ``r + 16 + K_offset``, and repeats a lost one ``K1 + K_offset`` slots
+    after that (TS 38.213 clause 9.1.2): twenty-five slots apart at 550 km, where the round trip
+    needs eight."""
+    adapter = run(
+        timed_uplink_scenario(
+            terminal_timing={},
+            gateway_timing={"k1_slots": [16]},
+            duration_s=0.06,
+            uplink_pps=0.0,
+            downlink_pps=100.0,
+            satellite_tx_power_dbm=-100.0,
+        )
+    )
+    by_packet: dict[str, list[float]] = {}
+    for event in transmissions_from(adapter, "gw"):
+        by_packet.setdefault(event.payload["flow_packet_id"], []).append(
+            event.payload["tx_start_s"]
+        )
+    waits = {
+        round((later - earlier) / SLOT_S)
+        for starts in by_packet.values()
+        for earlier, later in zip(sorted(starts), sorted(starts)[1:], strict=False)
+    }
+    k_offset = view_of(adapter, "ue").extra["satellite_k_offset_slots"]["sat-1"]
+    assert waits == {1 + 16 + k_offset}
+
+
 def test_the_number_of_processes_in_flight_is_what_the_interface_declares() -> None:
     """The uplink of Release 17 has sixteen HARQ processes, or thirty-two (TS 38.214 clause 6.1).
     With a HARQ round trip of twenty-eight slots, a terminal with a packet every slot and sixteen
@@ -553,7 +587,8 @@ def test_the_timing_is_refused_where_no_constellation_is_named() -> None:
         {"k_offset_slots": 1024},
         {"harq_processes": 3},
         {"k1_slots": [1, 2, 3, 4, 5, 6, 7, 8, 9]},
-        {"k1_slots": [128]},
+        {"k1_slots": [32]},  # above dl-DataToUL-ACK-v1700
+        {"k1_slots": [-1]},  # "inapplicable", a value of dl-DataToUL-ACK-r17 for FR2-2
         {"k2_slots": [33]},
         {"feedback_disabled_processes": [32]},
         {"half_duplex_guard_s": -1.0},

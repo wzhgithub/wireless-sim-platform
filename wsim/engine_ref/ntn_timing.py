@@ -26,7 +26,9 @@ Where each number comes from
   capability 1, which needs ten symbols (Table 6.4-1) — and ``K_offset`` is the scheduling offset of
   Release 17, ``cellSpecificKoffset-r17`` of TS 38.331, in slots of 15 kHz. The HARQ-ACK on a
   downlink transport block received in slot ``r`` is sent in slot ``r + K1 + K_offset`` (TS 38.213
-  clause 9.1.2; TR 38.821 clause 6.2.1.2), with ``K1`` from ``dl-DataToUL-ACK-r17``. The engine
+  clause 9.1.2; TR 38.821 clause 6.2.1.2), with ``K1`` from ``dl-DataToUL-ACK`` (0 to 15)
+  or ``dl-DataToUL-ACK-v1700`` (16 to 31), the two sets TS 38.331 keeps for a non-terrestrial
+  network. The engine
   takes ``K_offset`` per beam, as the least number of slots that covers the round trip between the
   gateway and the reference point of the beam — the point where the axis of the beam meets the
   ground, the single reference point per beam of TR 38.821 clause 6.3.4 — and chooses the least
