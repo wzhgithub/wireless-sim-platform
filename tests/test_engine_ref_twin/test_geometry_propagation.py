@@ -17,6 +17,7 @@ import json
 import math
 import sys
 import types
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -789,11 +790,14 @@ class FakeSionnaRt(types.ModuleType):
     def __init__(
         self,
         error: Exception | None = None,
-        powers: dict[tuple[int, int], list[float]] | None = None,
+        powers: dict[tuple[int, int], list[float]]
+        | Callable[[list[float], list[float]], list[float]]
+        | None = None,
     ) -> None:
         super().__init__("sionna.rt")
         self.error = error
-        #: Linear power of each path of each ``(receiver, transmitter)`` pair.
+        #: Linear power of each path of each ``(receiver, transmitter)`` pair, given by the pair's
+        #: indices, or by a callable from where its receiver and its transmitter stand.
         self.powers = powers
         self.scenes: list[dict[str, Any]] = []
         self.solvers: list[dict[str, Any]] = []
@@ -881,6 +885,14 @@ class FakeSionnaRt(types.ModuleType):
                 transmitters = len(scene.record["transmitters"])
                 receivers = len(scene.record["receivers"])
                 powers = outer.powers
+                if callable(powers):
+                    # A callable is told where the pair's two radios stand, which is what tells
+                    # the pairs of one scene from those of another.
+                    powers = {
+                        (receiver, transmitter): powers(target, source)
+                        for receiver, (_, target) in enumerate(scene.record["receivers"])
+                        for transmitter, (_, source) in enumerate(scene.record["transmitters"])
+                    }
                 if powers is None:
                     powers = {
                         (receiver, transmitter): outer.default_paths(receiver)
@@ -1203,14 +1215,18 @@ def test_a_moving_end_falls_back_on_the_built_in_caster_byte_for_byte(
 def test_where_sionna_rt_traces_a_moving_end_it_is_asked_for_the_place_of_every_sample(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The scene holds a receiver wherever the end stands at a sample time, and the loss written
-    at each sample is Sionna RT's channel between the ends as they stand then."""
-    # One transmitter, one receiver a sample time: each receiver's channel is given its own loss,
-    # a hundred decibels and the sample's number, so a loss written at the wrong sample shows.
-    powers = {
-        (index, 0): [10.0 ** (-(100.0 + time) / 10.0)] for index, time in enumerate(WALK_TIMES)
-    }
-    fake = FakeSionnaRt(powers=powers)
+    """The path solver is asked once at each sample time, for a receiver wherever the end stands
+    then, and the loss written at each sample is Sionna RT's channel between the ends as they stand
+    then."""
+
+    # Each scene holds one transmitter and one receiver: a pair's channel is given its loss by
+    # where the receiver stands, a hundred decibels and the number of the second of its sample
+    # time, so a loss written at the wrong sample shows.
+    def paths_of(receiver: list[float], transmitter: list[float]) -> list[float]:
+        second = (receiver[1] - WALK_START[1]) / 4.0
+        return [10.0 ** (-(100.0 + second) / 10.0)]
+
+    fake = FakeSionnaRt(powers=paths_of)
     install(monkeypatch, fake)
     _, table, metadata = materialize(SionnaRtMaterializer(), walking_params(), tmp_path / "a")
 
@@ -1222,15 +1238,11 @@ def test_where_sionna_rt_traces_a_moving_end_it_is_asked_for_the_place_of_every_
     assert [loss for _, loss in samples] == pytest.approx(
         [100.0 + time for time in WALK_TIMES], abs=1e-5
     )
-    (scene,) = fake.scenes
-    assert scene["transmitters"] == [("tx-0", list(AT_GROUND))]  # the end that stands still
-    assert (
-        scene["receivers"]
-        == [
-            ("rx-0", list(WALK_START)),  # where the walk begins, as the link places it
-            *(
-                (f"rx-{index}", [WALK_START[0], WALK_START[1] + 4.0 * time, WALK_START[2]])
-                for index, time in enumerate(WALK_TIMES[1:], start=1)
-            ),
+    # One call of the solver a sample time, and in each scene that time's radios alone: the end
+    # that stands still, and the walking end where it stands then.
+    assert len(fake.scenes) == len(WALK_TIMES)
+    for scene, time in zip(fake.scenes, WALK_TIMES, strict=True):
+        assert scene["transmitters"] == [("tx-0", list(AT_GROUND))]  # the end that stands still
+        assert scene["receivers"] == [
+            ("rx-0", [WALK_START[0], WALK_START[1] + 4.0 * time, WALK_START[2]])
         ]
-    )
