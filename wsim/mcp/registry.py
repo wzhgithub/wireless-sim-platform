@@ -8,8 +8,9 @@ one message to the next.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -121,6 +122,103 @@ def _unreportable() -> dict[str, Any]:
     }
 
 
+def _text_bytes(text: str) -> int:
+    """How many bytes ``text`` takes inside a JSON string, its own quotes left out."""
+    return len(strict_json_text(text).encode("utf-8")) - 2
+
+
+def _fitted_text(text: str, room: int) -> str:
+    """The longest start of ``text`` that fits ``room`` bytes inside a JSON string.
+
+    The size is measured and never counted: a quote or a backslash takes two bytes once
+    escaped, and a character of another script takes up to four. The cut falls between
+    characters, so nothing is left half written.
+    """
+    if _text_bytes(text) <= room:
+        return text
+    low, high = 0, max(0, min(len(text), room))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _text_bytes(text[:middle]) <= room:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low]
+
+
+def _within_budget(fields: dict[str, Any], texts: Sequence[str], budget: int) -> dict[str, Any]:
+    """``fields`` with its text values cut to prefixes, so that all of it fits ``budget`` bytes.
+
+    ``texts`` names the values of ``fields`` that may be cut, in the order they are served:
+    each takes what it needs, or whatever room is left, and the ones after it share what
+    remains. Everything else is sent as it is, so the shape never changes. Without its texts
+    the fields of both callers take about 120 bytes, and no budget is under 256.
+    """
+    fitted = {**fields, **dict.fromkeys(texts, "")}
+    room = budget - len(strict_json_text(fitted).encode("utf-8"))
+    for name in texts:
+        fitted[name] = _fitted_text(fields[name], room)
+        room -= _text_bytes(fitted[name])
+    return fitted
+
+
+def _bounded_error(envelope: dict[str, Any], budget: int) -> dict[str, Any]:
+    """An error too large to send whole, cut back without losing what kind of error it is.
+
+    The summary that replaces other oversized payloads would cost the caller the code, the
+    status and the hint of the error. This keeps them, and the start of the message, and fits
+    the budget whatever the message, the code or the hint holds. The code and the hint are
+    sent whole whenever the budget can hold them; the message takes the room that is left.
+    """
+    size = len(strict_json_text(envelope).encode("utf-8"))
+
+    def with_details(details: dict[str, Any]) -> dict[str, Any]:
+        return _within_budget(
+            {
+                "error_code": envelope["error_code"],
+                "message": envelope["message"],
+                "http_status": envelope["http_status"],
+                "details": details,
+                "hint": envelope["hint"],
+                "truncated": True,
+                "original_bytes": size,
+            },
+            ("error_code", "hint", "message"),
+            budget,
+        )
+
+    fitted = with_details({"truncated": True})
+    if fitted["message"] != envelope["message"]:
+        # The note in the details costs room that the start of the message needs more.
+        fitted = with_details({})
+    return fitted
+
+
+_PROMPT_HINT = "too large for the context budget; call again with shorter arguments"
+
+
+def _bounded_prompt(prompt: dict[str, Any], budget: int) -> dict[str, Any]:
+    """A prompt too large to send whole, answered as a prompt still.
+
+    A prompt is answered with its ``messages`` or not at all, so the summary that replaces
+    other oversized payloads cannot stand in for one. This keeps the shape and leaves the
+    messages out, says how large the prompt was, and fits the budget whatever its description
+    holds. The hint is sent whole whenever the budget can hold it; the description takes the
+    room that is left.
+    """
+    return _within_budget(
+        {
+            "description": prompt["description"],
+            "messages": [],
+            "truncated": True,
+            "original_bytes": len(strict_json_text(prompt).encode("utf-8")),
+            "hint": _PROMPT_HINT,
+        },
+        ("hint", "description"),
+        budget,
+    )
+
+
 class McpServer:
     """One MCP server: its tools and prompts, and the dispatcher that serves them.
 
@@ -166,7 +264,13 @@ class McpServer:
             raise ValueError(f"the input schema of tool {spec.name!r} must be of type object")
         if spec.annotations is not None and not isinstance(spec.annotations, dict):
             raise ValueError(f"the annotations of tool {spec.name!r} must be an object")
-        self._tools[spec.name] = spec
+        # The spec is frozen, but the objects inside it are not: the server keeps its own
+        # copies, so nothing a caller changes afterwards reaches a listing or a call.
+        self._tools[spec.name] = dataclasses.replace(
+            spec,
+            input_schema=copy.deepcopy(spec.input_schema),
+            annotations=copy.deepcopy(spec.annotations),
+        )
 
     def register_prompt(self, spec: PromptSpec) -> None:
         """Register one prompt.
@@ -185,7 +289,10 @@ class McpServer:
             if name in named:
                 raise ValueError(f"argument {name!r} of prompt {spec.name!r} is named twice")
             named.add(name)
-        self._prompts[spec.name] = spec
+        # As for a tool: the server keeps its own copies of the argument definitions.
+        self._prompts[spec.name] = dataclasses.replace(
+            spec, arguments=tuple(copy.deepcopy(argument) for argument in spec.arguments)
+        )
 
     def list_tools(self) -> list[dict[str, Any]]:
         """The tools as ``tools/list`` returns them, by name. What comes back is a copy."""
@@ -219,12 +326,13 @@ class McpServer:
     def handle_message(self, ctx: McpContext, message: dict[str, Any]) -> dict[str, Any] | None:
         """Answer one message: ``None`` for a notification, a JSON-RPC 2.0 response otherwise.
 
-        A notification is never answered, whatever its method. A message that is not a
-        well-formed request is answered with the matching JSON-RPC error; so is a request for
-        an unknown method. ``initialize`` and ``ping`` are answered for any context. The tools
-        and prompts are served only to an authenticated caller: ``tools/list``, ``tools/call``,
-        ``prompts/list`` and ``prompts/get`` are each refused when the context names no user,
-        and a tool handler only ever receives a context whose ``actor`` is a ``UserRecord``.
+        A notification is never answered, whatever its method or its ``params``. A message that
+        breaks the envelope in any other way, or that is not a well-formed request, is answered
+        with the matching JSON-RPC error; so is a request for an unknown method. ``initialize``
+        and ``ping`` are answered for any context. The tools and prompts are served only to an
+        authenticated caller: ``tools/list``, ``tools/call``, ``prompts/list`` and
+        ``prompts/get`` are each refused when the context names no user, and a tool handler
+        only ever receives a context whose ``actor`` is a ``UserRecord``.
 
         A tool's result is sent twice, as JSON text in ``content`` for the model to read and
         as ``structuredContent`` for a client to parse, both inside the context budget. A
@@ -235,6 +343,14 @@ class McpServer:
         try:
             method, params, req_id, is_notification = validate_jsonrpc_request(message)
         except JsonRpcProtocolError as fault:
+            if (
+                fault.code == JSONRPC_INVALID_PARAMS
+                and isinstance(message, dict)
+                and "id" not in message
+            ):
+                # A notification is never answered, and params that are no object do not
+                # make it a request. Anything else that is wrong with the envelope does.
+                return None
             return jsonrpc_error(fault.req_id, fault.code, fault.message, fault.data)
         if is_notification:
             return None
@@ -325,11 +441,18 @@ class McpServer:
     def _failure(self, ctx: McpContext, error: BaseException) -> dict[str, Any]:
         """The result for a tool that failed, whatever the failure was.
 
-        The error is sent under the same budget as any result. Should even that fail, as when
-        the error's own message cannot be encoded, a fixed payload takes its place.
+        The error is sent under the same budget as any result. One too large for it is cut
+        back, and when no cut leaves the error recognizable — its details hold no list, or
+        its message is very long — it is sent with its code, status and hint and the start of
+        its message in place. Should even that fail, as when the error's own message cannot
+        be encoded, a fixed payload takes its place.
         """
+        envelope = format_tool_error(error)
+        budget = self._budget(ctx)
         try:
-            payload, _ = truncate_for_context(format_tool_error(error), max_bytes=self._budget(ctx))
+            payload, was_cut = truncate_for_context(envelope, max_bytes=budget)
+            if was_cut and "error_code" not in payload:
+                payload = _bounded_error(envelope, budget)
         except Exception:
             logging.getLogger(__name__).error(
                 "the error of a tool could not be encoded", exc_info=True
@@ -378,8 +501,14 @@ class McpServer:
             prompt: dict[str, Any] = to_json_safe(
                 {"description": spec.description, "messages": messages}
             )
+            budget = self._budget(ctx)
+            cut = truncate_for_context(prompt, max_bytes=budget)
             # The cut form of an object is an object, with the report of the cut beside it.
-            bounded: dict[str, Any] = truncate_for_context(prompt, max_bytes=self._budget(ctx))[0]
+            bounded: dict[str, Any] = cut[0]
+            if cut[1] and not isinstance(bounded.get("messages"), list):
+                # No cut of the messages fits, and a prompt is answered with its messages or
+                # not at all: it is answered without them, and says so.
+                bounded = _bounded_prompt(prompt, budget)
         except Exception:
             logging.getLogger(__name__).error("prompt %r cannot be sent", name, exc_info=True)
             raise JsonRpcProtocolError(JSONRPC_INTERNAL_ERROR, "Internal error") from None

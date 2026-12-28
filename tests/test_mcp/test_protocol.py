@@ -30,6 +30,7 @@ from wsim.contracts import (
     UnauthenticatedError,
     WsimError,
 )
+from wsim.mcp import protocol
 from wsim.mcp.protocol import (
     DEFAULT_MAX_RESPONSE_BYTES,
     INTERNAL_ERROR_CODE,
@@ -1533,3 +1534,220 @@ def test_whatever_arrives_the_answer_is_strict_jsonrpc_20(message: Any) -> None:
     assert response["jsonrpc"] == "2.0"
     assert set(response) in ({"jsonrpc", "id", "result"}, {"jsonrpc", "id", "error"})
     assert json.loads(_json_bytes(response)) == response
+
+
+# ---------------------------------------------------------------------------
+# Review round 1: the four blocking findings
+# ---------------------------------------------------------------------------
+
+#: The keys an error is reported under when it is too large to send whole.
+ERROR_KEYS = {
+    "error_code",
+    "message",
+    "http_status",
+    "details",
+    "hint",
+    "truncated",
+    "original_bytes",
+}
+
+
+@pytest.mark.parametrize("method", ["notifications/initialized", "notifications/cancelled"])
+@pytest.mark.parametrize("params", [None, [], "bad", 123], ids=repr)
+def test_a_notification_whose_params_are_not_an_object_is_never_answered(
+    method: str, params: Any
+) -> None:
+    """Params that are no object do not make a notification into a request."""
+    notification: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params}
+    assert "params" in notification
+    assert "id" not in notification
+    assert McpServer().handle_message(_context(), notification) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        pytest.param({}, id="empty"),
+        pytest.param({"jsonrpc": "1.0", "method": "notifications/initialized"}, id="other-version"),
+        pytest.param({"jsonrpc": "2.0", "method": ""}, id="empty-method"),
+    ],
+)
+def test_a_message_without_an_id_that_is_no_notification_is_still_answered(
+    message: Any,
+) -> None:
+    """Without a version of ``2.0`` and a method, nothing marks it a notification."""
+    response = _answered(McpServer(), cast(Any, message))
+    assert response["id"] is None
+    assert response["error"]["code"] == JSONRPC_INVALID_REQUEST
+
+
+def test_a_request_whose_params_are_not_an_object_is_still_answered() -> None:
+    request: dict[str, Any] = {"jsonrpc": "2.0", "id": 4, "method": "ping", "params": None}
+    response = _answered(McpServer(), request)
+    assert response["id"] == 4
+    assert response["error"]["code"] == JSONRPC_INVALID_PARAMS
+
+
+def _wide_prompt(description: str) -> PromptSpec:
+    """A prompt whose one message holds 600 bytes of Chinese text: too wide for a small budget."""
+
+    def render(arguments: dict[str, str]) -> list[dict[str, Any]]:
+        return [{"role": "user", "content": {"type": "text", "text": "测" * 200}}]
+
+    return PromptSpec(name="wide", description=description, arguments=(), render=render)
+
+
+WIDE_PROMPTS = [
+    pytest.param("d" * 60, 256, id="short-description-smallest-budget"),
+    pytest.param("d" * 10_000, 256, id="long-description-smallest-budget"),
+    pytest.param("d" * 10_000, 1024, id="long-description"),
+    pytest.param("描" * 10_000, 256, id="chinese-description-smallest-budget"),
+    pytest.param('说"📡' * 4_000, 256, id="quotes-and-emoji-smallest-budget"),
+]
+
+
+@pytest.mark.parametrize(("description", "budget"), WIDE_PROMPTS)
+def test_a_prompt_too_large_to_send_comes_back_as_a_prompt_still(
+    description: str, budget: int
+) -> None:
+    """A prompt is answered with its ``messages`` or not at all; a summary cannot stand in."""
+    server = McpServer()
+    server.register_prompt(_wide_prompt(description))
+    asked = _request("prompts/get", {"name": "wide"})
+    payload = _answered(server, asked, _context(budget))["result"]
+    assert isinstance(payload["messages"], list)
+    assert payload["messages"] == []
+    assert payload["truncated"] is True
+    assert payload["original_bytes"] > budget
+    assert payload["description"]
+    assert description.startswith(payload["description"])
+    assert payload["hint"]
+    assert set(payload) == {"description", "messages", "truncated", "original_bytes", "hint"}
+    sent = _json_bytes(payload)
+    assert len(sent) <= budget
+    assert json.loads(sent) == payload
+
+
+TOO_LARGE_ERRORS = [
+    pytest.param(
+        SchemaValidationError("bad scene", details={"yaml_dump": "x" * 70_000}),
+        DEFAULT_MAX_RESPONSE_BYTES,
+        id="long-details-at-the-default-budget",
+    ),
+    pytest.param(
+        SchemaValidationError("bad scene", details={"yaml_dump": "x" * 700}),
+        256,
+        id="long-details-smallest-budget",
+    ),
+    pytest.param(
+        SchemaValidationError('场景"无效"📡' * 400, details={}),
+        256,
+        id="chinese-message-smallest-budget",
+    ),
+    pytest.param(
+        SchemaValidationError('场景"无效"📡' * 400, details={}),
+        1024,
+        id="chinese-message",
+    ),
+]
+
+
+@pytest.mark.parametrize(("error", "budget"), TOO_LARGE_ERRORS)
+def test_an_error_too_large_to_send_whole_still_says_which_error_it_is(
+    error: WsimError, budget: int
+) -> None:
+    """The caller is told the kind of error and what to do, whatever the error's own size."""
+    asked = _request("tools/call", {"name": "failing"})
+    response = _answered(_failing_tool(error), asked, _context(budget))
+    result = response["result"]
+    payload = result["structuredContent"]
+    assert result["isError"] is True
+    assert set(payload) == ERROR_KEYS
+    assert payload["error_code"] == "SCHEMA_VALIDATION_ERROR"
+    assert payload["http_status"] == 400
+    assert payload["message"]
+    assert error.message.startswith(payload["message"])
+    assert isinstance(payload["details"], dict)
+    assert payload["hint"] == error_hint("SCHEMA_VALIDATION_ERROR")
+    assert payload["truncated"] is True
+    assert payload["original_bytes"] > budget
+    assert json.loads(result["content"][0]["text"]) == payload
+    assert len(_json_bytes(payload)) <= budget
+    assert json.loads(_json_bytes(response)) == response
+
+
+class _HugeCodeError(WsimError):
+    """A domain error whose code alone is wider than the smallest budget."""
+
+    error_code = "码📡" * 5_000
+    http_status = 419
+
+
+def test_an_error_whose_code_alone_is_too_wide_is_answered_with_every_key() -> None:
+    error = _HugeCodeError("x" * 500)
+    asked = _request("tools/call", {"name": "failing"})
+    result = _answered(_failing_tool(error), asked, _context(256))["result"]
+    payload = result["structuredContent"]
+    assert set(payload) == ERROR_KEYS
+    assert payload["error_code"]
+    assert _HugeCodeError.error_code.startswith(payload["error_code"])
+    assert len(payload["error_code"]) < len(_HugeCodeError.error_code)
+    assert payload["http_status"] == 419
+    assert payload["truncated"] is True
+    assert len(_json_bytes(payload)) <= 256
+
+
+def test_an_error_whose_hint_is_too_wide_is_answered_with_every_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No platform hint is this long; one is put in its place to show the cut holds."""
+    monkeypatch.setattr(protocol, "error_hint", lambda code: '建议"📡' * 200)
+    error = SchemaValidationError("bad scene")
+    asked = _request("tools/call", {"name": "failing"})
+    result = _answered(_failing_tool(error), asked, _context(256))["result"]
+    payload = result["structuredContent"]
+    assert set(payload) == ERROR_KEYS
+    assert payload["error_code"] == "SCHEMA_VALIDATION_ERROR"
+    assert payload["hint"]
+    assert ('建议"📡' * 200).startswith(payload["hint"])
+    assert len(payload["hint"]) < 1000
+    assert len(_json_bytes(payload)) <= 256
+
+
+def test_a_registered_tool_or_prompt_is_not_changed_by_its_callers_dicts_later() -> None:
+    schema: dict[str, Any] = {"type": "object", "properties": {"text": {"type": "string"}}}
+    annotations: dict[str, Any] = {"readOnlyHint": True}
+    argument: dict[str, Any] = {"name": "venue_id", "required": True}
+    servers = [McpServer(), McpServer()]
+    for server in servers:
+        server.register_tool(
+            ToolSpec(
+                name="echo",
+                description="d",
+                input_schema=schema,
+                handler=_echo,
+                annotations=annotations,
+            )
+        )
+        server.register_prompt(
+            PromptSpec(name="plan", description="d", arguments=(argument,), render=_render)
+        )
+
+    schema["type"] = "string"
+    schema["properties"]["injected"] = {"type": "string"}
+    annotations["readOnlyHint"] = False
+    argument["required"] = False
+    del argument["name"]
+
+    for server in servers:
+        tool = server.list_tools()[0]
+        assert tool["inputSchema"] == {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+        }
+        assert tool["annotations"] == {"readOnlyHint": True}
+        assert server.list_prompts()[0]["arguments"] == [{"name": "venue_id", "required": True}]
+        refused = _answered(server, _request("prompts/get", {"name": "plan"}))["error"]
+        assert refused["code"] == JSONRPC_INVALID_PARAMS
+        assert refused["message"] == "Invalid params: missing required argument 'venue_id'"
+        assert _answered(server, _request("tools/list"))["result"] == {"tools": [tool]}
