@@ -31,12 +31,20 @@ whose boresight is nearest to it, when that boresight is within ``sin(HPBW/2)``;
 from every boresight than that is in no beam of the satellite. (The circumcircle of a cell is a
 little wider than the hexagon, by a seventh of its radius at the corners; the difference is taken
 only at the rim of the outermost beams.)
+
+Steering is opt-in. A beam lies where the layout lays it until a caller asks otherwise:
+:func:`steer_uv_toward` finds the place on the UV plane a beam points at to reach a target,
+:func:`steered_layout` moves a whole layout of beams to that place, and
+:func:`ground_tracking_gain_db` gives the gain of a dish on the ground that follows a satellite.
+None of the three changes what the functions above give, and the engine steers no beam unless a
+target is set for its satellite (:meth:`wsim.engine_ref.ntn_link.NtnLinks.set_beam_target`).
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+import numbers
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -63,9 +71,12 @@ __all__ = [
     "BeamLayout",
     "BeamPosition",
     "beam_layout",
+    "ground_tracking_gain_db",
     "layout_of",
     "nearest_tabulated_orbit",
     "satellite_axes",
+    "steer_uv_toward",
+    "steered_layout",
     "uv_coordinates",
 ]
 
@@ -296,6 +307,122 @@ def uv_coordinates(
     return uv[0] if single else uv
 
 
+# ---------------------------------------------------------------------------
+# A beam steered towards a target, and a dish on the ground that follows a satellite
+# ---------------------------------------------------------------------------
+
+#: How far inside the rim of the UV plane a beam of a steered layout stands, ``u² + v²`` lying
+#: below 1 by at least this. At the rim a direction has no component towards the Earth left, and is
+#: no direction a beam can be sent along.
+_INSIDE_THE_RIM = 1e-12
+
+
+def steer_uv_toward(
+    state: SatelliteState,
+    target_position_m: npt.ArrayLike,
+    *,
+    max_off_nadir_deg: float = 60.0,
+) -> tuple[float, float]:
+    """The ``(u, v)`` of the UV plane of the satellite in ``state`` that a beam points at to reach
+    ``target_position_m``, a position in metres in the frame fixed to the Earth.
+
+    The target must be a finite place apart from the satellite's own and on the Earth's side of it —
+    towards the nadir from the satellite, not at or above the plane of its horizon. Anything else is
+    refused with ``ValueError``, as is a greatest angle that is not a finite number from 0 to below
+    90 degrees.
+
+    A beam is tilted no further than ``max_off_nadir_deg`` from the nadir. A target farther off is
+    approached only to that angle, along its own azimuth, so ``sqrt(u² + v²)`` never exceeds the
+    sine of it; within the angle the result is the target's own place on the UV plane, as
+    :func:`uv_coordinates` gives it.
+    """
+    max_sin = math.sin(math.radians(_greatest_off_nadir_deg(max_off_nadir_deg)))
+    target = _finite_vector(target_position_m, "target_position_m")
+    position = np.asarray(state.position_m, dtype=np.float64)
+    distance = float(np.linalg.norm(position))
+    if not math.isfinite(distance) or distance <= 0.0:
+        raise ValueError("the satellite must stand away from the centre of the Earth")
+    zenith = position / distance
+    offset = target - position
+    slant_range = float(np.linalg.norm(offset))
+    if slant_range <= 0.0:
+        raise ValueError("target_position_m must stand apart from the satellite")
+    direction = offset / slant_range
+    if float(direction @ (-zenith)) <= 0.0:
+        raise ValueError(
+            "target_position_m must stand towards the nadir from the satellite, not at or above"
+            " the plane of its horizon"
+        )
+    u, v = (float(value) for value in uv_coordinates(position, satellite_axes(state), target))
+    norm = math.hypot(u, v)
+    if norm > max_sin:
+        scale = max_sin / norm
+        u, v = u * scale, v * scale
+    return (float(u), float(v))
+
+
+def steered_layout(layout: BeamLayout, center_uv: tuple[float, float]) -> BeamLayout:
+    """A new ``BeamLayout`` with its central beam pointed at ``center_uv`` of the UV plane and its
+    other beams where the layout holds them about its central beam.
+
+    ``center_uv`` must be a finite place inside the unit disc, ``sqrt(u² + v²) < 1``; anything else
+    is refused with ``ValueError``. The central beam stands wherever inside the disc it is asked to.
+    Another beam is kept only while it stands strictly inside the disc: one that the move would
+    carry to the rim or beyond is left out. The layout given is not changed.
+    """
+    center = _inside_the_disc(center_uv)
+    return replace(layout, boresights=_boresights_about(layout.boresights, center))
+
+
+def ground_tracking_gain_db(
+    ground_position_m: npt.ArrayLike,
+    satellite_position_m: npt.ArrayLike,
+    *,
+    max_gain_db: float,
+    half_power_beamwidth_deg: float,
+    pointing_error_deg: float = 0.0,
+    min_elevation_deg: float = 0.0,
+) -> float:
+    """The gain in dBi of the dish of a station on the ground that follows a satellite, the station
+    at ``ground_position_m`` and the satellite at ``satellite_position_m``, both in metres in the
+    frame fixed to the Earth.
+
+    The dish gives its greatest gain ``max_gain_db`` towards the satellite, and less by the pattern
+    of a beam ``half_power_beamwidth_deg`` wide (:func:`wsim.engine_ref.ntn_channel.beam_gain_db`)
+    where its pointing is out by ``pointing_error_deg``. The elevation of the satellite as the
+    station sees it is read exactly, and a satellite below ``min_elevation_deg`` — the station's
+    horizon by default — is not followed: the gain is then ``-inf``.
+
+    What cannot be read is refused with ``ValueError``: a place that is not a finite vector of
+    three components, the satellite standing at the station or the station at the centre of the
+    Earth, a beamwidth that is not positive and below 180 degrees, a negative pointing error, and a
+    gain, an error or an elevation that is not finite.
+    """
+    gain = _finite_number(max_gain_db, "max_gain_db")
+    beamwidth = _finite_number(half_power_beamwidth_deg, "half_power_beamwidth_deg")
+    if beamwidth <= 0.0 or beamwidth >= 180.0:
+        raise ValueError(f"half_power_beamwidth_deg must be above 0 and below 180, not {beamwidth}")
+    error = _finite_number(pointing_error_deg, "pointing_error_deg")
+    if error < 0.0:
+        raise ValueError(f"pointing_error_deg must not be negative, not {error}")
+    least_elevation = _finite_number(min_elevation_deg, "min_elevation_deg")
+    ground = _finite_vector(ground_position_m, "ground_position_m")
+    satellite = _finite_vector(satellite_position_m, "satellite_position_m")
+    distance = float(np.linalg.norm(ground))
+    if distance <= 0.0:
+        raise ValueError("ground_position_m must stand away from the centre of the Earth")
+    offset = satellite - ground
+    slant_range = float(np.linalg.norm(offset))
+    if slant_range <= 0.0:
+        raise ValueError("satellite_position_m must stand apart from ground_position_m")
+    elevation_deg = math.degrees(
+        math.asin(float(np.clip(float(offset @ (ground / distance)) / slant_range, -1.0, 1.0)))
+    )
+    if elevation_deg < least_elevation:
+        return float("-inf")
+    return float(beam_gain_db(error, max_gain_db=gain, half_power_beamwidth_deg=beamwidth))
+
+
 def _directions(uv: npt.ArrayLike) -> NDArrayF:
     """The unit vector of each ``(u, v)`` row in the frame ``(u, v, zenith)`` of the satellite."""
     points = np.asarray(uv, dtype=np.float64).reshape(-1, 2)
@@ -307,3 +434,69 @@ def _direction(u: float, v: float) -> NDArrayF:
     """The unit vector of the direction ``(u, v)`` of the UV plane in the frame ``(u, v, zenith)``
     of the satellite."""
     return np.asarray((u, v, -math.sqrt(max(1.0 - u * u - v * v, 0.0))), dtype=np.float64)
+
+
+def _finite_number(value: Any, name: str) -> float:
+    """``value`` as a finite number; ``ValueError`` when it is not one — a ``bool``, a text, or a
+    number that is not finite."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise ValueError(f"{name} must be a number, not {type(value).__name__}")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite, not {number}")
+    return number
+
+
+def _greatest_off_nadir_deg(max_off_nadir_deg: float) -> float:
+    """``max_off_nadir_deg`` as a finite angle from 0 to below 90 degrees, the furthest a beam may
+    be tilted from the nadir; ``ValueError`` otherwise."""
+    limit = _finite_number(max_off_nadir_deg, "max_off_nadir_deg")
+    if limit < 0.0 or limit >= 90.0:
+        raise ValueError(f"max_off_nadir_deg must lie from 0 to below 90 degrees, not {limit}")
+    return limit
+
+
+def _finite_vector(value: npt.ArrayLike, name: str) -> NDArrayF:
+    """``value`` as a vector of three finite components; ``ValueError`` when it is not one."""
+    try:
+        vector = np.asarray(value, dtype=np.float64)
+    except (TypeError, ValueError) as unreadable:
+        raise ValueError(f"{name} must be a vector of three components") from unreadable
+    if vector.shape != (3,):
+        raise ValueError(
+            f"{name} must be a vector of three components, not of shape {vector.shape}"
+        )
+    if not bool(np.all(np.isfinite(vector))):
+        raise ValueError(f"{name} must be finite, not {vector.tolist()}")
+    return vector
+
+
+def _inside_the_disc(center_uv: tuple[float, float]) -> NDArrayF:
+    """``center_uv`` as a finite point strictly inside the unit disc of the UV plane."""
+    try:
+        first, second = center_uv
+    except (TypeError, ValueError) as unreadable:
+        raise ValueError("center_uv must be a pair of numbers") from unreadable
+    center = np.asarray(
+        (_finite_number(first, "center_uv"), _finite_number(second, "center_uv")),
+        dtype=np.float64,
+    )
+    radius = math.hypot(float(center[0]), float(center[1]))
+    if radius >= 1.0:
+        raise ValueError(
+            f"center_uv must lie inside the unit disc, not at {radius} from its centre"
+        )
+    return center
+
+
+def _boresights_about(boresights: npt.ArrayLike, center: NDArrayF) -> NDArrayF:
+    """``boresights`` — ``(count, 2)`` rows on the UV plane, the central beam first — moved so that
+    the central beam stands at ``center``, the other beams keeping their places about it. A beam
+    other than the central one is left out when it does not stand strictly inside the unit disc."""
+    rows = np.asarray(boresights, dtype=np.float64)
+    if rows.ndim != 2 or rows.shape[1] != 2 or rows.shape[0] < 1:
+        raise ValueError("a layout of beams is (count, 2) rows of (u, v), the central beam first")
+    moved = rows - rows[0] + center
+    inside = np.einsum("nd,nd->n", moved, moved) < 1.0 - _INSIDE_THE_RIM
+    inside[0] = True  # the central beam stands wherever inside the disc it was asked to
+    return np.asarray(moved[inside], dtype=np.float64)
