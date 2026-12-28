@@ -56,16 +56,23 @@ serves `/mcp` on the origin where it serves the Web Console, and only over HTTPS
 | Request | What it does |
 | --- | --- |
 | `POST /mcp` | Carries one JSON-RPC message. The first request of a session is `initialize`. |
-| `GET /mcp` | Opens the stream over which the server sends messages of its own to the client. |
+| `GET /mcp` | Opens no stream. Answered with `405 Method Not Allowed` and `Allow: POST, DELETE`: this server sends no messages of its own. |
 | `DELETE /mcp` | Ends the session. |
 
-Send `Content-Type: application/json` and `Accept: application/json, text/event-stream` with every
-`POST`, as the transport requires: the answer is one JSON message, or a stream of messages.
+Send `Content-Type: application/json` with every `POST`. The answer is one JSON message with
+`Content-Type: application/json`, or `202` with an empty body for a notification, which nothing
+answers. This server does not send Server-Sent Events: `text/event-stream` is not required in
+`Accept`, and is never the content type of an answer.
 
 **The session.** The response to `initialize` may carry an `Mcp-Session-Id` header. Send its value
-back as the `Mcp-Session-Id` header of every later request of that session, `GET` and `DELETE`
-included. A request for a session the server no longer knows is answered with `404`: begin again
-with `initialize`.
+back as the `Mcp-Session-Id` header of every later request of that session, `DELETE` included.
+**A session belongs to the `User` who opened it, and to nobody else.** The `User` is read from the
+credentials of each request, and a session is served only to its owner: another `User` who sends
+its `Mcp-Session-Id`, an `Administrator` included, is answered with `404`, exactly as they are for
+an id that was never issued, and nothing in the answer says whether the session exists or whose it
+is. An `Administrator` reads what belongs to every `User` through tool calls (see *Every call is
+made as one User* below), and still opens a session of their own. A request for a session the
+server no longer knows is answered with `404`: begin again with `initialize`.
 
 **Who is calling.** Every request identifies the `User` in one of two ways:
 
@@ -167,7 +174,12 @@ Every call is made as one signed-in `User`, and answers only for what that `User
 another `User` is **not found**: the answer is `404` with the `error_code` `RESOURCE_NOT_FOUND`,
 exactly as it is for an id that was never registered. It is never a `403`, and nothing in the
 answer says whether the id exists or whose it is, whoever asks and whatever they already know
-about it. An `Administrator` reads what belongs to every `User`.
+about it. An `Administrator` reads what belongs to every `User`: their jobs, runs, `Twin` sessions,
+realtime streams, scenes and `Twin Venue`s, reached through tool calls such as `job_status`,
+`playback_query` and `inspect_scene`. An `Mcp-Session-Id` is the one thing this does not extend
+to: over Streamable HTTP it belongs strictly to the `User` who opened the session, and even an
+`Administrator` is answered `404` with the `Mcp-Session-Id` of another `User` (see *The session.*
+above).
 
 An agent that receives a `404` should check the id against a listing made for the same `User`, such
 as `list_venues` or `list_scenes`, and should then tell the `User`. It should not look for another

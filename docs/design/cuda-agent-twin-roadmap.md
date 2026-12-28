@@ -123,17 +123,35 @@ L1 GPU 算力层   统一 ComputeBackend（仅 NVIDIA CUDA Linux 服务器；本
 7. **全量检查**：`make check`。
 
 ### M2 · Agent 原生能力层（`wsim/mcp/`）
-- 在现有 `GatewayService` 之上封装标准 MCP Server（`stdio` + Streamable HTTP）。
-- 核心工具面：
-  - *发现与算力*：`host_capabilities`、`list_primitives`、`list_venues`、`list_constellations`、`list_plugins`
-  - *场所与场景*：`import_venue`、`assemble_scene`、`edit_scene`、`validate_scene`、`inspect_scene`
-  - *仿真与试验*：`compute_coverage`、`submit_simulation`、`submit_experiment`、`wait_for_job`、`job_status`
-  - *孪生与分析*：`calibrate_field`、`compare_runs`、`recommend_stations`、`playback_query`、`realtime_status`、`open_in_viewport`
-- 全程复用 `User` 鉴权、用户数据隔离、`SiteBoundaryConfig`（403 锁定）与 `Data Origin` 标注。
+
+> **状态（2026-12-29）**：**代码已在 `feat/agent-mcp-server` 落地（待合入 `main`）**
+
+- 在现有 `GatewayService` 之上封装标准 MCP Server：JSON-RPC 2.0，协议版本 `2025-03-26`（兼容 `2024-11-05`），零新增第三方依赖。传输为 `stdio`（`wsim mcp serve --transport stdio`，按行分隔的 JSON-RPC，stdout 只写响应）与 Streamable HTTP（网关根路径 `/mcp`，只服务 `POST` 与 `DELETE`）。
+- 核心工具面（已落地 22 个 = 11 + 11）：
+  - *发现与场景（11）*：`host_capabilities`、`list_primitives`、`list_venues`、`list_constellations`、`list_plugins`、`list_scenes`、`inspect_scene`、`save_venue`、`save_scene`、`validate_scene`、`edit_scene`
+  - *仿真、覆盖与孪生分析（11）*：`compute_coverage`、`submit_simulation`、`submit_experiment`、`job_status`、`wait_for_job`、`calibrate_field`、`compare_runs`、`recommend_stations`、`playback_query`、`realtime_status`、`open_in_viewport`
+- 内置 MCP Prompts（4 个）：`discover-and-plan`、`run-and-compare`、`calibrate-venue`、`diagnose-link-failure`；配套指南 `docs/guide/agent-workflows.md`。
+- 全程复用 `User` 鉴权（访问令牌，或 Web 控制台会话加 `X-CSRF-Token`）、用户数据隔离（他人的作业、运行、场景与 `Twin Venue` 一律 `404`，不泄露归属）、`SiteBoundaryConfig`（改动 `Live Site` 返回 `403 SITE_BOUNDARY_LOCKED`）与 `Data Origin` 标注。HTTP 的 `Mcp-Session-Id` 严格归属于开启它的 `User`，`Administrator` 持他人的会话 ID 同样得到 `404`。
+
+**已落地模块**（`pyproject.toml`、`wsim/contracts/`、`schemas/`、`Makefile` 均未改动）：
+
+- `wsim/mcp/protocol.py`：JSON-RPC 2.0 解析与校验、协议版本协商、结构化错误信封 `{error_code, http_status, message, details, hint}`，以及上下文预算截断（默认 `65536` 字节；超限的回答被截断并标记 `truncated`，附可执行的下钻提示，绝不输出非法 JSON）。
+- `wsim/mcp/registry.py`：`McpServer`、`McpContext`、`ToolSpec`、`PromptSpec` 与请求分发器。
+- `wsim/mcp/tools_scene.py`、`wsim/mcp/tools_sim.py`：上述两组各 11 个工具，均为网关既有能力的薄适配层。
+- `wsim/mcp/prompts.py`：4 个内置提示。
+- `wsim/mcp/transport_stdio.py`、`wsim/mcp/transport_http.py`：两种传输；`wsim/gateway/app.py` 在网关应用上挂载 `/mcp`。
+- `wsim/cli/mcp.py`：`wsim mcp serve` 命令（`--transport stdio|http`、`--token` 或 `$WSIM_GATEWAY_TOKEN`、`--max-response-bytes`）。
+- 测试 `tests/test_mcp/`：协议、两组工具、提示与指南、两种传输，以及跨切片端到端集成测试 `test_m2_integration.py`（真实 `stdio` 子进程与真实 `/mcp`，零替身，覆盖跨用户 `404`、`Live Site` 的 `403` 与上下文预算截断）。
+
+**已知边界**：
+
+- M2 没有任何工具能开启 `Twin` 会话，也没有工具列出 `Experiment` 各变体的 `Run` ID。`edit_scene`、`recommend_stations` 以及带 `session_id` 的 `compute_coverage` 所需的会话，由 Web 控制台或网关的 HTTP 路由 `POST /api/v1/twin/sessions` 开启。
+- `GET /mcp` 不提供独立的 SSE 流，固定返回 `405`（`Allow: POST, DELETE`）；`POST /mcp` 一律以 `application/json` 回答，通知则回 `202` 空响应体。
+- 没有远程代理模式：`stdio` 只服务本机存储（`--store-root`），尚无 `--gateway-url` 把 `stdio` 转发到远程 HTTPS 网关。
 
 ### M3 · 现实场景原子能力补强（注册为 MCP 工具）
-- `GeoJSON / OSM XML → TwinVenue` 离线导入器（纯标准库 + WGS84→ENU 切平面投影 + 默认材质衰减）。
-- 模板化 `TwinVenue → ScenarioSpec / TwinSceneBundle` 装配器（自动布站、分配业务与切换策略）。
+- `import_venue`：`GeoJSON / OSM XML → TwinVenue` 离线导入器（纯标准库 + WGS84→ENU 切平面投影 + 默认材质衰减）。
+- `assemble_scene`：模板化 `TwinVenue → ScenarioSpec / TwinSceneBundle` 装配器（自动布站、分配业务与切换策略）。
 - 地面多 `GATEWAY` 对等回传切换路由（解除必须人工挂单核心 `RELAY` 的限制）。
 - 卫星波束指向地面与馈电天线跟踪目标（解决此前固定天底指向导致的低送达率问题）。
 - 实测走测 CSV 通用列映射绑定（辅助 Agent 快速完成 `Binding Map` 与 `BiasRegression` 留出误差校准）。
