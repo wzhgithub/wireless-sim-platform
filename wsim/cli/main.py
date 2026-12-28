@@ -60,6 +60,7 @@ from wsim.cli.common import (
 )
 from wsim.cli.gateway import gateway_app
 from wsim.cli.gpu_bench import gpu_bench_command
+from wsim.cli.mcp import mcp_app
 from wsim.contracts import (
     DataAssetKind,
     ResourceNotFoundError,
@@ -86,6 +87,11 @@ app.add_typer(
     gateway_app,
     name="gateway",
     help="Serve the Remote Job Gateway, or use one from a remote authoring host.",
+)
+app.add_typer(
+    mcp_app,
+    name="mcp",
+    help="Serve the Model Context Protocol (MCP) server over stdio or HTTP.",
 )
 
 #: The platform's own data adapters, by ``DataAssetKind``: what ``wsim ingest --adapter`` names.
