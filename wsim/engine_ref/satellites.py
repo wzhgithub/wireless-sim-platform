@@ -73,6 +73,7 @@ import numpy as np
 import numpy.typing as npt
 from pydantic import Field, ValidationError
 
+from wsim.compute.backend import ComputeBackend, resolve_backend
 from wsim.contracts import (
     CapabilityMismatchError,
     FrozenModel,
@@ -108,15 +109,18 @@ from wsim.engine_ref.orbits import (
     SatelliteState,
     carrier_doppler_shift_hz,
     ground_position_m,
+    initial_phase_deg,
     line_of_sight_is_clear,
     local_axes,
     one_way_delay_s,
+    plane_raan_deg,
 )
 from wsim.engine_ref.physics import NDArrayF
 from wsim.engine_ref.prb import LINKS_OUTSIDE_THE_BEAMS
 from wsim.engine_ref.primitives import OrbitMobility
 
 if TYPE_CHECKING:
+    from wsim.compute.kernels.orbit_visibility import OrbitArrays
     from wsim.engine_ref.world import SimulationWorld
 
 __all__ = [
@@ -405,9 +409,16 @@ class SatelliteGeometry:
     the ground — the satellites visible from it, found by the rule the module sets out. Which of
     them a ``Satellite Handover`` may choose among is the policy's to say; a target must be one
     the node is linked to, as its next hop must be.
+
+    The satellites are placed, and the sight of the ground and between satellites judged, by the
+    kernel of :mod:`wsim.compute.kernels.orbit_visibility`, all of them at once and in chunks. The
+    kernel computes with ``backend`` where one is given, and otherwise with the compute backend of
+    the host (:func:`wsim.compute.resolve_backend`): NumPy on a host without NVIDIA CUDA, which
+    imports no PyTorch to scan the sky. The host is asked the first time the kernel is to compute,
+    and once: a world without satellites never asks.
     """
 
-    def __init__(self, world: SimulationWorld) -> None:
+    def __init__(self, world: SimulationWorld, backend: ComputeBackend | None = None) -> None:
         self._world = world
         self._origin = ground_origin_of(world.scenario)
         self._east, self._north, self._up = local_axes(*self._origin)
@@ -422,6 +433,20 @@ class SatelliteGeometry:
         self._altitudes_km: dict[str, float] = {
             node_id: mobility.shell.altitude_km for node_id, mobility in self._satellites.items()
         }
+        #: The satellites by id, and the row each has among them.
+        self._satellite_ids: tuple[str, ...] = tuple(sorted(self._satellites))
+        self._satellite_rows: dict[str, int] = {
+            node_id: row for row, node_id in enumerate(self._satellite_ids)
+        }
+        #: The four numbers of each satellite's ``Orbit``, read once from its ``Orbital Shell``:
+        #: the kernel places every satellite of an instant from them, together.
+        self._orbits: OrbitArrays = self._orbits_of_the_satellites()
+        #: Where the kernel last placed the satellites, with the instant: one computation of the
+        #: places serves every scan of the sky and every cut of the coupling made at that instant.
+        self._placed: tuple[float, npt.NDArray[np.float64]] | None = None
+        #: What the kernel computes with: the compute backend given, or else the host's own,
+        #: looked for the first time the kernel is to compute with it.
+        self._backend: ComputeBackend | None = backend
         self._constellation = constellation
         self._layouts: dict[float, BeamLayout | None] = {}
         # The links are read the first time they are needed, and not here: a world builds its
@@ -631,6 +656,47 @@ class SatelliteGeometry:
             math.floor(longitude / SCAN_CELL_DEG),
         )
 
+    def _orbits_of_the_satellites(self) -> OrbitArrays:
+        """The ``Orbit`` of every satellite as the kernel takes them, in the order of
+        :attr:`_satellite_ids`: where a satellite stands at the start follows from the numbers of
+        its ``Orbital Shell`` alone, and is read here once and not at every scan of the sky.
+
+        The kernel is imported where it is first used, and not with the module's other imports:
+        it reads the constants of the orbits from this package, so importing it here at the top
+        would lead back to this module before it had finished loading whenever the kernel is
+        imported first.
+        """
+        from wsim.compute.kernels.orbit_visibility import OrbitArrays
+
+        orbits = [self._satellites[node_id] for node_id in self._satellite_ids]
+        return OrbitArrays(
+            altitude_m=np.array([orbit.shell.altitude_km * 1000.0 for orbit in orbits]),
+            inclination_deg=np.array([orbit.shell.inclination_deg for orbit in orbits]),
+            raan_deg=np.array([plane_raan_deg(orbit.shell, orbit.plane_index) for orbit in orbits]),
+            phase_deg=np.array(
+                [
+                    initial_phase_deg(orbit.shell, orbit.plane_index, orbit.satellite_index)
+                    for orbit in orbits
+                ]
+            ),
+        )
+
+    def _places_at(self, at_s: float) -> npt.NDArray[np.float64]:
+        """Where every satellite stands at ``at_s``, by its row: computed by the kernel once for
+        an instant, and kept until another instant is asked for."""
+        placed = self._placed
+        if placed is None or placed[0] != at_s:
+            from wsim.compute.kernels.orbit_visibility import compute_walker_positions
+
+            if self._backend is None:
+                self._backend = resolve_backend()
+            placed = (
+                at_s,
+                compute_walker_positions(self._orbits, at_s, backend=self._backend)[0],
+            )
+            self._placed = placed
+        return placed[1]
+
     def _cell_candidates(self, cell: tuple[int, int], at_s: float) -> tuple[str, ...]:
         """The satellites that may be visible from anywhere in ``cell`` at ``at_s``, found by one
         scan of the sky from the centre of the cell."""
@@ -639,23 +705,20 @@ class SatelliteGeometry:
             return cached[1]
         if self._scans and next(iter(self._scans.values()))[0] != at_s:
             self._scans.clear()  # the scans of the instant before are of no use now
+        from wsim.compute.kernels.orbit_visibility import compute_visibility_matrix
+
         latitude = (cell[0] + 0.5) * SCAN_CELL_DEG
         longitude = (cell[1] + 0.5) * SCAN_CELL_DEG
-        centre = ground_position_m(latitude, longitude)
-        up = centre / float(np.linalg.norm(centre))
-        ids = sorted(self._satellites)
-        positions = np.asarray(
-            [self.satellite_state(satellite_id, at_s).position_m for satellite_id in ids]
-        )
-        offset = positions - centre
-        distance = np.linalg.norm(offset, axis=-1)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            sine = (offset @ up) / distance
-        elevation = np.degrees(np.arcsin(np.clip(sine, -1.0, 1.0)))
-        self.sky_scans += len(ids)
+        elevation = compute_visibility_matrix(
+            ground_position_m(latitude, longitude)[None, :],
+            self._places_at(at_s),
+            min_elevation_deg=self._min_elevation_deg - CANDIDATE_MARGIN_DEG,
+            backend=self._backend,
+        ).elevation_deg[0]
+        self.sky_scans += len(self._satellite_ids)
         found = tuple(
             satellite_id
-            for satellite_id, value in zip(ids, elevation, strict=True)
+            for satellite_id, value in zip(self._satellite_ids, elevation, strict=True)
             if value >= self._min_elevation_deg - CANDIDATE_MARGIN_DEG
         )
         self._scans[cell] = (at_s, found)
@@ -1040,14 +1103,12 @@ class SatelliteGeometry:
                 self._constellation is not None
                 and self._constellation.inter_satellite_links is not None
             ):
-                at = np.asarray(
-                    [
-                        self.satellite_state(nodes[index].node_id, world.now).position_m
-                        for index in satellites
-                    ]
+                from wsim.compute.kernels.orbit_visibility import compute_inter_satellite_los
+
+                rows = [self._satellite_rows[nodes[index].node_id] for index in satellites]
+                seen = compute_inter_satellite_los(
+                    self._places_at(world.now)[rows], backend=self._backend
                 )
-                seen = _segments_are_clear(at[:, None, :], at[None, :, :])
-                np.fill_diagonal(seen, False)
                 clear[np.ix_(satellites, satellites)] = seen
         return clear
 
@@ -1067,24 +1128,23 @@ class SatelliteGeometry:
     ) -> npt.NDArray[np.bool_]:
         """``[satellite interface, ground interface]``: whether the ground node has the satellite
         above its horizon, with the Earth not between them."""
+        from wsim.compute.kernels.orbit_visibility import compute_visibility_matrix
+
         now = self._world.now
-        satellite_at = np.asarray(
-            [self.satellite_state(nodes[index].node_id, now).position_m for index in satellites]
-        )
+        rows = [self._satellite_rows[nodes[index].node_id] for index in satellites]
+        satellite_at = self._places_at(now)[rows]
         ground_at = np.asarray(
             [self.ground_position_m(nodes[index].node_id, now) for index in grounds]
         )
-        offset = satellite_at[None, :, :] - ground_at[:, None, :]
-        distance = np.linalg.norm(offset, axis=-1)
-        up = ground_at / np.linalg.norm(ground_at, axis=-1, keepdims=True)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            sine = np.einsum("gsd,gd->gs", offset, up) / distance
-        above = np.degrees(np.arcsin(np.clip(sine, -1.0, 1.0))) >= -_AT_MASK_TOLERANCE_DEG
+        # An elevation at the mask is visible; the kernel is given the mask with the tolerance
+        # folded in, so that a satellite at the horizon counts as above it.
         # Computed by ground node and satellite; returned by satellite and ground node.
-        return np.asarray(
-            (above & _segments_are_clear(ground_at[:, None, :], satellite_at[None, :, :])).T,
-            dtype=np.bool_,
-        )
+        return compute_visibility_matrix(
+            ground_at,
+            satellite_at,
+            min_elevation_deg=-_AT_MASK_TOLERANCE_DEG,
+            backend=self._backend,
+        ).clear_los.T
 
     # -- the state a checkpoint keeps ---------------------------------------------
 
