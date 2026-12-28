@@ -922,10 +922,19 @@ class TorchStandIn:
 
     def __init__(self) -> None:
         self.float64 = FLOAT64
+        #: Whether the stand-in reports an NVIDIA CUDA device, as ``torch.cuda.is_available()``
+        #: answers a real one. It is there unless a test says otherwise.
+        self.cuda_available = True
         self.handed: list[tuple[object, str, int]] = []
+        # The attributes are set by name in a loop: the linter refuses ``setattr`` of a fixed name
+        # and the type checker refuses the plain assignment to a module.
+        cuda = ModuleType("torch.cuda")
+        for name, answer in {"is_available": self.cuda_is_available}.items():
+            setattr(cuda, name, answer)
         module = ModuleType("torch")
         for name, function in {
             "float64": FLOAT64,
+            "cuda": cuda,
             "as_tensor": self.as_tensor,
             "stack": lambda columns, dim: tensor(
                 np.stack([column.values for column in columns], axis=dim)
@@ -939,6 +948,9 @@ class TorchStandIn:
         }.items():
             setattr(module, name, function)
         self.module = module
+
+    def cuda_is_available(self) -> bool:
+        return self.cuda_available
 
     def as_tensor(self, values: Any, *, dtype: object, device: str) -> Array:
         """The array copied onto the device, as a GPU would have it and as the CPU need not."""
@@ -1001,6 +1013,66 @@ def test_asked_for_pytorch_that_is_not_installed_a_kernel_refuses_and_does_not_f
         assert isinstance(refused.value, WsimError)
         assert refused.value.http_status == 503
         assert refused.value.error_code == "ENGINE_UNAVAILABLE"
+
+
+def test_asked_for_cuda_where_pytorch_reports_none_a_kernel_refuses_and_does_not_fall_back(
+    torch: TorchStandIn,
+) -> None:
+    """A caller that names the CUDA compute backend asked for a device. Where PyTorch imports but
+    reports no NVIDIA CUDA, each of the three kernels refuses with the error of an engine that
+    cannot run, before anything reaches the device, and computes nothing with NumPy in its
+    place."""
+    torch.cuda_available = False
+    positions_m, _ = compute_walker_positions(orbits_of(GEO), 0.0, backend=NUMPY)
+    cuda = backend_naming("cuda", "cuda:0")
+
+    for call in (
+        lambda: compute_walker_positions(orbits_of(GEO), 0.0, backend=cuda),
+        lambda: compute_visibility_matrix(grounds_of(PLACES[:1]), positions_m, backend=cuda),
+        lambda: compute_inter_satellite_los(positions_m, backend=cuda),
+    ):
+        with pytest.raises(EngineUnavailableError) as refused:
+            call()
+
+        assert isinstance(refused.value, WsimError)
+        assert refused.value.http_status == 503
+        assert refused.value.error_code == "ENGINE_UNAVAILABLE"
+    assert torch.handed == []
+
+
+def test_asked_for_cuda_where_pytorch_cannot_say_whether_a_device_is_there_a_kernel_refuses(
+    monkeypatch: pytest.MonkeyPatch, torch: TorchStandIn
+) -> None:
+    """Whether a device is there is asked of PyTorch gently. A build without ``torch.cuda`` — or a
+    stand-in for one — is a host with no CUDA to compute on, and each kernel refuses as such,
+    not with an error of another kind."""
+    monkeypatch.delattr(torch.module, "cuda")
+    positions_m, _ = compute_walker_positions(orbits_of(GEO), 0.0, backend=NUMPY)
+    cuda = backend_naming("cuda", "cuda:0")
+
+    for call in (
+        lambda: compute_walker_positions(orbits_of(GEO), 0.0, backend=cuda),
+        lambda: compute_visibility_matrix(grounds_of(PLACES[:1]), positions_m, backend=cuda),
+        lambda: compute_inter_satellite_los(positions_m, backend=cuda),
+    ):
+        with pytest.raises(EngineUnavailableError) as refused:
+            call()
+
+        assert refused.value.http_status == 503
+    assert torch.handed == []
+
+
+def test_pytorch_on_the_cpu_is_asked_for_no_cuda_device(torch: TorchStandIn) -> None:
+    """The CUDA compute backend is the one that needs a device. With none reported, PyTorch on the
+    CPU computes as it does on any host."""
+    torch.cuda_available = False
+    on_the_cpu = backend_naming("torch_cpu", "cpu")
+    expected, _ = compute_walker_positions(orbits_of(GEO), 0.0, backend=NUMPY)
+
+    positions_m, _ = compute_walker_positions(orbits_of(GEO), 0.0, backend=on_the_cpu)
+
+    assert_array_equal(positions_m, expected)
+    assert torch.handed
 
 
 def test_without_pytorch_the_numpy_backend_computes_as_ever(no_pytorch: None) -> None:

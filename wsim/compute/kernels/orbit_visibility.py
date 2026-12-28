@@ -28,8 +28,9 @@ Compute backends
 The ``ComputeBackend`` names where the arithmetic runs: NumPy, or PyTorch on the device it names,
 in float64 in either case. PyTorch is imported when a kernel is first asked to compute with it
 and never otherwise, so a host without it pays nothing. A kernel that is asked to compute with
-PyTorch where it cannot be imported refuses
-(:class:`~wsim.contracts.errors.EngineUnavailableError`); it does not compute with NumPy in its
+PyTorch where it cannot be imported, or with CUDA where PyTorch reports that the host has none,
+refuses (:class:`~wsim.contracts.errors.EngineUnavailableError`); it does not compute with NumPy
+in its
 place, since the caller asked for one device and would not be told that another had answered.
 
 What is exact and what is not
@@ -282,7 +283,9 @@ def _engine(backend: ComputeBackend | None) -> _Engine:
 
     PyTorch is imported here and only here, when a compute backend that computes with it is
     asked for. Where it cannot be imported the kernel refuses: it was asked for a device, and
-    computing with NumPy in its place would answer the caller's question with another one's.
+    computing with NumPy in its place would answer the caller's question with another one's. The
+    CUDA compute backend is refused the same way where PyTorch reports no NVIDIA CUDA, so that
+    the device is never asked for and found missing in the middle of a computation.
     """
     backend = resolve_backend() if backend is None else backend
     if backend.backend_kind == "numpy":
@@ -295,6 +298,18 @@ def _engine(backend: ComputeBackend | None) -> _Engine:
             f" cannot import: {error}",
             details={"reason": "pytorch_unavailable", "backend_kind": backend.backend_kind},
         ) from error
+    # Asked gently: a PyTorch build without ``torch.cuda`` reports no device as well as one does.
+    is_available = getattr(getattr(torch, "cuda", None), "is_available", None)
+    if backend.backend_kind == "cuda" and not (callable(is_available) and is_available()):
+        raise EngineUnavailableError(
+            "The compute backend 'cuda' needs an NVIDIA CUDA device, and PyTorch reports that this"
+            f" host has none: its device {backend.device!r} cannot compute",
+            details={
+                "reason": "cuda_unavailable",
+                "backend_kind": backend.backend_kind,
+                "device": backend.device,
+            },
+        )
     return _Engine(_torch_math(torch), backend.device, torch)
 
 
