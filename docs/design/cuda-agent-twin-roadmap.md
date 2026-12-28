@@ -28,6 +28,9 @@ L1 GPU 算力层   统一 ComputeBackend（仅 NVIDIA CUDA Linux 服务器；本
 ## 3. 三个里程碑（`M1 → M2 → M3`）
 
 ### M1 · NVIDIA CUDA 算力底座 + 核心仿真加速
+
+> **状态（2026-12-28）**：**代码已在 `feat/cuda-compute-foundation` 落地（Mac NumPy 回退侧已验证；真实 NVIDIA CUDA Linux 服务器待验收）**
+
 - 将 `wsim/gpu_pool/` 升级为统一 `ComputeBackend`（统一使用 **PyTorch CUDA** 生态，无 CUDA 显式回退 NumPy；不混装 CuPy/Taichi 双生态，除 Sionna RT 自带 Dr.Jit）。
 - 核心热路径张量批处理化：
   1. `N×N` `Interference Coupling` 路径损耗、频带重叠与 `I/N` 剪枝内核；
@@ -35,6 +38,89 @@ L1 GPU 算力层   统一 ComputeBackend（仅 NVIDIA CUDA Linux 服务器；本
   3. 向量化 / GPU 并行内置 `Coverage Field` 射线-AABB 求交；
   4. 修复 `Sionna RT` 移动终端追踪 `O(T²)` 退化（按采样帧分批/增量缓存）。
 - 提供一键自检基准命令（`wsim gpu-bench`），用于在真实 NVIDIA CUDA 服务器验证加速比与显存占用。
+
+**已落地模块**（`wsim/contracts/`、`schemas/`、`pyproject.toml`、`Makefile`、`wsim/gpu_pool/` 均未改动）：
+
+- `wsim/compute/`：`resolve_backend()` 与 `ComputeBackend` 复用 `wsim/gpu_pool/device.py` 的设备探测，统一走 PyTorch CUDA 生态；无 CUDA 的主机显式解析为 NumPy 并给出 `fallback_reason`，`cache_tag` 按算力后端、库版本与 GPU 型号隔离缓存，显式要求 CUDA 而不可得时抛 `ENGINE_UNAVAILABLE` 而不静默回退。`GpuBudgetArbiter` 提供多作业共享的槽位与显存预算仲裁（FIFO，异常时保证归还）。
+- `wsim/compute/kernels/coupling.py` → `wsim/engine_ref/channel.py`：成对几何与频带重叠接入 `ChannelAuthority.coupling_snapshot()`；`coupling_prune_mask` 是批量的 `I/N` / 接收功率下限 / 距离剪枝内核。
+- `wsim/compute/kernels/orbit_visibility.py` → `wsim/engine_ref/satellites.py`：分块流式的卫星位置、星地可见性（仰角、斜距、视线）与星间视线内核，接入 `SatelliteGeometry`。
+- `wsim/compute/kernels/ray_aabb.py` → `plugins_examples/geometry_propagation.py`（保守 AABB 宽相，只排除候选、不改变判决）与 `plugins_examples/sionna_rt_adapter.py`（按采样时间戳分批调用 `PathSolver`，场所物体只构建一次，复杂度 `O(T × L)`）。
+- `wsim gpu-bench` CLI（`wsim/cli/gpu_bench.py`、`wsim/cli/main.py`）：三个内核的自检与基准，`--json` 输出算力后端、耗时、`speedup_vs_numpy`、`max_abs_error` 与 `peak_memory_bytes`。
+- 跨切片集成测试 `tests/test_compute/test_m1_integration.py`：以上真实模块端到端相连（零替身），覆盖算力后端解析、含卫星的真实 `SimulationWorld` 耦合快照 / 视线 / 候选与剪枝内核逐对一致、场所射线追踪与 `Sionna RT` 缺席回退、6 线程共享一个 `GpuBudgetArbiter` 的并发无超用无泄漏、以及真实 `wsim gpu-bench` 子进程。
+
+接入说明：`coupling_prune_mask` 目前由 `wsim gpu-bench` 调用，集成测试验证它与引擎 `InterferenceCouplingGraph` 的剪枝结果逐对一致；`GpuBudgetArbiter` 以 `acquire()` 上下文管理器供调用方显式使用，引擎、`Sionna RT` 与推理池接入统一仲裁留待后续。
+
+**开发机实测**（2026-12-28，`uv run wsim gpu-bench --json` 默认规模的原样输出，略去两段说明文字 `fallback_reason` 与 `notes`；Intel Core i7-8750H / 16 GiB / macOS 15.8.5 / Python 3.12.12 / NumPy 2.5.5，未安装 PyTorch）：
+
+```json
+{
+  "backend": "numpy",
+  "device": "cpu",
+  "cache_tag": "numpy:2.5.5:fp64:det",
+  "numpy_version": "2.5.5",
+  "gpu_model": null,
+  "cuda_version": null,
+  "torch_version": null,
+  "deterministic_flags": {},
+  "parity_ok": true,
+  "workloads": {
+    "nodes": 512,
+    "satellites": 1024,
+    "rays": 4096,
+    "boxes": 256,
+    "chunk_size": 1024,
+    "ground": 16,
+    "los_satellites": 256
+  },
+  "kernels": [
+    {
+      "name": "coupling",
+      "elapsed_ms": 21.145290000276873,
+      "numpy_elapsed_ms": 26.595430997986114,
+      "speedup_vs_numpy": 1.257747280724827,
+      "max_abs_error": 0.0,
+      "mismatch_count": 0,
+      "parity_ok": true,
+      "peak_memory_bytes": 32246888
+    },
+    {
+      "name": "orbit_visibility",
+      "elapsed_ms": 12.443985000572866,
+      "numpy_elapsed_ms": 10.912769997958094,
+      "speedup_vs_numpy": 0.8769513943849754,
+      "max_abs_error": 0.0,
+      "mismatch_count": 0,
+      "parity_ok": true,
+      "peak_memory_bytes": 6167552
+    },
+    {
+      "name": "ray_aabb",
+      "elapsed_ms": 251.44200299837394,
+      "numpy_elapsed_ms": 242.83482899772935,
+      "speedup_vs_numpy": 0.9657687502564946,
+      "max_abs_error": 0.0,
+      "mismatch_count": 0,
+      "parity_ok": true,
+      "peak_memory_bytes": 48914384
+    }
+  ]
+}
+```
+
+- 该开发机的算力后端是 NumPy，两次计时是同一份计算：`speedup_vs_numpy` 只是时钟噪声（在 1 附近），**不是加速比**；`parity_ok` 表示每个内核与自身第二次运行的结果一致。本文不给出任何 GPU 加速数字，加速比以 Linux NVIDIA CUDA 服务器的实测为准。
+- 非 CUDA 后端上的 `peak_memory_bytes` 是 `tracemalloc` 峰值的增量（Python 的分配，含 NumPy 数组），不是显存占用。
+
+**已知基线问题**：`tests/test_satellite/` 在未改动的基线 `f99e649` 上即有 6 个失败（`two-cell-handover` 摘要、3 个 `golden_cases` 文档摘要、1 个 `ntn_timing` 摘要、`test_orbits` 方位角 `360.0 vs 0.0`），与 M1 的改动无关，另行跟进修复。
+
+**Linux NVIDIA CUDA 服务器验收清单**（在服务器上的仓库根目录执行；清单尚未执行，验收后把实测值回填到本节）：
+
+1. **环境**：NVIDIA 驱动就绪，`uv sync --extra torch`（需要实跑 `Sionna RT` 时再加 `--extra sionna`）。在首次导入 PyTorch 之前导出 `CUBLAS_WORKSPACE_CONFIG=:4096:8`（PyTorch 的确定性 CUDA 模式可能要求该设置，否则运行期报错）：`export CUBLAS_WORKSPACE_CONFIG=:4096:8`。
+2. **设备**：`nvidia-smi` 记录 GPU 型号、驱动版本与 CUDA 版本，应与下一步报告中的 `gpu_model`、`cuda_version` 一致。
+3. **自检基准**：`uv run wsim gpu-bench --require-cuda --json`。退出码为 0，且报告满足 `backend == "cuda"`、`fallback_reason == null`、`cache_tag` 以 `cuda:torch=` 开头、`deterministic_flags` 中 `torch.use_deterministic_algorithms == true` 且两项 `allow_tf32 == false`、`parity_ok == true`（三个内核各自 `parity_ok == true` 且 `mismatch_count == 0`）。退出码 0 只表示报告已输出，`parity_ok` 必须从 JSON 中读取。记录每个内核的 `speedup_vs_numpy`（只有在 CUDA 后端上才是真实的加速比）与 `peak_memory_bytes`（CUDA 上为 `torch.cuda.max_memory_allocated()`）。
+4. **PyTorch 一致性测试**：`uv run pytest -q tests/test_compute/`。在 Mac 上因未安装 PyTorch 而跳过的 8 个 PyTorch 一致性用例应当运行并通过；`tests/test_compute/test_m1_integration.py` 在 `backend == "cuda"` 下通过（其中 `--require-cuda` 拒绝用例因无可拒绝而跳过）。并发抗抖动：`uv run pytest -q --count=10 tests/test_compute/test_m1_integration.py`。
+5. **`Sionna RT` 实跑**：`uv sync --extra sionna` 之后 `uv run pytest -q tests/test_engine_ref_twin/test_sionna_rt_installed.py`（未安装时跳过的用例此时运行）；确认真实追踪的文件元数据 `wsim.propagation_method == "sionna_rt"` 且不含 `wsim.sionna_rt_fallback_reason`。
+6. **显存与分块**：基准运行期间用 `nvidia-smi --query-gpu=memory.used --format=csv -l 1` 观察显存，与报告中的 `peak_memory_bytes` 对照。以更大规模复跑（例如 `--satellites 4408 --nodes 200`；报告中 `ground` 至多为 16、`los_satellites` 至多为 256）并记录 `peak_memory_bytes`；改用另一个 `--chunk-size`（例如 1024 与 64）复跑，`max_abs_error` 与 `mismatch_count` 应保持不变。
+7. **全量检查**：`make check`。
 
 ### M2 · Agent 原生能力层（`wsim/mcp/`）
 - 在现有 `GatewayService` 之上封装标准 MCP Server（`stdio` + Streamable HTTP）。
