@@ -27,14 +27,19 @@ both paths, by the mobility the link names for that end
 (:class:`~plugins_examples.geometry_propagation.LinkEnd`).
 
 The Sionna RT path speaks the interface of sionna-rt 2.2.1. The scene is an empty
-``sionna.rt.Scene`` at the trace's frequency. Every distinct position a link starts from at a
-sample time is a transmitter and every one a link ends at is a receiver, each with one isotropic
-antenna. Every body of
-the venue is a closed mesh over the geometry of :func:`mesh_geometry` — a Mitsuba mesh, which is
-what Sionna RT builds its scene objects from — carrying the ITU-R P.2040 radio material the body
-names in ``VenueObstacle.material``; a body named twice is one body, as it is for the built-in
-caster. A body whose material Sionna RT does not know stops the path, and nothing is put in its
-place: the trace falls back and names the body.
+``sionna.rt.Scene`` at the trace's frequency, holding every body of the venue: a closed mesh over
+the geometry of :func:`mesh_geometry` — a Mitsuba mesh, which is what Sionna RT builds its scene
+objects from — carrying the ITU-R P.2040 radio material the body names in
+``VenueObstacle.material``.
+The bodies are built once for a trace, however many sample times it has. A body named twice is one
+body, as it is for the built-in caster. A body whose material Sionna RT does not know stops the
+path, and nothing is put in its place: the trace falls back and names the body.
+
+The radios in the scene are those of one sample time: every distinct position a link starts from
+at that time is a transmitter and every one a link ends at is a receiver, each with one isotropic
+antenna. At the next sample time they give way to that time's, so the path solver is never asked
+for the channels between the places of one sample time and those of another. A sample time at
+which every link stands where it stood at an earlier one is not solved again.
 
 The paths are found by ``sionna.rt.PathSolver``, in its deterministic mode and with one seed, so a
 scene gives the same trace on every run. What a path may do is named by the parameters:
@@ -224,13 +229,22 @@ def _trace_with_sionna(rt: Any, params: dict[str, Any]) -> list[list[float]]:
     ``rt`` is the ``sionna.rt`` package, which has chosen the back end it runs on when it was
     imported: a GPU where there is one, Dr.Jit's LLVM back end otherwise. Nothing here sets it.
 
-    A link an end of which moves stands in the scene at every place that end holds at a sample
-    time: a transmitter and a receiver for each, each once where two coincide.
+    The venue's bodies are built once and stay in the scene. The radios are those of one sample
+    time at a time: a link an end of which moves stands in the scene at the place that end holds at
+    that instant, a transmitter and a receiver for each, each once where two coincide. The path
+    solver is called once for every sample time at which any link stands somewhere it has not
+    stood yet, and for no sample time twice. A scene of links that stand still is therefore solved
+    once for the whole trace, and a scene where they move is solved once at each sample time with
+    the places of that time alone: the cost grows with the sample times, not with their square.
     """
     options = {**DEFAULTS, **params}
     depth = int(options["sionna_max_depth"])
-    scene = rt.Scene()
-    scene.frequency = float(params["frequency_hz"])
+    times = [float(value) for value in params["sample_times_s"]]
+    links = params["links"]
+    places = [
+        [(source.where_at(time), destination.where_at(time)) for time in times]
+        for source, destination in map(link_ends, links)
+    ]
     array = rt.PlanarArray(
         num_rows=1,
         num_cols=1,
@@ -239,49 +253,80 @@ def _trace_with_sionna(rt: Any, params: dict[str, Any]) -> list[list[float]]:
         pattern="iso",
         polarization="V",
     )
-    scene.tx_array = array
-    scene.rx_array = array
+    objects = _scene_objects(rt, importlib.import_module("mitsuba"), options["obstacles"])
+    frequency_hz = float(params["frequency_hz"])
 
-    times = [float(value) for value in params["sample_times_s"]]
-    places = [
-        [(source.where_at(time), destination.where_at(time)) for time in times]
-        for source, destination in map(link_ends, params["links"])
+    def scene_of_the_venue() -> Any:
+        """An empty scene at the trace's frequency, with the venue's bodies in it."""
+        scene = rt.Scene()
+        scene.frequency = frequency_hz
+        scene.tx_array = array
+        scene.rx_array = array
+        scene.add(objects)
+        return scene
+
+    solver = rt.PathSolver(deterministic=True)
+    # What the scene holds at each sample time, and the key that tells two such scenes apart.
+    snapshots = [tuple(link_places[index] for link_places in places) for index in range(len(times))]
+    moments = [
+        tuple((_key(source), _key(receiver)) for source, receiver in snapshot)
+        for snapshot in snapshots
     ]
-    sources = _distinct(position for link_places in places for position, _ in link_places)
-    receivers = _distinct(position for link_places in places for _, position in link_places)
-    scene.add(
-        [
-            rt.Transmitter(name=f"tx-{index}", position=_place(position))
-            for index, position in enumerate(sources)
-        ]
-    )
-    scene.add(
-        [
-            rt.Receiver(name=f"rx-{index}", position=_place(position))
-            for index, position in enumerate(receivers)
-        ]
-    )
-    scene.add(_scene_objects(rt, importlib.import_module("mitsuba"), options["obstacles"]))
-    paths = rt.PathSolver(deterministic=True)(
-        scene,
-        max_depth=depth,
-        los=True,
-        specular_reflection=bool(options["sionna_reflection"]),
-        diffuse_reflection=False,
-        refraction=True,
-        diffraction=bool(options["sionna_diffraction"]),
-        seed=SIONNA_SEED,
-    )
-    coefficients, _ = paths.cir(normalize_delays=True, out_type="numpy")
-    # Sionna RT works in single precision; the powers of a link are summed in double.
-    return _path_losses_db(
-        np.asarray(coefficients, dtype=np.complex128),
-        sources,
-        receivers,
-        params["links"],
-        places,
-        depth,
-    )
+    scene = scene_of_the_venue()
+    shown: list[str] = []  # the names of the radios the scene holds
+    losses: list[list[float]] = [[] for _ in links]
+    solved: dict[tuple[Any, ...], list[float]] = {}
+    for snapshot, moment in zip(snapshots, moments, strict=True):
+        if moment not in solved:
+            sources = _distinct(source for source, _ in snapshot)
+            receivers = _distinct(receiver for _, receiver in snapshot)
+            # The radios of the sample time before give way to those of this one: taken out by
+            # name where the scene can remove an object, or left behind in a scene made anew.
+            if shown and callable(getattr(scene, "remove", None)):
+                for name in shown:
+                    scene.remove(name)
+            elif shown:
+                scene = scene_of_the_venue()
+            scene.add(
+                [
+                    rt.Transmitter(name=f"tx-{number}", position=_place(position))
+                    for number, position in enumerate(sources)
+                ]
+            )
+            scene.add(
+                [
+                    rt.Receiver(name=f"rx-{number}", position=_place(position))
+                    for number, position in enumerate(receivers)
+                ]
+            )
+            shown = [f"tx-{number}" for number in range(len(sources))]
+            shown += [f"rx-{number}" for number in range(len(receivers))]
+            paths = solver(
+                scene,
+                max_depth=depth,
+                los=True,
+                specular_reflection=bool(options["sionna_reflection"]),
+                diffuse_reflection=False,
+                refraction=True,
+                diffraction=bool(options["sionna_diffraction"]),
+                seed=SIONNA_SEED,
+            )
+            coefficients, _ = paths.cir(normalize_delays=True, out_type="numpy")
+            # Sionna RT works in single precision; the powers of a link are summed in double.
+            solved[moment] = [
+                found[0]
+                for found in _path_losses_db(
+                    np.asarray(coefficients, dtype=np.complex128),
+                    sources,
+                    receivers,
+                    links,
+                    [[pair] for pair in snapshot],
+                    depth,
+                )
+            ]
+        for link, found in enumerate(solved[moment]):
+            losses[link].append(found)
+    return losses
 
 
 def _place(position: Any) -> list[float]:
@@ -393,14 +438,15 @@ def _path_losses_db(
             f"Sionna RT returned channels for {power.shape[0]} receivers and {power.shape[1]}"
             f" transmitters, not {len(receivers)} and {len(sources)}"
         )
+    where_source, where_receiver = _position_index(sources), _position_index(receivers)
     losses: list[list[float]] = []
     for link, link_places in zip(links, places, strict=True):
         losses.append(
             [
                 _channel_loss_db(
                     power,
-                    _position_index(source, sources),
-                    _position_index(receiver, receivers),
+                    where_source[_key(source)],
+                    where_receiver[_key(receiver)],
                     link,
                     depth,
                 )
@@ -433,19 +479,31 @@ def _one_element(values: npt.NDArray[np.float64], axis: int, what: str) -> npt.N
     return values.reshape(tuple(size for index, size in enumerate(values.shape) if index != axis))
 
 
+#: A position as it is told from another: its three numbers, which are equal exactly where the two
+#: positions are, a negative zero being the same number as a positive one.
+_Place = tuple[float, float, float]
+
+
+def _key(position: Any) -> _Place:
+    """The key of a position, as :data:`_Place` describes."""
+    x, y, z = (float(value) for value in position)
+    return (x, y, z)
+
+
 def _distinct(positions: Any) -> list[npt.NDArray[np.float64]]:
     """The positions among ``positions``, each once, in the order they first come."""
-    seen: list[npt.NDArray[np.float64]] = []
+    seen: dict[_Place, npt.NDArray[np.float64]] = {}
     for position in positions:
-        point = np.asarray(position, dtype=np.float64)
-        if not any(np.array_equal(point, other) for other in seen):
-            seen.append(point)
-    return seen
+        seen.setdefault(_key(position), np.asarray(position, dtype=np.float64))
+    return list(seen.values())
 
 
-def _position_index(position: Any, among: Sequence[npt.NDArray[np.float64]]) -> int:
-    point = np.asarray(position, dtype=np.float64)
-    return next(index for index, other in enumerate(among) if np.array_equal(point, other))
+def _position_index(
+    positions: Sequence[npt.NDArray[np.float64]],
+) -> dict[_Place, int]:
+    """Where each of ``positions`` stands among them, to be read in one step. ``positions`` holds
+    each place once, as :func:`_distinct` gives them."""
+    return {_key(position): index for index, position in enumerate(positions)}
 
 
 def mesh_geometry(obstacle: VenueObstacle) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
