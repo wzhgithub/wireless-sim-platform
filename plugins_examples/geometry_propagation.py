@@ -47,17 +47,29 @@ together — and the compiler refuses a traced link whose copy differs from the 
 or that holds an end still, or moves it by another route, than the node's profile does. A node
 moved in any other way than by ``mob.waypoints.v1`` cannot be traced where it stands.
 
+Bodies out of reach
+-------------------
+Testing a body's own shape is work, and a venue may hold hundreds of bodies where a segment
+reaches a few. So before it, a *broad phase* sets aside the bodies the segment cannot reach: each
+body is held by a box with its walls along the venue's axes, and a segment that misses the box
+crosses nothing of the body. The boxes are met by the ray-AABB kernel
+(:mod:`wsim.compute.kernels.ray_aabb`), all the segments of a trace at once. The bounds are taken
+a little wider than the body, so that no rounding can set aside a body the segment crosses, and
+the broad phase decides nothing by itself: what a segment crosses is always what the bodies' own
+shapes say.
+
 Determinism: the ray caster is a pure function of the geometry and the frequency. It reads no
-clock, draws no random number and uses no accelerator, so the same venue gives the same trace —
-and the same ``sha256`` — on every host. That is what lets it stand in for Sionna RT where that is
-not installed (:mod:`plugins_examples.sionna_rt_adapter`).
+clock and draws no random number. The broad phase may run on a device, but as it only sets bodies
+aside, the same venue gives the same trace — and the same ``sha256`` — on every host. That is what
+lets it stand in for Sionna RT where that is not installed
+(:mod:`plugins_examples.sionna_rt_adapter`).
 """
 
 from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -67,6 +79,8 @@ import numpy.typing as npt
 import pyarrow as pa
 from pydantic import ValidationError
 
+from wsim.compute.backend import ComputeBackend, resolve_backend
+from wsim.compute.kernels import ray_aabb
 from wsim.contracts import (
     CollectedDataAsset,
     DeterministicRng,
@@ -79,6 +93,7 @@ from wsim.contracts import (
     sha256_canonical,
 )
 from wsim.engine_ref.primitives import MobilityModel, build_mobility
+from wsim.gpu_pool.device import NUMPY_BACKEND, ComputeDevice
 from wsim.materializer import IR_SCHEMA_VERSION, ir_arrow_schema
 
 #: ``plugin_id`` of the materializer, for the manifest and the plugin registry.
@@ -100,6 +115,23 @@ DEFAULT_FREQUENCY_HZ = 2.4e9
 MOVING_END_MOBILITY = "mob.waypoints.v1"
 
 _SPEED_OF_LIGHT_MPS = 299_792_458.0
+#: NumPy as a compute backend, taken without asking the host for one. One segment is too small a
+#: batch to be worth a device, and asking would cost more than the segment's whole broad phase.
+_NUMPY = resolve_backend(
+    prefer_cuda=False, device_probe=lambda: ComputeDevice(backend=NUMPY_BACKEND, device="cpu")
+)
+#: The fewest segments and bodies for which the broad phase is worth one call of the ray-AABB
+#: kernel. A call costs about what the exact tests of fifteen boxes cost, so a lone segment
+#: through a few bodies is tested against each of them as it is, which is the quicker way.
+_BROAD_PHASE_FROM_PAIRS = 16
+#: The most segments-and-bodies the broad phase judges at one time, so that its arrays stay small
+#: whatever a venue holds.
+_BROAD_PHASE_PAIRS = 1 << 16
+#: How much wider than a body its bounds are taken, as a share of the largest coordinate at play.
+#: A body's own test works in the frame of its rotation and the broad phase in the venue's, and
+#: the two place a surface differently by a rounding error. A body is never set aside on account
+#: of one: the share is ten million times a rounding error, and a billionth of the coordinate.
+_BROAD_PHASE_MARGIN = 1e-9
 _POSITION = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
 _NAME = {"type": "string", "minLength": 1}
 #: The mobility of a link's end: the parameters of ``mob.waypoints.v1``, as a scenario names them.
@@ -265,11 +297,17 @@ def trace_ray_occlusion(
     *,
     frequency_hz: float = DEFAULT_FREQUENCY_HZ,
     diffraction: bool = True,
+    backend: ComputeBackend | None = None,
 ) -> RayOcclusionResult:
     """Trace the segment from ``p0`` to ``p1`` through ``obstacles``.
 
     ``obstacles`` are the venue's own ``VenueObstacle`` objects, or the same as mappings. The
     diffraction loss is that of a wave at ``frequency_hz``.
+
+    ``backend`` is the compute backend of the broad phase, the call of the ray-AABB kernel that
+    sets aside the bodies the segment cannot reach. Left unset, NumPy computes it: one segment is
+    too small a batch to be worth moving to a device, and the host is not asked what it has. The
+    result is the same on every compute backend, as the broad phase only sets bodies aside.
 
     Raises :class:`~wsim.contracts.errors.SchemaValidationError` for an endpoint that is not
     three finite coordinates, or a frequency that is not a finite positive number: a ray through
@@ -281,15 +319,76 @@ def trace_ray_occlusion(
     bodies = list({body.obstacle_id: body for body in map(_body, obstacles)}.values())
     if not np.any(end - start):
         return RayOcclusionResult(False, (), 0.0)
-    heading = end - start
-    length = float(np.linalg.norm(heading))
+    may_cross = _may_cross(
+        start[None, :], end[None, :], bodies, _NUMPY if backend is None else backend
+    )
+    return _occlusion(
+        start,
+        end - start,
+        bodies,
+        may_cross[0],
+        frequency_hz=frequency_hz,
+        diffraction=diffraction,
+    )
+
+
+def _may_cross(
+    starts: npt.NDArray[np.float64],
+    ends: npt.NDArray[np.float64],
+    bodies: Sequence[_Body],
+    backend: ComputeBackend | None,
+) -> npt.NDArray[np.bool_]:
+    """Which bodies each segment may cross: ``True`` wherever nothing sets the body aside.
+
+    ``starts[r]`` and ``ends[r]`` are the ends of segment ``r``, and the result is ``(R, B)`` for
+    ``B`` bodies. A segment that misses the bounds of a body, widened by ``_BROAD_PHASE_MARGIN``,
+    crosses nothing of the body, and the caster does not test the body's shape for it. This is the
+    broad phase, and it is the ray-AABB kernel that computes it, on ``backend``: the host's compute
+    backend where none is given, asked for only where there is enough to judge.
+
+    Where there is less to judge than one call of the kernel costs, nothing is set aside. Nor is
+    anything where the numbers are too large to take a difference of without overflowing: there
+    the broad phase could not be trusted to set nothing aside that is crossed.
+    """
+    crossed = np.ones((len(starts), len(bodies)), dtype=np.bool_)
+    if len(starts) * len(bodies) < _BROAD_PHASE_FROM_PAIRS:
+        return crossed
+    lower = np.array([body.min_m for body in bodies], dtype=np.float64)
+    upper = np.array([body.max_m for body in bodies], dtype=np.float64)
+    reach = max(float(np.abs(values).max()) for values in (starts, ends, lower, upper))
+    if not math.isfinite(2.0 * reach):  # neither where a number is NaN or infinite
+        return crossed
+    margin = _BROAD_PHASE_MARGIN * reach
+    return ray_aabb.intersect_rays_aabbs(
+        starts,
+        ends,
+        ray_aabb.AabbArrays(lower - margin, upper + margin),
+        chunk_size=max(1, _BROAD_PHASE_PAIRS // len(bodies)),
+        backend=resolve_backend() if backend is None else backend,
+    ).hit
+
+
+def _occlusion(
+    start: npt.NDArray[np.float64],
+    heading: npt.NDArray[np.float64],
+    bodies: Sequence[_Body],
+    may_cross: npt.NDArray[np.bool_],
+    *,
+    frequency_hz: float,
+    diffraction: bool,
+) -> RayOcclusionResult:
+    """What the segment from ``start`` along ``heading`` meets, among the bodies it may cross, and
+    what meeting them costs the wave. The bodies are taken in the order given."""
     crossed = [
-        (body, span) for body in bodies if (span := body.crossing(start, heading)) is not None
+        (body, span)
+        for body, reachable in zip(bodies, may_cross, strict=True)
+        if reachable and (span := body.crossing(start, heading)) is not None
     ]
     if not crossed:
         return RayOcclusionResult(False, (), 0.0)
     penetration = sum(body.attenuation_db for body, _ in crossed)
     wavelength_m = _SPEED_OF_LIGHT_MPS / frequency_hz
+    length = float(np.linalg.norm(heading))
 
     def over_the_top_edge(body: _Body, span: tuple[float, float]) -> float:
         middle = _crossing_middle(span, start, heading)
@@ -372,54 +471,55 @@ def end_moves(link: Mapping[str, Any]) -> bool:
     return any(key in link for key in ("src_mobility", "dst_mobility"))
 
 
-def _traced(
-    link: Mapping[str, Any],
-    times: Sequence[float],
-    bodies: Sequence[_Body],
-    *,
-    frequency_hz: float,
-    diffraction: bool,
-) -> Iterator[tuple[float, float, RayOcclusionResult]]:
-    """``(sim_time_s, distance_m, what the ray met)`` for ``link`` at every sample time.
+def _rays(
+    link: Mapping[str, Any], times: Sequence[float]
+) -> list[tuple[float, npt.NDArray[np.float64], npt.NDArray[np.float64]]]:
+    """Where ``link`` is cast: the sample time, and where its two ends stand then.
 
-    A link whose ends stand still is cast once, and its loss is every sample's. A link an end of
-    which moves is cast again at each sample time, between the places the ends hold at that
-    instant.
+    A link whose ends stand still is cast once, and its loss is every sample's: its one ray is that
+    of the first sample time. A link an end of which moves is cast again at each sample time,
+    between the places the ends hold at that instant.
     """
     source, destination = link_ends(link)
     if not end_moves(link):
-        distance_m, result = _cast(
-            source.position_m, destination.position_m, bodies, frequency_hz, diffraction
-        )
-        return ((value, distance_m, result) for value in times)
-    return (
+        return [(times[0], source.position_m, destination.position_m)] if times else []
+    return [
         (
             value,
-            *_cast(
-                source.where_at(value),
-                destination.where_at(value),
-                bodies,
-                frequency_hz,
-                diffraction,
-            ),
+            _point(source.where_at(value), "src_position_m"),
+            _point(destination.where_at(value), "dst_position_m"),
         )
         for value in times
-    )
+    ]
 
 
 def _cast(
-    source: npt.ArrayLike,
-    destination: npt.ArrayLike,
+    rays: Sequence[tuple[float, npt.NDArray[np.float64], npt.NDArray[np.float64]]],
     bodies: Sequence[_Body],
+    may_cross: npt.NDArray[np.bool_],
+    *,
     frequency_hz: float,
     diffraction: bool,
-) -> tuple[float, RayOcclusionResult]:
-    """The distance between two places, and what the ray between them meets."""
-    start, end = _point(source, "src_position_m"), _point(destination, "dst_position_m")
-    distance_m = float(np.linalg.norm(end - start))
-    return distance_m, trace_ray_occlusion(
-        start, end, bodies, frequency_hz=frequency_hz, diffraction=diffraction
-    )
+) -> list[tuple[float, float, RayOcclusionResult]]:
+    """``(sim_time_s, distance_m, what the ray met)`` for each ray of ``rays``.
+
+    ``may_cross`` gives, one row a ray, which bodies the ray may cross, as the broad phase says.
+    """
+    return [
+        (
+            value,
+            float(np.linalg.norm(end - start)),
+            _occlusion(
+                start,
+                end - start,
+                bodies,
+                reachable,
+                frequency_hz=frequency_hz,
+                diffraction=diffraction,
+            ),
+        )
+        for (value, start, end), reachable in zip(rays, may_cross, strict=True)
+    ]
 
 
 def _point(value: npt.ArrayLike, name: str) -> npt.NDArray[np.float64]:
@@ -482,7 +582,11 @@ def _body(obstacle: VenueObstacle | Mapping[str, Any] | _Body) -> _Body:
 
 @dataclass(frozen=True)
 class _Body:
-    """One obstacle of a venue, in the frame its own rotation gives it."""
+    """One obstacle of a venue, in the frame its own rotation gives it.
+
+    ``min_m`` and ``max_m`` are the corners of the least box, with its walls along the venue's
+    axes, that holds the whole body: the bounds the broad phase sets a segment against.
+    """
 
     obstacle_id: str
     shape: str
@@ -494,6 +598,8 @@ class _Body:
     z_high: float
     top_z: float
     attenuation_db: float
+    min_m: npt.NDArray[np.float64]
+    max_m: npt.NDArray[np.float64]
 
     @classmethod
     def of(cls, obstacle: VenueObstacle) -> _Body:
@@ -513,15 +619,25 @@ class _Body:
                 float(centre[2] + 2.0 * half[2]),
                 float(centre[2] + 2.0 * half[2]),
             )
+            # The footprint is in the venue's own plane, so its reach is the body's.
+            assert footprint is not None  # a polygon has its footprint, as the contract holds
+            lower = np.array([footprint[:, 0].min(), footprint[:, 1].min(), low])
+            upper = np.array([footprint[:, 0].max(), footprint[:, 1].max(), high])
         else:
             low, high = float(centre[2] - half[2]), float(centre[2] + half[2])
             reach = np.abs(turn[2]) @ half  # how far the turned body reaches above its centre
+            # How far the turned body reaches from its centre on each axis of the venue.
+            spread = np.abs(turn) @ half
             if obstacle.shape == "cylinder":
                 radius = float(min(half[0], half[1]))
                 reach = abs(float(turn[2, 2])) * float(half[2]) + radius * math.hypot(
                     float(turn[2, 0]), float(turn[2, 1])
                 )
+                # The axis of the cylinder reaches ``half[2]`` along the turn's third column, and
+                # its disc of ``radius`` reaches along a unit vector of the other two columns.
+                spread = np.abs(turn[:, 2]) * half[2] + radius * np.hypot(turn[:, 0], turn[:, 1])
             top = float(centre[2] + reach)
+            lower, upper = centre - spread, centre + spread
         return cls(
             obstacle_id=obstacle.obstacle_id,
             shape=str(obstacle.shape),
@@ -533,6 +649,8 @@ class _Body:
             z_high=high,
             top_z=top,
             attenuation_db=float(obstacle.attenuation_db),
+            min_m=lower,
+            max_m=upper,
         )
 
     def crossing(
@@ -687,10 +805,17 @@ class GeometryPropagationMaterializer:
     def materialize_into(
         self, params: dict[str, Any], out_dir: Path, **metadata: str
     ) -> tuple[MaterializedIrKind, Path, str]:
-        """Materialize ``params`` and stamp ``metadata`` into the file beside the method's name."""
+        """Materialize ``params`` and stamp ``metadata`` into the file beside the method's name.
+
+        The broad phase of the trace, which judges every ray against every body in one call, runs
+        on the host's compute backend.
+        """
         options = {**DEFAULTS, **params}
         frequency_hz = _frequency(params["frequency_hz"])
-        bodies = [_body(obstacle) for obstacle in options["obstacles"]]
+        # A body named twice is one body, and is crossed once, as for a lone ray.
+        bodies = list(
+            {body.obstacle_id: body for body in map(_body, options["obstacles"])}.values()
+        )
         diffraction = bool(options["diffraction"])
         times = [
             _finite(value, "sample_times_s", at_least=0.0) for value in params["sample_times_s"]
@@ -702,13 +827,32 @@ class GeometryPropagationMaterializer:
             exponent = _finite(options["exponent"], "exponent")
             if not 1.0 <= exponent <= 6.0:
                 raise _refused("exponent", exponent, "must lie between 1 and 6")
+        rays = [_rays(link, times) for link in params["links"]]
+        may_cross = _may_cross(
+            np.array([start for link_rays in rays for _, start, _ in link_rays]).reshape(-1, 3),
+            np.array([end for link_rays in rays for _, _, end in link_rays]).reshape(-1, 3),
+            bodies,
+            None,
+        )
         schema = ir_arrow_schema(MaterializedIrKind.CHANNEL_TRACE_TENSOR)
         columns: dict[str, list[Any]] = {name: [] for name in schema.names}
         occluded: dict[str, dict[str, Any]] = {}
-        for link in params["links"]:
-            for value, distance_m, result in _traced(
-                link, times, bodies, frequency_hz=frequency_hz, diffraction=diffraction
-            ):
+        first = 0
+        for link, link_rays in zip(params["links"], rays, strict=True):
+            may_reach = may_cross[first : first + len(link_rays)]
+            first += len(link_rays)
+            found = _cast(
+                link_rays,
+                bodies,
+                may_reach,
+                frequency_hz=frequency_hz,
+                diffraction=diffraction,
+            )
+            if found and not end_moves(link):
+                # A link whose ends stand still is cast once, and its loss is every sample's.
+                _, distance_m, result = found[0]
+                found = [(value, distance_m, result) for value in times]
+            for value, distance_m, result in found:
                 base_db = _base_loss_db(
                     max(distance_m, float(options["reference_distance_m"])), options
                 )
