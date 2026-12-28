@@ -59,6 +59,7 @@ from wsim.cli.common import (
     register_remote_presets,
 )
 from wsim.cli.gateway import gateway_app
+from wsim.cli.gpu_bench import gpu_bench_command
 from wsim.contracts import (
     DataAssetKind,
     ResourceNotFoundError,
@@ -355,6 +356,11 @@ def experiment(
         )
     emit({"job": job, **produced}, json_output, lambda: describe_job(job))
     exit_unless_accepted(job.status)
+
+
+# The command is written in its own module, beside the kernels it runs; this is its name on the
+# command line.
+app.command("gpu-bench")(gpu_bench_command)
 
 
 # ---------------------------------------------------------------------------
