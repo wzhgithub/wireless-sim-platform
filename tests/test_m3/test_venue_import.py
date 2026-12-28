@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import math
+import sys
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
@@ -930,6 +932,62 @@ def test_a_number_too_large_to_be_a_number_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
+    ("properties", "datum"),
+    [
+        ({"building:levels": 1e308}, "relative_to_ground"),
+        ({"building:levels": 1e308}, "amsl"),
+        ({"height": 1e308, "ele": -1e308}, "amsl"),
+        ({"building:levels": 2.9e307, "ele": 1e308}, "amsl"),
+    ],
+    ids=[
+        "storeys-overflow",
+        "storeys-overflow-above-sea",
+        "roof-above-a-sunken-ground-overflows",
+        "roof-above-a-high-ground-overflows",
+    ],
+)
+def test_a_height_that_overflows_a_number_is_refused_as_a_height(
+    properties: dict[str, object], datum: Any
+) -> None:
+    """A number of storeys can multiply up to more than any number holds, and a roof far
+    above its ground can add up to one. Such a height was once left to the venue's own
+    validation, which answered with its own error instead of the importer's."""
+    raw = collection(feature("Polygon", [square()], properties))
+
+    refused(lambda: import_document(raw, height_datum=datum), "invalid_height")
+
+
+def test_a_number_of_storeys_that_overflows_is_refused_in_osm_xml_too() -> None:
+    nodes, refs = square_nodes()
+    towering = way(1, refs, {"building": "yes", "building:levels": "6" + "0" * 307})
+
+    refused(lambda: import_osm_document(osm(nodes, towering)), "invalid_height")
+
+
+@pytest.mark.parametrize(
+    "height",
+    [1.79e308, sys.float_info.max],
+    ids=["near-the-largest-number", "the-largest-number"],
+)
+def test_the_largest_finite_height_is_taken_and_keeps_the_roof_and_the_bounds_finite(
+    height: float,
+) -> None:
+    """No upper limit is set on a height: a finite one above zero is taken, however large.
+
+    A body measured from the ground stands on the ground, so its roof is its height and
+    nothing more. The bounds end ten metres above the roof, an addition far too small to
+    change a number of that size, so they stay finite as well."""
+    venue = import_document(collection(feature("Polygon", [square()], {"height": height})))
+    obstacle = venue.obstacles[0]
+
+    assert obstacle.position_m[2] == 0.0
+    assert obstacle.size_m[2] == height
+    assert math.isfinite(obstacle.position_m[2] + obstacle.size_m[2])
+    assert venue.bounds_m[4:] == (0.0, height)
+    assert all(math.isfinite(value) for value in venue.bounds_m)
+
+
+@pytest.mark.parametrize(
     "options",
     [
         {"venue_id": ""},
@@ -1239,6 +1297,74 @@ def test_bytes_that_are_not_utf8_never_reach_the_xml_parser() -> None:
     refused(lambda: import_osm_document(document.encode("utf-16")), "not_utf8")
     refused(lambda: import_osm_document(b"<osm>\xff</osm>"), "not_utf8")
     refused(lambda: import_osm_document(cast("str | bytes", None)), "invalid_source_type")
+
+
+def utf16_without_mark(encoding: str) -> bytes:
+    """An OSM document in UTF-16 with no byte order mark.
+
+    It declares an entity and names it in a tag, so that a parser allowed to expand it would
+    import a body called ``INJECTED``.
+    """
+    nodes, refs = square_nodes()
+    named = way(1, refs, {"building": "yes", "name": "&xxe;"})
+    body = osm(nodes, named).removeprefix('<?xml version="1.0" encoding="UTF-8"?>')
+    declared = '<!DOCTYPE osm [<!ENTITY xxe "INJECTED">]>' + body
+    return ('<?xml version="1.0" encoding="utf-16"?>' + declared).encode(encoding)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_a_utf16_document_without_its_mark_is_refused_before_its_entity_is_expanded(
+    encoding: str,
+) -> None:
+    """Every byte of such a document is below 128, so it decodes as UTF-8 with a null byte
+    between two letters, and the look for a declaration finds none. A parser given the bytes
+    reads them as UTF-16 all the same and expands the entity, which is what the importer once
+    did."""
+    raw = utf16_without_mark(encoding)
+
+    assert b"\x00" in raw
+    assert "<!DOCTYPE" not in raw.decode("utf-8").upper()
+    refused(lambda: import_osm_document(raw), "null_byte_forbidden")
+    refused(lambda: import_any(raw), "null_byte_forbidden")
+
+
+def test_a_document_that_holds_a_null_byte_is_refused() -> None:
+    """A null byte is not text. It is refused before anything else is made of the document."""
+    nodes, refs = square_nodes()
+    document = osm(nodes, way(1, refs, {"building": "yes"}))
+    stray = document.replace("</osm>", "\x00</osm>")
+
+    assert import_osm_document(document).obstacles[0].shape == "polygon"
+    refused(lambda: import_osm_document(stray), "null_byte_forbidden")
+    refused(lambda: import_osm_document(stray.encode("utf-8")), "null_byte_forbidden")
+    refused(lambda: import_document("\x00" + collection()), "null_byte_forbidden")
+
+
+def test_the_parser_is_given_the_text_that_was_looked_at_and_never_the_bytes() -> None:
+    """What a document says of its encoding no longer decides how it is read. Given the
+    bytes, the parser read this one as the Latin-1 it declares itself to be, and the name
+    came out garbled; given the text, decoded as UTF-8 and looked at, it is the name."""
+    nodes, refs = square_nodes()
+    library = way(1, refs, {"building": "yes", "name": "图书馆"})
+    body = osm(nodes, library).removeprefix('<?xml version="1.0" encoding="UTF-8"?>')
+    declared = '<?xml version="1.0" encoding="ISO-8859-1"?>' + body
+
+    assert import_osm_document(declared).obstacles[0].name == "图书馆"
+    assert import_osm_document(declared.encode("utf-8")).obstacles[0].name == "图书馆"
+
+
+def test_a_parser_that_will_not_read_a_declaration_is_answered_with_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A version of Python may refuse to parse text that declares an encoding. The caller is
+    answered with a refusal either way, and never with the parser's own error."""
+
+    def refuses(text: str) -> None:
+        raise ValueError("Unicode strings with encoding declaration are not supported")
+
+    monkeypatch.setattr(ET, "fromstring", refuses)
+
+    refused(lambda: import_osm_document(A_CAMPUS_OSM), "not_utf8")
 
 
 @pytest.mark.parametrize(

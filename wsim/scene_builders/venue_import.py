@@ -27,12 +27,13 @@ at the one and its top at their sum. A body whose height is measured from the gr
 has ``position_m[2] == 0.0`` and spans heights from nothing to its own.
 
 Every refusal is a :class:`~wsim.contracts.SchemaValidationError`, which answers 400, whose
-``details`` name a ``reason``. Refused are a document that is too large, not UTF-8, not
-strict JSON, malformed, not of its format, or without a body and a road in it; an XML document
-that declares a doctype or an entity, so that no external entity is ever opened and no entity
-is ever expanded; a coordinate outside the world; a height or an attenuation that makes no
-sense; and more obstacles, routes or corners than the limits allow. A feature of another
-geometry, one that covers no ground, or one that goes nowhere is passed over in silence.
+``details`` name a ``reason``. Refused are a document that is too large, not UTF-8, that holds
+a null byte, not strict JSON, malformed, not of its format, or without a body and a road in
+it; an XML document that declares a doctype or an entity, so that no external entity is ever
+opened and no entity is ever expanded; a coordinate outside the world; a height or an
+attenuation that makes no sense; and more obstacles, routes or corners than the limits allow.
+A feature of another geometry, one that covers no ground, or one that goes nowhere is passed
+over in silence.
 """
 
 from __future__ import annotations
@@ -209,9 +210,14 @@ def _too_large() -> SchemaValidationError:
 def _source(raw: object) -> tuple[str, bytes]:
     """A document as UTF-8 text without its byte order mark, and the bytes of that text.
 
-    The bytes are what is digested and what the XML parser reads. The look for a doctype or
-    an entity is made in the text, so that what is looked at and what is parsed are one and
-    the same, whatever encoding the caller's bytes arrived in.
+    The bytes are only digested. The XML parser is given the text, and so is the look for a
+    doctype or an entity, so that what is looked at and what is parsed are one and the same.
+    The bytes as they arrived are never parsed: a parser would read them in whatever encoding
+    it found in them, and so might read another document than the one that was looked at.
+
+    A null byte is refused here. Every byte of a document written in UTF-16 without its byte
+    order mark is valid UTF-8 as well, so such a document is read as UTF-8 with a null byte
+    between two of its letters, where no declaration can be recognised.
     """
     if isinstance(raw, str):
         if len(raw) > MAX_IMPORT_BYTES:
@@ -229,9 +235,16 @@ def _source(raw: object) -> tuple[str, bytes]:
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
     try:
-        return data.decode("utf-8"), data
+        text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise _refused("not_utf8", "a document is UTF-8 text") from None
+    if "\x00" in text:
+        raise _refused(
+            "null_byte_forbidden",
+            "a document holds no null byte, as one written in UTF-16 without its byte order"
+            " mark does when it is read as UTF-8",
+        )
+    return text, data
 
 
 def _said(properties: Mapping[str, object], *keys: str) -> object | None:
@@ -442,7 +455,7 @@ def _placed(node: ET.Element[str]) -> LonLat | None:
     )
 
 
-def _read_osm(text: str, data: bytes) -> tuple[list[_Feature], list[_Feature]]:
+def _read_osm(text: str) -> tuple[list[_Feature], list[_Feature]]:
     """The bodies and the roads of an OSM XML document.
 
     A closed way tagged ``building``, unless the tag says ``no``, is a body. A way tagged
@@ -453,9 +466,14 @@ def _read_osm(text: str, data: bytes) -> tuple[list[_Feature], list[_Feature]]:
 
     A document that declares a doctype or an entity is refused before any of it is parsed. An
     external entity would be opened wherever it points, and an entity made of other entities
-    grows without end. The look is made in the whole of the text, in either case, and in the
-    text that is then parsed: in the bytes of another encoding no letter of the declaration
-    would follow another.
+    grows without end.
+
+    The look for a declaration is made in the whole of the text, and the parser is then given
+    that same text and never the bytes. Asked for bytes, a parser reads them in the encoding
+    it finds in them: in a document written in UTF-16 without its byte order mark it would
+    read UTF-16, where the text read as UTF-8 shows a null byte between two letters and no
+    declaration. Given the bytes, it would expand what was declared while the look had found
+    nothing. Such a document is refused before that, by :func:`_source`, for its null bytes.
     """
     upper = text.upper()
     if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
@@ -463,9 +481,13 @@ def _read_osm(text: str, data: bytes) -> tuple[list[_Feature], list[_Feature]]:
             "xml_entity_forbidden", "an OSM XML document declares no doctype and no entity"
         )
     try:
-        root = ET.fromstring(data)
+        root = ET.fromstring(text)
     except ET.ParseError:
         raise _refused("malformed_xml", "the document is not well-formed XML") from None
+    except ValueError:
+        # A version of Python may decline to parse text that declares an encoding. The text
+        # was decoded as UTF-8 whatever the declaration says, so it is not read at all.
+        raise _refused("not_utf8", "a document is UTF-8 text") from None
     if root.tag != "osm":
         raise _refused("not_osm_xml", "an OSM XML document has osm as its root element")
     nodes: dict[str, LonLat] = {}
@@ -564,7 +586,12 @@ def _raised(properties: Mapping[str, object], caller: _Caller) -> tuple[float, f
     A feature that says how tall it is, in ``height`` or ``building:height``, is taken at its
     word. One that says only how many storeys it has, in ``building:levels`` or ``levels``, is
     given :data:`_LEVEL_HEIGHT_M` for each. One that says neither is given the default height
-    the caller named. A height that is not a number of metres above zero is refused.
+    the caller named.
+
+    A height that is not a number of metres above zero is refused, and so is one that
+    overflows: a number of storeys that multiplies up to more than any number holds, or a
+    roof that adds up to one above the ground it stands on. The venue's bounds end at that
+    roof, with a clearance of metres above it.
     """
     base = 0.0
     above_sea = caller.height_datum == "amsl"
@@ -583,8 +610,15 @@ def _raised(properties: Mapping[str, object], caller: _Caller) -> tuple[float, f
     else:
         metres = _quantity(height, _METRES, "the height", "invalid_height")
         rise = metres - base if above_sea else metres
-    if not rise > 0.0:
-        raise _refused("invalid_height", "a body rises from its base by more than nothing")
+    # The roof is where the venue's bounds end. The clearance above them is ten metres, far
+    # too little to carry a finite roof over into an infinity, so a finite roof keeps them
+    # finite. No other limit is set on a height.
+    roof = base + rise
+    if not math.isfinite(rise) or rise <= 0.0 or not math.isfinite(roof):
+        raise _refused(
+            "invalid_height",
+            "a body rises from its base by a finite height above zero, to a finite roof",
+        )
     return base, rise
 
 
@@ -822,7 +856,7 @@ def import_osm_venue(
     """
     caller = _caller(venue_id, name, version, kind, seed, origin, default_height_m, height_datum)
     text, data = _source(raw)
-    bodies, roads = _read_osm(text, data)
+    bodies, roads = _read_osm(text)
     return _venue(bodies, roads, caller, "OSM XML", data)
 
 
@@ -859,5 +893,5 @@ def import_venue(
     if told == "geojson":
         bodies, roads = _read_geojson(text)
         return _venue(bodies, roads, caller, "GeoJSON", data)
-    bodies, roads = _read_osm(text, data)
+    bodies, roads = _read_osm(text)
     return _venue(bodies, roads, caller, "OSM XML", data)
