@@ -849,6 +849,8 @@ def test_over_http_the_command_serves_the_gateway_with_mcp_mounted(
             "8443",
             "--log-level",
             "debug",
+            "--max-response-bytes",
+            "4096",
         ],
     )
 
@@ -867,6 +869,26 @@ def test_over_http_the_command_serves_the_gateway_with_mcp_mounted(
             assert response.status_code == 401
         headers = {"Authorization": f"Bearer {token}"}
         session_id = open_session(client, headers)
+        limited = client.post(
+            "/mcp",
+            json=message(
+                "tools/call",
+                req_id=2,
+                params={"name": "list_primitives", "arguments": {"include_schemas": True}},
+            ),
+            headers=with_session(headers, session_id),
+        )
+        assert limited.status_code == 200
+        limited_payload = limited.json()["result"]["structuredContent"]
+        assert limited_payload["truncated"] is True
+        assert (
+            len(
+                json.dumps(limited_payload, ensure_ascii=False, separators=(",", ":")).encode(
+                    "utf-8"
+                )
+            )
+            <= 4096
+        )
         asked = client.get("/mcp", headers=headers)
         assert asked.status_code == 405 and asked.headers["allow"] == "POST, DELETE"
         ended = client.delete("/mcp", headers=with_session(headers, session_id))

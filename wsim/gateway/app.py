@@ -264,6 +264,7 @@ def create_gateway_app(
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     lena_config: LenaBackendConfig | None = None,
     lena_engine_factory: Callable[[], Any] | None = None,
+    mcp_max_response_bytes: int | None = None,
 ) -> FastAPI:
     """Build the Remote Job Gateway application.
 
@@ -336,7 +337,12 @@ def create_gateway_app(
     # module, a process that entered the package through the tools would find it half-built.
     from wsim.mcp.transport_http import mcp_router
 
-    app.include_router(mcp_router(service, resolve_user=resolve_user, bearer_token=_bearer_token))
+    mcp_options: dict[str, Any] = {}
+    if mcp_max_response_bytes is not None:
+        mcp_options["max_response_bytes"] = mcp_max_response_bytes
+    app.include_router(
+        mcp_router(service, resolve_user=resolve_user, bearer_token=_bearer_token, **mcp_options)
+    )
     _guard_documentation(app, service)
     add_security_headers(app)
     app.add_middleware(

@@ -138,6 +138,7 @@ def serve(
             gpu_worker_slots=gpu_worker_slots,
             max_job_workers=max_job_workers,
             log_level=log_level,
+            max_response_bytes=max_response_bytes,
         )
         return
 
@@ -168,6 +169,7 @@ def serve_over_http(
     gpu_worker_slots: int,
     max_job_workers: int,
     log_level: str,
+    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
 ) -> None:
     """Run the Remote Job Gateway on ``root`` — with the MCP server at ``/mcp`` — until Ctrl-C.
 
@@ -181,7 +183,10 @@ def serve_over_http(
         names=generated_names(),
     )
     application = create_gateway_app(
-        root, gpu_worker_slots=gpu_worker_slots, max_job_workers=max_job_workers
+        root,
+        gpu_worker_slots=gpu_worker_slots,
+        max_job_workers=max_job_workers,
+        mcp_max_response_bytes=max_response_bytes,
     )
     serve_gateway(
         application,
