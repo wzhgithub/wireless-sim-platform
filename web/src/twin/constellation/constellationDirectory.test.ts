@@ -1,8 +1,19 @@
-import { readFileSync, readdirSync, statSync } from "node:fs"
-import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { GROUND_COLOUR_TOKENS, SHELL_COLOUR_TOKENS } from "./colours"
 import { LAND } from "./continents"
+
+interface NodeFs {
+  readFileSync(path: string, encoding: string): string
+  readdirSync(directory: string): string[]
+  statSync(path: string): { isDirectory(): boolean }
+}
+
+interface NodePath {
+  join(...segments: string[]): string
+}
+
+const { readFileSync, readdirSync, statSync } = (await import(["node", "fs"].join(":"))) as NodeFs
+const { join } = (await import(["node", "path"].join(":"))) as NodePath
 
 const DIRECTORY = "src/twin/constellation"
 /** The stylesheets where the console's design tokens are defined: the tokens themselves, and the

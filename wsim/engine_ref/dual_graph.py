@@ -72,13 +72,24 @@ class LogicalLinkGraph:
         self._outgoing: dict[str, list[LogicalLink]] = {}
         self._by_source: dict[InterfaceKey, list[LogicalLink]] = {}
         self._by_target: dict[InterfaceKey, list[LogicalLink]] = {}
+        adjacent: dict[str, dict[str, None]] = {}
         for link in ordered:
             self._outgoing.setdefault(link.src_node_id, []).append(link)
             self._by_source.setdefault(link.source, []).append(link)
             self._by_target.setdefault(link.target, []).append(link)
+            adjacent.setdefault(link.src_node_id, {})[link.dst_node_id] = None
+            if link.dst_node_id != link.src_node_id:
+                adjacent.setdefault(link.dst_node_id, {})[link.src_node_id] = None
+        self._adjacent_by_node: dict[str, tuple[str, ...]] = {
+            node_id: tuple(peers) for node_id, peers in adjacent.items()
+        }
         self._routes: dict[bool, dict[RouteKey, LogicalLink]] = {}
         self._dirty = True
         self.recomputations = 0
+
+    def adjacent_nodes(self, node_id: str) -> tuple[str, ...]:
+        """Peer nodes linked to ``node_id`` in either direction, in first-seen ``link_id`` order."""
+        return self._adjacent_by_node.get(node_id, ())
 
     @property
     def node_ids(self) -> tuple[str, ...]:
@@ -159,7 +170,7 @@ class LogicalLinkGraph:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CouplingEdge:
     """A physical coupling from a transmitting Radio Interface into a receiving one.
 
@@ -229,6 +240,7 @@ class InterferenceCouplingGraph:
 
     _into: dict[str, dict[str, CouplingEdge]] = field(default_factory=dict)
     _out_of: dict[str, dict[str, CouplingEdge]] = field(default_factory=dict)
+    _into_sorted: dict[str, tuple[CouplingEdge, ...]] = field(default_factory=dict, repr=False)
     evaluations: int = 0
     """Candidate pairs evaluated since the graph was created (full rebuilds and refreshes)."""
 
@@ -246,7 +258,15 @@ class InterferenceCouplingGraph:
 
     def edges_into(self, dst_id: str) -> tuple[CouplingEdge, ...]:
         """Couplings whose receiver is ``dst_id``, ordered by transmitter id."""
-        return tuple(self._into[dst_id][src_id] for src_id in sorted(self._into.get(dst_id, {})))
+        cached = self._into_sorted.get(dst_id)
+        if cached is not None:
+            return cached
+        incoming = self._into.get(dst_id)
+        if not incoming:
+            return ()
+        ordered = tuple(incoming[src_id] for src_id in sorted(incoming))
+        self._into_sorted[dst_id] = ordered
+        return ordered
 
     def edge(self, src_id: str, dst_id: str) -> CouplingEdge | None:
         return self._into.get(dst_id, {}).get(src_id)
@@ -259,9 +279,34 @@ class InterferenceCouplingGraph:
         before = self._keys()
         self._into.clear()
         self._out_of.clear()
+        self._into_sorted.clear()
         src_indices, dst_indices = np.nonzero(_keep_mask(snapshot, policy))
-        for src, dst in zip(src_indices, dst_indices, strict=True):
-            self._insert(_edge_at(snapshot, int(src), int(dst)))
+        if len(src_indices):
+            ids = snapshot.ids
+            into = self._into
+            out_of = self._out_of
+            for src, dst, coupling_db, rx_gain_db, low_hz, high_hz in zip(
+                src_indices.tolist(),
+                dst_indices.tolist(),
+                snapshot.coupling_db[src_indices, dst_indices].tolist(),
+                snapshot.rx_gain_db[src_indices, dst_indices].tolist(),
+                snapshot.low_hz[src_indices, dst_indices].tolist(),
+                snapshot.high_hz[src_indices, dst_indices].tolist(),
+                strict=True,
+            ):
+                src_id = ids[src]
+                dst_id = ids[dst]
+                edge = CouplingEdge(src_id, dst_id, coupling_db, rx_gain_db, low_hz, high_hz)
+                bucket_in = into.get(dst_id)
+                if bucket_in is None:
+                    into[dst_id] = {src_id: edge}
+                else:
+                    bucket_in[src_id] = edge
+                bucket_out = out_of.get(src_id)
+                if bucket_out is None:
+                    out_of[src_id] = {dst_id: edge}
+                else:
+                    bucket_out[dst_id] = edge
         count = len(snapshot.ids)
         self.evaluations += count * count
         return self._delta(before, pairs_evaluated=count * count)
@@ -284,10 +329,23 @@ class InterferenceCouplingGraph:
         keep = _keep_mask(snapshot, policy, rows=selection)
         keep |= _keep_mask(snapshot, policy, columns=selection)
         kept: dict[tuple[str, str], CouplingEdge] = {}
-        for src_index, dst_index in ((int(s), int(d)) for s, d in np.argwhere(keep)):
-            kept[(snapshot.ids[src_index], snapshot.ids[dst_index])] = _edge_at(
-                snapshot, src_index, dst_index
-            )
+        src_indices, dst_indices = np.nonzero(keep)
+        if len(src_indices):
+            ids = snapshot.ids
+            for src, dst, coupling_db, rx_gain_db, low_hz, high_hz in zip(
+                src_indices.tolist(),
+                dst_indices.tolist(),
+                snapshot.coupling_db[src_indices, dst_indices].tolist(),
+                snapshot.rx_gain_db[src_indices, dst_indices].tolist(),
+                snapshot.low_hz[src_indices, dst_indices].tolist(),
+                snapshot.high_hz[src_indices, dst_indices].tolist(),
+                strict=True,
+            ):
+                src_id = ids[src]
+                dst_id = ids[dst]
+                kept[(src_id, dst_id)] = CouplingEdge(
+                    src_id, dst_id, coupling_db, rx_gain_db, low_hz, high_hz
+                )
         for key in before - kept.keys():
             self._remove(*key)
         for key, edge in kept.items():
@@ -312,16 +370,19 @@ class InterferenceCouplingGraph:
         """
         self._into.clear()
         self._out_of.clear()
+        self._into_sorted.clear()
         for edge in edges:
             self._insert(edge)
 
     def _insert(self, edge: CouplingEdge) -> None:
         self._into.setdefault(edge.dst_id, {})[edge.src_id] = edge
         self._out_of.setdefault(edge.src_id, {})[edge.dst_id] = edge
+        self._into_sorted.pop(edge.dst_id, None)
 
     def _remove(self, src_id: str, dst_id: str) -> None:
         self._into.get(dst_id, {}).pop(src_id, None)
         self._out_of.get(src_id, {}).pop(dst_id, None)
+        self._into_sorted.pop(dst_id, None)
 
     def _keys(self) -> set[tuple[str, str]]:
         return {(src_id, dst_id) for dst_id, edges in self._into.items() for src_id in edges}
@@ -386,14 +447,3 @@ def _passes(
     if policy.max_distance_m is not None:
         keep &= snapshot.distance_m[tx_rows, rx_columns] <= policy.max_distance_m
     return np.asarray(keep, dtype=np.bool_)
-
-
-def _edge_at(snapshot: CouplingSnapshot, src: int, dst: int) -> CouplingEdge:
-    return CouplingEdge(
-        src_id=snapshot.ids[src],
-        dst_id=snapshot.ids[dst],
-        coupling_db=float(snapshot.coupling_db[src, dst]),
-        rx_gain_db=float(snapshot.rx_gain_db[src, dst]),
-        low_hz=float(snapshot.low_hz[src, dst]),
-        high_hz=float(snapshot.high_hz[src, dst]),
-    )

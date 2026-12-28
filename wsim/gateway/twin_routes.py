@@ -452,10 +452,11 @@ def twin_router(
         from_idx: int = Query(default=0, ge=0),
         limit: int = Query(default=50, ge=1, le=500),
         window_ms: int | None = Query(default=None, ge=1, le=MAX_WINDOW_MS),
-    ) -> PlaybackFramesPage:
-        return analyses.playback_frames(
+    ) -> Response:
+        page = analyses.playback_frames(
             actor, run_id, from_idx=from_idx, limit=limit, window_ms=window_ms
         )
+        return Response(content=page.model_dump_json(), media_type="application/json")
 
     @router.get(
         "/runs/{run_id}/playback/detail",

@@ -602,31 +602,68 @@ def _top_of(obstacle: VenueObstacle) -> float:
     return base + obstacle.size_m[2]
 
 
+def _blocks_box(
+    start: Position,
+    end: Position,
+    top: float,
+    min_x: float,
+    min_y: float,
+    max_x: float,
+    max_y: float,
+) -> bool:
+    """Whether the straight path from ``start`` to ``end`` passes through an obstacle box."""
+    if (start[2] if start[2] < end[2] else end[2]) >= top:
+        return False
+    sx, sy = start[0], start[1]
+    dx, dy = end[0] - sx, end[1] - sy
+    enter, leave = 0.0, 1.0
+    if dx == 0.0:
+        if sx < min_x or sx > max_x:
+            return False
+    elif dx > 0.0:
+        w = (min_x - sx) / dx
+        if w > enter:
+            enter = w
+        w = (max_x - sx) / dx
+        if w < leave:
+            leave = w
+    else:
+        w = (max_x - sx) / dx
+        if w > enter:
+            enter = w
+        w = (min_x - sx) / dx
+        if w < leave:
+            leave = w
+    if enter > leave:
+        return False
+    if dy == 0.0:
+        return min_y <= sy <= max_y
+    if dy > 0.0:
+        w = (min_y - sy) / dy
+        if w > enter:
+            enter = w
+        w = (max_y - sy) / dy
+        if w < leave:
+            leave = w
+    else:
+        w = (max_y - sy) / dy
+        if w > enter:
+            enter = w
+        w = (min_y - sy) / dy
+        if w < leave:
+            leave = w
+    return enter <= leave
+
+
+_BODY_BOXES: tuple[tuple[str, float, float, float, float, float, float], ...] = tuple(
+    (obstacle.obstacle_id, obstacle.attenuation_db, _top_of(obstacle), *_ground_rectangle(obstacle))
+    for obstacle in _BODIES
+)
+
+
 def _blocks(start: Position, end: Position, obstacle: VenueObstacle) -> bool:
     """Whether the straight path from ``start`` to ``end`` passes through ``obstacle``."""
-    if min(start[2], end[2]) >= _top_of(obstacle):
-        return False
-    min_x, min_y, max_x, max_y = _ground_rectangle(obstacle)
-    dx, dy = end[0] - start[0], end[1] - start[1]
-    enter, leave = 0.0, 1.0
-    for direction, distance in (
-        (-dx, start[0] - min_x),
-        (dx, max_x - start[0]),
-        (-dy, start[1] - min_y),
-        (dy, max_y - start[1]),
-    ):
-        if direction == 0:
-            if distance < 0:
-                return False
-            continue
-        where = distance / direction
-        if direction < 0:
-            enter = max(enter, where)
-        else:
-            leave = min(leave, where)
-        if enter > leave:
-            return False
-    return True
+    return _blocks_box(start, end, _top_of(obstacle), *_ground_rectangle(obstacle))
 
 
 def _reference_signal_dbm(
@@ -638,13 +675,21 @@ def _reference_signal_dbm(
     indoors than it would in free space, and loses again behind every body between the two. A
     small ripple stands in for the standing waves a real room has.
     """
-    distance_m = max(math.dist(BRANCHES[branch_id], point), 1.0)
+    branch_pos = BRANCHES[branch_id]
+    distance_m = max(math.dist(branch_pos, point), 1.0)
     loss_db = _free_space_loss_db(frequency_hz) + INDOOR_PATH_LOSS_EXPONENT * 10.0 * math.log10(
         distance_m
     )
-    for obstacle in _BODIES:
-        if obstacle.obstacle_id not in without and _blocks(BRANCHES[branch_id], point, obstacle):
-            loss_db += obstacle.attenuation_db
+    if without:
+        for obstacle_id, attenuation_db, top, min_x, min_y, max_x, max_y in _BODY_BOXES:
+            if obstacle_id not in without and _blocks_box(
+                branch_pos, point, top, min_x, min_y, max_x, max_y
+            ):
+                loss_db += attenuation_db
+    else:
+        for _, attenuation_db, top, min_x, min_y, max_x, max_y in _BODY_BOXES:
+            if _blocks_box(branch_pos, point, top, min_x, min_y, max_x, max_y):
+                loss_db += attenuation_db
     x, y, _ = point
     ripple_db = 1.2 * math.sin(2.1 * x + 0.7 * y) * math.cos(1.3 * y)
     return snap(BRANCH_TX_POWER_DBM - loss_db + ripple_db, 2)

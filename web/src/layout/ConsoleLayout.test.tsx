@@ -50,7 +50,7 @@ function renderLayout(gateway: FakeGateway, initialPath: string): void {
   )
 }
 
-const EVERY_PAGE = ["数字孪生工作区", "场景", "试验", "作业", "实测数据", "计算主机", "访问令牌", "审计记录", "用户"]
+const EVERY_PAGE = ["数字孪生工作区", "星座视图", "场景", "试验", "作业", "实测数据", "计算主机", "访问令牌", "审计记录", "用户"]
 
 /** The bar above the page, by the name it gives itself; it holds the way to the page, or a page's own lines. */
 function theBar(): HTMLElement {
@@ -107,7 +107,7 @@ describe("the console's layout", () => {
     renderLayout(new FakeGateway(fakeUser()), "/jobs")
     const navigation = await screen.findByRole("navigation", { name: "控制台页面" })
 
-    for (const title of ["数字孪生工作区", "场景", "试验", "作业", "实测数据", "计算主机", "访问令牌"]) {
+    for (const title of ["数字孪生工作区", "星座视图", "场景", "试验", "作业", "实测数据", "计算主机", "访问令牌"]) {
       expect(new Map(
         Array.from(navigation.querySelectorAll("a")).map((link) => [link.textContent, link]),
       ).get(title)).toBeDefined()
@@ -234,7 +234,7 @@ describe("the Digital Twin in the console's layout", () => {
     const navigation = await screen.findByRole("navigation", { name: "控制台页面" })
 
     expect(groupsOf(navigation)).toEqual([
-      { label: "仿真", links: ["数字孪生工作区"] },
+      { label: "仿真", links: ["数字孪生工作区", "星座视图"] },
       { label: "平台", links: ["场景", "试验", "作业", "实测数据", "计算主机", "访问令牌"] },
     ])
   })

@@ -278,9 +278,11 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
 
     // How many frames have been drawn, told to the page through the host, so that it can be seen
     // that a still scene is left alone.
+    const TRAFFIC_FRAME_INTERVAL_MS = 50
     let frames = 0
     let running = false
     let requested = 0
+    let trafficTimer: ReturnType<typeof setTimeout> | null = null
     // The time of the frame before, as the browser's own clock gave it; null before the first
     // frame of a run, which then stands still.
     let previous: number | null = null
@@ -323,16 +325,26 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
       if (host.current !== null) {
         host.current.dataset["frames"] = String(frames)
       }
-      // Another frame is asked for only while something goes on moving: a flight, a ring, the
-      // dots of traffic, or the camera still settling after a turn. When nothing does, the run
-      // ends here, and the next frame that is asked for starts from a standstill.
-      if (drawn.isAnimating() || moving) {
+      // Full-rate frames run while the camera moves, a flight plays, or a handover rings;
+      // steady traffic dots alone step at ~20 fps to avoid 60 fps full-scene redraws at rest.
+      if (drawn.hasActiveMotion() || moving) {
         requestFrame()
+      } else if (drawn.isAnimating()) {
+        if (trafficTimer === null) {
+          trafficTimer = setTimeout(() => {
+            trafficTimer = null
+            requestFrame()
+          }, TRAFFIC_FRAME_INTERVAL_MS)
+        }
       } else {
         previous = null
       }
     }
     const requestFrame = (): void => {
+      if (trafficTimer !== null) {
+        clearTimeout(trafficTimer)
+        trafficTimer = null
+      }
       if (!running) {
         running = true
         requested = requestAnimationFrame(tick)
@@ -348,6 +360,10 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
     requestFrame()
 
     return () => {
+      if (trafficTimer !== null) {
+        clearTimeout(trafficTimer)
+        trafficTimer = null
+      }
       if (running) {
         cancelAnimationFrame(requested)
       }

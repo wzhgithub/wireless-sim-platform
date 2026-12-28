@@ -29,7 +29,7 @@ simulation time in seconds and the step the instants are sampled at — and answ
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import Field
 
 from wsim.contracts.twin import TwinFrozenModel
@@ -37,7 +37,7 @@ from wsim.gateway.constellation_view import (
     ConstellationSummary,
     ConstellationView,
     built_in_constellation,
-    constellation_view,
+    constellation_view_payload,
     list_constellations,
 )
 from wsim.gateway.route_identity import identified_user
@@ -90,11 +90,12 @@ def constellation_router(
     )
     def view(
         _: Reader,
+        request: Request,
         constellation_ref: str,
         from_s: float = DEFAULT_FROM_S,
         to_s: float = DEFAULT_TO_S,
         step_s: float = DEFAULT_STEP_S,
-    ) -> ConstellationView:
+    ) -> Response:
         """Where every satellite of the constellation is at each sampled instant, every orbit as
         a line, the ``Feeder Station`` s, the park, and the ``Beam`` s of each shell.
 
@@ -104,6 +105,19 @@ def constellation_router(
         step whose answer would hold more positions than an answer carries is a 422 that names the
         least step that fits, refused before any instant is built.
         """
-        return constellation_view(built_in_constellation(constellation_ref), from_s, to_s, step_s)
+        json_bytes, gz_bytes = constellation_view_payload(
+            built_in_constellation(constellation_ref), from_s, to_s, step_s
+        )
+        if "gzip" in request.headers.get("accept-encoding", "").lower():
+            return Response(
+                content=gz_bytes,
+                media_type="application/json",
+                headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+            )
+        return Response(
+            content=json_bytes,
+            media_type="application/json",
+            headers={"Vary": "Accept-Encoding"},
+        )
 
     return router

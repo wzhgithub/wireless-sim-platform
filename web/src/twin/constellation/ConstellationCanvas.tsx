@@ -191,19 +191,31 @@ export const ConstellationCanvas = forwardRef<ConstellationCanvasHandle, Constel
       let frame = 0
       let previous = performance.now()
       let lastNear: boolean | null = null
-      const placeLabels = (): void => {
-        const overlay = labels.current
-        if (overlay === null) {
-          return
+      const labelNodes = new Map<string, { readonly element: HTMLElement; visible: boolean | null; transform: string }>()
+      if (labels.current !== null) {
+        for (const node of labels.current.querySelectorAll<HTMLElement>("[data-label-id]")) {
+          const id = node.dataset["labelId"]
+          if (id !== undefined) {
+            labelNodes.set(id, { element: node, visible: null, transform: "" })
+          }
         }
+      }
+      const placeLabels = (): void => {
         for (const anchor of drawn.labels()) {
-          const label = overlay.querySelector<HTMLElement>(`[data-label-id="${anchor.id}"]`)
-          if (label === null) {
+          const cached = labelNodes.get(anchor.id)
+          if (cached === undefined) {
             continue
           }
-          label.hidden = !anchor.visible
+          if (cached.visible !== anchor.visible) {
+            cached.visible = anchor.visible
+            cached.element.hidden = !anchor.visible
+          }
           if (anchor.visible) {
-            label.style.transform = `translate(${anchor.x.toFixed(1)}px, ${anchor.y.toFixed(1)}px)`
+            const transform = `translate(${anchor.x.toFixed(1)}px, ${anchor.y.toFixed(1)}px)`
+            if (cached.transform !== transform) {
+              cached.transform = transform
+              cached.element.style.transform = transform
+            }
           }
         }
       }

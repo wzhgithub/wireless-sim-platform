@@ -31,6 +31,7 @@ holds and not by how many views it counts (:class:`ConstellationViewCache`).
 
 from __future__ import annotations
 
+import gzip
 import math
 import threading
 from collections import OrderedDict
@@ -57,12 +58,12 @@ from wsim.contracts.errors import (
 )
 from wsim.contracts.twin import TwinFrozenModel
 from wsim.engine_ref.orbits import (
+    EARTH_ANGULAR_VELOCITY_RADPS,
+    EARTH_GRAVITATIONAL_PARAMETER_M3_S2,
     EARTH_RADIUS_M,
-    circular_orbit_state,
     earth_rotation_angle_rad,
     ground_position_m,
     orbital_period_s,
-    satellite_state,
 )
 from wsim.engine_ref.physics import NDArrayF
 
@@ -84,6 +85,7 @@ __all__ = [
     "constellation_view",
     "constellation_view_cache_clear",
     "constellation_view_cache_info",
+    "constellation_view_payload",
     "list_constellations",
     "satellite_id",
 ]
@@ -417,23 +419,47 @@ def beam_pattern(shell: OrbitalShell) -> BeamPattern:
 
 
 def _orbit_lines(constellation: Constellation, at_s: float) -> tuple[OrbitLine, ...]:
+    angle_e = EARTH_ANGULAR_VELOCITY_RADPS * at_s
+    cos_e = math.cos(angle_e)
+    sin_e = math.sin(angle_e)
+    cos = math.cos
+    sin = math.sin
+    radians = math.radians
     lines: list[OrbitLine] = []
     for shell in constellation.shells:
-        for plane_index in range(shell.plane_count):
-            points = tuple(
-                _metres(
-                    circular_orbit_state(
-                        shell.altitude_km * 1000.0,
-                        shell.inclination_deg,
-                        shell.raan_offset_deg + 360.0 * plane_index / shell.plane_count,
-                        360.0 * point / ORBIT_LINE_POINTS,
-                        at_s,
-                    ).position_m
-                )
-                for point in range(ORBIT_LINE_POINTS)
+        radius_m = EARTH_RADIUS_M + shell.altitude_km * 1000.0
+        mean_motion = math.sqrt(EARTH_GRAVITATIONAL_PARAMETER_M3_S2 / radius_m**3)
+        phase_shift = mean_motion * at_s
+        inc = radians(shell.inclination_deg)
+        cos_inc = cos(inc)
+        sin_inc = sin(inc)
+        ring = [
+            (
+                cos(radians(360.0 * point / ORBIT_LINE_POINTS) + phase_shift),
+                sin(radians(360.0 * point / ORBIT_LINE_POINTS) + phase_shift),
             )
+            for point in range(ORBIT_LINE_POINTS)
+        ]
+        for plane_index in range(shell.plane_count):
+            node = radians(shell.raan_offset_deg + 360.0 * plane_index / shell.plane_count)
+            cos_node = cos(node)
+            sin_node = sin(node)
+            points: list[tuple[int, int, int]] = []
+            for cos_arg, sin_arg in ring:
+                px_i = radius_m * (cos_node * cos_arg - sin_node * sin_arg * cos_inc)
+                py_i = radius_m * (sin_node * cos_arg + cos_node * sin_arg * cos_inc)
+                pz_i = radius_m * (sin_arg * sin_inc)
+                points.append(
+                    (
+                        round(cos_e * px_i + sin_e * py_i),
+                        round(cos_e * py_i - sin_e * px_i),
+                        round(pz_i),
+                    )
+                )
             lines.append(
-                OrbitLine(shell_id=shell.shell_id, plane_index=plane_index, points_m=points)
+                OrbitLine.model_construct(
+                    shell_id=shell.shell_id, plane_index=plane_index, points_m=tuple(points)
+                )
             )
     return tuple(lines)
 
@@ -441,23 +467,61 @@ def _orbit_lines(constellation: Constellation, at_s: float) -> tuple[OrbitLine, 
 def _satellites(
     constellation: Constellation, times_s: tuple[float, ...]
 ) -> tuple[SatelliteTrack, ...]:
+    cos = math.cos
+    sin = math.sin
+    radians = math.radians
+    earth_trig = [
+        (
+            cos(EARTH_ANGULAR_VELOCITY_RADPS * instant),
+            sin(EARTH_ANGULAR_VELOCITY_RADPS * instant),
+        )
+        for instant in times_s
+    ]
     tracks: list[SatelliteTrack] = []
     for shell in constellation.shells:
+        radius_m = EARTH_RADIUS_M + shell.altitude_km * 1000.0
+        mean_motion = math.sqrt(EARTH_GRAVITATIONAL_PARAMETER_M3_S2 / radius_m**3)
+        inc = radians(shell.inclination_deg)
+        cos_inc = cos(inc)
+        sin_inc = sin(inc)
+        step_deg = 360.0 / shell.satellites_per_plane
+        pattern_step_deg = 360.0 / shell.satellite_count
+        instant_data = [
+            (mean_motion * instant, cos_e, sin_e)
+            for instant, (cos_e, sin_e) in zip(times_s, earth_trig, strict=True)
+        ]
+        shell_id = shell.shell_id
         for plane_index in range(shell.plane_count):
+            node = radians(shell.raan_offset_deg + 360.0 * plane_index / shell.plane_count)
+            cos_node = cos(node)
+            sin_node = sin(node)
+            plane_phase = (
+                shell.phase_offset_deg + plane_index * shell.phasing_factor_f * pattern_step_deg
+            )
             for satellite_index in range(shell.satellites_per_plane):
-                positions = tuple(
-                    _metres(
-                        satellite_state(shell, plane_index, satellite_index, instant).position_m
+                phase_rad = radians(plane_phase + satellite_index * step_deg)
+                positions: list[tuple[int, int, int]] = []
+                for phase_shift, cos_e, sin_e in instant_data:
+                    arg = phase_rad + phase_shift
+                    cos_arg = cos(arg)
+                    sin_arg = sin(arg)
+                    px_i = radius_m * (cos_node * cos_arg - sin_node * sin_arg * cos_inc)
+                    py_i = radius_m * (sin_node * cos_arg + cos_node * sin_arg * cos_inc)
+                    pz_i = radius_m * (sin_arg * sin_inc)
+                    positions.append(
+                        (
+                            round(cos_e * px_i + sin_e * py_i),
+                            round(cos_e * py_i - sin_e * px_i),
+                            round(pz_i),
+                        )
                     )
-                    for instant in times_s
-                )
                 tracks.append(
-                    SatelliteTrack(
-                        satellite_id=satellite_id(shell.shell_id, plane_index, satellite_index),
-                        shell_id=shell.shell_id,
+                    SatelliteTrack.model_construct(
+                        satellite_id=satellite_id(shell_id, plane_index, satellite_index),
+                        shell_id=shell_id,
                         plane_index=plane_index,
                         satellite_index=satellite_index,
-                        positions_m=positions,
+                        positions_m=tuple(positions),
                     )
                 )
     return tuple(tracks)
@@ -517,6 +581,7 @@ class ConstellationViewCache:
         self.budget = budget
         self._lock = threading.Lock()
         self._views: OrderedDict[Hashable, ConstellationView] = OrderedDict()
+        self._encoded: dict[Hashable, tuple[bytes, bytes]] = {}
         self._positions = 0
         self._hits = 0
         self._misses = 0
@@ -533,6 +598,17 @@ class ConstellationViewCache:
             self._hits += 1
             return view
 
+    def get_encoded(self, key: Hashable) -> tuple[bytes, bytes] | None:
+        """Cached ``(json_bytes, gzip_bytes)`` for ``key``, if already serialized."""
+        with self._lock:
+            return self._encoded.get(key)
+
+    def keep_encoded(self, key: Hashable, json_bytes: bytes, gz_bytes: bytes) -> None:
+        """Caches serialized payloads only while ``key`` remains in the bounded view cache."""
+        with self._lock:
+            if key in self._views:
+                self._encoded[key] = (json_bytes, gz_bytes)
+
     def keep(self, key: Hashable, view: ConstellationView) -> None:
         """Keeps ``view`` under ``key``, giving up views asked for longest ago until what is
         kept holds within the budget; a view already kept under ``key`` is left as it is."""
@@ -542,13 +618,15 @@ class ConstellationViewCache:
             self._views[key] = view
             self._positions += _positions_held(view)
             while self._positions > self.budget and self._views:
-                _, given_up = self._views.popitem(last=False)
+                evicted_key, given_up = self._views.popitem(last=False)
+                self._encoded.pop(evicted_key, None)
                 self._positions -= _positions_held(given_up)
 
     def clear(self) -> None:
         """Lets go of every view kept, and counts the asks from again."""
         with self._lock:
             self._views.clear()
+            self._encoded.clear()
             self._positions = 0
             self._hits = 0
             self._misses = 0
@@ -617,7 +695,7 @@ def constellation_view(
     if kept is not None:
         return kept
     times_s = sampled_times(from_s, to_s, step_s)
-    view = ConstellationView(
+    view = ConstellationView.model_construct(
         constellation_ref=constellation.ref,
         constellation=constellation,
         earth_radius_m=EARTH_RADIUS_M,
@@ -649,3 +727,19 @@ def constellation_view(
     )
     _VIEWS_KEPT.keep(key, view)
     return view
+
+
+def constellation_view_payload(
+    constellation: Constellation, from_s: float, to_s: float, step_s: float
+) -> tuple[bytes, bytes]:
+    """Return cached ``(json_bytes, gzip_bytes)`` for ``constellation_view`` without
+    re-serializing on repeat requests."""
+    view = constellation_view(constellation, from_s, to_s, step_s)
+    key: Hashable = (constellation, from_s, to_s, step_s)
+    encoded = _VIEWS_KEPT.get_encoded(key)
+    if encoded is not None:
+        return encoded
+    json_bytes = view.model_dump_json().encode("utf-8")
+    gz_bytes = gzip.compress(json_bytes, compresslevel=5)
+    _VIEWS_KEPT.keep_encoded(key, json_bytes, gz_bytes)
+    return json_bytes, gz_bytes

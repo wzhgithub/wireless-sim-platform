@@ -83,10 +83,10 @@ describe("the console's page registry", () => {
     // A detail page is reached by following a link to that record; a navigation entry
     // for it would have no record to show, and it made the navigation bar overflow.
     const inNavigation = CONSOLE_PAGES.filter((page) => page.inNavigation).map((page) => page.title)
-    expect(inNavigation).toEqual(["数字孪生工作区", "场景", "试验", "作业", "实测数据", "计算主机", "审计记录", "用户", "访问令牌"])
+    expect(inNavigation).toEqual(["数字孪生工作区", "场景", "试验", "作业", "实测数据", "计算主机", "审计记录", "用户", "访问令牌", "星座视图"])
     // The twin's gathered addresses are reached the same way: by the links that were written to them.
     const reachedByLink = CONSOLE_PAGES.filter((page) => !page.inNavigation).map((page) => page.path)
-    expect(reachedByLink).toEqual(["/experiments/:experimentId", "/jobs/:jobId", "/runs/:runId", ...GATHERED_TWIN_PATHS, CONSTELLATION_VIEW_PATH])
+    expect(reachedByLink).toEqual(["/experiments/:experimentId", "/jobs/:jobId", "/runs/:runId", ...GATHERED_TWIN_PATHS])
     // Every detail page is marked by its address: a route with a parameter in it.
     for (const page of CONSOLE_PAGES) {
       if (page.path.includes(":")) {

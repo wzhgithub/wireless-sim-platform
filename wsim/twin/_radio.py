@@ -232,6 +232,17 @@ class OcclusionCache:
 
 def path_key(start: Any, end: Any, frequency_hz: float, geometry: str) -> tuple[Any, ...]:
     """What names a path: its two ends to a millimetre, its frequency, and the venue's geometry."""
+    if len(start) == 3 and len(end) == 3:
+        return (
+            round(float(start[0]), 3),
+            round(float(start[1]), 3),
+            round(float(start[2]), 3),
+            round(float(end[0]), 3),
+            round(float(end[1]), 3),
+            round(float(end[2]), 3),
+            round(float(frequency_hz)),
+            geometry,
+        )
     return (
         *(round(float(value), 3) for value in start),
         *(round(float(value), 3) for value in end),

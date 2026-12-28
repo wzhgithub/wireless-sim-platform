@@ -131,11 +131,19 @@ def encode(value: Any) -> Any:
     An enumeration value is not written: a checkpoint names no class, so an engine writes the
     value of one itself, in a field whose reader knows what it means.
     """
-    return _encode(value, ())
+    return _encode(value, set())
 
 
-def _encode(value: Any, stack: tuple[int, ...]) -> Any:
-    if value is None or isinstance(value, (str, bool)):
+def _encode(value: Any, stack: set[int]) -> Any:
+    if value is None or type(value) is str or type(value) is bool:
+        return value
+    if type(value) is int:
+        return value
+    if type(value) is float:
+        if math.isfinite(value):
+            return value
+        return {"$number": "nan" if math.isnan(value) else "inf" if value > 0 else "-inf"}
+    if isinstance(value, (str, bool)):
         return value
     if isinstance(value, int):
         return int(value)
@@ -146,9 +154,13 @@ def _encode(value: Any, stack: tuple[int, ...]) -> Any:
     if isinstance(value, np.generic):
         return _encode(value.item(), stack)
     if isinstance(value, np.ndarray):
-        return {
-            "$array": [str(value.dtype), list(value.shape), _encode(value.ravel().tolist(), stack)]
-        }
+        kind = value.dtype.kind
+        flat = value.ravel()
+        if kind in ("i", "u", "b") or (kind == "f" and np.isfinite(flat).all()):
+            values = flat.tolist()
+        else:
+            values = _encode(flat.tolist(), stack)
+        return {"$array": [str(value.dtype), list(value.shape), values]}
     if isinstance(value, enum.Enum):
         raise WsimError(
             "a checkpoint holds no enumeration value: write its value instead",
@@ -158,19 +170,27 @@ def _encode(value: Any, stack: tuple[int, ...]) -> Any:
         identity = id(value)
         if identity in stack:
             raise WsimError("a checkpoint cannot hold a value that contains itself")
-        if all(isinstance(key, str) for key in value):
-            return {key: _encode(item, (*stack, identity)) for key, item in value.items()}
-        return {
-            "$map": [[_encode(key, stack), _encode(item, stack)] for key, item in value.items()]
-        }
+        stack.add(identity)
+        try:
+            if all(type(key) is str or isinstance(key, str) for key in value):
+                return {key: _encode(item, stack) for key, item in value.items()}
+            return {
+                "$map": [[_encode(key, stack), _encode(item, stack)] for key, item in value.items()]
+            }
+        finally:
+            stack.remove(identity)
     if isinstance(value, (set, frozenset)):
         identity = id(value)
         if identity in stack:
             raise WsimError("a checkpoint cannot hold a value that contains itself")
-        members = sorted(
-            (_encode(item, (*stack, identity)) for item in value),
-            key=lambda item: canonical_json_bytes(item),
-        )
+        stack.add(identity)
+        try:
+            members = sorted(
+                (_encode(item, stack) for item in value),
+                key=lambda item: canonical_json_bytes(item),
+            )
+        finally:
+            stack.remove(identity)
         return {"$set": members}
     if isinstance(value, tuple):
         return {"$tuple": [_encode(item, stack) for item in value]}
@@ -178,7 +198,11 @@ def _encode(value: Any, stack: tuple[int, ...]) -> Any:
         identity = id(value)
         if identity in stack:
             raise WsimError("a checkpoint cannot hold a value that contains itself")
-        return [_encode(item, (*stack, identity)) for item in value]
+        stack.add(identity)
+        try:
+            return [_encode(item, stack) for item in value]
+        finally:
+            stack.remove(identity)
     raise WsimError(
         f"a checkpoint cannot hold a value of type {type(value).__name__}",
         details={"reason": "unencodable_value", "type": type(value).__name__},

@@ -9,7 +9,10 @@ fast with ``CapabilityMismatchError``.
 
 from __future__ import annotations
 
+import json
 import math
+import threading
+from collections import OrderedDict
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -59,6 +62,35 @@ def where_a_number_is_not_finite(value: Any) -> str | None:
     return None
 
 
+#: Bounded cache of validated, compiled JSON Schema validators keyed by canonical schema JSON.
+_MAX_CACHED_VALIDATORS = 256
+_VALIDATOR_CACHE_LOCK = threading.Lock()
+_VALIDATOR_CACHE: OrderedDict[str, Any] = OrderedDict()
+
+
+def _compiled_validator(schema: dict[str, Any]) -> Any:
+    try:
+        cache_key = json.dumps(schema, sort_keys=True, separators=(",", ":"))
+    except TypeError:
+        validator_cls = validators.validator_for(schema)
+        validator_cls.check_schema(schema)
+        return validator_cls(schema)
+    with _VALIDATOR_CACHE_LOCK:
+        cached = _VALIDATOR_CACHE.get(cache_key)
+        if cached is not None:
+            _VALIDATOR_CACHE.move_to_end(cache_key)
+            return cached
+    validator_cls = validators.validator_for(schema)
+    validator_cls.check_schema(schema)
+    compiled = validator_cls(schema)
+    with _VALIDATOR_CACHE_LOCK:
+        _VALIDATOR_CACHE[cache_key] = compiled
+        _VALIDATOR_CACHE.move_to_end(cache_key)
+        while len(_VALIDATOR_CACHE) > _MAX_CACHED_VALIDATORS:
+            _VALIDATOR_CACHE.popitem(last=False)
+    return compiled
+
+
 def validate_against_schema(
     instance: Any,
     schema: dict[str, Any],
@@ -88,15 +120,14 @@ def validate_against_schema(
             details={**(context or {}), "path": not_finite, "reason": "not_finite_number"},
         )
     try:
-        validator_cls = validators.validator_for(schema)
-        validator_cls.check_schema(schema)
+        validator = _compiled_validator(schema)
     except SchemaError as exc:
         raise SchemaValidationError(
             f"{subject} is checked against an invalid JSON Schema: {exc.message}",
             details={**(context or {}), "schema_error": exc.message},
         ) from exc
     errors = sorted(
-        validator_cls(schema).iter_errors(instance),
+        validator.iter_errors(instance),
         key=lambda error: (_path_of(error), error.message),
     )
     if errors:

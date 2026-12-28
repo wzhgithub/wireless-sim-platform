@@ -96,6 +96,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 from starlette.responses import FileResponse
 
 import wsim
@@ -330,6 +331,13 @@ def create_gateway_app(
     app.include_router(constellation_router(resolve_user=resolve_user, bearer_token=_bearer_token))
     _guard_documentation(app, service)
     add_security_headers(app)
+    app.add_middleware(
+        GZipMiddleware,
+        minimum_size=1024,
+        compresslevel=5,
+        exclude_content_types=DEFAULT_EXCLUDED_CONTENT_TYPES
+        + ("application/octet-stream", "application/vnd.apache.parquet"),
+    )
     add_console(app, default_console_directory() if console_dir is None else Path(console_dir))
     app.add_exception_handler(WsimError, wsim_error_handler)
     app.add_exception_handler(RequestValidationError, validation_error_handler)

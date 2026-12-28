@@ -465,6 +465,7 @@ class AggregatedRun:
     """Every ``Physical Resource Block`` span the engine traced, each with its window."""
     handovers: tuple[tuple[int, HandoverEventRecord], ...]
     columns: dict[str, Any]
+    handovers_by_window: dict[int, tuple[HandoverEventRecord, ...]] = field(default_factory=dict)
     traces_prb_blocks: Mapping[str, int] = field(default_factory=dict)
     """``Physical Resource Block`` s in a slot, by the station whose interface schedules them."""
     traces_prb_slot_s: Mapping[str, float] = field(default_factory=dict)
@@ -670,6 +671,9 @@ class _Folder:
         self._serving_and_positions()
         self._occlusions()
         self._prb_load()
+        handovers_by_window_lists: dict[int, list[HandoverEventRecord]] = {}
+        for window, record in self.handovers:
+            handovers_by_window_lists.setdefault(window, []).append(record)
         return AggregatedRun(
             run_id=self.manifest.run_id,
             window_ms=self.window_ms,
@@ -687,6 +691,9 @@ class _Folder:
             prb=tuple(self.prb),
             handovers=tuple(self.handovers),
             columns=c,
+            handovers_by_window={
+                window: tuple(items) for window, items in handovers_by_window_lists.items()
+            },
             traces_prb_blocks=dict(self.traces.prb_blocks),
             traces_prb_slot_s=dict(self.traces.prb_slot_s),
             traces_uplink_granting=frozenset(self.traces.uplink_granting),
@@ -1190,68 +1197,86 @@ def _frame(run: AggregatedRun, index: int) -> PlaybackFrame:
     c = run.columns
     window_s = run.window_s
     start = index * window_s
+    online_row = c["online"][index].tolist()
+    attached_row = c["attached"][index].tolist()
+    downlink_row = c["downlink_bytes"][index].tolist()
+    uplink_row = c["uplink_bytes"][index].tolist()
+    prb_util_row = c["prb_utilization"][index].tolist()
+    load_row = c["load"][index].tolist()
     stations = tuple(
-        StationWindowSample(
+        StationWindowSample.model_construct(
             node_id=node_id,
-            online=bool(c["online"][index, column]),
-            attached_terminals=int(round(c["attached"][index, column])),
-            downlink_throughput_mbps=_mbps(c["downlink_bytes"][index, column], window_s),
-            uplink_throughput_mbps=_mbps(c["uplink_bytes"][index, column], window_s),
-            prb_utilization=_ratio(c["prb_utilization"][index, column]),
-            load=_ratio(c["load"][index, column]),
+            online=bool(online_row[column]),
+            attached_terminals=int(round(attached_row[column])),
+            downlink_throughput_mbps=_mbps(downlink_row[column], window_s),
+            uplink_throughput_mbps=_mbps(uplink_row[column], window_s),
+            prb_utilization=_ratio(prb_util_row[column]),
+            load=_ratio(load_row[column]),
         )
         for column, node_id in enumerate(run.stations)
     )
+    serving_window = run.serving.get(index, {})
+    position_row = c["position"][index].tolist()
+    rsrp_row = c["rsrp"][index].tolist()
+    sinr_row = c["sinr"][index].tolist()
+    radio_row = c["radio_count"][index].tolist()
+    throughput_row = c["throughput"][index].tolist()
+    queue_row = c["queue"][index].tolist()
+    lost_row = c["lost"][index].tolist()
+    retrans_row = c["retransmissions"][index].tolist()
+    lat_sum_row = c["latency_sum"][index].tolist()
+    lat_cnt_row = c["latency_count"][index].tolist()
+    occluded_row = c["occluded"][index].tolist()
+    occluding_row = c["occluding"][index]
+    prb_used_row = c["prb_used"][index].tolist()
+    handover_row = c["handovers"][index].tolist()
+    station_count = len(run.stations)
     terminals = tuple(
-        TerminalWindowSample(
+        TerminalWindowSample.model_construct(
             node_id=node_id,
-            position_m=_position(c["position"][index, column]),
-            serving_node_id=run.serving.get(index, {}).get(node_id),
-            rsrp_dbm=_finite(c["rsrp"][index, column] / c["radio_count"][index, column])
-            if c["radio_count"][index, column]
-            else None,
-            sinr_db=_finite(c["sinr"][index, column] / c["radio_count"][index, column])
-            if c["radio_count"][index, column]
-            else None,
-            effective_throughput_mbps=_mbps(c["throughput"][index, column], window_s),
-            queue_depth=max(int(round(c["queue"][index, column])), 0),
-            lost_packets=int(round(c["lost"][index, column])),
-            retransmissions=int(round(c["retransmissions"][index, column])),
+            position_m=_position(position_row[column]),
+            serving_node_id=serving_window.get(node_id),
+            rsrp_dbm=_finite(rsrp_row[column] / radio_row[column]) if radio_row[column] else None,
+            sinr_db=_finite(sinr_row[column] / radio_row[column]) if radio_row[column] else None,
+            effective_throughput_mbps=_mbps(throughput_row[column], window_s),
+            queue_depth=max(int(round(queue_row[column])), 0),
+            lost_packets=int(round(lost_row[column])),
+            retransmissions=int(round(retrans_row[column])),
             mean_latency_ms=(
-                1000.0 * c["latency_sum"][index, column] / c["latency_count"][index, column]
-                if c["latency_count"][index, column]
-                else None
+                1000.0 * lat_sum_row[column] / lat_cnt_row[column] if lat_cnt_row[column] else None
             ),
-            occluded=bool(c["occluded"][index, column]),
-            occluding_obstacle_ids=tuple(c["occluding"][index][column]),
-            prb_used=int(round(c["prb_used"][index, column])),
-            handover_count=int(round(c["handovers"][index, column])),
+            occluded=bool(occluded_row[column]),
+            occluding_obstacle_ids=tuple(occluding_row[column]),
+            prb_used=int(round(prb_used_row[column])),
+            handover_count=int(round(handover_row[column])),
         )
-        for column, node_id in zip(
-            range(len(run.stations), len(run.names)), run.terminals, strict=True
-        )
+        for column, node_id in enumerate(run.terminals, start=station_count)
     )
-    return PlaybackFrame(
+    sinr_count = float(c["sinr_count"][index])
+    handovers = (
+        run.handovers_by_window.get(index, ())
+        if run.handovers_by_window or not run.handovers
+        else tuple(record for window, record in run.handovers if window == index)
+    )
+    return PlaybackFrame.model_construct(
         window_index=index,
         start_s=start,
         stop_s=min(start + window_s, run.duration_s),
-        network=SimulationMetricsSummary(
-            total_hop_transmissions=int(round(c["transmissions"][index])),
-            total_hop_successes=int(round(c["successes"][index])),
-            mean_sinr_db=(
-                c["sinr_sum"][index] / c["sinr_count"][index] if c["sinr_count"][index] else None
-            ),
+        network=SimulationMetricsSummary.model_construct(
+            total_hop_transmissions=int(round(float(c["transmissions"][index]))),
+            total_hop_successes=int(round(float(c["successes"][index]))),
+            mean_sinr_db=float(c["sinr_sum"][index]) / sinr_count if sinr_count else None,
             failure_reason_counts={
-                reason: int(round(counts[index]))
+                reason: int(round(float(counts[index])))
                 for reason, counts in c["failures"].items()
                 if counts[index]
             },
-            control_decisions_count=int(round(c["decisions"][index])),
-            control_fallback_count=int(round(c["fallbacks"][index])),
+            control_decisions_count=int(round(float(c["decisions"][index]))),
+            control_fallback_count=int(round(float(c["fallbacks"][index]))),
         ),
         stations=stations,
         terminals=terminals,
-        handovers=tuple(record for window, record in run.handovers if window == index),
+        handovers=handovers,
     )
 
 
@@ -1485,7 +1510,7 @@ class TwinReplayService:
             for index in range(from_idx, min(from_idx + limit, folded.frame_count))
         )
         next_from = from_idx + len(frames)
-        return PlaybackFramesPage(
+        return PlaybackFramesPage.model_construct(
             run_id=run_id,
             from_idx=from_idx,
             limit=limit,

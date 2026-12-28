@@ -186,18 +186,9 @@ def on_measure(world: SimulationWorld, payload: Any) -> None:
 def station_peers(world: SimulationWorld, node_id: str) -> tuple[str, ...]:
     """Base stations linked to ``node_id`` by a ``Logical Link`` in either direction, in the order
     the links name them."""
-    peers: dict[str, None] = {}
-    for link in sorted(world.logical.links.values(), key=lambda item: item.link_id):
-        other = (
-            link.dst_node_id
-            if link.src_node_id == node_id
-            else link.src_node_id
-            if link.dst_node_id == node_id
-            else None
-        )
-        if other is not None and is_base_station(world, other):
-            peers.setdefault(other)
-    return tuple(peers)
+    return tuple(
+        peer for peer in world.logical.adjacent_nodes(node_id) if is_base_station(world, peer)
+    )
 
 
 def serving_station(world: SimulationWorld, node_id: str) -> str | None:

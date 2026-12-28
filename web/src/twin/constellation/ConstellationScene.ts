@@ -148,6 +148,13 @@ interface ShellDrawing {
   readonly ids: readonly string[]
   readonly tracks: readonly SatelliteTrackJson[]
   readonly pattern: BeamPatternJson | undefined
+  readonly halfAngleRad: number
+  readonly cosHalf: number
+  readonly sinHalf: number
+  readonly cos3Half: number
+  readonly sin3Half: number
+  readonly minElevSin: number
+  readonly seenIndices: number[]
   /** The reach of the beams of the shell's satellites, as it is drawn now. */
   readonly beams: LineSegments
   /** Its vertices, with room for what is drawn now; grown by `ensureBeamRoom` as more is seen. */
@@ -162,17 +169,13 @@ interface GroundMark {
   readonly position: Vector3
 }
 
-/** One instant's place of a satellite, and how fast it moves, in the scene's frame. */
-interface Sample {
-  readonly position: Vector3
-  readonly velocity: Vector3
-}
-
-/** A satellite the park sees at or above the least elevation of its shell's pattern, and where it
- * is now. */
-interface SeenSatellite {
-  readonly track: SatelliteTrackJson
-  readonly sample: Sample
+/** Unit-circle cosines and sines for the points of a beam ring, computed once. */
+const RING_COS = new Float64Array(BEAM_CIRCLE_POINTS)
+const RING_SIN = new Float64Array(BEAM_CIRCLE_POINTS)
+for (let step = 0; step < BEAM_CIRCLE_POINTS; step += 1) {
+  const angle = (step / BEAM_CIRCLE_POINTS) * 2 * Math.PI
+  RING_COS[step] = Math.cos(angle)
+  RING_SIN[step] = Math.sin(angle)
 }
 
 const AXIS_Y = new Vector3(0, 1, 0)
@@ -188,10 +191,18 @@ export class ConstellationScene {
   private readonly data: ConstellationViewJson
   private readonly colours: ConstellationColours
   private readonly shells: ShellDrawing[] = []
+  private readonly satIndexById = new Map<string, { readonly shell: ShellDrawing; readonly index: number }>()
   private readonly groundMarks: GroundMark[] = []
   private readonly parkPoint: Vector3
+  private readonly parkUp: Vector3
+  private readonly parkLen: number
+  private readonly earthTurnFirst: number
   private readonly drawn: Object3D[] = []
   private readonly textures: Texture[] = []
+  private readonly ringScratch = new Float64Array(BEAM_CIRCLE_POINTS * 3)
+  private readonly scratchA = new Vector3()
+  private readonly orderScratch: { readonly shell: number; readonly satIdx: number; readonly distance: number }[] = []
+  private readonly drawnByShell: number[][] = []
 
   private width = 1
   private height = 1
@@ -205,13 +216,21 @@ export class ConstellationScene {
     this.data = data
     this.colours = colours
     this.earthRadiusKm = data.earth_radius_m / 1000
+    this.earthTurnFirst = data.earth_rotation_rad[0] ?? 0
     this.camera = new PerspectiveCamera(45, 1, 0.1, 2_000_000)
     this.scene.add(this.camera)
     this.drawEarth()
     for (const [index, summary] of shellSummaries(data).entries()) {
-      this.shells.push(this.drawShell(summary.shellId, colours.shells[index % colours.shells.length] ?? new Color()))
+      const shell = this.drawShell(summary.shellId, colours.shells[index % colours.shells.length] ?? new Color())
+      this.shells.push(shell)
+      this.drawnByShell.push([])
+      for (let satIdx = 0; satIdx < shell.ids.length; satIdx += 1) {
+        this.satIndexById.set(shell.ids[satIdx]!, { shell, index: satIdx })
+      }
     }
     this.parkPoint = writeGround(data.park.position_m)
+    this.parkLen = this.parkPoint.length()
+    this.parkUp = this.parkLen > 0 ? this.parkPoint.clone().divideScalar(this.parkLen) : new Vector3(0, 1, 0)
     for (const station of data.feeder_stations) {
       this.groundMarks.push(this.drawGroundMark(station, "station", colours.station))
     }
@@ -232,20 +251,26 @@ export class ConstellationScene {
     const last = times[times.length - 1] ?? 0
     this.now = Math.min(Math.max(seconds, first), last)
     const { index, fraction } = this.sampleAt(this.now)
+    // The planes of every shell turn with the Earth, from the first instant of the span to now.
+    const orbitTurnY = -(this.earthTurnAtSample(index, fraction) - this.earthTurnFirst)
     for (const shell of this.shells) {
       const positions = shell.points.geometry.getAttribute("position") as BufferAttribute
-      for (const [satellite, track] of shell.tracks.entries()) {
-        const place = this.sampleOf(track, index, fraction).position
-        shell.buffer[satellite * 3] = place.x
-        shell.buffer[satellite * 3 + 1] = place.y
-        shell.buffer[satellite * 3 + 2] = place.z
+      const tracks = shell.tracks
+      const buffer = shell.buffer
+      for (let satellite = 0; satellite < tracks.length; satellite += 1) {
+        const trackPositions = tracks[satellite]!.positions_m
+        const from = trackPositions[index] ?? trackPositions[0]!
+        const to = trackPositions[index + 1] ?? from
+        const offset = satellite * 3
+        buffer[offset] = (from[0] + (to[0] - from[0]) * fraction) / 1000
+        buffer[offset + 1] = (from[2] + (to[2] - from[2]) * fraction) / 1000
+        buffer[offset + 2] = -(from[1] + (to[1] - from[1]) * fraction) / 1000
       }
       positions.needsUpdate = true
-      // The planes of the shell turn with the Earth, from the first instant of the span to now.
-      shell.lines.rotation.y = -(this.earthTurnAt(this.now) - this.earthTurnAt(first))
+      shell.lines.rotation.y = orbitTurnY
     }
     this.beamsDrawnFor = NaN
-    this.refreshBeams()
+    this.refreshBeamsAt(index, fraction)
     this.refreshGround()
   }
 
@@ -262,21 +287,31 @@ export class ConstellationScene {
   /** Where the satellite ``id`` is drawn now, in the scene's frame; null when there is no such
    * satellite. */
   satellitePosition(id: string): Vector3 | null {
-    for (const shell of this.shells) {
-      const index = shell.ids.indexOf(id)
-      if (index >= 0) {
-        return new Vector3(shell.buffer[index * 3]!, shell.buffer[index * 3 + 1]!, shell.buffer[index * 3 + 2]!)
-      }
+    const entry = this.satIndexById.get(id)
+    if (entry === undefined) {
+      return null
     }
-    return null
+    const offset = entry.index * 3
+    return new Vector3(
+      entry.shell.buffer[offset]!,
+      entry.shell.buffer[offset + 1]!,
+      entry.shell.buffer[offset + 2]!,
+    )
   }
 
   /** The satellites whose beams are drawn on the ground now, each once: the ones the park sees at
    * or above the least elevation of their shell's pattern and, near the park, only the nearest of
    * them ({@link MOST_BEAM_CIRCLES_OVER_PARK}). */
   satellitesWithBeams(): readonly string[] {
-    const { index, fraction } = this.sampleAt(this.now)
-    return this.beamsDrawnAt(index, fraction).flatMap((satellites) => satellites.map((seen) => seen.track.satellite_id))
+    const drawn = this.beamsDrawnFromBuffers()
+    const ids: string[] = []
+    for (let shellIndex = 0; shellIndex < this.shells.length; shellIndex += 1) {
+      const shell = this.shells[shellIndex]!
+      for (const satIdx of drawn[shellIndex]!) {
+        ids.push(shell.ids[satIdx]!)
+      }
+    }
+    return ids
   }
 
   /** How many vertices the reach of the beams is drawn with now, over every shell. */
@@ -407,10 +442,14 @@ export class ConstellationScene {
 
   /** Whether the Earth stands between the camera and ``point``. */
   isHiddenByEarth(point: Vector3): boolean {
-    if (point.lengthSq() === 0) {
+    const len = point.length()
+    if (len === 0) {
       return false
     }
-    return point.clone().sub(this.camera.position).dot(point.clone().normalize()) >= 0
+    const cam = this.camera.position
+    return (
+      ((point.x - cam.x) * point.x + (point.y - cam.y) * point.y + (point.z - cam.z) * point.z) / len >= 0
+    )
   }
 
   /** Where ``point`` falls on the viewport, in pixels of the page; null when it is behind the
@@ -419,12 +458,12 @@ export class ConstellationScene {
     if (this.width <= 0 || this.height <= 0) {
       return null
     }
-    const inView = point.clone().applyMatrix4(this.camera.matrixWorldInverse)
-    if (inView.z >= -this.camera.near) {
+    this.scratchA.copy(point).applyMatrix4(this.camera.matrixWorldInverse)
+    if (this.scratchA.z >= -this.camera.near) {
       return null
     }
-    const projected = point.clone().project(this.camera)
-    return { x: ((projected.x + 1) / 2) * this.width, y: ((1 - projected.y) / 2) * this.height }
+    this.scratchA.copy(point).project(this.camera)
+    return { x: ((this.scratchA.x + 1) / 2) * this.width, y: ((1 - this.scratchA.y) / 2) * this.height }
   }
 
   /** Where the labels of the ground's places fall now, and whether each may be shown. */
@@ -539,39 +578,24 @@ export class ConstellationScene {
     return { index, fraction: end > start ? (seconds - start) / (end - start) : 0 }
   }
 
-  /** How far the Earth has turned through at ``seconds``, between the instants the view was
-   * given. */
-  private earthTurnAt(seconds: number): number {
+  /** How far the Earth has turned through at sample ``index`` and ``fraction``. */
+  private earthTurnAtSample(index: number, fraction: number): number {
     const turns = this.data.earth_rotation_rad
-    const { index, fraction } = this.sampleAt(seconds)
     const start = turns[index] ?? 0
     const end = turns[index + 1] ?? start
     return start + (end - start) * fraction
   }
 
-  /** Where a satellite is now, and how fast it moves, in the scene's frame and per second. */
-  private sampleOf(track: SatelliteTrackJson, index: number, fraction: number): Sample {
-    const from = track.positions_m[index] ?? track.positions_m[0]!
-    const to = track.positions_m[index + 1] ?? from
-    const start = this.data.times_s[index] ?? 0
-    const end = this.data.times_s[index + 1] ?? start + this.data.step_s
-    const position = new Vector3(
-      (from[0] + (to[0] - from[0]) * fraction) / 1000,
-      (from[2] + (to[2] - from[2]) * fraction) / 1000,
-      -(from[1] + (to[1] - from[1]) * fraction) / 1000,
-    )
-    const velocity = new Vector3(
-      (to[0] - from[0]) / 1000,
-      (to[2] - from[2]) / 1000,
-      -(to[1] - from[1]) / 1000,
-    ).divideScalar(Math.max(end - start, 1e-9))
-    return { position, velocity }
-  }
-
-  /** The sine of the elevation at which the park sees a satellite at ``position``. */
-  private elevationSine(position: Vector3): number {
-    const up = this.parkPoint.clone().normalize()
-    return position.clone().sub(this.parkPoint).normalize().dot(up)
+  /** The sine of the elevation at which the park sees a satellite at ``(px, py, pz)``. */
+  private elevationSineScalar(px: number, py: number, pz: number): number {
+    const dx = px - this.parkPoint.x
+    const dy = py - this.parkPoint.y
+    const dz = pz - this.parkPoint.z
+    const len = Math.hypot(dx, dy, dz)
+    if (len === 0) {
+      return 0
+    }
+    return (dx * this.parkUp.x + dy * this.parkUp.y + dz * this.parkUp.z) / len
   }
 
   private shellRadiusKm(shellId: string): number {
@@ -677,6 +701,8 @@ export class ConstellationScene {
     beams.userData["shellId"] = shellId
     this.scene.add(group, beams)
     this.drawn.push(group, beams)
+    const pattern = this.data.beams.find((beam) => beam.shell_id === shellId)
+    const halfAngleRad = pattern !== undefined ? (pattern.half_angle_deg * Math.PI) / 180 : 0
     return {
       shellId,
       colour,
@@ -687,7 +713,14 @@ export class ConstellationScene {
       buffer,
       ids: tracks.map((track) => track.satellite_id),
       tracks,
-      pattern: this.data.beams.find((beam) => beam.shell_id === shellId),
+      pattern,
+      halfAngleRad,
+      cosHalf: Math.cos(halfAngleRad),
+      sinHalf: Math.sin(halfAngleRad),
+      cos3Half: Math.cos(3 * halfAngleRad),
+      sin3Half: Math.sin(3 * halfAngleRad),
+      minElevSin: pattern !== undefined ? Math.sin((pattern.min_elevation_deg * Math.PI) / 180) : 2,
+      seenIndices: [],
       beams,
       beamBuffer,
     }
@@ -722,24 +755,6 @@ export class ConstellationScene {
     return { place, kind, points, position }
   }
 
-  /** The satellites of ``shell`` that the park sees at or above the least elevation of the
-   * shell's pattern at the instant ``index`` and ``fraction`` name, and where each is. */
-  private seenOf(shell: ShellDrawing, index: number, fraction: number): readonly SeenSatellite[] {
-    const pattern = shell.pattern
-    if (pattern === undefined) {
-      return []
-    }
-    const least = Math.sin((pattern.min_elevation_deg * Math.PI) / 180)
-    const seen: SeenSatellite[] = []
-    for (const track of shell.tracks) {
-      const sample = this.sampleOf(track, index, fraction)
-      if (this.elevationSine(sample.position) >= least) {
-        seen.push({ track, sample })
-      }
-    }
-    return seen
-  }
-
   /** Gives ``shell`` room for the reach of ``satellites`` satellites, each drawn with ``rings``
    * rings on the ground. The room follows what is drawn, so that it holds whatever beams the
    * pattern has and whatever satellites the park sees; once it has to grow it grows to twice its
@@ -750,7 +765,7 @@ export class ConstellationScene {
     if (vertices * 3 <= shell.beamBuffer.length) {
       return
     }
-    const room = Math.max(vertices, (shell.beamBuffer.length * 2) / 3)
+    const room = Math.max(vertices, Math.floor((shell.beamBuffer.length * 2) / 3))
     const buffer = new Float32Array(room * 3)
     const geometry = new BufferGeometry()
     geometry.setAttribute("position", new BufferAttribute(buffer, 3))
@@ -760,47 +775,82 @@ export class ConstellationScene {
     shell.beamBuffer = buffer
   }
 
-  /** The satellites whose beams are drawn on the ground at the instant ``index`` and ``fraction``
-   * name, shell by shell: those the park sees at or above the least elevation of its shell's
-   * pattern and, near the park, only the nearest of them. The nearest come first in each shell's
-   * list, and a satellite the park does not see is in none of them. */
-  private beamsDrawnAt(index: number, fraction: number): readonly (readonly SeenSatellite[])[] {
-    const seen = this.shells.map((shell) => this.seenOf(shell, index, fraction))
-    if (this.beamDetailNow !== "beams") {
-      return seen
+  /** Indices of the satellites in each shell whose beams are drawn on the ground, reading the
+   * positions already written into each shell's buffer by `setTime`. */
+  private beamsDrawnFromBuffers(): readonly (readonly number[])[] {
+    for (const shell of this.shells) {
+      const seen = shell.seenIndices
+      seen.length = 0
+      if (shell.pattern === undefined) {
+        continue
+      }
+      const least = shell.minElevSin
+      const buffer = shell.buffer
+      for (let satIdx = 0; satIdx < shell.tracks.length; satIdx += 1) {
+        const offset = satIdx * 3
+        if (this.elevationSineScalar(buffer[offset]!, buffer[offset + 1]!, buffer[offset + 2]!) >= least) {
+          seen.push(satIdx)
+        }
+      }
     }
-    // Every satellite seen, nearest first by the ground between its point below and the park;
-    // satellites equally near keep the order of the shells and of their place in each.
-    const groundTo = (satellite: SeenSatellite): number =>
-      this.parkPoint.angleTo(satellite.sample.position) * this.earthRadiusKm
-    const order = seen.flatMap((satellites, shell) =>
-      satellites.map((satellite, place) => ({ satellite, shell, distance: groundTo(satellite), place })),
-    )
-    order.sort((one, other) => one.distance - other.distance || one.shell - other.shell || one.place - other.place)
-    const drawn: SeenSatellite[][] = this.shells.map(() => [])
+    if (this.beamDetailNow !== "beams") {
+      return this.shells.map((shell) => shell.seenIndices)
+    }
+    const order = this.orderScratch
+    order.length = 0
+    const parkX = this.parkPoint.x
+    const parkY = this.parkPoint.y
+    const parkZ = this.parkPoint.z
+    const parkLen = this.parkLen
+    for (let shellIndex = 0; shellIndex < this.shells.length; shellIndex += 1) {
+      const shell = this.shells[shellIndex]!
+      const buffer = shell.buffer
+      for (const satIdx of shell.seenIndices) {
+        const offset = satIdx * 3
+        const sx = buffer[offset]!
+        const sy = buffer[offset + 1]!
+        const sz = buffer[offset + 2]!
+        const satLen = Math.hypot(sx, sy, sz)
+        const denom = parkLen * satLen
+        const cosAngle = denom === 0 ? 1 : Math.min(Math.max((parkX * sx + parkY * sy + parkZ * sz) / denom, -1), 1)
+        order.push({ shell: shellIndex, satIdx, distance: Math.acos(cosAngle) * this.earthRadiusKm })
+      }
+    }
+    order.sort((one, other) => one.distance - other.distance || one.shell - other.shell || one.satIdx - other.satIdx)
+    for (const bucket of this.drawnByShell) {
+      bucket.length = 0
+    }
     let circles = 0
-    for (const { satellite, shell } of order) {
-      const beams = this.shells[shell]?.pattern?.axes.length ?? 0
+    for (const entry of order) {
+      const beams = this.shells[entry.shell]?.pattern?.axes.length ?? 0
       // The nearest satellite is drawn however many beams it has; each one after it fits whole.
       if (circles > 0 && circles + beams > MOST_BEAM_CIRCLES_OVER_PARK) {
         break
       }
-      drawn[shell]!.push(satellite)
+      this.drawnByShell[entry.shell]!.push(entry.satIdx)
       circles += beams
     }
-    return drawn
+    return this.drawnByShell
   }
 
   /** Draws the reach of the beams of the satellites whose beams are drawn, on the ground, in the
-   * colour of each satellite's shell (`beamsDrawnAt` says which they are). */
+   * colour of each satellite's shell (`beamsDrawnFromBuffers` says which they are). */
   private refreshBeams(): void {
+    const { index, fraction } = this.sampleAt(this.now)
+    this.refreshBeamsAt(index, fraction)
+  }
+
+  private refreshBeamsAt(index: number, fraction: number): void {
     if (this.beamsDrawnFor === this.now) {
       return
     }
     this.beamsDrawnFor = this.now
-    const { index, fraction } = this.sampleAt(this.now)
-    const drawn = this.beamsDrawnAt(index, fraction)
-    for (const [shellIndex, shell] of this.shells.entries()) {
+    const drawn = this.beamsDrawnFromBuffers()
+    const start = this.data.times_s[index] ?? 0
+    const end = this.data.times_s[index + 1] ?? start + this.data.step_s
+    const dt = Math.max(end - start, 1e-9)
+    for (let shellIndex = 0; shellIndex < this.shells.length; shellIndex += 1) {
+      const shell = this.shells[shellIndex]!
       const pattern = shell.pattern
       const satellites = drawn[shellIndex] ?? []
       this.ensureBeamRoom(
@@ -809,68 +859,159 @@ export class ConstellationScene {
         pattern !== undefined && this.beamDetailNow === "beams" ? pattern.axes.length : 1,
       )
       const buffer = shell.beamBuffer
+      const satBuffer = shell.buffer
       let vertex = 0
       if (pattern !== undefined) {
-        const halfAngle = (pattern.half_angle_deg * Math.PI) / 180
-        const cosHalf = Math.cos(halfAngle)
-        const sinHalf = Math.sin(halfAngle)
-        for (const { sample } of satellites) {
+        const cosHalf = shell.cosHalf
+        const sinHalf = shell.sinHalf
+        const cos3Half = shell.cos3Half
+        const sin3Half = shell.sin3Half
+        const beamDetail = this.beamDetailNow
+        for (let i = 0; i < satellites.length; i += 1) {
+          const satIdx = satellites[i]!
+          const offset = satIdx * 3
+          const sx = satBuffer[offset]!
+          const sy = satBuffer[offset + 1]!
+          const sz = satBuffer[offset + 2]!
+          const satLen = Math.hypot(sx, sy, sz)
+          if (satLen === 0) {
+            continue
+          }
           // The satellite's frame: towards the ground, along its motion, and across.
-          const down = sample.position.clone().negate().normalize()
-          if (this.beamDetailNow === "footprint") {
+          const dx = -sx / satLen
+          const dy = -sy / satLen
+          const dz = -sz / satLen
+          if (beamDetail === "footprint") {
             // The reach of the whole pattern: a cone three spacings wide about the nadir, which
             // is where the outermost beams end.
-            const ring = this.reachCircle(sample.position, down, Math.cos(3 * halfAngle), Math.sin(3 * halfAngle))
-            vertex = writeRing(ring, buffer, vertex)
+            vertex = this.writeReachCircle(sx, sy, sz, dx, dy, dz, cos3Half, sin3Half, buffer, vertex)
             continue
           }
-          const along = sample.velocity.clone().sub(down.clone().multiplyScalar(sample.velocity.dot(down)))
-          if (along.lengthSq() < 1e-12) {
+          const trackPositions = shell.tracks[satIdx]!.positions_m
+          const from = trackPositions[index] ?? trackPositions[0]!
+          const to = trackPositions[index + 1] ?? from
+          const vx = (to[0] - from[0]) / 1000 / dt
+          const vy = (to[2] - from[2]) / 1000 / dt
+          const vz = -(to[1] - from[1]) / 1000 / dt
+          const vDotD = vx * dx + vy * dy + vz * dz
+          let ax = vx - dx * vDotD
+          let ay = vy - dy * vDotD
+          let az = vz - dz * vDotD
+          const alongLenSq = ax * ax + ay * ay + az * az
+          if (alongLenSq < 1e-12) {
             continue
           }
-          along.normalize()
-          const across = down.clone().cross(along)
+          const alongLen = Math.sqrt(alongLenSq)
+          ax /= alongLen
+          ay /= alongLen
+          az /= alongLen
+          // across = down x along
+          const cx = dy * az - dz * ay
+          const cy = dz * ax - dx * az
+          const cz = dx * ay - dy * ax
           for (const axis of pattern.axes) {
-            const boresight = down
-              .clone()
-              .multiplyScalar(axis[0])
-              .add(along.clone().multiplyScalar(axis[1]))
-              .add(across.clone().multiplyScalar(axis[2]))
-              .normalize()
-            vertex = writeRing(this.reachCircle(sample.position, boresight, cosHalf, sinHalf), buffer, vertex)
+            let bx = dx * axis[0] + ax * axis[1] + cx * axis[2]
+            let by = dy * axis[0] + ay * axis[1] + cy * axis[2]
+            let bz = dz * axis[0] + az * axis[1] + cz * axis[2]
+            const bLen = Math.hypot(bx, by, bz)
+            if (bLen === 0) {
+              continue
+            }
+            bx /= bLen
+            by /= bLen
+            bz /= bLen
+            vertex = this.writeReachCircle(sx, sy, sz, bx, by, bz, cosHalf, sinHalf, buffer, vertex)
           }
         }
       }
       shell.beams.geometry.getAttribute("position").needsUpdate = true
       shell.beams.geometry.setDrawRange(0, vertex)
     }
+    // Keep unused parameter note clean for readability: positions already reflect `fraction`.
+    void fraction
   }
 
-  /** The line where the cone of a beam about ``boresight`` meets the ground, as points on the
-   * sphere from the satellite at ``satellite``; a point the cone would cast beyond the horizon
-   * is left out, and the line breaks there. */
-  private reachCircle(satellite: Vector3, boresight: Vector3, cosHalf: number, sinHalf: number): Vector3[] {
-    const side = Math.abs(boresight.x) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0)
-    const u = new Vector3().crossVectors(boresight, side).normalize()
-    const w = new Vector3().crossVectors(boresight, u).normalize()
-    const points: Vector3[] = []
+  /** Writes the closed line where the cone of a beam about ``(bx, by, bz)`` meets the ground
+   * directly into ``buffer`` from ``vertex``, omitting points cast beyond the horizon. */
+  private writeReachCircle(
+    sx: number,
+    sy: number,
+    sz: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cosHalf: number,
+    sinHalf: number,
+    buffer: Float32Array,
+    vertex: number,
+  ): number {
+    // side = |bx| < 0.9 ? (1, 0, 0) : (0, 1, 0); u = normalize(b x side)
+    let ux: number
+    let uy: number
+    let uz: number
+    if (Math.abs(bx) < 0.9) {
+      ux = 0
+      uy = bz
+      uz = -by
+    } else {
+      ux = -bz
+      uy = 0
+      uz = bx
+    }
+    const uLen = Math.hypot(ux, uy, uz)
+    if (uLen === 0) {
+      return vertex
+    }
+    ux /= uLen
+    uy /= uLen
+    uz /= uLen
+    // w = normalize(b x u)
+    let wx = by * uz - bz * uy
+    let wy = bz * ux - bx * uz
+    let wz = bx * uy - by * ux
+    const wLen = Math.hypot(wx, wy, wz)
+    if (wLen === 0) {
+      return vertex
+    }
+    wx /= wLen
+    wy /= wLen
+    wz /= wLen
     const radius = this.earthRadiusKm
-    const offset = satellite.lengthSq() - radius * radius
+    const offset = sx * sx + sy * sy + sz * sz - radius * radius
+    const scratch = this.ringScratch
+    let count = 0
     for (let step = 0; step < BEAM_CIRCLE_POINTS; step += 1) {
-      const angle = (step / BEAM_CIRCLE_POINTS) * 2 * Math.PI
-      const direction = boresight
-        .clone()
-        .multiplyScalar(cosHalf)
-        .add(u.clone().multiplyScalar(sinHalf * Math.cos(angle)))
-        .add(w.clone().multiplyScalar(sinHalf * Math.sin(angle)))
-      const along = satellite.dot(direction)
+      const sCos = sinHalf * RING_COS[step]!
+      const sSin = sinHalf * RING_SIN[step]!
+      const dirX = bx * cosHalf + ux * sCos + wx * sSin
+      const dirY = by * cosHalf + uy * sCos + wy * sSin
+      const dirZ = bz * cosHalf + uz * sCos + wz * sSin
+      const along = sx * dirX + sy * dirY + sz * dirZ
       const discriminant = along * along - offset
       if (discriminant < 0) {
         continue
       }
-      points.push(satellite.clone().add(direction.multiplyScalar(-along - Math.sqrt(discriminant))))
+      const dist = -along - Math.sqrt(discriminant)
+      const out = count * 3
+      scratch[out] = sx + dirX * dist
+      scratch[out + 1] = sy + dirY * dist
+      scratch[out + 2] = sz + dirZ * dist
+      count += 1
     }
-    return points
+    for (let point = 0; point < count; point += 1) {
+      const a = point * 3
+      const b = ((point + 1) % count) * 3
+      const dstA = vertex * 3
+      buffer[dstA] = scratch[a]!
+      buffer[dstA + 1] = scratch[a + 1]!
+      buffer[dstA + 2] = scratch[a + 2]!
+      const dstB = (vertex + 1) * 3
+      buffer[dstB] = scratch[b]!
+      buffer[dstB + 1] = scratch[b + 1]!
+      buffer[dstB + 2] = scratch[b + 2]!
+      vertex += 2
+    }
+    return vertex
   }
 }
 
@@ -892,25 +1033,6 @@ function shellSummaries(data: ConstellationViewJson): readonly { shellId: string
     }
   }
   return order.map((shellId) => ({ shellId, count: counts.get(shellId) ?? 0 }))
-}
-
-/** Writes ``ring`` into ``buffer`` from ``vertex`` as the lines between its points, closed from
- * its last point to its first, and answers the vertex after it. The buffer holds room for the
- * ring (`ensureBeamRoom`). */
-function writeRing(ring: readonly Vector3[], buffer: Float32Array, vertex: number): number {
-  for (let point = 0; point < ring.length; point += 1) {
-    vertex = writeVertex(ring[point]!, buffer, vertex)
-    vertex = writeVertex(ring[(point + 1) % ring.length]!, buffer, vertex)
-  }
-  return vertex
-}
-
-/** Writes ``point`` into ``buffer`` at ``vertex`` and answers the vertex after it. */
-function writeVertex(point: Vector3, buffer: Float32Array, vertex: number): number {
-  buffer[vertex * 3] = point.x
-  buffer[vertex * 3 + 1] = point.y
-  buffer[vertex * 3 + 2] = point.z
-  return vertex + 1
 }
 
 /** A place on the ground, in the scene's frame. */

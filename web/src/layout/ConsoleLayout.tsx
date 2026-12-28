@@ -25,6 +25,7 @@ import {
   LogOut,
   Monitor,
   Moon,
+  Orbit,
   PanelLeft,
   Radar,
   ScrollText,
@@ -44,6 +45,7 @@ import { TerminologyProvider } from "../twin/terminology/TerminologyProvider"
 import { TerminologySwitcher } from "../twin/terminology/TerminologySwitcher"
 import { ToastProvider } from "../twin/shared/ToastStack"
 import { TWIN_WORKSPACE_PATH } from "../twin/workspace/workspaceRoutes"
+import { CONSTELLATION_VIEW_PATH } from "../twin/constellation/ConstellationPage"
 import { ConsoleBarContext } from "./consoleBar"
 import type { ConsoleBar } from "./consoleBar"
 import { Button, Spinner } from "../ui/kit"
@@ -63,13 +65,14 @@ const PAGE_ICONS: Readonly<Record<string, ReactElement>> = {
   "/audit": <ScrollText />,
   "/users": <Users />,
   [TWIN_WORKSPACE_PATH]: <Boxes />,
+  [CONSTELLATION_VIEW_PATH]: <Orbit />,
 }
 
 /** The pages in the order and the groups the side panel lists them: the simulation, and the platform. */
 const GROUPS: readonly { readonly label: string; readonly paths: readonly string[] }[] = [
   // The Digital Twin is one workspace (ADR-0014): the simulation is the first thing the side panel
   // offers, and the console opens on it.
-  { label: "仿真", paths: [TWIN_WORKSPACE_PATH] },
+  { label: "仿真", paths: [TWIN_WORKSPACE_PATH, CONSTELLATION_VIEW_PATH] },
   { label: "平台", paths: ["/scenarios", "/experiments", "/jobs", "/measured-data", "/host", "/access-tokens", "/users", "/audit"] },
 ]
 

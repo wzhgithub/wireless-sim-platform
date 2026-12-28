@@ -126,13 +126,13 @@ export const CONSOLE_PAGES: readonly ConsolePage[] = [
   // The addresses of the nine pages the workspace gathered: each opens the workspace on the part
   // that page held, and none is listed in the navigation.
   ...WORKSPACE_PARTS.filter((part) => part !== "overview").map(workspacePage),
-  // The Constellation View stands at an address of its own and is in no navigation: it is reached
-  // by that address, and the Twin Workspace takes it in at the merge of the satellite line.
+  // The Constellation View stands at an address of its own in the simulation group of the
+  // navigation, until the Twin Workspace takes it in.
   {
     path: CONSTELLATION_VIEW_PATH,
     title: "星座视图",
     adminOnly: false,
-    inNavigation: false,
+    inNavigation: true,
     element: <ConstellationPage />,
   },
 ]

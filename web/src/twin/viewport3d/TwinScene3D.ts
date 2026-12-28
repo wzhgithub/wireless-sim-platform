@@ -42,6 +42,7 @@ import {
   PerspectiveCamera,
   Plane,
   PlaneGeometry,
+  Quaternion,
   Raycaster,
   RepeatWrapping,
   RingGeometry,
@@ -398,6 +399,16 @@ export class TwinScene3D {
   readonly #selection = new Group()
   readonly #raycaster = new Raycaster()
   readonly #scratch = new Matrix4()
+  readonly #shadowCentre = new Vector3()
+  #overlayDirty = true
+  #bodiesDirty = true
+  #rayMaterialsDirty = true
+  #lineMaterialsCache: LineMaterial[] = []
+  #lastOverlayW = -1
+  #lastOverlayH = -1
+  #lastOverlayCamPos = new Vector3(NaN, NaN, NaN)
+  #lastOverlayCamQuat = new Quaternion()
+  #lastOverlayTarget = new Vector3(NaN, NaN, NaN)
 
   #target = new Vector3()
   #flight: { readonly from: CameraPose; readonly to: CameraPose; elapsed: number; readonly seconds: number } | null = null
@@ -560,6 +571,11 @@ export class TwinScene3D {
    */
   isAnimating(): boolean {
     return this.#flight !== null || this.#pulses.length > 0 || (this.#trafficFlowing && this.#trafficDotCount() > 0)
+  }
+
+  /** Whether a flight or handover pulse requires full-rate frames (excluding steady traffic dots). */
+  hasActiveMotion(): boolean {
+    return this.#flight !== null || this.#pulses.length > 0
   }
 
   /** Whether the dots of traffic run along the lines. A page may still them, as the reference page lets a person switch its lines off. */
@@ -912,15 +928,48 @@ export class TwinScene3D {
    * the renderer scales it by the screen's device pixels to a pixel itself.
    */
   syncOverlay(widthPx: number, heightPx: number): void {
-    this.#tags?.layout(this.camera, heightPx)
-    // The camera may have come near nodes since the window was drawn: they get their bodies now.
-    this.#bodies?.set(this.#bodyEntries, this.camera.position, BODY_RANGE_M)
-    // The lines are so many pixels of the page wide, and need to know how many the view has.
-    const lineMaterials = [this.#linkMaterial, this.#linkMaterialBright, ...[...this.#rays.values()].map((line) => line.material as LineMaterial)]
-    for (const material of lineMaterials) {
-      material?.resolution.set(widthPx, heightPx)
+    const sizeChanged = widthPx !== this.#lastOverlayW || heightPx !== this.#lastOverlayH
+    const camMoved =
+      !this.camera.position.equals(this.#lastOverlayCamPos) ||
+      !this.camera.quaternion.equals(this.#lastOverlayCamQuat)
+    const targetMoved = !this.#target.equals(this.#lastOverlayTarget)
+    if (this.#overlayDirty || camMoved || sizeChanged) {
+      this.#tags?.layout(this.camera, heightPx)
     }
-    this.#sky?.follow(this.camera, this.#target, reachOf(this.#bounds))
+    // The camera may have come near nodes since the window was drawn: they get their bodies now.
+    if (this.#bodiesDirty || camMoved) {
+      this.#bodies?.set(this.#bodyEntries, this.camera.position, BODY_RANGE_M)
+      this.#bodiesDirty = false
+    }
+    // The lines are so many pixels of the page wide, and need to know how many the view has.
+    if (this.#rayMaterialsDirty) {
+      const next: LineMaterial[] = []
+      if (this.#linkMaterial !== null) {
+        next.push(this.#linkMaterial)
+      }
+      if (this.#linkMaterialBright !== null) {
+        next.push(this.#linkMaterialBright)
+      }
+      for (const line of this.#rays.values()) {
+        next.push(line.material as LineMaterial)
+      }
+      this.#lineMaterialsCache = next
+    }
+    if (sizeChanged || this.#rayMaterialsDirty) {
+      for (const material of this.#lineMaterialsCache) {
+        material.resolution.set(widthPx, heightPx)
+      }
+      this.#rayMaterialsDirty = false
+    }
+    if (this.#overlayDirty || camMoved || targetMoved) {
+      this.#sky?.follow(this.camera, this.#target, reachOf(this.#bounds))
+    }
+    this.#lastOverlayW = widthPx
+    this.#lastOverlayH = heightPx
+    this.#lastOverlayCamPos.copy(this.camera.position)
+    this.#lastOverlayCamQuat.copy(this.camera.quaternion)
+    this.#lastOverlayTarget.copy(this.#target)
+    this.#overlayDirty = false
   }
 
   /**
@@ -941,7 +990,7 @@ export class TwinScene3D {
     const reach = reachOf(this.#bounds)
     const distance = this.camera.position.distanceTo(this.#target)
     const radius = Math.min(reach * 0.8, Math.max(distance * 1.6, 60))
-    const centre = this.#target.clone().setY(this.#bounds.minZ)
+    const centre = this.#shadowCentre.copy(this.#target).setY(this.#bounds.minZ)
     const key = `${Math.round(centre.x / (radius * 0.5))}:${Math.round(centre.z / (radius * 0.5))}:${Math.round(radius / 20)}`
     if (key !== this.#shadowFocus) {
       this.#shadowFocus = key
@@ -1048,6 +1097,13 @@ export class TwinScene3D {
     this.#before.clear()
     this.#headings.clear()
     this.#bodyEntries = []
+    this.#overlayDirty = true
+    this.#bodiesDirty = true
+    this.#rayMaterialsDirty = true
+    this.#lineMaterialsCache = []
+    this.#lastOverlayW = -1
+    this.#lastOverlayH = -1
+    this.#lastOverlayCamPos.set(NaN, NaN, NaN)
     this.#nodeAt.clear()
     this.#nodeColour.clear()
     this.#glyphs.clear()
@@ -1293,6 +1349,7 @@ export class TwinScene3D {
     }
     this.#bodyEntries = bodies
     this.#bodies.set(bodies, this.camera.position, BODY_RANGE_M)
+    this.#bodiesDirty = false
     for (const node of twin.nodes) {
       this.#before.set(node.id, node.position)
     }
@@ -1520,6 +1577,7 @@ export class TwinScene3D {
     }
     this.#marks.set(marks)
     this.#tags.set(tags)
+    this.#overlayDirty = true
   }
 
   /** A tag's picture is painted once for its words and kept while they are the same. */
@@ -1579,6 +1637,7 @@ export class TwinScene3D {
       ;[this.#links, this.#linkMaterial] = make("access-lines", 0.42, 1.3, 16)
       ;[this.#linksBright, this.#linkMaterialBright] = make("access-lines-selected", 1, 3, 17)
       this.#overlay.add(this.#links, this.#linksBright)
+      this.#rayMaterialsDirty = true
     }
     const fill = (lines: LineSegments2, wanted: readonly DrawnAccessLine[]): void => {
       const positions: number[] = []
@@ -1651,6 +1710,7 @@ export class TwinScene3D {
         this.#effects.remove(line)
         disposeOf(line)
         this.#rays.delete(key)
+        this.#rayMaterialsDirty = true
       }
     }
     for (const ray of twin.propagationRays) {
@@ -1670,6 +1730,7 @@ export class TwinScene3D {
         line.renderOrder = 17
         this.#effects.add(line)
         this.#rays.set(key, line)
+        this.#rayMaterialsDirty = true
       } else {
         line.geometry.setPositions([from.x, from.y, from.z, to.x, to.y, to.z])
       }
@@ -1769,6 +1830,7 @@ export class TwinScene3D {
       // The last ring has faded: the tags that said where each handover went go with it.
       this.#handoverMarks = []
       this.#tags?.without("handover:")
+      this.#overlayDirty = true
       for (const key of [...this.#tagTexts.keys()]) {
         if (key.startsWith("handover:")) {
           this.#tagTexts.delete(key)

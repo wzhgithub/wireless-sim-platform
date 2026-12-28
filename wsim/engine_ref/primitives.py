@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import numpy as np
@@ -474,6 +474,35 @@ class WaypointMobility:
     speed_mps: float = DEFAULT_WAYPOINT_SPEED_MPS
     closed_loop: bool = False
     dwell_s: float = 0.0
+    _plan: Any = field(default=None, init=False, repr=False, compare=False)
+
+    def _get_plan(self) -> Any:
+        plan = self._plan
+        if plan is not None:
+            return plan
+        corners = self.waypoints_m
+        assert corners is not None
+        rows = corners.tolist()
+        count = len(rows)
+        legs = count if self.closed_loop else count - 1
+        speed = self.speed_mps
+        leg_lengths: list[float] = []
+        leg_times: list[float] = []
+        clock = self.dwell_s * count
+        for idx in range(legs):
+            a = rows[idx]
+            b = rows[(idx + 1) % count]
+            dx = b[0] - a[0]
+            dy = b[1] - a[1]
+            dz = b[2] - a[2]
+            length = math.sqrt(dx * dx + dy * dy + dz * dz)
+            leg_lengths.append(length)
+            lt = length / speed
+            leg_times.append(lt)
+            clock += lt
+        plan = (rows, count, legs, leg_lengths, leg_times, clock)
+        object.__setattr__(self, "_plan", plan)
+        return plan
 
     def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
         offset, _ = self._at(sim_time_s)
@@ -489,35 +518,42 @@ class WaypointMobility:
         corners = self.waypoints_m
         if corners is None or self.speed_mps <= 0.0:
             return np.array(still if corners is None else corners[0], dtype=np.float64), still
-        count = corners.shape[0]
-        legs = count if self.closed_loop else count - 1
-        arrivals = np.roll(corners, -1, axis=0)  # where each leg ends: the next corner, wrapping
-        leg_length = np.linalg.norm(arrivals[:legs] - corners[:legs], axis=1)
-        leg_time = leg_length / self.speed_mps
-        clock = self.dwell_s * count + float(np.sum(leg_time))
+        rows, count, legs, leg_lengths, leg_times, clock = self._get_plan()
         if self.closed_loop and clock > 0.0:
             # Inside the loop the route repeats with this period; a time on the seam is the start.
             sim_time_s = sim_time_s - clock * math.floor(sim_time_s / clock + 1e-12)
         elif self.closed_loop:
-            return np.array(corners[0], dtype=np.float64), still
+            return np.array(rows[0], dtype=np.float64), still
         elapsed = 0.0
+        dwell_s = self.dwell_s
+        speed = self.speed_mps
         for corner in range(count):
-            if sim_time_s < elapsed + self.dwell_s:
-                return np.array(corners[corner], dtype=np.float64), still
-            elapsed += self.dwell_s
+            if sim_time_s < elapsed + dwell_s:
+                return np.array(rows[corner], dtype=np.float64), still
+            elapsed += dwell_s
             if corner >= legs:
                 break
-            if leg_time[corner] <= 0.0:
+            lt = leg_times[corner]
+            if lt <= 0.0:
                 continue
-            if sim_time_s < elapsed + leg_time[corner]:
-                fraction = (sim_time_s - elapsed) / leg_time[corner]
-                heading = arrivals[corner] - corners[corner]
+            if sim_time_s < elapsed + lt:
+                fraction = (sim_time_s - elapsed) / lt
+                a = rows[corner]
+                b = rows[(corner + 1) % count]
+                dx = b[0] - a[0]
+                dy = b[1] - a[1]
+                dz = b[2] - a[2]
+                length = leg_lengths[corner]
+                scale = speed / length
                 return (
-                    corners[corner] + fraction * heading,
-                    self.speed_mps * heading / leg_length[corner],
+                    np.array(
+                        (a[0] + fraction * dx, a[1] + fraction * dy, a[2] + fraction * dz),
+                        dtype=np.float64,
+                    ),
+                    np.array((dx * scale, dy * scale, dz * scale), dtype=np.float64),
                 )
-            elapsed += leg_time[corner]
-        return np.array(corners[legs % count], dtype=np.float64), still
+            elapsed += lt
+        return np.array(rows[legs % count], dtype=np.float64), still
 
 
 @dataclass(frozen=True)
@@ -672,18 +708,30 @@ def _checked_parameter(
 def _checked_points(value: Any, name: str, *, count: int | None = None) -> NDArrayF:
     """A parameter that must be a sequence of points, each ``count`` finite coordinates."""
     try:
-        rows = [list(row) for row in value]
+        rows = list(value)
     except TypeError as error:
         raise _refusal(name, value, "must be a sequence of points") from error
     if count is not None and len(rows) < count:
         raise _refusal(name, value, f"must hold at least {count} points")
     if not rows:
         raise _refusal(name, value, "must hold at least one point")
-    points = []
+    isfinite = math.isfinite
+    points: list[tuple[float, float, float]] = []
     for row in rows:
         if len(row) != 3:
             raise _refusal(name, row, "must hold three coordinates, x, y and z")
-        points.append([_checked(item, name) for item in row])
+        x, y, z = row[0], row[1], row[2]
+        if (
+            (type(x) is float or type(x) is int)
+            and (type(y) is float or type(y) is int)
+            and (type(z) is float or type(z) is int)
+            and isfinite(x)
+            and isfinite(y)
+            and isfinite(z)
+        ):
+            points.append((float(x), float(y), float(z)))
+        else:
+            points.append((_checked(x, name), _checked(y, name), _checked(z, name)))
     return np.asarray(points, dtype=np.float64)
 
 
