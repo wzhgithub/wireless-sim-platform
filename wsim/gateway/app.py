@@ -329,6 +329,14 @@ def create_gateway_app(
     # The Constellation View (ADR-0015): the places of a constellation's satellites over a span of
     # time, from the engine's own mathematics of orbits.
     app.include_router(constellation_router(resolve_user=resolve_user, bearer_token=_bearer_token))
+    # The MCP server (M2): its Streamable HTTP transport at the root, reading a request's identity
+    # as every route above does. It is mounted before the console, whose own route takes any path
+    # that is not under /api and would otherwise answer for /mcp. The import is made here, and not
+    # with the others, because the MCP tools import this package: imported at the top of this
+    # module, a process that entered the package through the tools would find it half-built.
+    from wsim.mcp.transport_http import mcp_router
+
+    app.include_router(mcp_router(service, resolve_user=resolve_user, bearer_token=_bearer_token))
     _guard_documentation(app, service)
     add_security_headers(app)
     app.add_middleware(
