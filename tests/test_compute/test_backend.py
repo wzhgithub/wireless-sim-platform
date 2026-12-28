@@ -16,6 +16,7 @@ from contextlib import suppress
 from dataclasses import FrozenInstanceError
 from types import ModuleType
 from typing import Any, cast
+from urllib.parse import unquote
 
 import numpy as np
 import pytest
@@ -338,7 +339,9 @@ def test_require_cuda_refuses_when_cuda_is_not_selected(allow_torch_cpu: bool) -
         assert refused.value.http_status == 503
 
 
-TAG_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-=")
+#: Every character a cache tag is made of: what ``quote`` leaves or encodes, and the tag's own
+#: ``:`` and ``=``. No space, slash, plus sign or other character outside them.
+TAG_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-~%:=")
 
 
 def cuda_probe(gpu_model: str | None, torch_version: str | None = "2.5.1+cu124") -> ComputeDevice:
@@ -356,7 +359,7 @@ def test_cache_tag_names_backend_library_and_gpu() -> None:
     cuda = resolve_backend(device_probe=probe_of(CUDA_PROBE))
     numpy = resolve_backend(device_probe=probe_of(NUMPY_PROBE))
 
-    assert cuda.cache_tag == "cuda:torch=2.5.1_cu124:gpu=NVIDIA_H100_80GB_HBM3:fp64:det"
+    assert cuda.cache_tag == "cuda:torch=2.5.1%2Bcu124:gpu=NVIDIA%20H100%2080GB%20HBM3:fp64:det"
     assert numpy.cache_tag == f"numpy:{np.__version__}:fp64:det"
 
 
@@ -365,7 +368,7 @@ def test_torch_cpu_cache_tag_names_the_torch_version(torch: TorchStandIn) -> Non
         prefer_cuda=False, allow_torch_cpu=True, device_probe=probe_of(CPU_PROBE)
     )
 
-    assert backend.cache_tag == "torch_cpu:torch=2.5.1_cpu:fp64:det"
+    assert backend.cache_tag == "torch_cpu:torch=2.5.1%2Bcpu:fp64:det"
 
 
 def test_cache_tags_of_the_three_kinds_never_collide(torch: TorchStandIn) -> None:
@@ -390,7 +393,7 @@ def test_cache_tag_separates_gpu_models() -> None:
     a100 = resolve_backend(device_probe=probe_of(cuda_probe("NVIDIA A100-SXM4-80GB")))
 
     assert h100.cache_tag != a100.cache_tag
-    assert ":gpu=NVIDIA_A100-SXM4-80GB:" in a100.cache_tag
+    assert ":gpu=NVIDIA%20A100-SXM4-80GB:" in a100.cache_tag
 
 
 def test_cache_tag_separates_library_versions() -> None:
@@ -399,7 +402,7 @@ def test_cache_tag_separates_library_versions() -> None:
     old_torch = resolve_backend(device_probe=probe_of(cuda_probe("NVIDIA H100", "2.5.0+cu121")))
 
     assert resolve_backend(device_probe=probe_of(older)).cache_tag != newer.cache_tag
-    assert ":torch=2.5.0_cu121:" in old_torch.cache_tag
+    assert ":torch=2.5.0%2Bcu121:" in old_torch.cache_tag
 
 
 def test_cache_tag_stays_one_plain_token_whatever_the_names_hold() -> None:
@@ -407,9 +410,9 @@ def test_cache_tag_stays_one_plain_token_whatever_the_names_hold() -> None:
 
     backend = resolve_backend(device_probe=probe_of(awkward))
 
-    assert (
-        backend.cache_tag
-        == "cuda:torch=2.5.1_cu124_debug_:gpu=NVIDIA_GeForce_RTX_4090_24_GB:fp64:det"
+    assert backend.cache_tag == (
+        "cuda:torch=2.5.1%2Bcu124%20%28debug%29"
+        ":gpu=NVIDIA%20GeForce%20RTX%204090%20%2F%2024%20GB:fp64:det"
     )
     assert set(backend.cache_tag) <= TAG_CHARACTERS
 
@@ -419,9 +422,73 @@ def test_cache_tag_never_carries_an_empty_segment() -> None:
     bare = ComputeDevice(backend=NUMPY_BACKEND, device="cpu")
     numpy = resolve_backend(device_probe=probe_of(bare))
 
-    assert unnamed.cache_tag == "cuda:torch=unknown:gpu=unknown:fp64:det"
+    # Where the probe got nothing, the tag says so in a piece of its own rather than in none.
+    assert unnamed.cache_tag == "cuda:torch=@none:gpu=@none:fp64:det"
     assert numpy.numpy_version == np.__version__
     assert numpy.cache_tag == f"numpy:{np.__version__}:fp64:det"
+
+
+def gpu_piece(tag: str) -> str:
+    """The piece of a CUDA cache tag that was made from the GPU model."""
+    return tag.split(":gpu=", 1)[1].removesuffix(":fp64:det")
+
+
+def tags_of(*models: str | None) -> list[str]:
+    return [resolve_backend(device_probe=probe_of(cuda_probe(model))).cache_tag for model in models]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param("A B", "A_B", id="space-vs-underscore"),
+        pytest.param(None, "unknown", id="unnamed-vs-called-unknown"),
+        pytest.param(None, "", id="unnamed-vs-named-nothing"),
+    ],
+)
+def test_cache_tags_tell_apart_gpu_models_that_differ(
+    first: str | None, second: str | None
+) -> None:
+    assert tags_of(first)[0] != tags_of(second)[0]
+
+
+def test_cache_tags_tell_apart_torch_versions_that_differ() -> None:
+    built = resolve_backend(device_probe=probe_of(cuda_probe("NVIDIA H100", "2.5.1+cu124")))
+    spaced = resolve_backend(device_probe=probe_of(cuda_probe("NVIDIA H100", "2.5.1 cu124")))
+
+    assert built.cache_tag != spaced.cache_tag
+
+
+def test_no_gpu_name_can_be_mistaken_for_a_gpu_left_unnamed() -> None:
+    unnamed = tags_of(None)[0]
+
+    # Whatever stands for "the probe got no name" must not also be what some name is turned into,
+    # not even the name that spells that very piece of the tag.
+    impostor = tags_of(gpu_piece(unnamed))[0]
+
+    assert impostor != unnamed
+
+
+@pytest.mark.parametrize("name", ["x:fp64:det", "a=b", "NVIDIA H100 80GB HBM3"])
+def test_a_gpu_name_cannot_forge_the_structure_of_a_cache_tag(name: str) -> None:
+    tag = tags_of(name)[0]
+
+    assert tag.startswith("cuda:torch=2.5.1")
+    assert tag.endswith(":fp64:det")
+    assert tag.count(":") == 4
+    assert tag.count("=") == 2
+    assert ":" not in gpu_piece(tag)
+    assert "=" not in gpu_piece(tag)
+
+
+def test_a_piece_of_a_cache_tag_gives_back_the_name_it_was_made_from() -> None:
+    name = "NVIDIA GeForce RTX 4090 / 24 GB (OEM)"
+
+    tag = tags_of(name)[0]
+
+    # Encoded and not merely altered: a piece that can be turned back into its name cannot be
+    # the piece of any other name.
+    assert gpu_piece(tag) != name
+    assert unquote(gpu_piece(tag)) == name
 
 
 def test_a_probe_spelling_its_backend_otherwise_is_no_evidence_of_cuda() -> None:

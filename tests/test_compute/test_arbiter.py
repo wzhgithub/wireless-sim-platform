@@ -178,15 +178,28 @@ def test_a_request_that_is_no_byte_count_is_refused_and_leaves_the_budget_alone(
     assert arbiter.stats() == reading(1, 100)
 
 
-@pytest.mark.parametrize("timeout_s", [-1, -0.5, True, float("inf"), float("nan"), "1"])
+@pytest.mark.parametrize(
+    "timeout_s",
+    [
+        -1,
+        -0.5,
+        True,
+        float("inf"),
+        float("nan"),
+        "1",
+        pytest.param(10**400, id="int-too-large-for-a-clock"),
+        pytest.param(-(10**400), id="int-too-far-below-zero-for-a-clock"),
+    ],
+)
 def test_a_timeout_that_is_no_duration_is_refused_and_leaves_the_budget_alone(
     timeout_s: object,
 ) -> None:
     arbiter = GpuBudgetArbiter(max_vram_bytes=100)
 
-    with pytest.raises(SchemaValidationError):
+    with pytest.raises(SchemaValidationError) as refused:
         arbiter.acquire(10, timeout_s=cast(float, timeout_s))
 
+    assert refused.value.http_status == 400
     assert arbiter.stats() == reading(1, 100)
 
 
@@ -494,11 +507,12 @@ def test_waiters_are_served_in_the_order_they_arrived() -> None:
     )
 
 
-def test_a_wait_told_to_wait_longer_than_any_clock_holds_still_waits() -> None:
+@pytest.mark.parametrize("timeout_s", [1e300, 10**300], ids=["float", "int"])
+def test_a_wait_told_to_wait_longer_than_any_clock_holds_still_waits(timeout_s: float) -> None:
     arbiter = GpuBudgetArbiter(max_vram_bytes=100)
     holder = arbiter.acquire(100)
 
-    patient = Request(arbiter, 100, timeout_s=1e300).start()
+    patient = Request(arbiter, 100, timeout_s=timeout_s).start()
 
     settled(arbiter, lambda stats: stats.waiting_count == 1)
     holder.release()

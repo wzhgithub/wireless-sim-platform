@@ -75,20 +75,31 @@ def _whole_number(name: str, value: object) -> int:
     return value
 
 
-def _check_duration(timeout_s: float | None) -> None:
-    """Refuse a time limit that is not a finite number of seconds, or is negative.
+def _check_duration(timeout_s: float | None) -> float | None:
+    """The time limit of a wait in seconds, or ``None`` where the wait has none.
 
-    The lock the arbiter waits on cannot take either. An infinite wait raises an error deep inside
-    it, and a ``nan`` wait returns at once as though no wait had been asked for.
+    A limit that is not a finite number of seconds, or is negative, is refused with
+    :class:`SchemaValidationError`. The lock the arbiter waits on cannot take either: an infinite
+    wait raises an error deep inside it, and a ``nan`` wait returns at once as though no wait had
+    been asked for. An integer too far from zero for a clock to count is refused the same way,
+    instead of escaping as the overflow it would otherwise cause.
     """
     if timeout_s is None:
-        return
+        return None
     if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
         raise SchemaValidationError(f"timeout_s must be a number of seconds, not {timeout_s!r}.")
-    if not math.isfinite(timeout_s) or timeout_s < 0:
+    try:
+        seconds = float(timeout_s)
+    except OverflowError:
+        raise SchemaValidationError(
+            "timeout_s must be a finite number of seconds: the number given is too far from "
+            "zero for a clock to count."
+        ) from None
+    if not math.isfinite(seconds) or seconds < 0:
         raise SchemaValidationError(
             f"timeout_s must be a finite number of seconds that is not negative, not {timeout_s!r}."
         )
+    return seconds
 
 
 class GpuLease:
@@ -190,7 +201,7 @@ class GpuBudgetArbiter:
         leaves the queue, and the request now at the head of the queue is looked at once.
         """
         vram = _whole_number("vram_bytes", vram_bytes)
-        _check_duration(timeout_s)
+        limit = _check_duration(timeout_s)
         with self._condition:
             if vram < 0:
                 raise SchemaValidationError(f"vram_bytes must not be negative, not {vram}.")
@@ -205,7 +216,7 @@ class GpuBudgetArbiter:
                 waiter = _Waiter(vram)
                 self._waiters.append(waiter)
                 try:
-                    deadline = None if timeout_s is None else time.monotonic() + timeout_s
+                    deadline = None if limit is None else time.monotonic() + limit
                     while not self._is_served_locked(waiter):
                         remaining = None if deadline is None else deadline - time.monotonic()
                         if remaining is not None and remaining <= 0:

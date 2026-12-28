@@ -14,12 +14,12 @@ artefact computed on one device is never served as one computed on the other.
 from __future__ import annotations
 
 import importlib
-import re
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Literal
+from urllib.parse import quote
 
 import numpy as np
 
@@ -42,9 +42,9 @@ _TF32_SETTINGS: tuple[tuple[str, ...], ...] = (
     ("backends", "cudnn", "allow_tf32"),
 )
 
-#: The characters that may appear inside one piece of a cache tag. The tag's own ``:`` and ``=``
-#: are not among them, so a GPU name or a version can never forge the tag's structure.
-_UNSAFE_CHARACTERS = re.compile(r"[^A-Za-z0-9._-]+")
+#: What a cache tag says where the probe got no version or no GPU name. It holds an ``@``, which
+#: :func:`urllib.parse.quote` always encodes, so no version and no GPU name is ever made into it.
+_UNNAMED = "@none"
 
 
 @dataclass(frozen=True)
@@ -64,7 +64,8 @@ class ComputeBackend:
 
     ``cache_tag`` identifies what computes: the compute backend, the library and its version, and
     for CUDA the GPU model, in float64 under deterministic settings. Artefacts computed by
-    different compute backends, library versions or GPU models never share a tag.
+    different compute backends, library versions or GPU models never share a tag. The version and
+    the GPU model are percent-encoded in it, and ``urllib.parse.unquote`` gives them back.
     """
 
     backend_kind: ComputeBackendKind
@@ -154,14 +155,17 @@ def _cuda_left_unused(prefer_cuda: bool, probe: ComputeDevice) -> str:
 def _token(value: str | None) -> str:
     """A version or a GPU name as one piece of a cache tag.
 
-    A GPU name may hold a space or a slash, and a PyTorch build string a ``+``; none of those
-    belongs in a string that is compared, stored in a file name or typed on a command line. Each
-    run of them becomes one underscore. A value the probe did not get is ``unknown``, so a tag
-    never carries an empty piece that could match another tag's.
+    The value is percent-encoded, as a URL path is: letters, digits, ``.``, ``_``, ``-`` and ``~``
+    stay, and every other character becomes ``%`` and two hexadecimal digits. Two values
+    therefore never give the same piece, and :func:`urllib.parse.unquote` gives a piece back its
+    value. A space, a ``+``, a slash, and the tag's own ``:`` and ``=`` are all encoded, so no
+    value can break a tag into different pieces.
+
+    A value the probe did not get is :data:`_UNNAMED`, which no value is ever encoded to.
     """
-    if not value:
-        return "unknown"
-    return _UNSAFE_CHARACTERS.sub("_", value)
+    if value is None:
+        return _UNNAMED
+    return quote(value, safe="._-")
 
 
 def _backend(
