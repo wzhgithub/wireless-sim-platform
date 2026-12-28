@@ -26,32 +26,38 @@ layout is joined to it by two ``Logical Link`` s of role ``relay``, and no ``REL
 between them. A terminal is linked to every gateway, so that it can be handed over to any of
 them, and sends to the gateway nearest to where it stands at the start.
 
-A terminal that walks a route follows ``mob.waypoints.v1``: its ``position_m`` is where it sets
-out on the route and its corners are offsets from there, covered at the route's own speed. The
-terminals that share a route set out at even distances along it, the first from its beginning, the
-last from its end, and every second one walks it backwards. A terminal walks at standing height
-above the venue's floor whatever height the route lies at, and a route is cut where it leaves the
-venue, so that no node ever stands outside ``bounds_m``.
+A terminal that walks a route follows ``mob.waypoints.v1``. Its ``position_m`` is where it sets
+out on the route, or the nearest clear place to it where a body stands on the route there, and
+the corners it still reaches are written as offsets from that place, at the route's own speed.
+The terminals that share a route set out at even distances along it, the first from its
+beginning, the last from its end, and every second one walks it backwards. A terminal walks at
+standing height above the venue's floor whatever height the route lies at, and a route is cut
+where it leaves the venue, so that no node ever stands outside ``bounds_m``.
 
-A node is never placed strictly inside the footprint of a box, a cylinder or a polygon. Where the
+A node is never placed strictly inside the footprint of a box, a cylinder or a polygon, a
+terminal on its route as much as a gateway or a terminal scattered over the ground. Where the
 layout would put it there it is moved to the nearest clear place a bounded search finds, looking
 out from that point in rings; where every point is covered, it stays where the layout put it.
 
 What belongs to a ``Live Site`` is left as it is. The venue is never changed, and each node the
 venue locks is the gateway of one of the first gateway slots, so that a scene made in that venue
-holds every locked node and the store keeps it.
+holds every locked node and the store keeps it. The venue's own contract lets a locked id be
+blank; a node of a scene cannot be named by nothing, so such an id is refused.
 
 Every refusal is a :class:`~wsim.contracts.SchemaValidationError`, which answers 400, and names a
 ``reason`` in its ``details``: an option that makes no scene (``invalid_option``), a template that
 is not one of the three (``unknown_template``), a count out of range (``invalid_count`` or
 ``too_many_gateways``), fewer gateways than a ``Live Site`` locks
-(``locked_node_count_exceeded``), and parameters the handover policy does not take
-(``invalid_policy_params``).
+(``locked_node_count_exceeded``), parameters the handover policy does not take
+(``invalid_policy_params``), and a venue in which the scene cannot be written to its contracts
+(``invalid_scene``, which names the field that could not be written). No error of the contracts
+themselves leaves this module.
 """
 
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from numbers import Integral, Real
@@ -160,6 +166,13 @@ def _refused(reason: str, message: str, **details: Any) -> SchemaValidationError
     return SchemaValidationError(message, details={"reason": reason, **details})
 
 
+def _described(error: ValidationError) -> str:
+    """What Pydantic refused, field by field."""
+    return "; ".join(
+        f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}" for item in error.errors()
+    )
+
+
 def _number(name: str, value: object, *, above_zero: bool) -> float:
     """``value`` as a finite number, above zero where ``above_zero`` says so, or a refusal.
 
@@ -199,7 +212,9 @@ def _policy_params(given: Mapping[str, Any] | None) -> dict[str, Any]:
     """The parameters of the handover policy, checked against the schema the policy declares.
 
     ``None`` is no parameters. Refused is anything that is no mapping, a key the policy does not
-    take, and a value the policy does not take for a key.
+    take, and a value the policy does not take for a key. A whole number greater than any float
+    is refused too: the policy reads each of its numbers as a float, and such a number cannot be
+    written as one.
     """
     if given is None:
         return {}
@@ -215,6 +230,11 @@ def _policy_params(given: Mapping[str, Any] | None) -> dict[str, Any]:
         )
     except SchemaValidationError as error:
         raise _refused("invalid_policy_params", error.message) from None
+    if any(type(value) is int and abs(value) > sys.float_info.max for value in params.values()):
+        raise _refused(
+            "invalid_policy_params",
+            "a parameter of the handover policy must be a number a float can hold",
+        )
     return params
 
 
@@ -288,16 +308,18 @@ def _reach(obstacle: VenueObstacle) -> tuple[float, float, float, float]:
 class _Ground:
     """The ground of a venue, as a place to put nodes in.
 
-    A place is clear when no obstacle covers it and no node placed before stands on it. The
-    search for a clear place near a covered one looks out from it in rings, each a thirty-second
-    of the venue's width and depth further out, in a fixed order of directions, so that the same
-    covered point always leads to the same place. It looks inside the bounds alone.
+    A place is clear when no obstacle covers it and no node placed before stands close to it. The
+    distance between two nodes is taken in three dimensions: a gateway high above a point of a
+    route does not keep a terminal from setting out there. The search for a clear place near a
+    covered one looks out from it in rings, each a thirty-second of the venue's width and depth
+    further out, in a fixed order of directions, so that the same covered point always leads to
+    the same place. It looks inside the bounds alone.
     """
 
     def __init__(self, venue: TwinVenue) -> None:
         self.min_x, self.max_x, self.min_y, self.max_y, self.min_z, self.max_z = venue.bounds_m
         self._bodies = tuple((_reach(obstacle), obstacle) for obstacle in venue.obstacles)
-        self._placed: list[tuple[float, float]] = []
+        self._placed: list[Position] = []
         self._apart = min(
             1.0, 0.25 * min(_half(self.min_x, self.max_x), _half(self.min_y, self.max_y))
         )
@@ -336,17 +358,17 @@ class _Ground:
             for step_x, step_y in _DIRECTIONS if ring else ((0.0, 0.0),):
                 at_x = x + step_x * ring * self._step_x
                 at_y = y + step_y * ring * self._step_y
-                if self._inside(at_x, at_y) and self._clear(at_x, at_y):
-                    self._placed.append((at_x, at_y))
+                if self._inside(at_x, at_y) and self._clear(at_x, at_y, z):
+                    self._placed.append((at_x, at_y, z))
                     return (at_x, at_y, z)
-        self._placed.append((x, y))
+        self._placed.append((x, y, z))
         return (x, y, z)
 
     def _inside(self, x: float, y: float) -> bool:
         return self.min_x <= x <= self.max_x and self.min_y <= y <= self.max_y
 
-    def _clear(self, x: float, y: float) -> bool:
-        if any(math.dist((x, y), other) < self._apart for other in self._placed):
+    def _clear(self, x: float, y: float, z: float) -> bool:
+        if any(math.dist((x, y, z), other) < self._apart for other in self._placed):
             return False
         return not any(
             west <= x <= east and south <= y <= north and _covered(obstacle, x, y)
@@ -436,13 +458,13 @@ def _along(corners: Sequence[Position], share: float) -> Position:
 
 def _walk(
     corners: Sequence[Position], share: float, *, closed: bool
-) -> tuple[Position, list[list[float]]]:
+) -> tuple[Position, list[Position]]:
     """Where a node sets out that walks ``corners`` from ``share`` of the way along them, and the
-    corners it reaches from there as offsets from that place, the place itself first.
+    corners of the route it reaches from there.
 
-    The offsets are what ``mob.waypoints.v1`` takes: they are relative to the node's own
-    position. A closed route is gone round again, back to the place itself; an open one ends at
-    its last corner, where the node stays.
+    A closed route is gone round again, back to where the node set out; an open one ends at its
+    last corner, where the node stays. Nothing is left to reach where the node sets out from the
+    last corner of an open route, and an empty list comes back.
     """
     start, leg = _sets_out(corners, share)
     reached = list(corners[leg + 1 :])
@@ -450,12 +472,18 @@ def _walk(
         reached.extend(corners[: leg + 1])
     # A corner the node stands on already is no corner to reach: where the node sets out from a
     # corner of a closed route, the way back from the last corner to that corner closes the loop.
-    reached = [corner for corner in reached if corner[:2] != start[:2]]
-    if not reached:
-        reached.append(start)  # nothing is left to reach: the node stays where it is
-    return start, [
+    return start, [corner for corner in reached if corner[:2] != start[:2]]
+
+
+def _offsets_from(place: Position, corners: Sequence[Position]) -> list[list[float]]:
+    """The corners of a walk as ``mob.waypoints.v1`` takes them: offsets from the node's own
+    place, the place itself first. With no corner to reach the place is written twice over, and
+    the node stays where it is."""
+    if not corners:
+        return [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    return [
         [0.0, 0.0, 0.0],
-        *[[corner[0] - start[0], corner[1] - start[1], 0.0] for corner in reached],
+        *[[corner[0] - place[0], corner[1] - place[1], 0.0] for corner in corners],
     ]
 
 
@@ -510,6 +538,24 @@ def _too_many_gateways(asked: int) -> SchemaValidationError:
         f"a scene holds at most {MAX_GATEWAYS} gateways; {asked} were asked for",
         limit=MAX_GATEWAYS,
     )
+
+
+def _locked(venue: TwinVenue) -> tuple[str, ...]:
+    """The ids of the nodes the venue's ``Live Site`` locks, each once, in the order it locks them.
+
+    The venue's own contract lets an id be blank. A node of a scene cannot be named by nothing,
+    so a blank id is refused here, by the assembler, rather than by the contract of the node.
+    """
+    boundary = venue.site_boundary
+    locked = tuple(dict.fromkeys(boundary.locked_node_ids)) if boundary.has_live_site else ()
+    if any(not entry.strip() for entry in locked):
+        raise _refused(
+            "invalid_option",
+            "the Live Site of this venue locks a node by an id that is blank, and a node of a"
+            " scene is named by an id that says something",
+            option="site_boundary.locked_node_ids",
+        )
+    return locked
 
 
 def _counts(
@@ -588,6 +634,10 @@ def _terminals(
     at even distances, the first from its beginning and the last from its end, and every second
     one walks it backwards. In a venue without a route the terminals stand still, each scattered
     by the stream over the ground of its own cell.
+
+    Every terminal is set down through :meth:`_Ground.place`, a terminal on its route as much as
+    any other: where a body stands on the place the route deals it, it is set down beside it, and
+    the corners of its walk are written from the place it was set down at.
     """
     if not routes:
         scattered: list[tuple[Position, _Walk | None]] = []
@@ -608,8 +658,9 @@ def _terminals(
         if number % 2:
             corners.reverse()
             share = 1.0 - share
-        start, offsets = _walk(corners, share, closed=route.closed_loop)
-        dealt.append(((start[0], start[1], z), _Walk(route, offsets)))
+        start, reached = _walk(corners, share, closed=route.closed_loop)
+        place = ground.place(start[0], start[1], z)
+        dealt.append((place, _Walk(route, _offsets_from(place, reached))))
     return dealt
 
 
@@ -706,125 +757,127 @@ def assemble_scene(
     name = _text("name", name)
     description = _text("description", description, blank=True)
 
-    boundary = venue.site_boundary
-    locked = tuple(dict.fromkeys(boundary.locked_node_ids)) if boundary.has_live_site else ()
+    locked = _locked(venue)
     stations, devices = _counts(locked, layout, num_gateways, num_terminals)
 
-    # -- the layout
-    ground = _Ground(venue)
-    corridor = _corridor_of(venue, ground) if template == "corridor_handover" else None
-    station_z = ground.height(layout.gateway_lift_m)
-    device_z = ground.height(layout.terminal_lift_m)
-    station_places = _gateway_places(stations, ground, corridor, station_z)
-    routes = [corridor] if corridor is not None else list(venue.routes)
-    terminals = _terminals(devices, routes, ground, device_z, SeededRng(run_seed, _STREAM))
-    station_ids, device_ids = _names(locked, stations, devices)
-
-    # -- profiles and nodes
-    slots = max(_FRAME_SLOTS, stations + devices)
-    gateway_radio = _radio(layout.gateway_dbm if power is None else power, band, slots)
-    terminal_radio = _radio(layout.terminal_dbm if power is None else power, band, slots)
-    profiles: dict[str, NodeProfile] = {
-        "gateway": NodeProfile(
-            profile_id="gateway",
-            role=NodeRole.GATEWAY,
-            mobility=_model("mob.static.v1"),
-            interfaces=(gateway_radio,),
-        ),
-        "terminal": NodeProfile(
-            profile_id="terminal",
-            role=NodeRole.TERMINAL,
-            mobility=_model("mob.static.v1"),
-            interfaces=(terminal_radio,),
-        ),
-    }
-    nodes: dict[str, HeterogeneousNodeSpec] = {}
-    for node_id, place in zip(station_ids, station_places, strict=True):
-        nodes[node_id] = HeterogeneousNodeSpec(
-            node_id=node_id,
-            profile_id="gateway",
-            position_m=place,
-            metadata={"terminal_type": "base_station"},
-        )
-    for node_id, (place, walk) in zip(device_ids, terminals, strict=True):
-        profile_id, metadata = "terminal", {"terminal_type": "fixed"}
-        if walk is not None:
-            route = walk.route
-            profile_id = f"terminal-{node_id}"
-            profiles[profile_id] = NodeProfile(
-                profile_id=profile_id,
-                role=NodeRole.TERMINAL,
-                mobility=_model(
-                    "mob.waypoints.v1",
-                    waypoints_m=walk.offsets,
-                    speed_mps=route.default_speed_mps,
-                    closed_loop=route.closed_loop,
-                ),
-                interfaces=(terminal_radio,),
-            )
-            metadata = {
-                "terminal_type": layout.walker,
-                "route_id": route.route_id,
-                "speed_mps": str(route.default_speed_mps),
-            }
-        nodes[node_id] = HeterogeneousNodeSpec(
-            node_id=node_id, profile_id=profile_id, position_m=place, metadata=metadata
-        )
-
-    # -- links: gateways as peers over the backhaul, and every terminal with every gateway
-    ids = [*station_ids, *device_ids]
-    links: dict[str, LogicalLinkSpec] = {}
-
-    def joined(link_id: str, source: int, target: int, role: LinkRole) -> None:
-        links[link_id] = LogicalLinkSpec(
-            link_id=link_id,
-            src_node_id=ids[source],
-            src_interface_id="rf0",
-            dst_node_id=ids[target],
-            dst_interface_id="rf0",
-            link_role=role,
-        )
-
-    for first, second in _backhaul(stations, ground, line=corridor is not None):
-        joined(f"backhaul-{first}-{second}", first, second, LinkRole.RELAY)
-        joined(f"backhaul-{second}-{first}", second, first, LinkRole.RELAY)
-    for device in range(devices):
-        for station in range(stations):
-            # An uplink and a downlink are named apart, so that no two links share an id.
-            joined(f"up-{device}-{station}", stations + device, station, LinkRole.ACCESS)
-            joined(f"down-{station}-{device}", station, stations + device, LinkRole.ACCESS)
-
-    # -- traffic: each terminal to the gateway nearest to where it stands at the start
-    flows: dict[str, TrafficFlowSpec] = {}
-    for index, node_id in enumerate(device_ids):
-        place = terminals[index][0]
-        nearest = min(
-            range(stations), key=lambda slot: (math.dist(place, station_places[slot]), slot)
-        )
-        flow_id = f"flow-{index}"
-        flows[flow_id] = TrafficFlowSpec(
-            flow_id=flow_id,
-            src_node_id=node_id,
-            dst_node_id=station_ids[nearest],
-            model=_model("traffic.cbr.v1", rate_pps=packets_a_second),
-            start_s=0.0,
-            stop_s=seconds,
-            packet_size_bytes=64,
-            mcs=0,
-        )
-
-    bindings: dict[str, PluginBinding] = {}
-    if enable_handover:
-        bindings["handover"] = PluginBinding(
-            instance_id="handover",
-            plugin_id=PLUGIN_ID,
-            plugin_version=PLUGIN_VERSION,
-            scope=ControlScope(all_nodes=True),
-            trigger=TriggerPolicy(kind=TriggerKind.PERIODIC, interval_ms=_DECISION_MS),
-            params=params,
-        )
-
+    # Everything from here on builds the scene, and a contract may refuse what it is given.
+    # That refusal is made the assembler's own: it leaves as a typed one that says what was
+    # refused and where.
     try:
+        # -- the layout
+        ground = _Ground(venue)
+        corridor = _corridor_of(venue, ground) if template == "corridor_handover" else None
+        station_z = ground.height(layout.gateway_lift_m)
+        device_z = ground.height(layout.terminal_lift_m)
+        station_places = _gateway_places(stations, ground, corridor, station_z)
+        routes = [corridor] if corridor is not None else list(venue.routes)
+        terminals = _terminals(devices, routes, ground, device_z, SeededRng(run_seed, _STREAM))
+        station_ids, device_ids = _names(locked, stations, devices)
+
+        # -- profiles and nodes
+        slots = max(_FRAME_SLOTS, stations + devices)
+        gateway_radio = _radio(layout.gateway_dbm if power is None else power, band, slots)
+        terminal_radio = _radio(layout.terminal_dbm if power is None else power, band, slots)
+        profiles: dict[str, NodeProfile] = {
+            "gateway": NodeProfile(
+                profile_id="gateway",
+                role=NodeRole.GATEWAY,
+                mobility=_model("mob.static.v1"),
+                interfaces=(gateway_radio,),
+            ),
+            "terminal": NodeProfile(
+                profile_id="terminal",
+                role=NodeRole.TERMINAL,
+                mobility=_model("mob.static.v1"),
+                interfaces=(terminal_radio,),
+            ),
+        }
+        nodes: dict[str, HeterogeneousNodeSpec] = {}
+        for node_id, place in zip(station_ids, station_places, strict=True):
+            nodes[node_id] = HeterogeneousNodeSpec(
+                node_id=node_id,
+                profile_id="gateway",
+                position_m=place,
+                metadata={"terminal_type": "base_station"},
+            )
+        for node_id, (place, walk) in zip(device_ids, terminals, strict=True):
+            profile_id, metadata = "terminal", {"terminal_type": "fixed"}
+            if walk is not None:
+                route = walk.route
+                profile_id = f"terminal-{node_id}"
+                profiles[profile_id] = NodeProfile(
+                    profile_id=profile_id,
+                    role=NodeRole.TERMINAL,
+                    mobility=_model(
+                        "mob.waypoints.v1",
+                        waypoints_m=walk.offsets,
+                        speed_mps=route.default_speed_mps,
+                        closed_loop=route.closed_loop,
+                    ),
+                    interfaces=(terminal_radio,),
+                )
+                metadata = {
+                    "terminal_type": layout.walker,
+                    "route_id": route.route_id,
+                    "speed_mps": str(route.default_speed_mps),
+                }
+            nodes[node_id] = HeterogeneousNodeSpec(
+                node_id=node_id, profile_id=profile_id, position_m=place, metadata=metadata
+            )
+
+        # -- links: gateways as peers over the backhaul, and every terminal with every gateway
+        ids = [*station_ids, *device_ids]
+        links: dict[str, LogicalLinkSpec] = {}
+
+        def joined(link_id: str, source: int, target: int, role: LinkRole) -> None:
+            links[link_id] = LogicalLinkSpec(
+                link_id=link_id,
+                src_node_id=ids[source],
+                src_interface_id="rf0",
+                dst_node_id=ids[target],
+                dst_interface_id="rf0",
+                link_role=role,
+            )
+
+        for first, second in _backhaul(stations, ground, line=corridor is not None):
+            joined(f"backhaul-{first}-{second}", first, second, LinkRole.RELAY)
+            joined(f"backhaul-{second}-{first}", second, first, LinkRole.RELAY)
+        for device in range(devices):
+            for station in range(stations):
+                # An uplink and a downlink are named apart, so that no two links share an id.
+                joined(f"up-{device}-{station}", stations + device, station, LinkRole.ACCESS)
+                joined(f"down-{station}-{device}", station, stations + device, LinkRole.ACCESS)
+
+        # -- traffic: each terminal to the gateway nearest to where it stands at the start
+        flows: dict[str, TrafficFlowSpec] = {}
+        for index, node_id in enumerate(device_ids):
+            place = terminals[index][0]
+            nearest = min(
+                range(stations), key=lambda slot: (math.dist(place, station_places[slot]), slot)
+            )
+            flow_id = f"flow-{index}"
+            flows[flow_id] = TrafficFlowSpec(
+                flow_id=flow_id,
+                src_node_id=node_id,
+                dst_node_id=station_ids[nearest],
+                model=_model("traffic.cbr.v1", rate_pps=packets_a_second),
+                start_s=0.0,
+                stop_s=seconds,
+                packet_size_bytes=64,
+                mcs=0,
+            )
+
+        bindings: dict[str, PluginBinding] = {}
+        if enable_handover:
+            bindings["handover"] = PluginBinding(
+                instance_id="handover",
+                plugin_id=PLUGIN_ID,
+                plugin_version=PLUGIN_VERSION,
+                scope=ControlScope(all_nodes=True),
+                trigger=TriggerPolicy(kind=TriggerKind.PERIODIC, interval_ms=_DECISION_MS),
+                params=params,
+            )
+
         return TwinSceneBundle(
             bundle_id=bundle_id,
             name=name,
@@ -851,8 +904,7 @@ def assemble_scene(
     except ValidationError as error:
         raise _refused(
             "invalid_scene",
-            "a route of this venue is too long for its corners to be written as the offsets of a"
-            " walk",
+            "what was assembled in this venue is not a scene: " + _described(error),
         ) from error
 
 

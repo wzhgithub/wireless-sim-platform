@@ -842,6 +842,19 @@ def test_a_live_site_that_locks_more_gateways_than_a_scene_may_hold_is_refused()
     assert len(gateways(assembled(one_fewer, "corridor_handover"))) == MAX_GATEWAYS
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\t"], ids=["empty", "spaces", "a-tab"])
+def test_a_live_site_that_locks_a_node_by_a_blank_id_is_refused(blank: str) -> None:
+    """The venue's own contract lets a locked id be blank. A node of a scene cannot be named by
+    nothing, and the refusal is the assembler's own and not a bare error from the contract."""
+    venue = park(site_boundary=boundary("rru-live-1", blank))
+
+    with pytest.raises(SchemaValidationError) as refused:
+        assembled(venue, "campus_grid")
+
+    assert refused.value.details["reason"] == "invalid_option"
+    assert refused.value.http_status == 400
+
+
 # -- 7. The handover policy ------------------------------------------------------------------------
 
 
@@ -885,6 +898,8 @@ def test_a_scene_can_be_made_without_the_handover_policy(template: str) -> None:
         {"min_time_of_stay_s": -0.5},
         {"min_target_rsrp_dbm": math.nan},
         {"min_target_rsrp_dbm": math.inf},
+        {"hysteresis_db": 10**400},
+        {"hysteresis_db": -(10**5000)},
         {"destination_node_id": ""},
         {"destination_node_id": 3},
         ["hysteresis_db"],
@@ -900,6 +915,8 @@ def test_a_scene_can_be_made_without_the_handover_policy(template: str) -> None:
         "a-negative-time-of-stay",
         "nan",
         "infinite",
+        "an-integer-too-large-for-a-float",
+        "an-integer-with-too-many-digits-to-write",
         "an-empty-destination",
         "a-number-for-a-destination",
         "a-list",
@@ -1100,6 +1117,176 @@ def test_a_venue_whose_every_point_is_covered_keeps_its_nodes_where_the_template
         (280.0, 210.0, 15.0),
     ]
     assert all(inside(venue, place_of(bundle, node_id)) for node_id in bundle.scenario.nodes)
+    # Where a body covers the venue beyond its very edges, a terminal on its route is left where
+    # the route dealt it, as every other node is left where the layout put it.
+    street = road("street", (40.0, 150.0, 0.0), (360.0, 150.0, 0.0))
+    beyond = VenueObstacle(
+        obstacle_id="beyond",
+        shape="box",
+        position_m=(200.0, 150.0, 10.0),
+        size_m=(420.0, 320.0, 20.0),
+    )
+    on_route = assembled(park(routes=(street,), obstacles=(beyond,)), "campus_grid")
+    assert rounded([place_of(on_route, "term_1")]) == [(104.0, 150.0, 1.5)]
+    assert all(inside(venue, place_of(on_route, node_id)) for node_id in on_route.scenario.nodes)
+
+
+@pytest.mark.parametrize("template", SUPPORTED_TEMPLATES)
+def test_no_terminal_is_left_inside_a_body_on_its_route_whatever_the_template(
+    template: str,
+) -> None:
+    aisle = road("aisle", (6.0, 20.0, 0.0), (54.0, 20.0, 0.0))
+    desk = VenueObstacle(
+        obstacle_id="desk", shape="box", position_m=(22.0, 20.0, 0.5), size_m=(4.0, 4.0, 1.0)
+    )
+    venue = office(routes=(aisle,), obstacles=(desk,))
+    bundle = assembled(venue, template, num_terminals=6)
+
+    # The third of six terminals is dealt at 22.8 m along the aisle, where the desk stands.
+    assert len(terminals(bundle)) == 6
+    for node_id, node in bundle.scenario.nodes.items():
+        x, y, _ = node.position_m
+        assert not within_footprint(desk, x, y), (template, node_id)
+        assert inside(venue, node.position_m), (template, node_id)
+
+
+def test_a_terminal_is_set_down_beside_a_body_that_stands_where_its_route_takes_it() -> None:
+    street = road("street", (40.0, 150.0, 0.0), (360.0, 150.0, 0.0), speed_mps=5.0)
+    kiosk = VenueObstacle(
+        obstacle_id="kiosk", shape="box", position_m=(104.0, 150.0, 1.5), size_m=(30.0, 30.0, 3.0)
+    )
+    venue = park(routes=(street,), obstacles=(kiosk,))
+    bundle = assembled(venue, "campus_grid")
+    samples_at = (0.0, 5.0, 10.0)
+
+    # Of the six terminals dealt along the street the second sets out a fifth of the way along it,
+    # where the kiosk stands. It is set down east of the kiosk instead, and its corners are written
+    # from there: it walks on west along the street to its far end.
+    assert rounded([place_of(bundle, "term_1")]) == [(129.0, 150.0, 1.5)]
+    assert corners_of(bundle, "term_1") == [(0.0, 0.0, 0.0), (-89.0, 0.0, 0.0)]
+    for node_id, node in bundle.scenario.nodes.items():
+        x, y, _ = node.position_m
+        assert not within_footprint(kiosk, x, y), node_id
+        assert inside(venue, node.position_m), node_id
+
+    views, _, _ = driven(bundle, policy=True, samples=samples_at)
+    for at_s, view in zip(samples_at, views, strict=True):
+        assert view["node:term_1"].extra["position_m"] == pytest.approx(
+            [129.0 - 5.0 * at_s, 150.0, 1.5]
+        )
+        for node_id in bundle.scenario.nodes:
+            where = tuple(view[f"node:{node_id}"].extra["position_m"])
+            assert inside(venue, where), (node_id, at_s, where)
+
+
+def test_the_terminals_dealt_inside_a_barrier_across_the_corridor_stand_beside_it() -> None:
+    barrier = VenueObstacle(
+        obstacle_id="barrier",
+        shape="box",
+        position_m=(300.0, 30.0, 1.0),
+        size_m=(200.0, 60.0, 2.0),
+    )
+    venue = corridor(obstacles=(barrier,))
+    bundle = assembled(venue, "corridor_handover", num_terminals=6)
+
+    # Six terminals are dealt along the road, 108 m apart. The third and the fourth are dealt
+    # where the barrier stands right across the venue: they are set down beyond its two sides, and
+    # each walks on from there to the end of the road it was walking towards.
+    assert rounded([place_of(bundle, "term_2"), place_of(bundle, "term_3")]) == [
+        (189.75, 35.625, 1.5),
+        (410.25, 30.0, 1.5),
+    ]
+    assert corners_of(bundle, "term_2") == [(0.0, 0.0, 0.0), (380.25, -5.625, 0.0)]
+    assert corners_of(bundle, "term_3") == [(0.0, 0.0, 0.0), (-380.25, 0.0, 0.0)]
+    for node_id, node in bundle.scenario.nodes.items():
+        x, y, _ = node.position_m
+        assert not within_footprint(barrier, x, y), node_id
+        assert inside(venue, node.position_m), node_id
+
+    # Each walks on to the far end of the road it was walking towards, and never leaves the venue.
+    views, _, _ = driven(bundle, policy=True, samples=(2.5, 10.0))
+    for view in views:
+        for node_id in bundle.scenario.nodes:
+            where = tuple(view[f"node:{node_id}"].extra["position_m"])
+            assert inside(venue, where), (node_id, where)
+    assert views[-1]["node:term_2"].extra["position_m"] == pytest.approx([570.0, 30.0, 1.5])
+    assert views[-1]["node:term_3"].extra["position_m"] == pytest.approx([30.0, 30.0, 1.5])
+
+
+def test_a_terminal_dealt_inside_a_polygon_across_the_road_stands_beside_it() -> None:
+    crossing = VenueObstacle(
+        obstacle_id="crossing",
+        shape="polygon",
+        position_m=(280.0, 30.0, 0.0),
+        size_m=(80.0, 60.0, 2.0),
+        footprint_m=((280.0, 0.0), (320.0, 30.0), (280.0, 60.0), (240.0, 30.0)),
+    )
+    venue = corridor(obstacles=(crossing,))
+    bundle = assembled(venue, "corridor_handover", num_terminals=6)
+
+    # The third terminal is dealt at 246 m along the road, inside the diamond where it is widest.
+    assert rounded([place_of(bundle, "term_2")]) == [(227.25, 31.875, 1.5)]
+    assert corners_of(bundle, "term_2") == [(0.0, 0.0, 0.0), (342.75, -1.875, 0.0)]
+    for node_id, node in bundle.scenario.nodes.items():
+        x, y, _ = node.position_m
+        assert not within_footprint(crossing, x, y), node_id
+        assert inside(venue, node.position_m), node_id
+
+
+def test_a_terminal_set_down_beside_a_body_on_a_closed_route_still_goes_round() -> None:
+    loop = road(
+        "loop",
+        (140.0, 110.0, 1.5),
+        (260.0, 110.0, 1.5),
+        (260.0, 190.0, 1.5),
+        (140.0, 190.0, 1.5),
+        speed_mps=40.0,
+        closed=True,
+    )
+    shed = VenueObstacle(
+        obstacle_id="shed", shape="box", position_m=(140.0, 110.0, 1.0), size_m=(10.0, 10.0, 2.0)
+    )
+    venue = park(routes=(loop,), obstacles=(shed,))
+    bundle = assembled(venue, "campus_grid", num_terminals=1)
+
+    # The terminal is set down east of the shed. The corner the shed stands on is left out of its
+    # walk, which closes from the last corner back to where the terminal stands: no corner twice,
+    # and nothing beyond the venue.
+    assert rounded([place_of(bundle, "term_0")]) == [(152.5, 110.0, 1.5)]
+    assert corners_of(bundle, "term_0") == [
+        (0.0, 0.0, 0.0),
+        (107.5, 0.0, 0.0),
+        (107.5, 80.0, 0.0),
+        (-12.5, 80.0, 0.0),
+    ]
+
+    # Run on the engine, it goes round the three corners and comes back to where it was set down,
+    # never leaving the venue: one round is 107.5 m, 80 m, 120 m and the 80.97 m back, 9.71 s.
+    samples_at = tuple(0.25 * count for count in range(1, 40))
+    views, _, _ = driven(bundle, policy=False, samples=samples_at)
+    for at_s, view in zip(samples_at, views, strict=True):
+        where = tuple(view["node:term_0"].extra["position_m"])
+        assert inside(venue, where), (at_s, where)
+    gone_round = (107.5 + 80.0 + 120.0 + math.hypot(12.5, 80.0)) / 40.0
+    assert samples_at[-1] > gone_round
+    assert views[-1]["node:term_0"].extra["position_m"] == pytest.approx(
+        [152.5 + 40.0 * (samples_at[-1] - gone_round), 110.0, 1.5]
+    )
+
+
+def test_a_route_too_wide_to_be_written_as_a_walk_is_refused_with_what_was_wrong_named() -> None:
+    """The one way a scene can still fail a contract after every option was checked. It is the
+    assembler that refuses it, naming the field, and not a bare error from the contract."""
+    edge = 1.7976931348623157e308  # the greatest finite number
+    across = road("across", (-edge, 0.0, 0.0), (edge, 0.0, 0.0))
+    venue = park(bounds_m=(-edge, edge, -1.0, 1.0, 0.0, 10.0), routes=(across,))
+
+    with pytest.raises(SchemaValidationError) as refused:
+        assembled(venue, "campus_grid")
+
+    assert refused.value.details["reason"] == "invalid_scene"
+    assert refused.value.http_status == 400
+    assert "waypoints_m" in refused.value.message
 
 
 AWKWARD_BOUNDS = [
