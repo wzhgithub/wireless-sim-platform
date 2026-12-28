@@ -1419,17 +1419,22 @@ def test_a_scan_and_a_cut_ask_for_the_places_of_every_satellite_once_an_instant(
 def test_the_geometry_computes_with_the_compute_backend_it_is_given(
     monkeypatch: pytest.MonkeyPatch, torch: TorchStandIn
 ) -> None:
-    world = world_of(constellation(), links=PARK_LINKS)
-    with_numpy = world.satellites
     ids = tuple(interface_of(node_id) for node_id in ("ue-park", "sat-000-00", "ue-north"))
-    expected = with_numpy.line_of_sight(ids)
+    # Build and query the NumPy baseline while torch is absent so ChannelAuthority (M1-T02)
+    # and the lazy SatelliteGeometry backend do not resolve to the minimal TorchStandIn.
+    with monkeypatch.context() as without_torch:
+        without_torch.setitem(sys.modules, "torch", cast(ModuleType, None))
+        world = world_of(constellation(), links=PARK_LINKS)
+        with_numpy = world.satellites
+        expected = with_numpy.line_of_sight(ids)
+        expected_found = with_numpy._cell_candidates(PARK_CELL, 0.0)
 
     with_pytorch = SatelliteGeometry(world, backend=backend_naming("cuda", "cuda:0"))
     sight = with_pytorch.line_of_sight(ids)
     found = with_pytorch._cell_candidates(PARK_CELL, 0.0)
 
     assert_array_equal(sight, expected)
-    assert found == with_numpy._cell_candidates(PARK_CELL, 0.0)
+    assert found == expected_found
     assert torch.handed, "the geometry computed with NumPy instead of the compute backend given"
 
 
