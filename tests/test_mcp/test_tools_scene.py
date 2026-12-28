@@ -1320,6 +1320,8 @@ def test_another_users_session_is_not_found_and_nothing_of_them_leaks(
 def test_an_edit_is_recomputed_and_its_recomputation_followed_without_the_edit(
     gateway: Gateway, tag: str
 ) -> None:
+    """An edit taken is recomputed by a Job, and ``mode=status`` follows that Job without the
+    edit being sent again."""
     session_id = open_session(gateway, *small_site(tag))
     # The run an edit continues: the session's scene computed from the beginning.
     run = gateway.service.twin.run_session(gateway.owner, session_id)
@@ -1347,7 +1349,12 @@ def test_an_edit_is_recomputed_and_its_recomputation_followed_without_the_edit(
         status = _ok(
             gateway, gateway.owner, "edit_scene", {"session_id": session_id, "mode": "status"}
         )
-        if status["status"] in _ENDED:
+        # The gateway marks a job ended before it makes the job's run the one its session
+        # shows. ``succeeded`` alone therefore does not say the session has moved on: its
+        # base_run_id can still be the run the edit was made on. Wait for both, so that
+        # nothing read below is still changing.
+        settled = status["base_run_id"] == status["run_id"]
+        if status["status"] in _ENDED and (status["status"] != "succeeded" or settled):
             break
         assert time.monotonic() < deadline, status
         time.sleep(0.05)
@@ -1357,15 +1364,28 @@ def test_an_edit_is_recomputed_and_its_recomputation_followed_without_the_edit(
     assert status["edit_seq"] == 1
     assert status["run_id"] and status["run_id"] != base_run_id
     assert status["error_code"] is None
-    assert (
-        _ok(
-            gateway,
-            gateway.owner,
-            "edit_scene",
-            {"session_id": session_id, "mode": "status", "edit_seq": 1},
-        )
-        == status
+    # The session now continues from the edit's run, not from the run the edit was made on.
+    assert status["base_run_id"] == status["run_id"]
+
+    named = _ok(
+        gateway,
+        gateway.owner,
+        "edit_scene",
+        {"session_id": session_id, "mode": "status", "edit_seq": 1},
     )
+    # What the Job recorded is the same whichever way its edit is named.
+    for field in (
+        "session_id",
+        "edit_seq",
+        "job_id",
+        "status",
+        "run_id",
+        "resumed_from_s",
+        "error_code",
+        "error_message",
+    ):
+        assert named[field] == status[field], field
+    assert named["base_run_id"] == status["run_id"]
 
 
 # ---------------------------------------------------------------------------
