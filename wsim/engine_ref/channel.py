@@ -32,6 +32,8 @@ import numpy as np
 import numpy.typing as npt
 
 from wsim.compiler.semantics import binding_covers
+from wsim.compute.backend import ComputeBackend, resolve_backend
+from wsim.compute.kernels.coupling import compute_band_overlap, pairwise_geometry
 from wsim.contracts import (
     ChannelAuthorityConflictError,
     ChannelAuthorityMode,
@@ -132,10 +134,15 @@ def resolve_runtime_policy(
 
 
 class ChannelAuthority:
-    """Resolves wanted channels, coupling losses and runtime data policies for one run."""
+    """Resolves wanted channels, coupling losses and runtime data policies for one run.
 
-    def __init__(self, world: SimulationWorld) -> None:
+    ``backend`` is the compute backend the coupling kernel runs on. Left unset, it is the host's:
+    NVIDIA CUDA where there is one, and NumPy everywhere else.
+    """
+
+    def __init__(self, world: SimulationWorld, *, backend: ComputeBackend | None = None) -> None:
         self._world = world
+        self._backend = resolve_backend() if backend is None else backend
         environment = world.scenario.environment
         self._propagation = build_propagation(environment.propagation)
         # The channel of TR 38.811 for the links between the satellites and the ground, when the
@@ -503,8 +510,8 @@ class ChannelAuthority:
         size = len(interfaces)
         ids = tuple(interface.target_id for interface in interfaces)
         positions = self._world.interface_positions()
-        offsets = positions[None, :, :] - positions[:, None, :]  # offsets[src, dst]
-        distance_m = np.linalg.norm(offsets, axis=-1)
+        geometry = pairwise_geometry(positions, positions, backend=self._backend)
+        offsets, distance_m = geometry.offsets_m, geometry.distance_m
         gain_db = np.zeros((size, size), dtype=np.float64)
         for index, interface in enumerate(interfaces):
             if isinstance(interface.antenna, IsotropicAntenna):
@@ -516,8 +523,6 @@ class ChannelAuthority:
             )
         centers = np.asarray([interface.center_freq_hz for interface in interfaces])
         bandwidths = np.asarray([interface.bandwidth_hz for interface in interfaces])
-        lows = centers - bandwidths / 2.0
-        highs = centers + bandwidths / 2.0
         loss_db = self._synthetic_loss_matrix(distance_m, centers)
         rx_gain_db = gain_db.T
         unreachable = np.zeros((size, size), dtype=np.bool_)
@@ -527,11 +532,8 @@ class ChannelAuthority:
             rx_gain_db, unreachable = self._overlay_ntn(loss_db, gain_db, interfaces)
         # A traced loss is the authority where there is one: it is written over the model's.
         self._apply_traced_losses(loss_db, ids)
-        low_hz = np.maximum(lows[:, None], lows[None, :])
-        high_hz = np.minimum(highs[:, None], highs[None, :])
-        overlapping = high_hz > low_hz
-        low_hz = np.where(overlapping, low_hz, 0.0)
-        high_hz = np.where(overlapping, high_hz, 0.0)
+        band = compute_band_overlap(centers, bandwidths, centers, bandwidths, backend=self._backend)
+        low_hz, high_hz, overlapping = band.low_hz, band.high_hz, band.overlapping
         node_index = {node_id: index for index, node_id in enumerate(sorted(self._world.nodes))}
         owners = np.asarray(
             [node_index[interface.node.node_id] for interface in interfaces], dtype=np.intp
