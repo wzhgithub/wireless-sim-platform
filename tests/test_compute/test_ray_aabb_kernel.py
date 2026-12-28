@@ -42,6 +42,7 @@ kernel refusing a compute backend that is not there.
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -1086,3 +1087,51 @@ def traced(
         key.decode(): value.decode() for key, value in (pq.read_schema(path).metadata or {}).items()
     }
     return table.to_pylist(), metadata, path.read_bytes()
+
+
+def free_space_loss_db(distance_m: float) -> float:
+    """The loss of the distance alone, at the frequency of these traces."""
+    return 20.0 * math.log10(4.0 * math.pi * distance_m * 2.4e9 / 299_792_458.0)
+
+
+@pytest.mark.parametrize("diffraction", [False, True], ids=["no way around", "around the edge"])
+@pytest.mark.parametrize("venue_size", [0, MANY], ids=["the wall alone", "in a venue"])
+def test_caster_a_trace_crosses_a_body_the_venue_names_twice_once(
+    tmp_path: Path, diffraction: bool, venue_size: int
+) -> None:
+    """A venue may name a body twice. A trace crosses the body once and charges its attenuation
+    once, as a lone ray does: with too few bodies for the broad phase to be worth a call, and in a
+    venue where it is called, with no way around the body and around its edge."""
+    wall = VenueObstacle(
+        obstacle_id="wall", position_m=(5.0, 0.0, 2.0), size_m=(1.0, 10.0, 6.0), attenuation_db=3.0
+    )
+    start, end = (0.0, 0.0, 2.0), (10.0, 0.0, 2.0)
+
+    def parameters_of(obstacles: Sequence[VenueObstacle]) -> dict[str, Any]:
+        return {
+            "frequency_hz": 2.4e9,
+            "sample_times_s": [0.0, 1.0],
+            "links": [link("a", "b", start, end)],
+            "obstacles": [body.model_dump(mode="json") for body in obstacles],
+            "diffraction": diffraction,
+        }
+
+    once = [wall, *venue(6, count=venue_size)]
+    twice = [*once, wall]
+    rows, metadata, written = traced(parameters_of(twice), tmp_path / "twice")
+    once_rows, once_metadata, once_written = traced(parameters_of(once), tmp_path / "once")
+    ray = trace_ray_occlusion(start, end, twice, frequency_hz=2.4e9, diffraction=diffraction)
+
+    # The trace of a venue that names the body once, to the byte.
+    assert rows == once_rows and metadata == once_metadata and written == once_written
+    # What each sample met is what the lone ray meets: the body once, at its attenuation once.
+    blocked = json.loads(metadata[OCCLUSIONS_METADATA_KEY])
+    assert len(blocked) == 2
+    for met in blocked.values():
+        assert met["occluding_obstacle_ids"] == ["wall"] == list(ray.occluding_obstacle_ids)
+        assert met["penetration_db"] == ray.penetration_db == 3.0
+        assert met["diffraction_db"] == ray.diffraction_db
+        assert met["total_attenuation_db"] == ray.total_attenuation_db
+    assert [row["path_loss_db"] for row in rows] == pytest.approx(
+        [free_space_loss_db(10.0) + ray.total_attenuation_db] * 2, abs=1e-9
+    )

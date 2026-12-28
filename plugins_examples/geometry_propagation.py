@@ -812,7 +812,10 @@ class GeometryPropagationMaterializer:
         """
         options = {**DEFAULTS, **params}
         frequency_hz = _frequency(params["frequency_hz"])
-        bodies = [_body(obstacle) for obstacle in options["obstacles"]]
+        # A body named twice is one body, and is crossed once, as for a lone ray.
+        bodies = list(
+            {body.obstacle_id: body for body in map(_body, options["obstacles"])}.values()
+        )
         diffraction = bool(options["diffraction"])
         times = [
             _finite(value, "sample_times_s", at_least=0.0) for value in params["sample_times_s"]
