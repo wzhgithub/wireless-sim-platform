@@ -32,6 +32,13 @@ Where each figure comes from:
   not serve it. The satellite serves a node on the ground while it stands at or above the
   constellation's minimum elevation as the node sees it, with the Earth not between them, and
   inside the pattern.
+* The beams lie where the constellation lays them, about the nadir, unless a beam target is set for
+  a satellite (:meth:`NtnLinks.set_beam_target`) — opt-in, and for that satellite of that
+  ``NtnLinks`` alone. The layout is then moved at each reading so that its central beam points at
+  the target, as far as the greatest angle off the nadir allows, and the gain, the loss and whether
+  the satellite serves a node are read from the beams as moved; a target taken away again leaves
+  every reading as it was. The gain of a ``Feeder Station``'s dish that follows a satellite is
+  :meth:`NtnLinks.feeder_tracking_gain_db`, read on request and by no link of the run.
 
 An ``Inter-Satellite Link`` — a pair of two ``Satellite Node`` s of a constellation that declares
 its links — takes the channel of TR 38.811 as the links are ideal (the convention of the record's
@@ -54,8 +61,9 @@ sets how much that is. Nothing is adjudicated at the satellite.
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -64,7 +72,14 @@ import numpy.typing as npt
 from wsim.contracts import ChannelAuthorityMode, EngineExecutionError, LinkRole
 from wsim.contracts.constellation import FrequencyBand
 from wsim.engine_ref.adjudication import WantedChannel
-from wsim.engine_ref.beams import beam_layout, layout_of
+from wsim.engine_ref.beams import (
+    BeamLayout,
+    beam_layout,
+    ground_tracking_gain_db,
+    layout_of,
+    steer_uv_toward,
+    steered_layout,
+)
 from wsim.engine_ref.ntn_channel import (
     BOLTZMANN_W_PER_K_HZ,
     Environment,
@@ -136,14 +151,17 @@ class _Geometry:
 
 @dataclass(frozen=True)
 class _Pattern:
-    """The beams of a satellite of one altitude in one band, as unit vectors in its own frame:
-    ``x`` along the orbit, ``z`` away from the centre of the Earth, ``y`` their cross product."""
+    """The beams of a satellite of one altitude in one band: as unit vectors in the frame of its UV
+    plane — the first two components the ``u`` and ``v`` of a beam, the third its part along the
+    zenith — and as the layout they are read from."""
 
     boresights: npt.NDArray[np.float64]
     half_power_beamwidth_deg: float
     tx_max_gain_db: float
     rx_max_gain_db: float
     g_over_t_db_per_k: float
+    #: The beams as ``(u, v)`` rows on the UV plane: what a beam target moves.
+    layout: BeamLayout
 
 
 def feeder_station_in_sight(
@@ -196,6 +214,11 @@ class NtnLinks:
             None if constellation is None else constellation.inter_satellite_links
         )
         self._regenerative_feeder: dict[tuple[str, str], bool] = {}
+        # The place on the ground the beams of each satellite given a beam target point at, with
+        # the greatest angle off the nadir they may be tilted by: ``(a position in metres, an angle
+        # in degrees)``. No satellite has one until :meth:`set_beam_target` is called for it, and
+        # one without is read by the beams the constellation lays out about the nadir.
+        self._beam_targets: dict[str, tuple[NDArrayF, float]] = {}
 
     # -- configuration ------------------------------------------------------
 
@@ -251,9 +274,56 @@ class NtnLinks:
                 tx_max_gain_db=layout.tx_max_gain_db,
                 rx_max_gain_db=layout.rx_max_gain_db,
                 g_over_t_db_per_k=layout.g_over_t_db_per_k,
+                layout=layout,
             )
             self._patterns[key] = pattern
         return pattern
+
+    def set_beam_target(
+        self,
+        satellite_node_id: str,
+        target_ground_position_m: npt.ArrayLike | None,
+        *,
+        max_off_nadir_deg: float = 60.0,
+    ) -> None:
+        """Point the beams of the ``Satellite Node`` ``satellite_node_id`` at
+        ``target_ground_position_m``, a place on the ground in metres in the frame fixed to the
+        Earth, from the next reading on; for ``None``, let them go back to where the constellation
+        lays them, about the nadir.
+
+        The beams are moved as a whole, their central beam pointing at the target at each instant
+        as far as ``max_off_nadir_deg`` lets them — a finite angle from 0 to below 90 degrees
+        (:func:`wsim.engine_ref.beams.steer_uv_toward`). What cannot be read is refused with
+        ``ValueError`` and changes nothing: a target that is not a finite vector of three
+        components, or a greatest angle outside that range.
+
+        This is opt-in. No satellite has a beam target until one is set here, for that satellite of
+        this ``NtnLinks`` alone, and one without is read exactly as it always was. The target is
+        this object's alone: a run resumed from a checkpoint has none until one is set again.
+        """
+        if target_ground_position_m is None:
+            self._beam_targets.pop(satellite_node_id, None)
+            return
+        limit = max_off_nadir_deg
+        if isinstance(limit, bool) or not isinstance(limit, numbers.Real):
+            raise ValueError(f"max_off_nadir_deg must be a number, not {limit!r}")
+        angle = float(limit)
+        if not math.isfinite(angle) or angle < 0.0 or angle >= 90.0:
+            raise ValueError(
+                "max_off_nadir_deg must be a finite angle from 0 to below 90 degrees, not"
+                f" {max_off_nadir_deg!r}"
+            )
+        unreadable = "target_ground_position_m must be a finite vector of three components"
+        try:
+            target = np.asarray(target_ground_position_m, dtype=np.float64)
+        except (TypeError, ValueError) as refused:
+            raise ValueError(unreadable) from refused
+        if target.shape != (3,) or not bool(np.all(np.isfinite(target))):
+            raise ValueError(unreadable)
+        self._beam_targets[satellite_node_id] = (
+            np.array(target, dtype=np.float64, copy=True),
+            angle,
+        )
 
     # -- geometry -----------------------------------------------------------
 
@@ -282,6 +352,16 @@ class NtnLinks:
         """The angle of the ground node off the boresight of every beam of the satellite, and the
         pattern they make."""
         pattern = self._pattern(satellite, band)
+        # A satellite given a beam target has its layout moved so that its central beam points at
+        # the target's place on the UV plane at this instant (opt-in steering,
+        # :meth:`set_beam_target`), and is read below in the same frame as any other. A satellite
+        # without one — every satellite, until a target is set — keeps the pattern it was given.
+        target = self._beam_targets.get(satellite.node.node_id)
+        if target is not None:
+            target_m, max_off_nadir_deg = target
+            center = steer_uv_toward(geometry.state, target_m, max_off_nadir_deg=max_off_nadir_deg)
+            steered = steered_layout(pattern.layout, center)
+            pattern = replace(pattern, boresights=steered.directions)
         # The axes of the UV plane are those the geometry reads the beams in
         # (:func:`wsim.engine_ref.beams.satellite_axes`): ``u`` along ``v × zenith``, ``v`` along
         # the satellite's motion. The same frame here keeps the beams that judge a packet over the
@@ -492,6 +572,36 @@ class NtnLinks:
                 max_gain_db=pattern.rx_max_gain_db if receiving else pattern.tx_max_gain_db,
                 half_power_beamwidth_deg=pattern.half_power_beamwidth_deg,
             )
+        )
+
+    def feeder_tracking_gain_db(
+        self,
+        ground: InterfaceRuntime,
+        satellite: InterfaceRuntime,
+        at_s: float,
+        *,
+        max_gain_db: float,
+        half_power_beamwidth_deg: float,
+        pointing_error_deg: float = 0.0,
+    ) -> float:
+        """The gain in dBi of the dish of the node ``ground`` on the ground — a ``Feeder Station``
+        that follows the ``Satellite Node`` of ``satellite`` — towards the satellite at ``at_s``:
+        its greatest gain ``max_gain_db`` where it points exactly, and less by the pattern of a beam
+        ``half_power_beamwidth_deg`` wide where its pointing is out by ``pointing_error_deg``
+        (:func:`wsim.engine_ref.beams.ground_tracking_gain_db`). The places of the two are the
+        world's own. A satellite the node sees below the constellation's minimum elevation is not
+        followed, and the gain is ``-inf``.
+
+        Read on request: this is opt-in, and changes no loss and no gain that a link of the run is
+        judged by.
+        """
+        return ground_tracking_gain_db(
+            self._world.satellites.ground_position_m(ground.node.node_id, at_s),
+            self._world.satellites.satellite_state(satellite.node.node_id, at_s).position_m,
+            max_gain_db=max_gain_db,
+            half_power_beamwidth_deg=half_power_beamwidth_deg,
+            pointing_error_deg=pointing_error_deg,
+            min_elevation_deg=self._min_elevation_deg,
         )
 
     @staticmethod
