@@ -163,9 +163,8 @@ DOG_ROUTES: Mapping[str, tuple[str, tuple[Position, ...]]] = {
 }
 _DOG_HEIGHT_M = 0.5
 
-#: What names the three walks, in the words the owner chose for them (``Q36`` of
-#: ``docs/design/redesign-deploy-ntn-grill.md``): they are synthetic reference data, made by a
-#: program, and no measurement campaign stands behind them.
+#: What names the three walks: they are synthetic reference data, made by a program, and no
+#: measurement campaign stands behind them.
 SYNTHETIC_REFERENCE_LABEL = "合成参考数据"
 #: What a walk's ``method`` says made it. A walk a campaign recorded has no ``method``: nobody
 #: computed it.

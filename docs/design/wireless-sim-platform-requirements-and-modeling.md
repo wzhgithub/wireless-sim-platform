@@ -1,8 +1,8 @@
 # 基于 ns-3 的 Python-first 无线通信仿真平台 — 需求工程与领域建模文档
 
-> **文档状态**：需求基线（18 项）与扩展性深度评审（13 项，Q1–Q13）已全部闭环，可直接作为首期（Phase 1）架构与工程实现基线  
-> **参考输入**：[基于ns-3的无线通信智能仿真平台总体技术报告.docx](../reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx) ｜ [扩展性深度评审记录](./extensibility-grill.md) ｜ [外观重构、GPU 一键部署与卫星通信评审记录](./redesign-deploy-ntn-grill.md)  
-> **配套文档**：[GLOSSARY.md](../../GLOSSARY.md) ｜ [ADR 索引](../adr/)（ADR 0001–0016；其中 0010 至 0016 的索引见 2.5 节）
+> **文档状态**：早期需求与领域建模基线。被取代的 ADR（0001 / 0011 / 0012）及阶段性评审问答记录已清理；当前最新架构与里程碑请以 [CUDA 算力底座、Agent MCP 与数字孪生演进路线](./cuda-agent-twin-roadmap.md) 及现行 ADR（0002–0010、0013–0016）为准。
+> **参考输入**：[基于ns-3的无线通信智能仿真平台总体技术报告.docx](../reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx)
+> **配套文档**：[GLOSSARY.md](../../GLOSSARY.md) ｜ [ADR 索引](../adr/)
 
 ---
 
@@ -12,7 +12,7 @@
 
 | # | 发现的矛盾 / 扩展性卡点 | 风险与失效后果 | 闭环决议 | 对应 ADR |
 |---|---|---|---|---|
-| 1 | **“ns-3 完全 Py 化” vs “逐包热路径禁跨语言”** | 若用 `cppyy` 在逐包 PHY/MAC 虚函数中回调 Python，在 ≥64 节点下会出现 GIL 争用、跨语言封送雪崩、`Ptr<>` 悬垂指针 segfault 与异常传播崩溃。 | 采用 **Python-first 外壳 + 固化 C++ 数据驱动底座**：对外 SDK/插件/编排/分析 100% Python，逐包判决与频谱叠加留在预编译 C++ 底座，日常不写不编译 C++。 | [ADR-0001](../adr/0001-python-first-shell-with-frozen-cpp-hot-path.md) |
+| 1 | **“ns-3 完全 Py 化” vs “逐包热路径禁跨语言”** | 若用 `cppyy` 在逐包 PHY/MAC 虚函数中回调 Python，在 ≥64 节点下会出现 GIL 争用、跨语言封送雪崩、`Ptr<>` 悬垂指针 segfault 与异常传播崩溃。 | 现行决议见 **ADR-0013**：默认零编译 Python 仿真引擎（`wsim/engine_ref/`）与容器化 `ns-3 + 5G-LENA` 引擎服务（`wsim/engine_lena/`）并行挂在同一 `SimulationEngineAdapter` 接口后，用户日常不编译 C++。 | [ADR-0013](../adr/0013-digital-twin-architecture-dual-engine-and-realtime-idl.md) |
 | 2 | **“活跃链路 ≈ 2N” vs “物理层同频干扰不可绕过”** | 若直接按 `2N` 条逻辑链路剪枝 PHY 干扰，非邻居同频发射节点与独立干扰源会“隐身”，导致 SINR 失真。 | **双图分离**：逻辑通信图按 `~2N` 稀疏维护（接入/路由/中继），物理干扰图独立按“频段重叠 + 接收功率阈值（如 `I/N`）”动态剪枝。 | [ADR-0004](../adr/0004-dual-graph-logical-links-vs-interference-coupling.md) |
 | 3 | **实测数据与物理模型重复叠加（双重计损/双重干扰）** | 同一链路同时挂载实测 SNR/损耗序列与合成传播损耗/干扰模型，会造成物理量静默失真。 | 强制每条链路/射频接口绑定三选一 **信道权威模式**（`PHYSICAL_MODEL` / `MEASURED_LOSS_TRACE` / `MEASURED_SINR_TRACE`），启动前语义校验拦截冲突。 | [ADR-0006](../adr/0006-channel-authority-modes-and-delta-psd.md) |
 | 4 | **纯标量 `SINR(t)` 叠加增量干扰 `ΔPSD` 的数学不成立** | `1/SINR_new = 1/SINR_old + ΔI/S` 缺少参考信号功率 `S(t)`，纯比值序列数学上无法计算增量干扰。 | 修订 `MEASURED_SINR_TRACE`：仅当实测资产同时提供 `S(t)` 与 `N+I`（或完整 PSD）时允许叠加 `ΔPSD`；纯标量 `SINR(t)` 严禁任何附加干扰注入。 | [ADR-0006](../adr/0006-channel-authority-modes-and-delta-psd.md) |
@@ -87,24 +87,18 @@
 | 范围 | 决定 | 记录 |
 |---|---|---|
 | 网页控制台 | 控制台由远程作业网关提供，用户登录后使用，只走加密连接 | [ADR-0010](../adr/0010-authenticated-web-console-on-the-job-gateway.md) |
-| 仿真引擎 | 只保留 Python 参考引擎，不编译任何东西。后来由 ADR-0013 修订为两个引擎 | [ADR-0011](../adr/0011-one-simulation-engine-the-python-reference-engine.md) |
 | 数字孪生与双引擎 | 平台增加数字孪生。容器化的 ns-3 + 5G-LENA 引擎作为第二个引擎后端，接在同一个接口上 | [ADR-0013](../adr/0013-digital-twin-architecture-dual-engine-and-realtime-idl.md) |
-| 网页控制台的外观 | 以三个参考页面为准。全站采用课题四的视觉语言，数字孪生合并为一个孪生工作区。它取代了 ADR-0012 | [ADR-0014](../adr/0014-the-web-consoles-look-follows-the-three-reference-pages.md) |
+| 网页控制台的外观 | 以三个参考页面为准。全站采用课题四的视觉语言，数字孪生合并为一个孪生工作区（后续不再继续像素级渲染对齐，详见演进路线） | [ADR-0014](../adr/0014-the-web-consoles-look-follows-the-three-reference-pages.md) |
 | 卫星通信仿真 | 在 Python 引擎里仿真非地面网络，覆盖低轨、中轨和同步轨道，直到无线接口的定时关系 | [ADR-0015](../adr/0015-satellite-communication-is-simulated-in-the-python-engine.md) |
 | 一键部署 | 在运行 Kubernetes 的 x86_64 + NVIDIA GPU 服务器上，用一条命令完成带 GPU 的部署，包括安装、升级、备份和自检 | [ADR-0016](../adr/0016-the-platform-is-installed-by-one-command-on-kubernetes-with-a-gpu.md) |
 
 与本基线原有表述不一致的地方有三处：
 
-- **镜像只为 x86_64 构建**。本基线写的是双架构（arm64 和 amd64）镜像。现在 DGX Spark 只作为编写想定的机器，不运行平台的镜像。
+- **镜像只为 x86_64 构建**。本基线写的是双架构（arm64 和 amd64）镜像。现在目标算力主机为 Linux x86_64 + NVIDIA CUDA 服务器。
 - **第二个引擎的运行方式**。ADR-0013 原来规定每次运行启动一个独立的引擎容器。现在引擎作为独立的服务运行，与网关分开。
 - **卫星链路的定时关系由 Python 引擎实现**。本基线把 3GPP 协议栈的保真度交给容器化的引擎。卫星链路是例外。
 
-ADR-0012 已被 ADR-0014 取代，所以没有单列。
-
-两次评审的问答记录如下，其中有已核实的事实、每一题的回答和实施的顺序：
-
-- [扩展性深度评审问答记录](./extensibility-grill.md)（Q1–Q13）
-- [外观重构、GPU 一键部署与卫星通信评审问答](./redesign-deploy-ntn-grill.md)（Q1–Q51）
+被取代的 ADR-0001、ADR-0011、ADR-0012 及历史评审问答记录已从仓库清理；当前实施计划见 [cuda-agent-twin-roadmap.md](./cuda-agent-twin-roadmap.md)。
 
 ---
 

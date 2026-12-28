@@ -1,7 +1,6 @@
 # The tier of links: the channel, the antenna, the link budget and the adjudication of a packet
 
-This note records what the tier of links holds (N3a, N3b and N3c-b1; Q17, Q18, Q28, Q30, Q31, Q35,
-Q49 and Q51 of `redesign-deploy-ntn-grill.md`; ADR-0015), where each figure comes from, and how the
+This note records what the tier of links holds (ADR-0015), where each figure comes from, and how the
 model stands against the figures 3GPP prints. The first half is `wsim/engine_ref/ntn_channel.py`, a
 module of pure functions beside `wsim/engine_ref/orbits.py`; nothing in it judges a packet. The
 second half — the delay and the Doppler in the adjudication of a packet, the transparent payload as

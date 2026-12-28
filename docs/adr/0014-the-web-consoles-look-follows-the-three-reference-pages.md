@@ -4,7 +4,7 @@ status: accepted
 
 # The Web Console's look follows the three reference pages
 
-This decision supersedes ADR-0012. The owner, looking at the console drawn in the manner of shadcn/ui, found it plain and its layout ugly, and named three single-file pages as what it is to meet: one for the look of the whole console, one for the three-dimensional scene, one for the Digital Twin's workflow. The three are kept unchanged under `docs/reference/twin-console/`, and the console is drawn in their manner: light by default, with deep navy text on a pale ground, white rounded panels, a few colours that each mean one thing, large numbers on a tinted ground, and controls that float over the scene. The Digital Twin, which had been nine pages of the navigation, becomes one workspace whose first screen is the place. The questions put to the owner and the owner's answers are recorded in `docs/design/redesign-deploy-ntn-grill.md`.
+The owner chose to keep a single light console baseline with the `Twin Workspace`. The Digital Twin, which had been nine pages of the navigation, becomes one workspace whose first screen is the place.
 
 ## The Decision
 

@@ -23,10 +23,9 @@ uv run wsim experiment scenarios_examples/plain_link_sweep.json     # 运行一�
 ## 文档导航
 
 - 领域词汇表：[GLOSSARY.md](./GLOSSARY.md)
+- 当前演进路线（CUDA 算力底座 → 仿真 → 场景 → 孪生 + Agent MCP）：[docs/design/cuda-agent-twin-roadmap.md](./docs/design/cuda-agent-twin-roadmap.md)
 - 需求工程与领域建模：[docs/design/wireless-sim-platform-requirements-and-modeling.md](./docs/design/wireless-sim-platform-requirements-and-modeling.md)
-- 扩展性深度评审问答记录（Q1–Q13）：[docs/design/extensibility-grill.md](./docs/design/extensibility-grill.md)
-- 架构决策记录（ADR）：
-  - [0001 — Python-first 外壳 + 固化 C++ 热路径](./docs/adr/0001-python-first-shell-with-frozen-cpp-hot-path.md)
+- 架构决策记录（ADR，已移除被取代的 0001 / 0011 / 0012）：
   - [0002 — 离线版本化真实采集数据资产](./docs/adr/0002-offline-versioned-collected-data-assets.md)
   - [0003 — 首期轻量本地优先控制面](./docs/adr/0003-lightweight-local-first-control-plane.md)
   - [0004 — 双图分离（稀疏逻辑链路 vs 物理干扰耦合）](./docs/adr/0004-dual-graph-logical-links-vs-interference-coupling.md)
@@ -36,13 +35,10 @@ uv run wsim experiment scenarios_examples/plain_link_sweep.json     # 运行一�
   - [0008 — 三层 Python 扩展面、引擎能力清单与 4 类标准物化中间表](./docs/adr/0008-three-tier-python-extensibility-and-capability-manifest.md)
   - [0009 — 同刻批量控制执行与双机异构 CPU/GPU 协同算力拓扑](./docs/adr/0009-tick-batched-control-and-dual-host-gpu-compute.md)
   - [0010 — 由远程作业网关提供的、需要登录的网页控制台](./docs/adr/0010-authenticated-web-console-on-the-job-gateway.md)
-  - [0011 — 只保留一个仿真引擎：Python 参考引擎](./docs/adr/0011-one-simulation-engine-the-python-reference-engine.md)
-  - [0012 — 网页控制台的外观采用 shadcn/ui 的设计方式（已被 0014 取代）](./docs/adr/0012-the-web-consoles-look-follows-shadcn-ui.md)
   - [0013 — 双引擎后端上的数字孪生与统一实时事件格式](./docs/adr/0013-digital-twin-architecture-dual-engine-and-realtime-idl.md)
   - [0014 — 网页控制台的外观以三个参考页面为准](./docs/adr/0014-the-web-consoles-look-follows-the-three-reference-pages.md)
   - [0015 — 卫星通信在 Python 引擎里仿真](./docs/adr/0015-satellite-communication-is-simulated-in-the-python-engine.md)
   - [0016 — 在 Kubernetes 上用一条命令完成带 GPU 的部署](./docs/adr/0016-the-platform-is-installed-by-one-command-on-kubernetes-with-a-gpu.md)
-- 外观重构、GPU 一键部署与卫星通信评审问答（Q1–Q51，已收口，含实施顺序）：[docs/design/redesign-deploy-ntn-grill.md](./docs/design/redesign-deploy-ntn-grill.md)
 - 接入自己的控制策略模型（用模型计算的控制策略插件，在设备上批量推理）：[docs/guide/接入自己的模型.md](./docs/guide/接入自己的模型.md)
 - 参考输入：[docs/reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx](./docs/reference/基于ns-3的无线通信智能仿真平台总体技术报告.docx)
-- 数字孪生控制台的参考页面（设计基线）：[docs/reference/twin-console/](./docs/reference/twin-console/README.md)
+- 数字孪生控制台的历史参考与测试夹具（不再继续做像素/渲染对齐）：[docs/reference/twin-console/](./docs/reference/twin-console/README.md)

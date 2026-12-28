@@ -1,7 +1,6 @@
 # The Constellation View
 
-The `Constellation View` of the Digital Twin (ADR-0015, "In the twin"; Q21 of
-`docs/design/redesign-deploy-ntn-grill.md`): the Earth, the orbits, the satellites, the
+The `Constellation View` of the Digital Twin (ADR-0015, "In the twin"): the Earth, the orbits, the satellites, the
 `Feeder Station` s, the park and the reach of the beams on the ground, with the controls that
 work them. It is built as a component of its own, in this directory and nowhere else, with one
 point of attachment, so that it can be taken into the new Twin Workspace when the lines are

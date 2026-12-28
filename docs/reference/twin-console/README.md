@@ -2,7 +2,7 @@
 
 这个目录里的三个单文件页面，是网页控制台外观和数字孪生界面的设计基线。文件原样保存，不做修改。
 
-每个页面起什么作用、问答的经过和项目负责人的答复，记录在 [外观重构、GPU 一键部署与卫星通信评审问答](../../design/redesign-deploy-ntn-grill.md)。外观方面的决定见 [ADR-0014](../../adr/0014-the-web-consoles-look-follows-the-three-reference-pages.md)。
+外观方面的历史决定见 [ADR-0014](../../adr/0014-the-web-consoles-look-follows-the-three-reference-pages.md)。本目录保留作为既有测试与滨江园区几何提取脚本的静态夹具，不再继续追求像素级渲染对齐。
 
 | 文件 | 作用 | 大小 | SHA-256 |
 | --- | --- | --- | --- |
