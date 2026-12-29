@@ -132,6 +132,11 @@ def test_primitives_without_required_params_accept_the_empty_params_of_official_
             "traffic.cbr.v1",
             "traffic.poisson.v1",
             "jammer.pulsed.v1",
+            # The opt-in primitives of the M4 pure modules that are nothing without what they read
+            # (M4-T05): a digital elevation model without its grid, and a profile of an
+            # electronic-warfare jammer without the kind of jammer it is and what that kind reads.
+            "prop.terrain_dem.v1",
+            "interf.ew_profile.v1",
         }
         assert bool(schema["required"]) is needs_params, primitive.primitive_id
         if not needs_params:

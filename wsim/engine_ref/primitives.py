@@ -23,22 +23,28 @@ from wsim.contracts import (
     SchemaValidationError,
 )
 from wsim.contracts.constellation import OrbitalShell
-from wsim.engine_ref import physics
+from wsim.engine_ref import military_ew, ntn_rain, physics, terrain_dem
 from wsim.engine_ref.capability import (
     CONTROL_FRAME_DURATION_S,
     DEFAULT_FADING_EXPONENT,
     DEFAULT_WAYPOINT_SPEED_MPS,
+    EW_PROFILE_PRIMITIVE,
+    EW_PROFILES,
     NTN_DEFAULT_ENVIRONMENT,
     NTN_ENVIRONMENTS,
     NTN_PROPAGATION,
+    NTN_RAIN_PRIMITIVE,
     ORBIT_MOBILITY,
     PRB_SCHEDULERS,
+    TERRAIN_DEM_PRIMITIVE,
     UL_GRANT_MAC,
     UL_GRANT_SCHEDULERS,
 )
 from wsim.engine_ref.ir_readers import AntennaGainGrid
+from wsim.engine_ref.ntn_rain import RainAttenuationResult
 from wsim.engine_ref.ntn_timing import NTN_TIMING, TimingParams, parse_timing
 from wsim.engine_ref.orbits import SatelliteState, local_axes, satellite_state, to_local_frame
+from wsim.engine_ref.terrain_dem import DemGrid, TerrainLosResult
 
 NDArrayF = npt.NDArray[np.float64]
 
@@ -359,6 +365,96 @@ class NtnPropagation:
         return self.terrestrial.path_loss_db(distance_m, frequency_hz)
 
 
+@dataclass(frozen=True)
+class NtnRainParams:
+    """``prop.ntn_rain.v1``: the rain on a slant path between a station on the ground and a
+    satellite, by ITU-R P.838-3 and the reduction factor of ITU-R P.618
+    (:mod:`wsim.engine_ref.ntn_rain`).
+
+    The parameters are those the attenuation is read from: the rain rate exceeded 0.01 percent of
+    the time where the station stands, the height of the rain above the ground and the station's
+    own height, and the tilt of the polarisation. The clear sky is the default, as it is in the
+    channel of TR 38.811. The attenuation is read for a frequency and an elevation with
+    :meth:`attenuation_db`; nothing is drawn and no clock is read.
+
+    This is opt-in (M4-T05). It carries parameters and is not the channel of a link: it is built
+    by :func:`build_ntn_rain`, and :func:`build_propagation` refuses it.
+    """
+
+    rain_rate_mm_h: float = 0.0
+    rain_height_km: float = 3.0
+    station_height_km: float = 0.0
+    polarization_tilt_deg: float = 45.0
+
+    def __post_init__(self) -> None:
+        # JSON Schema counts NaN and infinity as numbers, so a range in the schema is not enough:
+        # the model checks its own parameters, whatever way they reach it.
+        _checked(self.rain_rate_mm_h, "rain_rate_mm_h", at_least=0.0, at_most=500.0)
+        _checked(self.rain_height_km, "rain_height_km", at_least=0.0)
+        _checked(self.station_height_km, "station_height_km", at_least=0.0)
+        _checked(self.polarization_tilt_deg, "polarization_tilt_deg")
+
+    def attenuation_db(self, freq_ghz: float, elevation_deg: float) -> RainAttenuationResult:
+        """The attenuation of rain on the slant path a station sees a satellite at from
+        ``elevation_deg`` for a signal at ``freq_ghz``: how hard the rain attenuates over a
+        kilometre, the length of path the attenuation counts over, and what the two come to, as
+        :func:`wsim.engine_ref.ntn_rain.rain_attenuation_db` reads them with these parameters."""
+        return ntn_rain.rain_attenuation_db(
+            freq_ghz,
+            self.rain_rate_mm_h,
+            elevation_deg,
+            rain_height_km=self.rain_height_km,
+            station_height_km=self.station_height_km,
+            polarization_tilt_deg=self.polarization_tilt_deg,
+        )
+
+
+@dataclass(frozen=True)
+class TerrainDemParams:
+    """``prop.terrain_dem.v1``: a digital elevation model, and how a path over it is read
+    (:mod:`wsim.engine_ref.terrain_dem`).
+
+    ``grid`` holds the height of the ground at the samples of a square grid, and cannot be changed.
+    A line of sight is followed over it at ``num_samples`` evenly spaced interior points and at
+    every interior point where it crosses a line of the grid, each reading lifted by the bulge of
+    an Earth ``k_factor`` times as effective as its radius (:meth:`los_loss`). Nothing is drawn and
+    no clock is read.
+
+    This is opt-in (M4-T05). It carries parameters and is not the channel of a link: it is built
+    by :func:`build_terrain_dem`, and :func:`build_propagation` refuses it.
+    """
+
+    grid: DemGrid
+    k_factor: float = 4.0 / 3.0
+    num_samples: int = 64
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.grid, DemGrid):
+            raise _refusal("dem", type(self.grid).__name__, "must hold a digital elevation model")
+        _checked(self.k_factor, "k_factor", above=0.0)
+        if isinstance(self.num_samples, bool) or not isinstance(self.num_samples, int):
+            raise _refusal("num_samples", self.num_samples, "must be a whole number")
+        if self.num_samples < 2:
+            raise _refusal("num_samples", self.num_samples, "must be at least 2")
+
+    def los_loss(
+        self, tx_pos_m: npt.ArrayLike, rx_pos_m: npt.ArrayLike, freq_hz: float
+    ) -> TerrainLosResult:
+        """What the ground does to the line of sight from ``tx_pos_m`` to ``rx_pos_m`` — each the
+        place of an antenna over the grid and its height in metres — for a signal at ``freq_hz``:
+        whether the two see each other, the greatest height of the ground above the line, and the
+        loss over the worst intrusion, as :func:`wsim.engine_ref.terrain_dem.terrain_los_loss`
+        reads them with these parameters."""
+        return terrain_dem.terrain_los_loss(
+            self.grid,
+            tx_pos_m,
+            rx_pos_m,
+            freq_hz,
+            num_samples=self.num_samples,
+            k_factor=self.k_factor,
+        )
+
+
 PropagationModel = (
     FreeSpacePropagation
     | LogDistancePropagation
@@ -645,6 +741,133 @@ class PulsedWaveform:
 
 JammerWaveform = BarrageWaveform | PulsedWaveform
 
+#: What each profile of ``interf.ew_profile.v1`` reads, by name: the parameters a model slot has
+#: to give for that profile.
+_EW_PROFILE_READS: dict[str, tuple[str, ...]] = {
+    "sweep": ("band_low_hz", "band_high_hz", "sweep_period_s"),
+    "reactive": ("dwell_s",),
+    "follower": ("jam_bandwidth_hz",),
+}
+
+
+@dataclass(frozen=True)
+class EwProfileParams:
+    """``interf.ew_profile.v1``: how a jammer of the electronic-warfare module fills its band
+    (:mod:`wsim.engine_ref.military_ew`), by the ``profile`` it is given.
+
+    * ``sweep`` fills a band ``sweep_bandwidth_hz`` wide — the whole of ``[band_low_hz,
+      band_high_hz]`` when none is given — whose place rises across that band and returns to its
+      bottom once every ``sweep_period_s``. It is read at an instant with :meth:`band_at`.
+    * ``reactive`` is on the air from ``reaction_delay_s`` after a signal was detected, for as
+      long as ``dwell_s``. It is read with :meth:`active_at`.
+    * ``follower`` fills a band ``jam_bandwidth_hz`` wide about the place a detected signal is
+      believed to be, ``tracking_error_hz`` from where it is. It is read with :meth:`band_about`.
+
+    The profile is named by the slot, and the parameters the profile named reads must be given;
+    every parameter given must be one its jammer can read. A reading is taken for the profile it
+    belongs to and refuses another with ``ValueError``. Nothing is drawn and no clock is read:
+    what a profile gives is a function of its parameters and of the instant or the signal it is
+    asked for.
+
+    This is opt-in (M4-T05). It is not the waveform of a jammer of a run: it is built by
+    :func:`build_ew_profile`, and :func:`build_waveform` refuses it.
+    """
+
+    profile: str
+    band_low_hz: float | None = None
+    band_high_hz: float | None = None
+    sweep_bandwidth_hz: float | None = None
+    sweep_period_s: float | None = None
+    reaction_delay_s: float = 0.0
+    dwell_s: float | None = None
+    jam_bandwidth_hz: float | None = None
+    tracking_error_hz: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.profile not in EW_PROFILES:
+            raise _refusal("profile", self.profile, f"must be one of {', '.join(EW_PROFILES)}")
+        if self.band_low_hz is not None:
+            _checked(self.band_low_hz, "band_low_hz", at_least=0.0)
+        if self.band_high_hz is not None:
+            _checked(self.band_high_hz, "band_high_hz")
+        if self.sweep_bandwidth_hz is not None:
+            _checked(self.sweep_bandwidth_hz, "sweep_bandwidth_hz", above=0.0)
+        if self.sweep_period_s is not None:
+            _checked(self.sweep_period_s, "sweep_period_s", above=0.0)
+        _checked(self.reaction_delay_s, "reaction_delay_s", at_least=0.0)
+        if self.dwell_s is not None:
+            _checked(self.dwell_s, "dwell_s", above=0.0)
+        if self.jam_bandwidth_hz is not None:
+            _checked(self.jam_bandwidth_hz, "jam_bandwidth_hz", above=0.0)
+        _checked(self.tracking_error_hz, "tracking_error_hz")
+        # What the profile named reads has to be given.
+        for name in _EW_PROFILE_READS[self.profile]:
+            if getattr(self, name) is None:
+                raise _refusal(name, None, f"must be a number for a {self.profile} profile")
+        if self.profile == "sweep":
+            assert self.band_low_hz is not None and self.band_high_hz is not None
+            assert self.sweep_period_s is not None
+            if self.band_high_hz <= self.band_low_hz:
+                raise _refusal(
+                    "band_high_hz",
+                    self.band_high_hz,
+                    "must be greater than band_low_hz for a sweep across the band between them",
+                )
+            if self.sweep_bandwidth_hz is not None and self.sweep_bandwidth_hz > (
+                self.band_high_hz - self.band_low_hz
+            ):
+                raise _refusal(
+                    "sweep_bandwidth_hz",
+                    self.sweep_bandwidth_hz,
+                    "must not exceed the width of the band the sweep crosses",
+                )
+
+    def _require_profile(self, profile: str) -> None:
+        if self.profile != profile:
+            raise ValueError(
+                f"a {profile} profile is read here, and this profile is a {self.profile} one"
+            )
+
+    def band_at(self, sim_time_s: float) -> tuple[float, float]:
+        """The band a ``sweep`` profile fills at ``sim_time_s``, as ``(low, high)`` in hertz."""
+        self._require_profile("sweep")
+        assert self.band_low_hz is not None and self.band_high_hz is not None
+        assert self.sweep_period_s is not None
+        return military_ew.sweep_jammer_band(
+            sim_time_s,
+            band_low_hz=self.band_low_hz,
+            band_high_hz=self.band_high_hz,
+            sweep_bandwidth_hz=(
+                self.band_high_hz - self.band_low_hz
+                if self.sweep_bandwidth_hz is None
+                else self.sweep_bandwidth_hz
+            ),
+            sweep_period_s=self.sweep_period_s,
+        )
+
+    def active_at(self, sim_time_s: float, *, signal_detected_at_s: float) -> bool:
+        """Whether a ``reactive`` profile is on the air at ``sim_time_s``, a signal having been
+        detected at ``signal_detected_at_s``."""
+        self._require_profile("reactive")
+        assert self.dwell_s is not None
+        return military_ew.reactive_jammer_active(
+            sim_time_s,
+            signal_detected_at_s=signal_detected_at_s,
+            reaction_delay_s=self.reaction_delay_s,
+            dwell_s=self.dwell_s,
+        )
+
+    def band_about(self, detected_center_hz: float) -> tuple[float, float]:
+        """The band a ``follower`` profile fills about a signal it detected at
+        ``detected_center_hz``, as ``(low, high)`` in hertz."""
+        self._require_profile("follower")
+        assert self.jam_bandwidth_hz is not None
+        return military_ew.follower_jammer_band(
+            detected_center_hz,
+            jam_bandwidth_hz=self.jam_bandwidth_hz,
+            tracking_error_hz=self.tracking_error_hz,
+        )
+
 
 # --- Faults --------------------------------------------------------------------
 
@@ -826,7 +1049,88 @@ def build_propagation(ref: ModelSpecRef) -> PropagationModel:
                 else _checked_parameter(params, "terrestrial_reference_loss_db")
             ),
         )
+    if ref.type == NTN_RAIN_PRIMITIVE:
+        raise _read_elsewhere(
+            ref,
+            PrimitiveCategory.CHANNEL,
+            slot="the channel of a link",
+            what="carries the parameters of the rain on a slant path",
+            builder="build_ntn_rain",
+        )
+    if ref.type == TERRAIN_DEM_PRIMITIVE:
+        raise _read_elsewhere(
+            ref,
+            PrimitiveCategory.CHANNEL,
+            slot="the channel of a link",
+            what="carries a digital elevation model and how a line of sight is read over it",
+            builder="build_terrain_dem",
+        )
     raise _unknown(ref, PrimitiveCategory.CHANNEL)
+
+
+def build_ntn_rain(ref: ModelSpecRef) -> NtnRainParams:
+    """Build the rain on a slant path that ``ref`` names, ``prop.ntn_rain.v1``."""
+    _require(ref, PrimitiveCategory.CHANNEL)
+    if ref.type != NTN_RAIN_PRIMITIVE:
+        raise _unknown(ref, PrimitiveCategory.CHANNEL)
+    params = ref.params
+    return NtnRainParams(
+        rain_rate_mm_h=_checked_parameter(
+            params, "rain_rate_mm_h", 0.0, at_least=0.0, at_most=500.0
+        ),
+        rain_height_km=_checked_parameter(params, "rain_height_km", 3.0, at_least=0.0),
+        station_height_km=_checked_parameter(params, "station_height_km", 0.0, at_least=0.0),
+        polarization_tilt_deg=_checked_parameter(params, "polarization_tilt_deg", 45.0),
+    )
+
+
+#: The fields of ``dem``, the grid of ``prop.terrain_dem.v1``, as :class:`DemGrid` reads them.
+_DEM_FIELDS = frozenset({"elevations_m", "origin_xy_m", "step_m", "nodata"})
+
+
+def build_terrain_dem(ref: ModelSpecRef) -> TerrainDemParams:
+    """Build the digital elevation model that ``ref`` names, ``prop.terrain_dem.v1``.
+
+    ``dem`` holds the grid — its heights, where its first sample stands and how far apart the
+    samples are — and is read by :class:`wsim.engine_ref.terrain_dem.DemGrid`, whose refusals are
+    given here as :class:`~wsim.contracts.errors.SchemaValidationError`, naming the parameter. A
+    field of ``dem`` no grid holds is refused the same way, as it is by the schema.
+    """
+    _require(ref, PrimitiveCategory.CHANNEL)
+    if ref.type != TERRAIN_DEM_PRIMITIVE:
+        raise _unknown(ref, PrimitiveCategory.CHANNEL)
+    params = ref.params
+    written = params.get("dem")
+    if not isinstance(written, dict):
+        raise SchemaValidationError(
+            "parameter 'dem' must be an object holding a digital elevation model, found"
+            f" {type(written).__name__}",
+            details={"reason": "invalid_parameter", "parameter": "dem"},
+        )
+    extra = sorted(set(written) - _DEM_FIELDS)
+    if extra:
+        raise SchemaValidationError(
+            f"parameter 'dem' names what no digital elevation model holds: {', '.join(extra)}",
+            details={"reason": "invalid_parameter", "parameter": "dem"},
+        )
+    try:
+        # The four are whatever the slot wrote; the grid checks each as it is built, and refuses
+        # what is not a table of finite heights with a place and a spacing as ``ValueError``.
+        heights: Any = written.get("elevations_m")
+        origin: Any = written.get("origin_xy_m")
+        step: Any = written.get("step_m")
+        nodata: Any = written.get("nodata")
+        grid = DemGrid(elevations_m=heights, origin_xy_m=origin, step_m=step, nodata=nodata)
+    except (TypeError, ValueError) as refused:
+        raise SchemaValidationError(
+            f"parameter 'dem' does not hold a digital elevation model: {refused}",
+            details={"reason": "invalid_parameter", "parameter": "dem"},
+        ) from refused
+    return TerrainDemParams(
+        grid=grid,
+        k_factor=_checked_parameter(params, "k_factor", 4.0 / 3.0, above=0.0),
+        num_samples=_checked_count(params, "num_samples", 64, at_least=2),
+    )
 
 
 def build_antenna(ref: ModelSpecRef, grids: dict[str, AntennaGainGrid]) -> AntennaModel:
@@ -985,7 +1289,45 @@ def build_waveform(ref: ModelSpecRef) -> JammerWaveform:
             pulse_period_s=float(ref.params["pulse_period_s"]),
             duty_cycle=float(ref.params["duty_cycle"]),
         )
+    if ref.type == EW_PROFILE_PRIMITIVE:
+        raise _read_elsewhere(
+            ref,
+            PrimitiveCategory.JAMMER,
+            slot="the waveform of a jammer",
+            what="says how a jammer fills its band",
+            builder="build_ew_profile",
+        )
     raise _unknown(ref, PrimitiveCategory.JAMMER)
+
+
+def build_ew_profile(ref: ModelSpecRef) -> EwProfileParams:
+    """Build the electronic-warfare profile that ``ref`` names, ``interf.ew_profile.v1``: the
+    ``profile`` and the parameters given for it, each checked where it is given."""
+    _require(ref, PrimitiveCategory.JAMMER)
+    if ref.type != EW_PROFILE_PRIMITIVE:
+        raise _unknown(ref, PrimitiveCategory.JAMMER)
+    params = ref.params
+
+    def given(name: str) -> float | None:
+        """The number the slot gives under ``name``, checked; nothing where it gives none."""
+        value = params.get(name)
+        return None if value is None else _checked_parameter(params, name)
+
+    profile = params.get("profile")
+    if profile is None:
+        raise _refusal("profile", None, f"must be one of {', '.join(EW_PROFILES)}")
+    reaction, tracking = given("reaction_delay_s"), given("tracking_error_hz")
+    return EwProfileParams(
+        profile=profile,
+        band_low_hz=given("band_low_hz"),
+        band_high_hz=given("band_high_hz"),
+        sweep_bandwidth_hz=given("sweep_bandwidth_hz"),
+        sweep_period_s=given("sweep_period_s"),
+        reaction_delay_s=0.0 if reaction is None else reaction,
+        dwell_s=given("dwell_s"),
+        jam_bandwidth_hz=given("jam_bandwidth_hz"),
+        tracking_error_hz=0.0 if tracking is None else tracking,
+    )
 
 
 def build_outage_rule(ref: ModelSpecRef) -> OutageWindow:
@@ -1006,6 +1348,22 @@ def _require(ref: ModelSpecRef, category: PrimitiveCategory) -> None:
             f" which provides '{ref.type}@{PRIMITIVE_VERSION}'",
             details={"model_type": ref.type, "model_version": ref.version},
         )
+
+
+def _read_elsewhere(
+    ref: ModelSpecRef,
+    category: PrimitiveCategory,
+    *,
+    slot: str,
+    what: str,
+    builder: str,
+) -> CapabilityMismatchError:
+    """The refusal of an opt-in primitive named where the slot it is in reads something else: the
+    primitive is built by ``builder`` and is not what the slot reads."""
+    return CapabilityMismatchError(
+        f"'{ref.type}' is not {slot}: it {what}, and is built by {builder}()",
+        details={"model_type": ref.type, "model_version": ref.version, "category": category.value},
+    )
 
 
 def _unknown(ref: ModelSpecRef, category: PrimitiveCategory) -> CapabilityMismatchError:
