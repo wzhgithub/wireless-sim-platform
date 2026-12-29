@@ -804,6 +804,29 @@ describe("the follow view of a node that is on the move", () => {
     expect(rig.hasActiveMotion()).toBe(false)
   })
 
+  it("keeps up with a walker drawn sixty times a second, where every step is shorter than the least that tells a turn", () => {
+    // The walker is at the start of its way from the first: no jump from elsewhere is counted as a move.
+    const scene = walkerAt(sceneOf(), 10, 10)
+    const rig = following(scene)
+    expect(rig.bodyHeadingDeg("ue-002")).toBe(0)
+
+    // East at 1.5 m a second, drawn sixty times a second: 2.5 cm at a time, each on its own less
+    // than the 5 cm that tells a turn from a stray digit. The steps are counted from where the
+    // walker last showed which way it was going, so they add up: it is seen to go east, and the
+    // camera comes round behind it.
+    for (let step = 1; step <= 150; step += 1) {
+      rig.update(walkerAt(scene, 10 + step * 0.025, 10))
+      rig.advance(FRAME)
+    }
+
+    expect(rig.bodyHeadingDeg("ue-002")).toBeCloseTo(90, 6)
+    expect(azimuthOf(rig.pose())).toBeCloseTo(90, 1)
+    // West of where the walker has got to, on its line, and still.
+    expect(rig.pose().position[0]).toBeLessThan(10 + 150 * 0.025)
+    expect(rig.pose().position[1]).toBeCloseTo(10, 1)
+    expect(rig.hasActiveMotion()).toBe(false)
+  })
+
   it("waits for a flight to land before it swings, and sets off from where the flight lands", () => {
     const scene = sceneOf()
     const rig = rigOf(scene)

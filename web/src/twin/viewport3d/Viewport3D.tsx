@@ -143,6 +143,54 @@ const PIP_PRESS_TOLERANCE_PX = 4
 
 type ViewportSlot = "main" | "inset"
 
+const SLOTS: readonly ViewportSlot[] = ["main", "inset"]
+
+/** What one view was last asked to show, and by which number the viewport asked it. */
+interface Handing {
+  /** The preset, the node and the number of the request as it came to the viewport, which is all that tells one ask from another. */
+  readonly asked: string
+  /** The number the view was given the request by: its own count, which rises by one with each new ask. */
+  readonly number: number
+}
+
+type Handings = Readonly<Record<ViewportSlot, Handing>>
+
+const NOTHING_YET: Handing = { asked: "", number: 0 }
+
+/** What a request asks for, as far as the viewport can tell one ask from another. */
+const askOf = (request: CameraRequest): string => `${request.preset}:${request.nodeId ?? ""}:${request.serial}`
+
+/**
+ * The requests the two views are given this time, each numbered by its view's own count.
+ *
+ * A view answers a request once by its number. The plan ignores a number it has already answered,
+ * and a canvas goes to a view only when what it is asked for changes. So the page's own number
+ * cannot simply be passed on: the page's first request and the small view's first one are both
+ * numbered one, and each time the two views change hands a view is given a request it may have
+ * answered before. Each view is therefore asked by its own count instead, which rises by one each
+ * time what the view is asked to show changes and at no other time, so that the same view asked
+ * for again — as the page asks with a new number of its own — is a new ask too.
+ *
+ * Nothing is kept outside the result: the handings are kept as the viewport's state.
+ */
+function hand(previous: Handings, wanted: Readonly<Record<ViewportSlot, CameraRequest>>): { readonly handings: Handings; readonly handed: Readonly<Record<ViewportSlot, CameraRequest>> } {
+  const handings = { ...previous }
+  const handed = { main: wanted.main, inset: wanted.inset }
+  for (const slot of SLOTS) {
+    const request = wanted[slot]
+    const asked = askOf(request)
+    const last = previous[slot]
+    if (last.asked === asked) {
+      handed[slot] = { ...request, serial: last.number }
+      continue
+    }
+    const number = last.number + 1
+    handings[slot] = { asked, number }
+    handed[slot] = { ...request, serial: number }
+  }
+  return { handings, handed }
+}
+
 /** What the caption over the small view calls what it shows: the terminal it follows, or the view it was swapped into it. */
 function insetCaptionOf(order: CameraRequest, followedNodeId: string | null): string {
   if (order.preset === "follow" && followedNodeId !== null) {
@@ -194,9 +242,8 @@ export function Viewport3D({
   const host = useRef<HTMLDivElement | null>(null)
   const room = useElementSize(host)
   const canvasOf = useRef<Record<ViewportSlot, SceneCanvasHandle | null>>({ main: null, inset: null })
-  // Each terminal the small view is asked to follow is asked by a number of its own, so that
-  // following another one is a new request to the canvas, as a view is.
-  const followSerials = useRef(new Map<string, number>())
+  // What each view was last asked to show, and by which number: the next ask of that view is numbered after it.
+  const [handings, setHandings] = useState<Handings>({ main: NOTHING_YET, inset: NOTHING_YET })
   // Where a press on the small view began, to tell a press on it from a drag of it.
   const pressOnPip = useRef<{ readonly x: number; readonly y: number } | null>(null)
 
@@ -209,32 +256,38 @@ export function Viewport3D({
   const sideFollowId = namedFollowId ?? defaultFollowId
   const followedByPip = terminalId(selectedNodeId) ?? sideFollowId
 
-  // What the two views show. The one that fills the viewport shows the page's view. The small one
-  // follows a terminal from behind — or shows the whole place, where the page's view is itself the
-  // follow view or where there is nothing to follow. Swapping them exchanges the two.
-  const followed = camera.followedNodeId
-  const sideFollowed = camera.order.preset === "follow" ? null : followedByPip
-  const followOrder = (nodeId: string): CameraRequest => {
-    const known = followSerials.current.get(nodeId)
-    if (known !== undefined) {
-      return { preset: "follow", serial: known, nodeId }
-    }
-    const serial = followSerials.current.size + 1
-    followSerials.current.set(nodeId, serial)
-    return { preset: "follow", serial, nodeId }
-  }
-  const sideOrder: CameraRequest = sideFollowed === null ? SECONDARY_ORDER : followOrder(sideFollowed)
-  const mainOrder = swapped ? sideOrder : camera.order
-  const insetOrder = swapped ? camera.order : sideOrder
-  const mainFollowed = swapped ? sideFollowed : followed
-  const insetFollowed = swapped ? followed : sideFollowed
   // Whether the small view is shown. Until the person chooses, the page's word stands; where the
   // page says nothing, the small view is open from the start where the scene is drawn in three
   // dimensions and has a terminal to follow. On the plan — where three dimensions are not to be
   // had — it stays closed: a second plan beside the first shows the same thing again, and there
   // is no camera to follow anything with.
   const pipShown = pipChoice ?? pipWord ?? (webgl && sideFollowId !== null)
-  const active: ViewportSlot = swapped ? "inset" : "main"
+
+  // The two views change hands only while the small view is on screen. Put away — by a person, by
+  // the plan taking the place of the scene, or by a scene with nothing left to follow — the view
+  // that fills the viewport is the page's own again at once, and the handover is not kept for the
+  // next scene with a terminal in it.
+  const viewsSwapped = swapped && pipShown
+  if (swapped && !pipShown) {
+    setSwapped(false)
+  }
+
+  // What the two views are asked to show. The one that fills the viewport shows the page's view.
+  // The small one follows a terminal from behind — or shows the whole place, where the page's view
+  // is itself the follow view or where there is nothing to follow. Swapping them exchanges the
+  // two. Each is asked by a number of its own, as {@link hand} gives them.
+  const followed = camera.followedNodeId
+  const sideFollowed = camera.order.preset === "follow" ? null : followedByPip
+  const sideOrder: CameraRequest = sideFollowed === null ? SECONDARY_ORDER : { preset: "follow", serial: 0, nodeId: sideFollowed }
+  const nextHanding = hand(handings, { main: viewsSwapped ? sideOrder : camera.order, inset: viewsSwapped ? camera.order : sideOrder })
+  if (nextHanding.handings.main !== handings.main || nextHanding.handings.inset !== handings.inset) {
+    setHandings(nextHanding.handings)
+  }
+  const mainOrder = nextHanding.handed.main
+  const insetOrder = nextHanding.handed.inset
+  const mainFollowed = viewsSwapped ? sideFollowed : followed
+  const insetFollowed = viewsSwapped ? followed : sideFollowed
+  const active: ViewportSlot = viewsSwapped ? "inset" : "main"
   const insetCaption = insetCaptionOf(insetOrder, insetFollowed)
   // A press anywhere on the small view swaps it with the main one, as on the reference page. A
   // press that moved while it was held turned or panned the view, and is left to the view.

@@ -108,6 +108,22 @@ const press = (nodeId: string): void => {
   fireEvent.pointerUp(plan, { clientX: x, clientY: y, button: 0, pointerId: 1 })
 }
 
+/** How the plan in a view is drawn now: where the place stands in it and how near it is. */
+const planTransformOf = (role: "main" | "inset"): string =>
+  document.querySelector(`[data-viewport-role="${role}"] [data-layer="viewport"]`)?.getAttribute("transform") ?? ""
+
+/** What the compass reads, in degrees, or null where it reads nothing. */
+const compassDeg = (): number | null => {
+  const read = screen.getByRole("status", { name: "指南针" }).textContent?.trim() ?? ""
+  return read.endsWith("°") ? Number(read.slice(0, -1)) : null
+}
+
+/** The scene with its first pedestrian moved `east` metres and `north` metres from where it stands. */
+const walkerMovedBy = (base: TwinScene, east: number, north = 0): TwinScene => ({
+  ...base,
+  nodes: base.nodes.map((node) => (node.id === "ue-001" ? { ...node, position: [node.position[0] + east, node.position[1] + north, node.position[2]] } : node)),
+})
+
 function pixelOf(nodeId: string): readonly [number, number] {
   const node = scene.nodes.find((candidate) => candidate.id === nodeId)
   if (node === undefined) {
@@ -308,10 +324,11 @@ describe("the 3D viewport where WebGL is not to be had", () => {
     expect(viewOf("main")).toBe(wholePlace)
     expect(viewOf("inset")).toBe(closeUp)
 
-    // Closing the small view leaves the main view where it is.
+    // Closing the small view gives the view that fills the viewport back to the page's own, which
+    // was asked to come close to the node.
     fireEvent.click(screen.getByRole("button", { name: "关闭小窗" }))
     expect(document.querySelectorAll('[data-viewport-role="inset"]')).toHaveLength(0)
-    expect(viewOf("main")).toBe(wholePlace)
+    expect(viewOf("main")).toBe(closeUp)
   })
 })
 
@@ -608,6 +625,46 @@ describe("the small view that follows a walker, on the plan", () => {
     expect(bigView().getAttribute("data-view")).toBe("focus")
     expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
   })
+
+  it("changes hands on the first press, before any view has been asked for again: each plan is then drawn as the other was", () => {
+    render(<Harness pipDefault />)
+    const wholePlace = planTransformOf("main")
+    const closeUp = planTransformOf("inset")
+    expect(wholePlace).not.toBe("")
+    expect(closeUp).not.toBe(wholePlace)
+
+    // The page's first request and the small view's first one are both the first each has made.
+    // Each view is asked by a number of its own all the same, so each takes up what it is handed.
+    fireEvent.click(screen.getByRole("button", { name: "交换主视角与小窗：ue-001 · 跟随" }))
+
+    // The plan that fills the viewport is drawn on the walker; the small one on the whole place.
+    expect(planTransformOf("main")).toBe(closeUp)
+    expect(planTransformOf("inset")).toBe(wholePlace)
+
+    // And back again.
+    fireEvent.click(screen.getByRole("button", { name: "交换主视角与小窗：总览" }))
+
+    expect(planTransformOf("main")).toBe(wholePlace)
+    expect(planTransformOf("inset")).toBe(closeUp)
+  })
+
+  it("gives the main view back to the page's view when the small view is put away, after the two had changed hands", () => {
+    render(<Harness pipDefault />)
+    fireEvent.click(screen.getByRole("button", { name: /^角落/ }))
+    const corner = planTransformOf("main")
+    expect(order()).toMatch(/^corner#/)
+    expect(order()).not.toMatch(/^corner#1$/)
+
+    fireEvent.click(screen.getByRole("button", { name: "交换主视角与小窗：ue-001 · 跟随" }))
+    expect(planTransformOf("main")).not.toBe(corner)
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭小窗" }))
+
+    // The page's view is the corner view, and the plan that fills the viewport is drawn there again.
+    expect(smallView()).toBeNull()
+    expect(bigView().getAttribute("data-view")).toBe("corner")
+    expect(planTransformOf("main")).toBe(corner)
+  })
 })
 
 describe("the small view that follows a walker, in three dimensions", () => {
@@ -683,6 +740,209 @@ describe("the small view that follows a walker, in three dimensions", () => {
 
     expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
   })
+
+  it("changes hands on the first press: each canvas is asked for the other view and goes there, and neither canvas is made again", async () => {
+    const flownTo = vi.spyOn(TwinScene3D.prototype, "flyToPreset")
+    await drawn(<Harness pipDefault="scene" />)
+    await waitFor(() => expect(flownTo).toHaveBeenCalledTimes(2))
+    const canvases = [...document.querySelectorAll('[aria-label="三维场景视图"] canvas')]
+    expect(canvases).toHaveLength(2)
+    flownTo.mockClear()
+
+    // The page's first request and the small view's first one are both the first each has made.
+    fireEvent.click(screen.getByRole("button", { name: "交换主视角与小窗：ue-001 · 跟随" }))
+
+    // Each canvas is asked all the same: the one that fills the viewport to follow the walker,
+    // and the small one to look at the whole place. Neither is made again to be asked.
+    await waitFor(() => expect(flownTo).toHaveBeenCalledTimes(2))
+    expect(flownTo).toHaveBeenCalledWith("follow", scene, "ue-001")
+    expect(flownTo).toHaveBeenCalledWith("overview", scene, null)
+    expect(askedOf).toHaveLength(2)
+    expect([...document.querySelectorAll('[aria-label="三维场景视图"] canvas')]).toEqual(canvases)
+
+    // And each camera goes where it is asked.
+    const sceneAsked = (preset: string): TwinScene3D => {
+      const context = flownTo.mock.contexts[flownTo.mock.calls.findIndex((call) => call[0] === preset)]
+      if (!(context instanceof TwinScene3D)) {
+        throw new Error(`no scene was asked for ${preset}`)
+      }
+      return context
+    }
+    const walker = scene.nodes.find((node) => node.id === "ue-001")
+    if (walker === undefined) {
+      throw new Error("no pedestrian")
+    }
+    const toWalker = sceneAsked("follow")
+    const toPlace = sceneAsked("overview")
+    await waitFor(() => expect(toWalker.pose().target[0]).toBeCloseTo(walker.position[0], 3), { timeout: 6000 })
+    expect(toWalker.pose().target[1]).toBeCloseTo(walker.position[1], 3)
+    await waitFor(() => expect(toPlace.pose().target[0]).toBeCloseTo((scene.bounds.minX + scene.bounds.maxX) / 2, 3), { timeout: 6000 })
+    expect(toPlace.pose().target[1]).toBeCloseTo((scene.bounds.minY + scene.bounds.maxY) / 2, 3)
+    expect(bigView().getAttribute("data-view")).toBe("follow")
+    expect(smallView()?.getAttribute("data-view")).toBe("overview")
+  }, 20000)
+
+  it("gives the main view back to the page's view when a person asks for the plan while the two have changed hands", async () => {
+    await drawn(<Harness pipDefault="scene" />)
+    fireEvent.click(screen.getByRole("button", { name: "交换主视角与小窗：ue-001 · 跟随" }))
+    expect(bigView().getAttribute("data-view")).toBe("follow")
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "二维兼容模式" }))
+
+    // One plan, drawn on the whole place as the page's own view has it. The small view was open
+    // only because the scene was three-dimensional, and the main view is the page's again.
+    expect(screen.getAllByRole("application", { name: "场所平面图" })).toHaveLength(1)
+    expect(bigView().getAttribute("data-view")).toBe("overview")
+    expect(planTransformOf("main")).toBe(`translate(${WIDTH / 2} ${HEIGHT / 2}) scale(${(WIDTH * 0.9) / 40} ${-(WIDTH * 0.9) / 40}) translate(-20 -12)`)
+    expect(document.querySelector('[aria-label="三维场景视图"] canvas')).toBeNull()
+  })
+
+  it("gives the main view back to the page's view when the scene changes for one with nothing to follow, and does not change hands again on the next", async () => {
+    const flownTo = vi.spyOn(TwinScene3D.prototype, "flyToPreset")
+    const page = (own: TwinScene): ReactElement => <Harness pipDefault="scene" scene={own} />
+    const { rerender } = render(page(scene))
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+    await waitFor(() => expect(flownTo).toHaveBeenCalledWith("follow", scene, "ue-001"))
+    // The scene that fills the viewport is the one asked first, for the whole place.
+    const main = flownTo.mock.contexts[0]
+    if (!(main instanceof TwinScene3D)) {
+      throw new Error("no scene fills the viewport")
+    }
+    fireEvent.click(screen.getByRole("button", { name: /^角落/ }))
+    expect(flownTo).toHaveBeenLastCalledWith("corner", scene, null)
+
+    fireEvent.click(screen.getByRole("button", { name: "交换主视角与小窗：ue-001 · 跟随" }))
+    expect(bigView().getAttribute("data-view")).toBe("follow")
+    flownTo.mockClear()
+
+    // The place changes for one whose terminals all stand still. There is nothing left for the
+    // small view to follow, so it closes; the view that fills the viewport is the page's again,
+    // and its camera is asked for the corner view a second time.
+    rerender(page(stillScene))
+    expect(smallView()).toBeNull()
+    expect(bigView().getAttribute("data-view")).toBe("corner")
+    expect(flownTo).toHaveBeenCalledWith("corner", stillScene, null)
+    expect(main.followedNodeId()).toBeNull()
+    await waitFor(() => expect(main.pose().target[0]).toBeCloseTo((stillScene.bounds.minX + stillScene.bounds.maxX) / 2, 3), { timeout: 6000 })
+
+    // A scene with a walker in it comes back. The small view opens beside the page's view, and
+    // the two have not changed hands a second time: the main view is not asked to follow anyone.
+    rerender(page(scene))
+    await waitFor(() => expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001"))
+    expect(bigView().getAttribute("data-view")).toBe("corner")
+    const askedOfMain = flownTo.mock.calls.filter((_, index) => flownTo.mock.contexts[index] === main).map((call) => call[0])
+    expect(askedOfMain).not.toContain("follow")
+    expect(askedOfMain).not.toContain("overview")
+  }, 20000)
+
+  /** The canvas of the view that fills the viewport. The test browser measures no element and holds no pointer; both are given as the control that turns the camera needs them. */
+  const bigCanvas = (): HTMLCanvasElement => {
+    const canvas = bigView().querySelector("canvas")
+    if (canvas === null) {
+      throw new Error("no canvas")
+    }
+    Object.defineProperty(canvas, "clientWidth", { configurable: true, get: () => WIDTH })
+    Object.defineProperty(canvas, "clientHeight", { configurable: true, get: () => HEIGHT })
+    canvas.setPointerCapture = (): void => undefined
+    canvas.releasePointerCapture = (): void => undefined
+    return canvas
+  }
+
+  /** A drag of the camera of the view that fills the viewport: the pointer held down on its canvas, moved across, and let go. */
+  const dragCamera = (fromX: number, toX: number): void => {
+    const canvas = bigCanvas()
+    fireEvent.pointerDown(canvas, { button: 0, clientX: fromX, clientY: 300, pageX: fromX, pageY: 300, pointerId: 1, pointerType: "mouse", isPrimary: true })
+    // The control hears the move and the release on the document, as a drag leaves the element it began on.
+    fireEvent.pointerMove(document, { clientX: toX, clientY: 300, pageX: toX, pageY: 300, pointerId: 1, pointerType: "mouse" })
+    fireEvent.pointerUp(document, { button: 0, clientX: toX, clientY: 300, pageX: toX, pageY: 300, pointerId: 1, pointerType: "mouse" })
+  }
+
+  /** How far the camera of a scene stands from what it looks at. */
+  const reachOfScene = (drawnScene: TwinScene3D): number => {
+    const pose = drawnScene.pose()
+    return Math.hypot(pose.position[0] - pose.target[0], pose.position[1] - pose.target[1], pose.position[2] - pose.target[2])
+  }
+
+  /** Waits until the compass has read the same whole degree for half a second, and gives that reading: the camera has finished moving. */
+  const settledCompass = async (): Promise<number> => {
+    let last = compassDeg()
+    for (let waited = 0; waited < 20_000; waited += 500) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const now = compassDeg()
+      if (now === last && now !== null) {
+        return now
+      }
+      last = now
+    }
+    throw new Error(`the compass did not settle: ${last}`)
+  }
+
+  /** Opens the page on a scene drawn in three dimensions, with the page's camera following its first pedestrian from behind. */
+  const followingInThreeDimensions = async (): Promise<{ readonly followed: () => TwinScene3D; readonly rerender: (scene: TwinScene) => void }> => {
+    const flownTo = vi.spyOn(TwinScene3D.prototype, "flyToPreset")
+    const page = (own: TwinScene): ReactElement => <Harness pipDefault={false} followsScene scene={own} />
+    const { rerender } = render(page(scene))
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+    fireEvent.click(screen.getByRole("button", { name: /^跟随/ }))
+    const followed = (): TwinScene3D => {
+      const context = flownTo.mock.contexts[flownTo.mock.calls.findIndex((call) => call[0] === "follow")]
+      if (!(context instanceof TwinScene3D)) {
+        throw new Error("no scene follows the pedestrian")
+      }
+      return context
+    }
+    await waitFor(() => expect(followed().hasActiveMotion()).toBe(false), { timeout: 6000 })
+    expect(compassDeg()).toBe(0)
+    return { followed, rerender: (own) => rerender(page(own)) }
+  }
+
+  it("leaves the camera where a person turned it, and does not bring it back behind the walker when the walker goes on", async () => {
+    const { followed, rerender } = await followingInThreeDimensions()
+
+    // A person drags the view a little way round, and the walker's next window comes at once.
+    dragCamera(400, 480)
+    rerender(walkerMovedBy(scene, 0.4))
+
+    await waitFor(() => expect(compassDeg()).not.toBe(0), { timeout: 8000 })
+    const turned = await settledCompass()
+    // Well round from north, and from the way the walker goes.
+    expect(turned).not.toBe(0)
+    expect(turned).not.toBe(90)
+
+    // The walker goes on east. The camera goes with it and keeps the person's angle on it: it is
+    // not brought back round behind the walker.
+    const before = reachOfScene(followed())
+    rerender(walkerMovedBy(scene, 4))
+    const after = await settledCompass()
+
+    expect(after).toBe(turned)
+    expect(reachOfScene(followed())).toBeCloseTo(before, 5)
+  }, 40000)
+
+  it("leaves the camera where a person zoomed it, and does not bring it back behind the walker when the walker goes on", async () => {
+    const { followed, rerender } = await followingInThreeDimensions()
+    const canvas = bigCanvas()
+    const before = reachOfScene(followed())
+
+    // A person turns the wheel towards the view, three notches. The control brings the camera
+    // nearer at once, and the walker's next window comes before the frame after it.
+    fireEvent.wheel(canvas, { deltaY: -100, clientX: 400, clientY: 300 })
+    fireEvent.wheel(canvas, { deltaY: -100, clientX: 400, clientY: 300 })
+    fireEvent.wheel(canvas, { deltaY: -100, clientX: 400, clientY: 300 })
+    rerender(walkerMovedBy(scene, 0.4))
+
+    // The camera has come nearer to the walker, and stays as near as it was brought.
+    await waitFor(() => expect(reachOfScene(followed())).toBeLessThan(before * 0.9), { timeout: 8000 })
+    const near = reachOfScene(followed())
+
+    // The walker goes on east. The camera goes with it, as near as it was, still looking north:
+    // it is not brought round behind the walker, which would stand it further off again.
+    rerender(walkerMovedBy(scene, 4))
+    const after = await settledCompass()
+
+    expect(after).toBe(0)
+    expect(reachOfScene(followed())).toBeCloseTo(near, 5)
+  }, 40000)
 
   it("opens a graphics context for each canvas on screen: two while the small view is shown, and one when it is put away", async () => {
     const scenesReleased = vi.spyOn(TwinScene3D.prototype, "dispose")

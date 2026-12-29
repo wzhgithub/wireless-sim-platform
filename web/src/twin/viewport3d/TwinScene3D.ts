@@ -210,9 +210,12 @@ export const HANDOVER_RING_SECONDS = 1.4
 export const BODY_RANGE_M = 120
 
 /**
- * How far a node must have moved since the window before for its new place to say which way it
- * is going, in metres. Less than this is a stray digit of a place that stands still: the node
- * keeps the way it last went, and a camera behind it is not sent swinging round.
+ * How far a node must have moved for the move to say which way it is going, in metres. The move
+ * is measured from where the node stood when it last showed which way it was going — and not
+ * from where it stood in the window before — so that the short steps a walker is drawn in, sixty
+ * or more to the second, add up to one move. A node that only trembles by less than this, this
+ * way and that, never gets that far from that place: it keeps the way it last went, or faces
+ * north, and a camera behind it is not sent swinging round.
  */
 const HEADING_LEAST_M = 0.05
 
@@ -495,8 +498,11 @@ export class TwinScene3D {
   #marks: MarkLayer | null = null
   #tags: TagLayer | null = null
   #bodies: BodyLayer | null = null
-  /** Where each node stood in the window before, to know which way it is moving. */
-  #before = new Map<string, Vec3>()
+  /**
+   * Where each node stood when it last showed which way it was going, or where it was first seen
+   * if it has not moved since: the place its next move is measured from.
+   */
+  #headingFrom = new Map<string, Vec3>()
   #headings = new Map<string, number>()
   /** The bodies the nodes of the window would be given, drawn for those near where the camera stands. */
   #bodyEntries: readonly BodyEntry[] = []
@@ -1247,7 +1253,7 @@ export class TwinScene3D {
     this.#tags = null
     this.#bodies = null
     this.#traffic = null
-    this.#before.clear()
+    this.#headingFrom.clear()
     this.#headings.clear()
     this.#bodyEntries = []
     this.#overlayDirty = true
@@ -1492,21 +1498,27 @@ export class TwinScene3D {
       if (kind === null || at === undefined) {
         continue
       }
-      // Which way a node faces is the way it went since the window before; a node that stands
-      // still keeps the way it last went, or faces north. A move too small to be a step is no
-      // turn: it is the last digit of a place that has not changed.
-      const before = this.#before.get(node.id)
-      if (before !== undefined && Math.hypot(node.position[0] - before[0], node.position[1] - before[1]) >= HEADING_LEAST_M) {
-        this.#headings.set(node.id, (Math.atan2(node.position[0] - before[0], node.position[1] - before[1]) * 180) / Math.PI)
+      // Which way a node faces is the way it went since it last showed which way it was going.
+      // Its steps are counted from that place until they are a move of
+      // {@link HEADING_LEAST_M} or more; then they say which way it is going, and the next move
+      // is counted from here. A node that stands still, or only trembles, keeps the way it last
+      // went, or faces north.
+      const from = this.#headingFrom.get(node.id)
+      if (from === undefined) {
+        this.#headingFrom.set(node.id, node.position)
+      } else {
+        const across = node.position[0] - from[0]
+        const onward = node.position[1] - from[1]
+        if (Math.hypot(across, onward) >= HEADING_LEAST_M) {
+          this.#headings.set(node.id, (Math.atan2(across, onward) * 180) / Math.PI)
+          this.#headingFrom.set(node.id, node.position)
+        }
       }
       bodies.push({ id: node.id, kind, at: this.#bodyOrigin(twin, kind, at), colour: this.#nodeColour.get(node.id) ?? "#888888", headingDeg: this.#headings.get(node.id) ?? 0 })
     }
     this.#bodyEntries = bodies
     this.#bodies.set(bodies, this.camera.position, BODY_RANGE_M)
     this.#bodiesDirty = false
-    for (const node of twin.nodes) {
-      this.#before.set(node.id, node.position)
-    }
   }
 
   /**
