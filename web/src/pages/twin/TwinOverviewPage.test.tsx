@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router-dom"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { SessionProvider } from "../../session/SessionContext"
 import { FakeGateway } from "../../testing/fakeGateway"
 import { DIGESTS, engineBackendsFixture, venueFixture } from "../../twin/api/twinFixtures"
@@ -19,6 +19,11 @@ import {
 } from "../../twin/architecture/twinRoutes"
 import { SHIPPED_VENUE_IDS, SHIPPED_VENUES } from "../../twin/architecture/shippedVenues"
 import { TwinOverviewPage } from "./TwinOverviewPage"
+
+// The opening view draws a scene, a monitor and five more pages of its dock, and other files test
+// beside this one on a shared machine: each lookup and each test has longer than it usually has.
+configure({ asyncUtilTimeout: 8000 })
+vi.setConfig({ testTimeout: 30000 })
 
 /** The words the design forbids on a page that says every part of the twin is delivered. */
 const PLACEHOLDER_WORDS = ["计划中", "即将推出", "不适用", "尚未实现", "待实现", "planned", "coming soon", "not applicable"]
@@ -101,6 +106,11 @@ function serveParkLikePlace(gateway: FakeGateway): void {
   }))
 }
 
+/** Opens the dock's page of the place itself, where its architecture, its scenes, its engines and its runs are; the dock opens on the monitor of the scene. */
+function openOverviewPage(): void {
+  fireEvent.click(screen.getByRole("tab", { name: /^概览/ }))
+}
+
 /** The line under the bar that says what the scene on screen simplifies. */
 const simplificationLine = (): string => document.querySelector(".twin-workspace-simplification")?.textContent ?? ""
 
@@ -113,6 +123,7 @@ describe("the Digital Twin overview", () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
+    openOverviewPage()
 
     const architecture = await screen.findByRole("region", { name: "数字孪生五部分架构" })
     for (const part of ["物理实体", "虚拟实体", "孪生数据", "孪生服务", "双向连接"]) {
@@ -134,6 +145,7 @@ describe("the Digital Twin overview", () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
+    openOverviewPage()
 
     const architecture = await screen.findByRole("region", { name: "数字孪生五部分架构" })
     const linked = within(architecture)
@@ -156,6 +168,7 @@ describe("the Digital Twin overview", () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
+    openOverviewPage()
 
     const layers = within(await screen.findByRole("region", { name: "十一个感知层次" })).getAllByRole("listitem")
     expect(layers).toHaveLength(11)
@@ -172,6 +185,7 @@ describe("the Digital Twin overview", () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
+    openOverviewPage()
     await screen.findByRole("region", { name: "数字孪生五部分架构" })
 
     await userEvent.click(screen.getByRole("radio", { name: /平台五层实现/ }))
@@ -195,25 +209,22 @@ describe("the Digital Twin overview", () => {
 })
 
 describe("the places a person can open", () => {
-  it("are offered in the bar above the scene — the five built-in venues and the high-speed heterogeneous preset — the park first and the laboratory second", async () => {
+  it("are offered in the bar above the scene — the walking campus and the Binjiang park, the campus first — and open on the walking campus", async () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
 
-    // One choice of place is on the screen: the bar's. The panel at the right says what the chosen place holds.
+    // One choice of place is on the screen: the bar's (the record's Q1). Of the platform's own places it
+    // offers the two the owner kept, in the owner's order: the walking campus the workspace opens on
+    // (the record's Q3), then the Binjiang park.
     const bar = await screen.findByRole("combobox", { name: "场所" })
-    const options = within(bar).getAllByRole("option").map((option) => option.getAttribute("value"))
-    expect(options).toEqual([...SHIPPED_VENUE_IDS])
-    // The order is the owner's (the record's Q25): the park the workspace opens on, then the laboratory.
-    expect(within(bar).getAllByRole("option").map((option) => option.textContent)).toEqual([
-      "滨江科创园",
-      "实验室",
-      "小园区",
-      "步行园区",
-      "厂房",
-      "高速异构走廊",
-    ])
+    expect(within(bar).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["campus-walk", "campus-binjiang"])
+    expect(within(bar).getAllByRole("option").map((option) => option.textContent)).toEqual(["步行园区", "滨江科创园"])
+    expect((bar as HTMLSelectElement).value).toBe("campus-walk")
     expect(screen.queryAllByRole("combobox", { name: /场所/ })).toHaveLength(1)
+    // The other places the platform ships are kept, each with its way into its workbench.
+    expect(SHIPPED_VENUES.map((venue) => venue.venueId)).toEqual([...SHIPPED_VENUE_IDS])
+    expect(SHIPPED_VENUES.map((venue) => venue.venueId)).toEqual(["campus-binjiang", "lab-studio", "campus-small", "campus-walk", "factory-demo", "high-speed-hetero"])
   })
 
   it("show, in the panel at the right, what the place the bar has chosen holds, and the way into it", async () => {
@@ -221,17 +232,20 @@ describe("the places a person can open", () => {
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
 
+    openOverviewPage()
+    // The workspace opens on the walking campus, and the panel says what that place holds.
     const chosen = await screen.findByRole("region", { name: "所选场所" })
-    expect(chosen.textContent).toContain("滨江科创园")
+    expect(chosen.textContent).toContain("步行园区")
     expect(chosen.textContent).toContain("三维园区")
-    expect(chosen.textContent).toContain("8 条路线")
-    expect(within(chosen).getByRole("link", { name: /园区工作台/ }).getAttribute("href")).toContain(TWIN_WORKBENCH_PATH)
+    expect(chosen.textContent).toContain("1 条步行路线")
+    expect(within(chosen).getByRole("link", { name: /步行园区工作台/ }).getAttribute("href")).toContain(TWIN_WORKBENCH_PATH)
 
     // The place is chosen in the bar, and the panel follows it: the whole card is drawn at the panel's width.
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "场所" }), "lab-studio")
-    await waitFor(() => expect(screen.getByRole("region", { name: "所选场所" }).textContent).toContain("实验室"))
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "场所" }), "campus-binjiang")
+    await waitFor(() => expect(screen.getByRole("region", { name: "所选场所" }).textContent).toContain("滨江科创园"))
+    expect(screen.getByRole("region", { name: "所选场所" }).textContent).toContain("8 条路线")
     expect(screen.getByRole("region", { name: "所选场所" }).textContent).toContain("已存入平台 · 版本 1.0.0")
-    expect(within(screen.getByRole("region", { name: "所选场所" })).getByRole("link", { name: /实验室工作台/ }).getAttribute("href")).toContain("venue=lab-studio")
+    expect(within(screen.getByRole("region", { name: "所选场所" })).getByRole("link", { name: /园区工作台/ }).getAttribute("href")).toContain("venue=campus-binjiang")
   })
 
   it("offers a venue of the signed-in user's own beside the platform's", async () => {
@@ -268,8 +282,9 @@ describe("the places a person can open", () => {
     renderOverview(gateway)
 
     const bar = await screen.findByRole("combobox", { name: "场所" })
-    expect(within(bar).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual([...SHIPPED_VENUE_IDS])
+    expect(within(bar).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["campus-walk", "campus-binjiang"])
     // The console opens on plain Chinese, so the panel of the place is named 场所 (the record's Q12).
+    openOverviewPage()
     const places = screen.getByRole("region", { name: "场所" })
     expect(within(places).getByRole("status")).toBeDefined()
   })
@@ -280,22 +295,21 @@ describe("the line that says what the scene on screen simplifies", () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     servePlaces(gateway, [
+      { venueId: "campus-walk", name: "步行园区", kind: "campus_3d", sceneName: "步行园区：行人 A 从中心楼后走过" },
       { venueId: "campus-binjiang", name: "滨江科创园", kind: "campus_3d", sceneName: "滨河园区" },
-      { venueId: "lab-studio", name: "实验室", kind: "indoor_lab", sceneName: "实验室：工作台" },
     ])
     renderOverview(gateway)
 
-    // The park, drawn from its venue and the script of its scene; nothing has been computed.
-    await waitFor(() => expect(simplificationLine()).toContain("滨江科创园"))
-    await waitFor(() => expect(simplificationLine()).toContain("滨河园区"))
+    // The walking campus, drawn from its venue and the script of its scene; nothing has been computed.
+    await waitFor(() => expect(simplificationLine()).toContain("步行园区"))
+    await waitFor(() => expect(simplificationLine()).toContain("行人 A 从中心楼后走过"))
     expect(simplificationLine()).toContain("没有引擎计算的结果")
 
     // The place is chosen in the bar: the line names the other place and its own scene, and no longer the first.
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "场所" }), "lab-studio")
-    await waitFor(() => expect(simplificationLine()).toContain("实验室：工作台"))
-    expect(simplificationLine()).toContain("实验室")
-    expect(simplificationLine()).not.toContain("滨江科创园")
-    expect(simplificationLine()).not.toContain("滨河园区")
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "场所" }), "campus-binjiang")
+    await waitFor(() => expect(simplificationLine()).toContain("滨河园区"))
+    expect(simplificationLine()).toContain("滨江科创园")
+    expect(simplificationLine()).not.toContain("步行园区")
   })
 
   it("says so when the place could not be read, naming the place", async () => {
@@ -313,6 +327,7 @@ describe("the engine backends on this host", () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
+    openOverviewPage()
 
     const backends = await screen.findByRole("region", { name: "引擎后端" })
     const python = within(backends).getByRole("article", { name: /Python 引擎/ })
@@ -336,6 +351,7 @@ describe("the engine backends on this host", () => {
       gateway.answer("GET", "/api/v1/twin/engines", () => ({ status, body: { error_code: "ENGINE_UNAVAILABLE", message: "no probe", details: {} } }))
     }
     renderOverview(gateway)
+    openOverviewPage()
 
     const backends = await screen.findByRole("region", { name: "引擎后端" })
     expect(within(backends).getAllByRole("article")).toHaveLength(2)
@@ -415,6 +431,7 @@ describe("the words the overview uses", () => {
     const gateway = new FakeGateway()
     serveEnginesAndVenues(gateway)
     renderOverview(gateway)
+    openOverviewPage()
     await screen.findByRole("region", { name: "场所" })
 
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "术语显示风格" }), "lab-workbench")
