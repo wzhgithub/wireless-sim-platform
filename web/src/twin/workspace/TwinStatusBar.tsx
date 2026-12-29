@@ -5,6 +5,10 @@
  * may be trusted, so that it follows the scene and the run and is no sentence written into the
  * page (ADR-0014; the record's Q8 and Round 5).
  *
+ * The line is as compact as the reference page's own header: the state first, as a lamp with its
+ * word, and then each thing the scene names on a quiet pill, so that the strip takes one row of
+ * the window and the scene the rest. What is not known is left as a dash, and never guessed.
+ *
  * The two lines are drawn in one of two places. In the console, the console's own bar above every
  * page carries them in the place of the way to the page, so that the workspace has one bar above
  * it and the choice of words, the scheme and the way out stand beside them (ADR-0014: the
@@ -16,6 +20,7 @@
 import type { ReactElement, ReactNode } from "react"
 import { StatusTag } from "../../ui/kit"
 import { formatSimClock } from "../playback/SimClock"
+import { SCRIPT_PREVIEW_LABEL } from "../shared/scriptPreviewMotion"
 
 /** What GET /api/v1/host/status answers about the host, as the bar reads it. */
 export interface HostLoad {
@@ -49,6 +54,11 @@ export interface TwinStatusProps {
    * job still going — so that the state word says so rather than reading against the line under it.
    */
   readonly computing?: boolean
+  /**
+   * The scene on screen is the preview of its script — the engine has made no run of it — and the
+   * state word says so, in the words every preview is shown under.
+   */
+  readonly preview?: boolean
   /** The engine that computed the run, in its own words; null where it is not known. */
   readonly engine: string | null
   /** The load of the host; null until it is read. */
@@ -70,13 +80,13 @@ export function hostLoadWord(host: HostLoad | null): string {
   return `作业 ${host.jobs_running}/${host.max_job_workers} · 推理槽位 ${slots}/${host.gpu_worker_slots}`
 }
 
-/** The state of the scene on screen, in a word: the engine's work comes first, then the run's. */
-function runStateWord(run: string | null, playing: boolean | null, computing: boolean): { readonly tone: "processing" | "neutral"; readonly word: string } {
+/** The state of the scene on screen, in a word: the engine's work comes first, then the preview's, then the run's. */
+function runStateWord(run: string | null, playing: boolean | null, computing: boolean, preview: boolean): { readonly tone: "processing" | "neutral"; readonly word: string } {
   if (computing) {
     return { tone: "processing", word: "计算中" }
   }
   if (run === null) {
-    return { tone: "neutral", word: "未运行" }
+    return { tone: "neutral", word: preview ? SCRIPT_PREVIEW_LABEL : "未运行" }
   }
   return playing ? { tone: "processing", word: "仿真运行中" } : { tone: "neutral", word: "已暂停" }
 }
@@ -92,8 +102,8 @@ function Fact({ name, children, ...rest }: { readonly name: string; readonly chi
 }
 
 /** The first line: the workspace's name, the place, and what is on screen. */
-export function TwinStatusLine({ venue, scene, run, simTimeS, durationS, playing, computing = false, engine, host, words, part }: Omit<TwinStatusProps, "simplification">): ReactElement {
-  const state = runStateWord(run, playing, computing)
+export function TwinStatusLine({ venue, scene, run, simTimeS, durationS, playing, computing = false, preview = false, engine, host, words, part }: Omit<TwinStatusProps, "simplification">): ReactElement {
+  const state = runStateWord(run, playing, computing, preview)
   return (
     <div className="twin-workspace-status-line">
       <h1 className="text-h3 font-heading text-foreground">{WORKSPACE_TITLE}</h1>
@@ -123,6 +133,8 @@ export function TwinStatusLine({ venue, scene, run, simTimeS, durationS, playing
           </select>
         </span>
       )}
+      {/* The state stands first, as the lamp of the reference page's own header does. */}
+      <StatusTag tone={state.tone} data-state={state.word}>{state.word}</StatusTag>
       <Fact name="场景" data-fact="scene">{scene ?? "—"}</Fact>
       <Fact name="运行">{run === null ? "—" : <code className="font-mono text-xs">{run}</code>}</Fact>
       <Fact name="时间">
@@ -136,7 +148,6 @@ export function TwinStatusLine({ venue, scene, run, simTimeS, durationS, playing
       </Fact>
       <Fact name="引擎">{engine ?? "—"}</Fact>
       <Fact name="主机">{hostLoadWord(host)}</Fact>
-      <StatusTag tone={state.tone}>{state.word}</StatusTag>
       {words !== undefined && <span className="ml-auto">{words}</span>}
     </div>
   )

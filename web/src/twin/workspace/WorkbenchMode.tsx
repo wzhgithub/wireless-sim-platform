@@ -10,10 +10,11 @@
  * arrives it takes the place of the estimate, and the run before it stays as the one it is read
  * against.
  *
- * Where everything stands is the workspace's: the place fills the window, with the view, the
- * layers and the playback floating over it; the numbers are always in reach above the tabs of the
- * panel docked at the right; the stations, the terminals, the experiment's parameters and the data
- * each have a page of that panel; the scene's script is docked under the scene; and the
+ * Where everything stands is the workspace's: the place fills the window, with the view and the
+ * layers floating over it and the playback docked under it; the numbers are always in reach above
+ * the tabs of the panel docked at the right; the stations, the terminals, the experiment's
+ * parameters and the data each have a page of that panel; the scene's script is docked under the
+ * playback; and the
  * laboratory page's workflow — the scene library, the action director, the recommendation of
  * stations, the scheduling strategies and the origin of the data — opens from the scene as
  * drawers. How the edits are kept, sent, undone and made again is in `useWorkbenchEdits`; how the
@@ -46,7 +47,6 @@ import { coverageOfDelta, coverageOfField } from "../viewport3d/coverageOverlay"
 import type { CoverageOverlaySpec } from "../viewport3d/coverageOverlay"
 import { coverageOriginWords } from "../shared/coverageSource"
 import { useTerminology } from "../terminology/TerminologyProvider"
-import { usePlaybackController } from "../playback/usePlaybackController"
 import type { PlaybackController } from "../playback/usePlaybackController"
 import { PlaybackOverlay } from "../playback/PlaybackOverlay"
 import type { PlanView } from "../viewport2d/projection"
@@ -71,8 +71,13 @@ import { StrategyComparePanel } from "../workbench/StrategyComparePanel"
 import { StationRecommenderPanel } from "../workbench/StationRecommenderPanel"
 import { SceneLibraryPanel } from "../workbench/SceneLibraryPanel"
 import { calibratedFieldBoundary, calibrationBasisWord, CoveragePanel, CoverageLayerChoice } from "../workbench/CoveragePanel"
-import { jammerIsEmittingAt, nearestJammerOf, prbInterfacesOf, stationInService } from "../workbench/liveEditModel"
+import { jammerIsEmittingAt, nearestJammerOf, PRB_SCHEDULERS, prbInterfacesOf, stationInService } from "../workbench/liveEditModel"
 import type { PrbScheduler } from "../workbench/liveEditModel"
+import { MonitorDock } from "../panels/MonitorDock"
+import { TerminalLiveStrip } from "../panels/TerminalLiveStrip"
+import { pickDefaultFollowNodeId } from "../shared/scriptPreviewMotion"
+import type { ScenePolicy } from "./scenePolicy"
+import type { WorkspacePanel, WorkspaceView } from "./workspaceAddress"
 import { useCoverageField } from "../workbench/useCoverageField"
 import { walkIdsOf } from "../workbench/useCoverageField"
 import { CoverageOverlay } from "../workbench/CoverageOverlay"
@@ -83,8 +88,10 @@ import { kpisOfEstimate, kpisOfFrame } from "../workbench/workbenchMetrics"
 import { TwinWorkspaceFrame } from "./TwinWorkspaceFrame"
 import type { WorkspaceTab } from "./TwinWorkspaceFrame"
 import { WorkspaceDrawer } from "./WorkspaceDrawer"
+import { PlaybackSource } from "./PlaybackSource"
 import { WorkspaceStage, ViewControls } from "./WorkspaceStage"
 import { useHostLoad } from "./useHostLoad"
+import { useFollowRequest } from "./useFollowRequest"
 import { useVenueChoices } from "./useVenueChoices"
 import { WORKSPACE_PART_PATH } from "./workspaceRoutes"
 import { withQuery } from "../architecture/twinRoutes"
@@ -151,41 +158,6 @@ function blockAt(draft: NonNullable<ReturnType<typeof useWorkbenchEdits>["draft"
   }
 }
 
-/**
- * Reads the run on screen as the playback does, and hands what it shows to the page.
- *
- * A run that replaces another — the exact result of an edit — is taken up where the playhead was
- * left in the one before it, so that a change does not throw the person back to the start of the
- * run. `carryS` is that moment, read when this run replaces the one before it.
- */
-function PlaybackSource({
-  runId,
-  carryS,
-  onState,
-}: {
-  readonly runId: string
-  readonly carryS: number
-  readonly onState: (controls: PlaybackController) => void
-}): null {
-  const controls = usePlaybackController(runId)
-  const latest = useRef(onState)
-  latest.current = onState
-  const carried = useRef(false)
-  // The moment is the one the playhead had when this run replaced the one before it: the new run
-  // reports its own first moment at once, which must not be mistaken for it.
-  const momentToCarry = useRef(carryS)
-  useEffect(() => {
-    latest.current(controls)
-    // The run's shape is needed first: until it is read, a moment of the run cannot be told from its end.
-    if (!carried.current && controls.status === "ready" && controls.durationS > 0) {
-      carried.current = true
-      if (momentToCarry.current > 0) {
-        controls.seek(Math.min(momentToCarry.current, controls.durationS))
-      }
-    }
-  })
-  return null
-}
 
 export interface WorkbenchModeProps {
   /** The least time between two readings of how a recomputation stands; short where a test has no time to wait. */
@@ -195,10 +167,14 @@ export interface WorkbenchModeProps {
   readonly venueId: string | null
   /** Whether the scene library opens over the scene as the mode opens, as the workbench's address opens it. */
   readonly libraryOpen?: boolean
+  /** How the address asks the scene to be shown and the dock beside it to stand. */
+  readonly view: WorkspaceView
+  /** Asks for the dock another way: opened again where it was collapsed, or open where it named a page. */
+  readonly onPanelChange: (panel: WorkspacePanel) => void
 }
 
 /** The workbench, in the one screen of the workspace. */
-export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }: WorkbenchModeProps): ReactElement {
+export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false, view, onPanelChange }: WorkbenchModeProps): ReactElement {
   const client = useGatewayClient()
   const toasts = useToasts()
   const host = useHostLoad(client)
@@ -721,7 +697,9 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
   const engineBackend = playback?.meta?.engine_backend ?? null
   const venueIdOfScene = draft?.venue.venue_id ?? live.session?.venue.venue_id ?? null
   const places = useVenueChoices(client, venueIdOfScene)
-  const camera = useCameraControls(selectedNodeId)
+  // The camera follows the terminal the person chose, then the one the address names.
+  const camera = useCameraControls(selectedNodeId, view.followNodeId)
+  const askFollow = useFollowRequest(camera, selectedNodeId)
   const placeChoices = venueIdOfScene === null
     ? places.choices
     : places.choices.some((choice) => choice.venueId === venueIdOfScene)
@@ -750,7 +728,41 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
       </>
     )
 
+  // The monitor's policy is the one the workbench can change: the order the stations' interfaces scheduled
+  // in resource blocks run, among the three orders that scheduling runs.
+  const scheduled = draft === null ? [] : prbInterfacesOf(draft).filter((item) => !draft.lockedNodeIds.includes(item.nodeId))
+  const monitorPolicy: ScenePolicy | null =
+    scheduled.length === 0
+      ? null
+      : { mac: "mac.prb_ofdma.v1", current: PRB_SCHEDULERS.find((scheduler) => scheduler === scheduled[0]?.scheduler) ?? "pf", choices: PRB_SCHEDULERS, lockedNodeIds: draft?.lockedNodeIds ?? [] }
+  const terminals = cast.filter((node) => node.role === "terminal")
+  const followedId =
+    [selectedNodeId, view.followNodeId].find((nodeId) => nodeId !== null && terminals.some((node) => node.node_id === nodeId)) ?? pickDefaultFollowNodeId(place.nodes)
+  const followed = terminals.find((node) => node.node_id === followedId) ?? null
+  const followedSample = playback?.status === "ready" ? (playback.frame?.terminals.find((sample) => sample.node_id === followedId) ?? null) : null
+
   const panels = {
+    // The monitor of the scene: what the session's run has to show, and the order its stations schedule by.
+    monitor: (
+      <MonitorDock
+        playback={playback !== null && playback.status === "ready" ? playback : null}
+        cast={cast}
+        waiting={live.computing !== null ? `正在精确计算：${live.computing}…` : live.busy ? "正在计算…" : undefined}
+        selectedNodeId={selectedNodeId}
+        onSelect={setSelectedNodeId}
+        onLocate={(nodeId) => {
+          setSelectedNodeId(nodeId)
+          camera.locate(nodeId)
+        }}
+        onFollow={(nodeId) => {
+          setSelectedNodeId(nodeId)
+          askFollow(nodeId)
+        }}
+        policy={monitorPolicy}
+        onPolicy={monitorPolicy === null ? null : (scheduler) => onChooseScheduler(scheduler as PrbScheduler)}
+        computing={!live.ready}
+      />
+    ),
     overview: (
       <>
         {live.activeRunId !== null && (
@@ -996,6 +1008,9 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
           planView={planView}
           onViewChange={setPlanView}
           onGroundPointer={(at: GroundPointer) => setPointer(at.nodeId === null ? [at.x, at.y] : null)}
+          askedView={view.preset}
+          pipDefaultOpen={view.pip}
+          followNodeId={view.followNodeId}
           overlay={playback === null ? undefined : <PlaybackOverlay controls={playback} estimating={estimate !== null} />}
           coverage={fieldShown ? sceneCoverage : null}
           // The legend of the field stands in the dock, not over a corner of the scene.
@@ -1025,6 +1040,7 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
           {mode === "plan" && <CoverageLayerChoice coverage={coverage} />}
         </ViewControls>
       }
+      live={<TerminalLiveStrip node={followed} sample={followedSample} />}
       playback={playback === null ? undefined : <PlaybackBar controls={playback} compact />}
       numbers={
         <>
@@ -1035,6 +1051,8 @@ export function WorkbenchMode({ pollMs, bundleId, venueId, libraryOpen = false }
       }
       tab={tab}
       onTabChange={setTab}
+      panel={view.panel}
+      onPanelChange={onPanelChange}
       counts={{ stations: draft?.stationIds.length, terminals: draft?.terminalIds.length }}
       panels={panels}
       timeline={{

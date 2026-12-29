@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { configure } from "@testing-library/react"
 import { SessionProvider } from "../../session/SessionContext"
+import { motionPreferred } from "../../twin/playback/playbackFixtures"
 import { FakeGateway } from "../../testing/fakeGateway"
 import type { FakeRequest } from "../../testing/fakeGateway"
 import { playbackFramesPageFixture, playbackMetaFixture, twinRunManifestFixture } from "../../twin/api/twinFixtures"
@@ -140,6 +141,10 @@ const requestsTo = (gateway: FakeGateway, method: string, path: string): FakeReq
 const bodyOf = (request: FakeRequest): Record<string, unknown> => request.body as Record<string, unknown>
 
 beforeEach(() => {
+  // A playback plays by itself once its run is there, unless the person asks the browser for
+  // less motion. These cases are about what a person does with a playback standing still, and
+  // play it by hand, so the simulated browser is told that the person asks for less motion.
+  motionPreferred(true)
   forgetSockets()
   vi.stubGlobal("WebSocket", FakeSocket)
 })

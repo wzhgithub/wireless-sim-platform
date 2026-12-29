@@ -166,6 +166,9 @@ _HOPS_DELIVERED = "_hops_delivered"
 def export_state(world: SimulationWorld) -> dict[str, Any]:
     """What a run needs to go on, as plain data, with what it produced so far counted."""
     transmissions, receptions, tx_ref, rx_ref = _numbered(world)
+    # The beam target of each satellite given one (wsim.engine_ref.satellites), written only where
+    # one is set: a run without a target writes the state it wrote before targets were kept.
+    beam_targets = world.satellites.export_beam_targets()
     return {
         "format": STATE_FORMAT,
         "now": world.now,
@@ -187,6 +190,10 @@ def export_state(world: SimulationWorld) -> dict[str, Any]:
             if world.satellite_routing is not None
             else {}
         ),
+        # Where the beams of each satellite given a beam target point, written only where one is
+        # set (wsim.engine_ref.satellites): the beams that say where a grant goes and those that
+        # judge a packet are steered alike in a run that resumes.
+        **({"satellite_beam_targets": beam_targets} if beam_targets else {}),
         "nodes": [
             [
                 node.node_id,
@@ -754,6 +761,7 @@ class _Restored:
     measurements: MeasurementRun
     satellite_service: dict[str, Any] | None
     satellite_routing: dict[str, Any] | None
+    satellite_beam_targets: dict[str, Any] | None
 
 
 def check_state_header(state: dict[str, Any], *, sim_time_s: float) -> None:
@@ -854,6 +862,11 @@ def _read_state(state: dict[str, Any], world: SimulationWorld, sim_time_s: float
     ]
     queue = _read_queue(_list(_field(state, "queue"), "queue"), world, transmissions)
     coupling = _read_coupling(_table(_field(state, "coupling"), "coupling"), interfaces)
+    # The beam targets of the satellites, checked here like the rest of the state and not as they
+    # are installed: a table that is not sound refuses the checkpoint before the world is touched.
+    # Written only where a satellite has one; written as anything but a table, it is refused.
+    if "satellite_beam_targets" in state:
+        world.satellites.check_beam_targets(state["satellite_beam_targets"])
     return _Restored(
         now=now,
         sequence=_whole(_field(state, "sequence"), "sequence"),
@@ -893,6 +906,9 @@ def _read_state(state: dict[str, Any], world: SimulationWorld, sim_time_s: float
         # Written since the Regenerative Payload; absent before and for a transparent
         # constellation, whose rule of routing is not read.
         satellite_routing=_field(state, "satellite_routing", optional=True),
+        # The beam targets of the satellites; written since they were kept, and absent for a run
+        # in which no satellite has one.
+        satellite_beam_targets=state.get("satellite_beam_targets"),
     )
 
 
@@ -1611,6 +1627,8 @@ def _install(world: SimulationWorld, restored: _Restored) -> None:
         if world.satellite_routing is None:
             raise _invalid("satellite_routing is written, but the plan has no Regenerative Payload")
         world.satellite_routing.restore_state(restored.satellite_routing)
+    if restored.satellite_beam_targets is not None:
+        world.satellites.import_beam_targets(restored.satellite_beam_targets)
 
     world.active = restored.transmissions[: restored.on_air]
     world.receptions = restored.receptions[: restored.in_flight]

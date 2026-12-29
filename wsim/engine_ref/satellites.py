@@ -29,6 +29,15 @@ What is the engine's own here, and each part kept apart from the adjudication of
   satellite that schedules ``mac.prb_ofdma.v1`` keeps a budget of ``Physical Resource Block`` s
   for each beam when its beams serve the links it carries, and the one cell of any interface
   otherwise (:data:`wsim.engine_ref.prb.LINKS_OUTSIDE_THE_BEAMS`).
+* The beams lie where the constellation lays them out, about the nadir, until a beam target is
+  set for the satellite (:meth:`SatelliteGeometry.set_beam_target`) — opt-in, and for that
+  satellite of that run alone. The layout is then moved at each reading so that its central beam
+  points at the target as far as the greatest angle off the nadir allows, and every reading of
+  the beams follows it: the beam a terminal stands in, whether it is served, the power it
+  receives, and — under the channel of TR 38.811 — the loss and the gain its packets are judged
+  with, the channel being given the same target. A beam keeps the number it has among the beams
+  about the nadir. A target taken away leaves every reading as it was, and a checkpoint of the
+  run carries the targets it holds.
 * Whether each terminal had service — a serving satellite it can see, with one of its beams over
   it — is kept over the run, and with the two counts of handovers goes into the run's results
   (:func:`terminal_service_records`).
@@ -66,6 +75,8 @@ state at one virtual time.
 from __future__ import annotations
 
 import math
+import numbers
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -87,6 +98,8 @@ from wsim.engine_ref.beams import (
     layout_of,
     nearest_tabulated_orbit,
     satellite_axes,
+    steer_uv_toward,
+    steered_layout,
     uv_coordinates,
 )
 from wsim.engine_ref.channel import ChannelAuthority
@@ -121,6 +134,7 @@ from wsim.engine_ref.primitives import OrbitMobility
 
 if TYPE_CHECKING:
     from wsim.compute.kernels.orbit_visibility import OrbitArrays
+    from wsim.engine_ref.ntn_link import NtnLinks
     from wsim.engine_ref.world import SimulationWorld
 
 __all__ = [
@@ -130,6 +144,7 @@ __all__ = [
     "SATELLITE_HANDOVER_EVENT",
     "SCAN_CELL_DEG",
     "BeamHandoverRecord",
+    "BeamTarget",
     "SatelliteChannelAuthority",
     "SatelliteGeometry",
     "SatelliteHandoverRecord",
@@ -175,6 +190,102 @@ OBSERVABLES: dict[str, str] = {
 
 #: An elevation at the mask is visible: this absorbs the rounding of a floating-point sum.
 _AT_MASK_TOLERANCE_DEG = 1e-9
+
+#: A beam target of a satellite: the place on the ground its beams point at, in metres in the
+#: frame fixed to the Earth, and the greatest angle off the nadir they may be tilted by, in
+#: degrees.
+BeamTarget = tuple[tuple[float, float, float], float]
+
+#: The two fields a beam target is written with, in a table of targets and in a checkpoint.
+_TARGET_FIELDS = frozenset({"target_m", "max_off_nadir_deg"})
+
+
+def _target_m(target_m: Any) -> tuple[float, float, float]:
+    """``target_m`` as a place in metres in the frame fixed to the Earth: three finite numbers,
+    none of them a ``bool``; ``ValueError`` otherwise."""
+    unreadable = "target_m must be a vector of three finite numbers, x, y and z"
+    if isinstance(target_m, (str, bytes, dict)):
+        raise ValueError(unreadable)
+    try:
+        parts = list(target_m)
+    except TypeError as refused:
+        raise ValueError(unreadable) from refused
+    if len(parts) != 3:
+        raise ValueError(unreadable)
+    place: list[float] = []
+    for part in parts:
+        if isinstance(part, bool) or not isinstance(part, numbers.Real):
+            raise ValueError(unreadable)
+        try:
+            value = float(part)
+        except OverflowError as refused:
+            raise ValueError(unreadable) from refused
+        if not math.isfinite(value):
+            raise ValueError(unreadable)
+        place.append(value)
+    return (place[0], place[1], place[2])
+
+
+def _off_nadir_limit(max_off_nadir_deg: Any) -> float:
+    """``max_off_nadir_deg`` as a finite angle from 0 to 89 degrees, the furthest a beam may be
+    tilted from the nadir; ``ValueError`` otherwise."""
+    if isinstance(max_off_nadir_deg, bool) or not isinstance(max_off_nadir_deg, numbers.Real):
+        raise ValueError(f"max_off_nadir_deg must be a number, not {max_off_nadir_deg!r}")
+    try:
+        angle = float(max_off_nadir_deg)
+    except OverflowError as refused:
+        raise ValueError(
+            f"max_off_nadir_deg must be finite, not {max_off_nadir_deg!r}"
+        ) from refused
+    if not 0.0 <= angle <= 89.0:
+        raise ValueError(
+            f"max_off_nadir_deg must lie from 0 to 89 degrees, not {max_off_nadir_deg!r}"
+        )
+    return angle
+
+
+def _beam_target_table(table: Any, satellites: Collection[str]) -> dict[str, BeamTarget]:
+    """A table of beam targets as :meth:`SatelliteGeometry.export_beam_targets` writes it, read
+    whole into a place and an angle for each satellite it names.
+
+    What is not sound is refused with ``SchemaValidationError``, naming where it stands: a table
+    that is not an object, a satellite the world does not hold, a field no beam target has and one
+    it lacks, a place that is not three finite numbers, and an angle outside 0 to 89 degrees.
+    """
+    if not isinstance(table, dict):
+        raise _unsound("satellite_beam_targets is not an object")
+    targets: dict[str, BeamTarget] = {}
+    for satellite_id, entry in table.items():
+        where = f"satellite_beam_targets[{satellite_id!r}]"
+        if not isinstance(satellite_id, str) or satellite_id not in satellites:
+            raise _unsound(f"{where} names a satellite the plan does not hold")
+        if not isinstance(entry, dict):
+            raise _unsound(f"{where} is not an object")
+        extra = sorted(set(entry) - _TARGET_FIELDS)
+        if extra:
+            raise _unsound(f"{where} names what no beam target holds: {', '.join(extra)}")
+        missing = sorted(_TARGET_FIELDS - set(entry))
+        if missing:
+            raise _unsound(f"{where} is missing {', '.join(missing)}")
+        try:
+            targets[satellite_id] = (
+                _target_m(entry["target_m"]),
+                _off_nadir_limit(entry["max_off_nadir_deg"]),
+            )
+        except ValueError as refused:
+            raise _unsound(f"{where} is not sound: {refused}") from refused
+    return targets
+
+
+def _beam_number(about_nadir: BeamLayout, steered: BeamLayout, index: int) -> int:
+    """The number, among the beams of ``about_nadir``, of the ``index``-th beam of ``steered``.
+
+    A steered layout keeps its beams in the order of the layout it was moved from, less those the
+    move carried to the rim of the UV plane or beyond. A beam of it stands where the same beam of
+    the other does once the move is added, which is how the two are joined.
+    """
+    moved = about_nadir.boresights - about_nadir.boresights[0] + steered.boresights[0]
+    return int(np.argmin(np.linalg.norm(moved - steered.boresights[index], axis=1)))
 
 
 # ---------------------------------------------------------------------------
@@ -467,6 +578,11 @@ class SatelliteGeometry:
         self._axes: dict[str, tuple[float, tuple[NDArrayF, NDArrayF, NDArrayF]]] = {}
         self._payloads: dict[str, PayloadParameters] = {}
         self._terminal: TerminalParameters | None = None
+        #: The beam target of each satellite given one (:meth:`set_beam_target`): a place on the
+        #: ground in metres in the frame fixed to the Earth, and the greatest angle off the nadir
+        #: its beams may be tilted by in degrees. No satellite has one until a target is set for
+        #: it, and one without is read by the beams the constellation lays out about the nadir.
+        self._beam_targets: dict[str, BeamTarget] = {}
 
     def _read_links(self) -> None:
         """Index, by ground node, the links that join it to a satellite and that the satellite's
@@ -572,8 +688,11 @@ class SatelliteGeometry:
     # -- the beams ---------------------------------------------------------------
 
     def layout_of(self, satellite_id: str) -> BeamLayout | None:
-        """The beams of ``satellite_id`` as its shell and the constellation lay them out; ``None``
-        when the world was built without a constellation, which no satellite can be."""
+        """The beams of ``satellite_id`` as its shell and the constellation lay them out, about the
+        nadir, whether or not a beam target is set for it; ``None`` when the world was built
+        without a constellation, which no satellite can be. The beams the satellite has at an
+        instant — steered towards its target where one is set (:meth:`set_beam_target`) — are what
+        :meth:`beam_of` and :meth:`observation_of` read."""
         if self._constellation is None:
             return None
         altitude_km = self._altitudes_km[satellite_id]
@@ -582,6 +701,161 @@ class SatelliteGeometry:
                 self._constellation, altitude_km, band=self._constellation.service_band
             )
         return self._layouts[altitude_km]
+
+    # -- a beam target -----------------------------------------------------------
+
+    def set_beam_target(
+        self,
+        satellite_id: str,
+        target_m: Sequence[float] | None,
+        *,
+        max_off_nadir_deg: float = 30.0,
+    ) -> None:
+        """Point the beams of the ``Satellite Node`` ``satellite_id`` at ``target_m``, a place on
+        the ground in metres in the frame fixed to the Earth, from the next reading on; for
+        ``None``, let them go back to where the constellation lays them, about the nadir.
+
+        The beams are moved as a whole, their central beam pointing at the target at each instant
+        as far as ``max_off_nadir_deg`` lets them — an angle from 0 to 89 degrees, 30 when none is
+        named. From then on every reading of the satellite's beams follows them: the beam a
+        terminal stands in, which says where its grant goes and whether it is served, what the
+        terminal observes of the satellite and the power it receives, and — under the channel of
+        TR 38.811 — the loss and the gain its packets are judged with. The channel that judges
+        them is given the target here, with the same greatest angle, so the beams that say where a
+        grant goes are the beams that judge the packet. A beam keeps the number it has among the
+        beams about the nadir.
+
+        What cannot be read is refused with ``ValueError`` and changes nothing, neither here nor
+        in the channel: a satellite the world does not hold, a target that is not three finite
+        numbers (a ``bool`` is not one), and a greatest angle outside its range. The angle and the
+        satellite are read even where the target is taken away.
+
+        This is opt-in. No satellite has a beam target until one is set here, for that satellite
+        of that run alone, and one without is read exactly as it always was. The target is the
+        run's state: a checkpoint of the run carries it (:meth:`export_beam_targets`).
+
+        A target is read at each instant, by :func:`wsim.engine_ref.beams.steer_uv_toward` as the
+        channel reads it too. A place on the ground is always towards the nadir from a satellite,
+        so a target on the ground is read wherever it stands: a far one, beyond the satellite's
+        horizon, is approached only to the greatest angle, along its own azimuth. What that
+        function refuses — a target at the satellite's own place, or one at or above the plane
+        through the satellite at right angles to its zenith, which no place on the ground is — is
+        refused with ``ValueError`` by :meth:`beam_of` and :meth:`observation_of` for a node that
+        has the satellite above its horizon, and by the channel of TR 38.811.
+        """
+        self._require_satellite(satellite_id)
+        limit = _off_nadir_limit(max_off_nadir_deg)
+        target = None if target_m is None else _target_m(target_m)
+        links = self._channel_links()
+        if links is not None:
+            links.set_beam_target(satellite_id, target, max_off_nadir_deg=limit)
+        if target is None:
+            self._beam_targets.pop(satellite_id, None)
+        else:
+            self._beam_targets[satellite_id] = (target, limit)
+
+    def beam_target_of(self, satellite_id: str) -> BeamTarget | None:
+        """The beam target of the ``Satellite Node`` ``satellite_id``: the place its beams point
+        at in metres in the frame fixed to the Earth, and the greatest angle off the nadir they
+        may be tilted by in degrees; ``None`` while none is set for it."""
+        self._require_satellite(satellite_id)
+        return self._beam_targets.get(satellite_id)
+
+    def export_beam_targets(self) -> dict[str, dict[str, Any]]:
+        """The beam target of each satellite given one, as plain data by satellite id in sorted
+        order: ``target_m``, the place the beams point at, and ``max_off_nadir_deg``. Empty while
+        no satellite has a target."""
+        return {
+            satellite_id: {"max_off_nadir_deg": limit, "target_m": list(target_m)}
+            for satellite_id, (target_m, limit) in sorted(self._beam_targets.items())
+        }
+
+    def check_beam_targets(self, table: Any) -> None:
+        """Refuse what :meth:`import_beam_targets` would refuse, changing nothing: a state is
+        checked whole before the world holding it is touched.
+
+        Raises :class:`~wsim.contracts.errors.SchemaValidationError` for a table that is not
+        sound, naming where it stands.
+        """
+        _beam_target_table(table, self._satellites)
+
+    def import_beam_targets(self, table: Any) -> None:
+        """Make the beam targets of this world exactly those of ``table``, as
+        :meth:`export_beam_targets` writes it, in the geometry and in the channel alike.
+
+        The table is checked whole before anything is changed: what is not sound is refused with
+        :class:`~wsim.contracts.errors.SchemaValidationError` and leaves every target as it was.
+        A satellite the table does not name has none afterwards.
+        """
+        targets = _beam_target_table(table, self._satellites)
+        links = self._channel_links()
+        if links is not None:
+            for satellite_id in self._satellites:
+                written = targets.get(satellite_id)
+                if written is None:
+                    links.set_beam_target(satellite_id, None)
+                else:
+                    links.set_beam_target(satellite_id, written[0], max_off_nadir_deg=written[1])
+        self._beam_targets.clear()
+        self._beam_targets.update(targets)
+
+    def _require_satellite(self, satellite_id: str) -> None:
+        if satellite_id not in self._satellites:
+            raise ValueError(
+                f"{satellite_id!r} is not a Satellite Node of this world, so none of its beams"
+                " can be steered"
+            )
+
+    def _channel_links(self) -> NtnLinks | None:
+        """The channel of TR 38.811 that judges the packets this world sends between its
+        satellites and the ground, where the scenario names it; ``None`` under any other channel.
+        A beam target is given to it with the geometry
+        (:attr:`SatelliteChannelAuthority.ntn_links`), so that the beams that say where a grant
+        goes are the beams that judge the packet."""
+        channel = self._world.channel
+        return channel.ntn_links if isinstance(channel, SatelliteChannelAuthority) else None
+
+    def _layout_at(self, satellite_id: str, state: SatelliteState) -> BeamLayout | None:
+        """The beams of ``satellite_id`` as they stand at the instant of ``state``: where the
+        constellation lays them out, about the nadir, or — for a satellite given a beam target
+        (:meth:`set_beam_target`) — moved as a whole so that its central beam points at the target
+        as far as the greatest angle off the nadir allows. The move is the one the channel reads a
+        steered satellite by, :func:`wsim.engine_ref.beams.steer_uv_toward` and
+        :func:`wsim.engine_ref.beams.steered_layout`, so the two read the same beams; the layout
+        about the nadir is not changed. ``None`` when the world was built without a
+        constellation."""
+        layout = self.layout_of(satellite_id)
+        if layout is None:
+            return None
+        steered_target = self._beam_targets.get(satellite_id)
+        if steered_target is not None:
+            target_m, max_off_nadir_deg = steered_target
+            layout = steered_layout(
+                layout,
+                steer_uv_toward(state, target_m, max_off_nadir_deg=max_off_nadir_deg),
+            )
+        return layout
+
+    def _beam_holding(
+        self, satellite_id: str, layout: BeamLayout, u: float, v: float
+    ) -> BeamPosition | None:
+        """The beam of ``layout`` — as :meth:`_layout_at` gives it for ``satellite_id`` — that
+        holds the direction ``(u, v)`` of the satellite's UV plane, or ``None`` where none does.
+
+        The beam is named as the beams about the nadir name it, the central beam 0 and the others
+        in their order: a beam keeps its number when its satellite is steered, whatever beams the
+        steering leaves out of the UV plane.
+        """
+        position = layout.beam_at(u, v)
+        about_nadir = self.layout_of(satellite_id)
+        if (
+            position is None
+            or position.index is None
+            or about_nadir is None
+            or layout is about_nadir
+        ):
+            return position
+        return replace(position, index=_beam_number(about_nadir, layout, position.index))
 
     def payload_of(self, satellite_id: str) -> PayloadParameters:
         """The antenna parameters of ``satellite_id``'s beams, per beam, as TR 38.821 tabulates
@@ -611,17 +885,20 @@ class SatelliteGeometry:
 
     def beam_of(self, satellite_id: str, ground_node_id: str, at_s: float) -> BeamPosition | None:
         """The ``Beam`` of ``satellite_id`` whose cell holds the node ``ground_node_id`` at
-        ``at_s``; ``None`` when the node stands in none of its beams."""
-        layout = self.layout_of(satellite_id)
-        if layout is None:
-            return None
-        position = self.satellite_state(satellite_id, at_s).position_m
+        ``at_s``; ``None`` when the node stands in none of its beams. The beams are those the
+        satellite has at that instant: steered towards its beam target where one is set for it
+        (:meth:`set_beam_target`)."""
+        state = self.satellite_state(satellite_id, at_s)
+        position = state.position_m
         ground = self.ground_position_m(ground_node_id, at_s)
         if not _is_above_the_horizon(position, ground):
             return None  # the Earth is between the two: a beam cannot hold the node
+        layout = self._layout_at(satellite_id, state)
+        if layout is None:
+            return None
         axes = self.axes_of(satellite_id, at_s)
         u, v = uv_coordinates(position, axes, ground)
-        return layout.beam_at(float(u), float(v))
+        return self._beam_holding(satellite_id, layout, float(u), float(v))
 
     def serving_satellite(self, node_id: str) -> str | None:
         """The ``Satellite Node`` that serves the ground node ``node_id``: the one a
@@ -756,7 +1033,8 @@ class SatelliteGeometry:
 
     def observation_of(self, ground_node_id: str, satellite_id: str, at_s: float) -> Observation:
         """What the ground node ``ground_node_id`` sees of ``satellite_id`` at ``at_s``, counted
-        nowhere."""
+        nowhere. The beams are those the satellite has at that instant: steered towards its beam
+        target where one is set for it (:meth:`set_beam_target`)."""
         self._read_links()
         state = self.satellite_state(satellite_id, at_s)
         ground = self.ground_position_m(ground_node_id, at_s)
@@ -769,11 +1047,12 @@ class SatelliteGeometry:
         # Above the horizon the Earth never stands between a node and a satellite; below it the
         # segment is looked at as it always was, for the curves of a pass.
         in_sight = elevation >= 0.0 or _segment_is_clear(ground, state.position_m)
-        layout = self.layout_of(satellite_id)
         beam: BeamPosition | None = None
-        if layout is not None and elevation >= 0.0:
-            u, v = uv_coordinates(state.position_m, self.axes_of(satellite_id, at_s), ground)
-            beam = layout.beam_at(float(u), float(v))
+        if elevation >= 0.0:
+            layout = self._layout_at(satellite_id, state)
+            if layout is not None:
+                u, v = uv_coordinates(state.position_m, self.axes_of(satellite_id, at_s), ground)
+                beam = self._beam_holding(satellite_id, layout, float(u), float(v))
         carrier_hz, bandwidth_hz = self._carrier_hz(ground_node_id)
         power: float | None = None
         if beam is not None and self._constellation is not None and bandwidth_hz > 0.0:
@@ -1274,6 +1553,17 @@ class SatelliteChannelAuthority(ChannelAuthority):
     def __init__(self, world: SimulationWorld) -> None:
         super().__init__(world)
         self._geometry = world.satellites
+
+    @property
+    def ntn_links(self) -> NtnLinks | None:
+        """The channel of TR 38.811 by which this authority judges the links between the
+        satellites and the ground, where the scenario names it; ``None`` under any other channel.
+
+        The geometry gives it each beam target it is given
+        (:meth:`SatelliteGeometry.set_beam_target`), with the greatest angle named, so that the
+        beams that say where a grant goes are the beams that judge the packet.
+        """
+        return self._ntn
 
     def coupling_snapshot(self) -> CouplingSnapshot:
         snapshot = super().coupling_snapshot()

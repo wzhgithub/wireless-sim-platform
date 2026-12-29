@@ -29,6 +29,7 @@ context and the arguments of its own call.
 from __future__ import annotations
 
 import time
+import unicodedata
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -94,6 +95,22 @@ _VIEWPORT: Mapping[str, tuple[str, str]] = MappingProxyType(
         "constellation": ("/constellation-view", "constellation"),
     }
 )
+
+#: The views a link may ask the Web Console to open a target with, and the panel it may ask the
+#: console to open beside it, by the names the console gives them.
+_VIEWPORT_PRESETS: tuple[str, ...] = (
+    "overview",
+    "street",
+    "riverside",
+    "top-down",
+    "follow",
+    "corner",
+)
+_VIEWPORT_PANELS: tuple[str, ...] = ("open", "collapsed", "monitor", "edit", "analysis")
+#: How a link says true and false: a query parameter is text, and the console reads these two.
+_LINK_ON, _LINK_OFF = "1", "0"
+#: How long the id of a node a link follows may be, in characters.
+MAX_FOLLOWED_NODE_ID_CHARS = 128
 
 #: MCP's own hint that a tool changes nothing, for the tools that only read: a client may then
 #: call them without asking its user each time.
@@ -501,12 +518,85 @@ def _realtime_status(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _link_option(args: dict[str, Any], name: str, allowed: Sequence[str]) -> str | None:
+    """One of ``allowed`` where the argument ``name`` is sent: ``None`` when it is not."""
+    value = _sent(args, name)
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in allowed:
+        raise _not_one_of(name, value, allowed)
+    return value
+
+
+def _link_switch(args: dict[str, Any], name: str) -> str | None:
+    """How the link carries the boolean argument ``name``: ``"1"``, ``"0"``, or ``None`` where it
+    was not sent. A value that is not a boolean is refused, whatever it spells."""
+    if _sent(args, name) is None:
+        return None
+    return _LINK_ON if _flag(args, name, default=False) else _LINK_OFF
+
+
+def _followed_node_id(args: dict[str, Any]) -> str | None:
+    """The id of the node a link asks the console to follow, where it names one.
+
+    It is text that says something, of at most :data:`MAX_FOLLOWED_NODE_ID_CHARS` characters,
+    that can be written as UTF-8 and holds no control character. A link carries it inside a query
+    string, where a line break would end the link and anything that reads it would read the rest
+    as another line.
+    """
+    name = "follow_node_id"
+    value = _sent(args, name)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise _wrong_type(name, value, "a string")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _refusal(name, "must be UTF-8 text", reason="not_utf8") from None
+    if not value.strip():
+        raise _refusal(name, "must be a non-empty string", reason="empty")
+    if len(value) > MAX_FOLLOWED_NODE_ID_CHARS:
+        raise _refusal(
+            name,
+            f"must be at most {MAX_FOLLOWED_NODE_ID_CHARS} characters long, not {len(value)}",
+            reason="out_of_range",
+            maximum=MAX_FOLLOWED_NODE_ID_CHARS,
+        )
+    controls = sorted(
+        {f"U+{ord(char):04X}" for char in value if unicodedata.category(char) == "Cc"}
+    )
+    if controls:
+        raise _refusal(
+            name,
+            "must hold no control character; it holds " + ", ".join(controls),
+            reason="control_character",
+            characters=controls,
+        )
+    return value
+
+
 def _open_in_viewport(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
     service = _service(ctx)
     kind = _one_of(args, "kind", tuple(_VIEWPORT))
     target_id = _text(args, "target_id")
     window_idx = _integer(args, "window_idx", at_least=0)
     version = _text_or_none(args, "version")
+    # How the console is to open the target is read before the target is looked up, as every
+    # argument is: what the link is to carry is settled first, and no link is made until it is.
+    # An option left out, or sent as null, is not carried at all.
+    options = {
+        name: carried
+        for name, carried in (
+            ("preset", _link_option(args, "preset", _VIEWPORT_PRESETS)),
+            ("follow_node_id", _followed_node_id(args)),
+            ("autoplay", _link_switch(args, "autoplay")),
+            ("loop", _link_switch(args, "loop")),
+            ("panel", _link_option(args, "panel", _VIEWPORT_PANELS)),
+            ("pip", _link_switch(args, "pip")),
+        )
+        if carried is not None
+    }
     # The target is read as its caller may read it before any link is made to it: a run, a scene
     # or a venue they may not read is not found (404), as is a constellation the platform does not
     # ship.
@@ -531,6 +621,8 @@ def _open_in_viewport(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
         params["window_idx"] = window_idx
     if kind == "venue":
         params["version"] = version
+    # The options follow the target in the link, each written as one value of the query string.
+    params.update(options)
     return {
         "kind": kind,
         "target_id": target_id,
@@ -881,7 +973,12 @@ def register_sim_tools(server: McpServer) -> None:
                 " origin the console is served from: open it at that origin followed by"
                 " url_path. params are the parameters the link carries. For a venue, version names"
                 " the version to open, and the venue's newest is opened when none is named; for a"
-                " run, window_idx names a window of its playback."
+                " run, window_idx names a window of its playback. preset, follow_node_id, autoplay,"
+                " loop, panel and pip say how the console is to open the target: the view to open"
+                " it with, the node to follow, whether to play at once and to start again at the"
+                " end, the panel to open beside it, and whether to open the small"
+                " picture-in-picture view. Each is carried in the link only where it is sent, as"
+                " one value of its query string: a boolean as 1 or 0."
             ),
             input_schema=_input_schema(
                 {
@@ -894,6 +991,39 @@ def register_sim_tools(server: McpServer) -> None:
                     "version": _property("string", "The version of the venue to open."),
                     "window_idx": _property(
                         "integer", "A window of the run's playback, counted from zero.", minimum=0
+                    ),
+                    "preset": _property(
+                        "string",
+                        "The view to open the target with, by the name the Web Console gives it.",
+                        enum=list(_VIEWPORT_PRESETS),
+                    ),
+                    "follow_node_id": _property(
+                        "string",
+                        "The id of the node the console's view follows. At most"
+                        f" {MAX_FOLLOWED_NODE_ID_CHARS} characters, and no control character.",
+                        minLength=1,
+                        maxLength=MAX_FOLLOWED_NODE_ID_CHARS,
+                    ),
+                    "autoplay": _property(
+                        "boolean",
+                        "Whether the console plays the target at once, where it has a playback."
+                        " The link carries it as autoplay=1 or autoplay=0.",
+                    ),
+                    "loop": _property(
+                        "boolean",
+                        "Whether the console starts the playback again at its end. The link"
+                        " carries it as loop=1 or loop=0.",
+                    ),
+                    "panel": _property(
+                        "string",
+                        "The panel the console opens beside the target, by the name the Web"
+                        " Console gives it.",
+                        enum=list(_VIEWPORT_PANELS),
+                    ),
+                    "pip": _property(
+                        "boolean",
+                        "Whether the console opens its small picture-in-picture view. The link"
+                        " carries it as pip=1 or pip=0.",
                     ),
                 },
                 ("kind", "target_id"),

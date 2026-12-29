@@ -2,17 +2,25 @@
  * The Twin Workspace's own styles: the lay of the one screen the Digital Twin is drawn on
  * (ADR-0014, "one place, one screen"), which the console's shared parts do not carry.
  *
- * The scene fills the room left by the panel docked at the right and the timeline docked at the
- * bottom; the controls of the view, the layers and the playback float over it on frosted grounds,
- * as the reference page draws them. The panels, the tabs, the tables and the fields come from the
- * console's shared parts (`src/ui`); every colour here is one of the design system's variables,
- * so the workspace reads as well on the dark scheme as on the light one.
+ * The screen is laid out as the reference page 课题四 lays its own
+ * (docs/reference/twin-console/课题四_三维园区行人与虚拟终端业务孪生.html): the scene in a card
+ * at the left — the scene filling the card, what floats over it on pills of glass, and under it the
+ * strip that reads the node on screen and the rail that works the playback — and the monitor docked
+ * at the right as a single column of sections, each parted from the next by a hairline. The
+ * timeline of the experiment is docked under the scene's card.
+ *
+ * The panels, the tabs, the tables and the fields come from the console's shared parts (`src/ui`);
+ * every colour here is one of the design system's variables (`src/ui/tokens.css`, whose values are
+ * taken from that page), so the workspace reads as well on the dark scheme as on the light one.
+ * No colour is written any other way here.
  */
 
 /* The workspace takes the whole room the console's bar leaves it, and nothing of it scrolls but
  * its own parts. */
 .twin-workspace {
-  --dock-width: 24rem;
+  --dock-width: 24.5rem;
+  --workspace-gap: 12px;
+  --workspace-inset: 12px;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -23,19 +31,19 @@
 
 @media (max-width: 1180px) {
   .twin-workspace {
-    --dock-width: 21rem;
+    --dock-width: 21.5rem;
   }
 }
 
-/* The bar above the scene: what is on screen, in one line, and under it the one line that says
- * what the scene simplifies. */
+/* The bar above the scene: what is on screen, in one compact line, and under it the one line that
+ * says what the scene simplifies. */
 .twin-workspace-status {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 7px 16px 7px 12px;
+  padding: 6px 14px 6px 12px;
   border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--card) 88%, transparent);
+  background: color-mix(in srgb, var(--card) 90%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
@@ -44,17 +52,28 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 10px;
+  gap: 2px 8px;
   min-width: 0;
 }
 
-/* One thing the bar names: its quiet name, then its value. */
+/* The state of the scene stands first, as the lamp of the reference page's header does: a word on
+ * the tint of its meaning, with a dot of the same colour beside it. */
+.twin-workspace-status-line > [data-state] {
+  font-size: var(--size-control);
+  font-weight: 550;
+}
+
+/* One thing the bar names: its quiet name, then its value, on a pill that takes no ground until the
+ * pointer is on it. */
 .twin-workspace-fact {
   display: inline-flex;
   min-width: 0;
+  height: 26px;
   align-items: center;
   gap: 5px;
-  font-size: 13px;
+  padding: 0 6px;
+  border-radius: var(--corner-tag);
+  font-size: var(--size-control);
   line-height: 20px;
   white-space: nowrap;
 }
@@ -67,7 +86,7 @@
   max-width: 13rem;
   overflow: hidden;
   color: var(--foreground);
-  font-weight: 500;
+  font-weight: 550;
   text-overflow: ellipsis;
 }
 
@@ -81,8 +100,8 @@
   background-color: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--size-control);
+  font-weight: 620;
   text-overflow: ellipsis;
   cursor: pointer;
 }
@@ -114,78 +133,370 @@
   margin: 0;
 }
 
-/* The room under the bar: the scene, the panel at its right and the timeline under it. The panel
- * stands the whole height, as the reference page's does; the timeline is docked under the scene. */
+/* The room under the bar: the scene's card at the left, the monitor docked at its right and the
+ * timeline under the card. The dock stands the whole height, as the reference page's does. Where
+ * the dock is closed the card has the whole width. */
 .twin-workspace-body {
   display: grid;
   flex: 1;
   grid-template-areas:
-    "stage dock"
+    "scene dock"
     "timeline dock";
   grid-template-columns: minmax(0, 1fr) var(--dock-width);
   grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--workspace-gap);
   min-height: 0;
+  padding: var(--workspace-inset);
+}
+
+.twin-workspace-body[data-dock="collapsed"] {
+  grid-template-areas:
+    "scene"
+    "timeline";
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The scene's card: the scene, what its foot says of the node on screen and the playback, each
+ * under the one before. The card gives the scene every height the two strips leave it. */
+.twin-workspace-scene {
+  display: flex;
+  grid-area: scene;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--corner-panel);
+  background: var(--card);
+  box-shadow: var(--elevation-panel);
 }
 
 .twin-workspace-stage {
   position: relative;
-  grid-area: stage;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   background: var(--background);
 }
 
-/* What floats over the scene: a frosted ground with the panel's corners and the shadow of what
+/* What floats over the scene: a pill of glass, as the reference page draws its own — nearly white,
+ * blurred through to the scene under it, with the corners of a small tile and the shadow of what
  * stands up from a scene. */
 .twin-float {
   position: absolute;
   z-index: 10;
-  border: 1px solid color-mix(in srgb, var(--card) 55%, var(--border));
-  border-radius: var(--corner-panel);
-  background: color-mix(in srgb, var(--card) 84%, transparent);
-  box-shadow: var(--elevation-float);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--card) 75%, transparent);
+  border-radius: var(--corner-tile);
+  background: color-mix(in srgb, var(--card) 95%, transparent);
+  box-shadow: var(--elevation-tile);
+  backdrop-filter: blur(9px);
+  -webkit-backdrop-filter: blur(9px);
 }
 
-/* The controls of the view and of the layers stand at the top left, under the compass and the
- * readout the viewport itself draws there. */
+/* The controls of the view and of the layers stand at the bottom left of the scene, above the line
+ * of guidance the viewport writes there. The top left is the viewport's own: its compass, the
+ * named views and what it reads under the pointer. */
 .twin-float-view {
-  top: 5rem;
+  bottom: 2.5rem;
   left: 12px;
   display: flex;
-  max-width: calc(100% - 9.5rem);
+  max-width: calc(100% - 14rem);
   flex-direction: column;
   gap: 6px;
-  padding: 6px;
+  padding: 4px;
 }
 
-/* The playback floats over the foot of the scene, above the line of guidance the viewport
- * writes there, and never wider than the scene leaves it. */
-.twin-float-playback {
-  bottom: 2.75rem;
+/* What the page has to say over the scene stands at the top, in the middle: clear of the readout
+ * the viewport draws at the top left and of the small view it draws at the top right. */
+.twin-float-notice {
+  top: 12px;
   left: 50%;
-  width: min(44rem, calc(100% - 2rem));
+  max-width: calc(100% - 24rem);
   transform: translateX(-50%);
-  padding: 8px 12px;
 }
 
-/* The panel docked at the right: the numbers always in reach, the tabs, and the page chosen. */
+/* The way to open the dock again stands over the scene at the edge where the dock would be. */
+.twin-dock-open {
+  top: 50%;
+  right: 10px;
+  display: inline-flex;
+  width: 30px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  transform: translateY(-50%);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.twin-dock-open:hover {
+  color: var(--blue-text);
+}
+
+/* A pill of glass that says something while the scene waits or shows a preview of its script: the
+ * sentence on white, in the ink, with room to read it. */
+.twin-glass-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: var(--corner-tag);
+  color: var(--foreground);
+  font-size: var(--size-control);
+  font-weight: 550;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.twin-glass-notice > [data-mark] {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--blue) 9%, transparent);
+}
+
+.twin-glass-notice[data-tone="refused"] > [data-mark] {
+  background: var(--red);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--red) 9%, transparent);
+}
+
+/* What the scene's foot says of the node on screen: one compact strip, as the reference page's own
+ * reads the terminal it follows. */
+.twin-workspace-live {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+}
+
+/* What the strip holds: who the terminal is, what it measured in the window on screen, and the way
+ * into its traffic — on one row where the window has room, and wrapped where it has not. */
+.twin-live-strip {
+  display: flex;
+  min-height: 44px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+  padding: 6px 14px;
+  font-size: var(--size-control);
+  line-height: 20px;
+}
+
+.twin-live-strip-empty {
+  color: var(--muted-foreground);
+}
+
+/* The terminal's mark and name, as the reference page's strip names the terminal it follows. */
+.twin-live-who {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.twin-live-mark {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: var(--corner-tile);
+  background: var(--blue-soft);
+  color: var(--blue-text);
+  font-size: 16px;
+  font-weight: 660;
+}
+
+/* A terminal behind a building wears the warning's tint, so that how it stands is seen at a glance. */
+.twin-live-mark[data-occluded] {
+  background: var(--orange-soft);
+  color: var(--orange-text);
+}
+
+.twin-live-identity {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.twin-live-name {
+  overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--size-control);
+  font-weight: 610;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.twin-live-condition {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--teal-text);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.twin-live-condition[data-occluded] {
+  color: var(--orange-text);
+}
+
+.twin-live-sep {
+  padding: 0 5px;
+  color: var(--muted-foreground);
+}
+
+/* What the terminal measured: each measure under its name, the value in the ink. */
+.twin-live-measures {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+  margin: 0;
+}
+
+.twin-live-measure > dt {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.twin-live-measure > dd {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--size-h3);
+  font-weight: 610;
+  line-height: 22px;
+  white-space: nowrap;
+}
+
+.twin-live-measure > dd > em {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 400;
+}
+
+/* The strip while no run is on screen: a dash for each measure, and the words every preview is
+ * shown under, on the tint of what is still going. */
+.twin-live-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  border-radius: var(--corner-tag);
+  background: var(--blue-soft);
+  color: var(--blue-text);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.twin-live-preview::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+  content: "";
+}
+
+/* The way into the terminal's traffic, as the reference page offers it: a link at the strip's end. */
+.twin-live-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  border-radius: var(--corner-tag);
+  color: var(--blue-text);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.twin-live-link:hover {
+  text-decoration: underline;
+}
+
+.twin-live-link > svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* The playback, docked under the scene's foot as the reference page's transport is: a compact rail
+ * that works the run and marks its events. */
+.twin-workspace-transport {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  padding: 8px 14px 10px;
+}
+
+.twin-workspace-transport:empty {
+  display: none;
+}
+
+/* What the transport says while no run is on screen: that the scene is the preview of its script,
+ * and what is becoming of the run the engine is making of it. */
+.twin-preview-strip {
+  display: flex;
+  min-height: 44px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--muted-foreground);
+  font-size: var(--size-control);
+  line-height: 20px;
+}
+
+.twin-preview-strip > .twin-preview-script {
+  color: var(--foreground);
+}
+
+.twin-preview-strip > .twin-preview-way {
+  margin-left: auto;
+}
+
+/* The panel docked at the right: a card of the console's own, with the numbers always in reach,
+ * the pages as one segmented control, and the page chosen. */
 .twin-workspace-dock {
   display: flex;
   grid-area: dock;
   min-height: 0;
   flex-direction: column;
-  border-left: 1px solid var(--border);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--corner-panel);
   background: var(--card);
+  box-shadow: var(--elevation-panel);
 }
 
-.twin-workspace-dock-tabs {
+.twin-workspace-numbers {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 10px 12px 8px;
+}
+
+.twin-workspace-dock-head {
   display: flex;
   flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 10px 0 12px;
+}
+
+/* The pages of the dock, set side by side on a faint track: the chosen one lifted onto white in the
+ * accent's colour, as the reference page draws a segmented control. */
+.twin-workspace-dock-tabs {
+  display: flex;
+  min-width: 0;
+  flex: 1;
   gap: 3px;
-  margin: 10px 12px 8px;
   padding: 3px;
   border-radius: var(--corner-control);
   background: var(--muted);
@@ -195,15 +506,16 @@
   display: inline-flex;
   min-width: 0;
   flex: 1;
+  min-height: 28px;
   cursor: pointer;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
+  padding: 0 4px;
   border-radius: var(--corner-chip);
-  padding: 0 6px;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 30px;
+  font-size: 12px;
+  font-weight: 580;
+  line-height: 20px;
   white-space: nowrap;
   color: var(--muted-foreground);
   transition:
@@ -229,6 +541,29 @@
   color: var(--muted-foreground);
 }
 
+/* The way to close the dock while it stands open: a quiet square at the end of its pages. */
+.twin-dock-close {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--corner-tag);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.twin-dock-close:hover {
+  background: var(--accent);
+  color: var(--blue-text);
+}
+
+.twin-dock-close > svg {
+  width: 16px;
+  height: 16px;
+}
+
 /* The page of the dock. It scrolls what it holds, and it is also the containing block of what it
  * holds: an absolutely positioned element in it that has no positioned ancestor — the visually
  * hidden caption every table carries — would otherwise take the page itself as its containing
@@ -243,6 +578,10 @@
   gap: 14px;
   overflow-y: auto;
   padding: 4px 12px 16px;
+}
+
+.twin-workspace-dock-head + .twin-workspace-dock-page {
+  padding-top: 10px;
 }
 
 /* Each block of a page keeps the room it needs — the page scrolls, and a block never shrinks
@@ -269,15 +608,243 @@
   box-shadow: none;
 }
 
-/* The timeline of the experiment is docked under the scene; a long one is scrolled inside. As the
- * page of the dock, it is the containing block of what it clips. */
+/* The monitor of the scene, the right-hand column of the reference page: sections one under the
+ * other, each parted from the next by a hairline, each holding what the scene and the run on screen
+ * have to show. A section that has nothing to show is not drawn. */
+.twin-monitor {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.twin-monitor-section {
+  padding: 12px 2px 13px;
+}
+
+.twin-monitor-section + .twin-monitor-section {
+  border-top: 1px solid var(--border);
+}
+
+.twin-monitor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.twin-monitor-head > h2,
+.twin-monitor-head > h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--foreground);
+  font-size: var(--size-h3);
+  font-weight: var(--weight-heading);
+  line-height: var(--leading-heading);
+}
+
+.twin-monitor-head > h2 {
+  font-size: var(--size-h2);
+}
+
+.twin-monitor-head > h2 > svg,
+.twin-monitor-head > h3 > svg {
+  width: 18px;
+  height: 18px;
+  color: var(--blue);
+}
+
+.twin-monitor-head > .twin-monitor-aside {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* The station of the scene, as the reference page names the one it watches: a quiet pill on the
+ * tint of what is running, with a dot of the same colour. */
+.twin-monitor-station {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--corner-tag);
+  background: var(--teal-soft);
+  color: var(--teal-text);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.twin-monitor-station > [data-mark] {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--teal);
+}
+
+/* The two rates the station carries, led with as the reference page leads with them: the uplink
+ * on the accent's tint, the downlink on the downlink's, the number itself large. */
+.twin-monitor-rates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 10px 0 2px;
+}
+
+.twin-monitor-rate {
+  min-width: 0;
+  overflow: hidden;
+  padding: 9px 12px;
+  border-radius: var(--corner-tile);
+  background: var(--blue-soft);
+  color: var(--blue-text);
+  white-space: nowrap;
+}
+
+.twin-monitor-rate[data-direction="downlink"] {
+  background: var(--purple-soft);
+  color: var(--purple-text);
+}
+
+.twin-monitor-rate > .name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--size-control);
+  font-weight: 580;
+  line-height: 20px;
+}
+
+.twin-monitor-rate > .name > svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* The downlink's mark is the uplink's, turned the other way. */
+.twin-monitor-rate[data-direction="downlink"] > .name > svg {
+  transform: rotate(180deg);
+}
+
+.twin-monitor-rate > .value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.twin-monitor-rate > .value > b {
+  font-size: var(--size-figure);
+  font-weight: var(--weight-heading);
+  letter-spacing: -0.6px;
+  line-height: 1.46;
+}
+
+.twin-monitor-rate > .value > em {
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 400;
+}
+
+.twin-monitor-rate > small {
+  display: block;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  text-overflow: ellipsis;
+}
+
+.twin-monitor-chart-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  margin-top: 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* One station's blocks, as a stacked bar: a share for each terminal the station serves and the
+ * share left idle, on the faint ground the reference page draws its own bars on. */
+.twin-monitor-prb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: var(--size-control);
+}
+
+.twin-monitor-prb-row > .name {
+  width: 4.75rem;
+  flex-shrink: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.twin-monitor-prb-row > .twin-prb-stack {
+  flex: 1;
+}
+
+.twin-monitor-prb-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.twin-monitor-prb-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.twin-monitor-prb-legend > span > i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 3px;
+}
+
+/* The monitor's own notice, while the scene is the preview of its script: the label every preview
+ * is shown under, on the tint of what is still going, and the sentence beside it. */
+.twin-monitor-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--muted-foreground);
+  font-size: var(--size-control);
+  line-height: 20px;
+}
+
+.twin-monitor-preview > [data-mark] {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--blue) 9%, transparent);
+}
+
+/* The timeline of the experiment is docked under the scene's card; a long one is scrolled inside.
+ * As the page of the dock, it is the containing block of what it clips. */
 .twin-workspace-timeline {
   position: relative;
   grid-area: timeline;
   max-height: 10.5rem;
   overflow: auto;
-  border-top: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--corner-panel);
   background: var(--card);
+  box-shadow: var(--elevation-panel);
   padding: 8px 16px 10px;
 }
 
@@ -295,15 +862,8 @@
 
 .twin-workspace-timeline > .twin-timeline-head > .name {
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(--size-control);
   font-weight: 600;
-}
-
-/* The numbers always in reach above the tabs: the cards of the scene's readings, two to a line. */
-.twin-workspace-numbers {
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--border);
-  padding: 10px 12px 8px;
 }
 
 /* A drawer opens over the scene from its right edge, beside the dock, and the scene stays
@@ -365,6 +925,10 @@
   .twin-drawer-sheet {
     animation: none;
   }
+
+  .twin-workspace-dock-tab {
+    transition: none;
+  }
 }
 
 .twin-drawer-head {
@@ -421,6 +985,8 @@
  * taller than the window. */
 @media (width < 760px) {
   .twin-workspace {
+    --workspace-gap: 8px;
+    --workspace-inset: 8px;
     height: auto;
     min-height: 100%;
   }
@@ -434,7 +1000,8 @@
     display: none;
   }
 
-  .twin-workspace-body {
+  .twin-workspace-body,
+  .twin-workspace-body[data-dock="collapsed"] {
     display: flex;
     flex: none;
     flex-direction: column;
@@ -454,22 +1021,29 @@
   .twin-workspace-dock {
     order: 3;
     min-height: 24rem;
-    border-top: 1px solid var(--border);
-    border-left: 0;
   }
 
   .twin-workspace-dock-page {
     overflow: visible;
   }
 
-  .twin-float-view {
-    top: 4.5rem;
-    max-width: calc(100% - 5rem);
+  .twin-live-strip {
+    gap: 4px 12px;
+    padding: 6px 10px;
   }
 
-  .twin-float-playback {
-    bottom: 2.5rem;
-    width: calc(100% - 1rem);
+  .twin-live-measures {
+    gap: 2px 12px;
+  }
+
+  .twin-float-view {
+    bottom: 2.25rem;
+    max-width: calc(100% - 1.5rem);
+  }
+
+  .twin-float-notice {
+    top: 8px;
+    max-width: calc(100% - 11rem);
   }
 
   .twin-drawer-side {
@@ -488,11 +1062,13 @@
     height: auto;
   }
 
-  .twin-workspace-body {
+  .twin-workspace-body,
+  .twin-workspace-body[data-dock="collapsed"] {
     display: block;
+    padding: 0;
   }
 
-  .twin-workspace-stage,
+  .twin-workspace-scene,
   .twin-drawer {
     display: none !important;
   }
@@ -506,7 +1082,7 @@
     overflow: visible;
   }
 
-  .twin-workspace-dock-tab {
+  .twin-workspace-dock-head {
     display: none;
   }
 }

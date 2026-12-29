@@ -19,6 +19,7 @@ import {
   TWIN_REALTIME_PATH,
   TWIN_WORKBENCH_PATH,
 } from "../architecture/twinRoutes"
+import { HIGH_SPEED_PRESET_ID } from "../architecture/shippedVenues"
 
 /** The parts of the workspace: its opening view, and each page it gathered. */
 export type WorkspacePart =
@@ -62,6 +63,14 @@ export const WORKSPACE_PART_TITLE: Readonly<Record<WorkspacePart, string>> = {
   datacenter: "运行数据中心",
   realtime: "实时数据接入",
   demos: "演示实验库",
+}
+
+/**
+ * Whether a place an address names is the high-speed heterogeneous preset, which the workspace opens
+ * as the corridor of its own (`CorridorMode`) rather than as a place.
+ */
+export function isCorridorPlace(venueId: string | null): boolean {
+  return venueId === HIGH_SPEED_PRESET_ID
 }
 
 /** Every address under the twin, in the order the registry mounts them: the workspace first. */

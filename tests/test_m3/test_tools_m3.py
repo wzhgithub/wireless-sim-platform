@@ -1,6 +1,6 @@
 """The boundary tests of the real-scene tools of the MCP server (M3-T06).
 
-The matrix: that the server a transport builds lists the five tools beside the twenty-two of M2,
+The matrix: that the server a transport builds lists the five tools beside those of M2 and M4,
 four of them read-only; that ``import_venue``, ``assemble_scene`` and ``map_walk_csv`` are offline
 transforms that read no file of the host and store nothing, and refuse a document that is too
 large, one that declares an entity, a path sent where a document belongs, and every argument of
@@ -624,14 +624,15 @@ def _settled(gateway: Gateway, job_id: str, *, timeout_s: float = 180.0) -> JobR
 # ---------------------------------------------------------------------------
 
 
-def test_the_server_a_transport_builds_lists_27_tools_and_says_which_of_the_new_ones_read() -> None:
-    """Exactly the twenty-two tools of M2 and the five of M3, each once. Four of the five change
-    nothing and say so; the one that opens a session says nothing of the kind."""
+def test_the_server_a_transport_builds_lists_45_tools_and_says_which_of_the_new_ones_read() -> None:
+    """The twenty-two tools of M2, the five of M3 and the eighteen of M4, each once. Four of the
+    five of M3 change nothing and say so; the one that opens a session says nothing of the kind."""
     tools = build_mcp_server().list_tools()
     by_name = {tool["name"]: tool for tool in tools}
 
-    assert len(tools) == 27 == len(by_name)
-    assert set(by_name) == set(M2_TOOLS) | set(M3_TOOLS)
+    assert len(tools) == 45 == len(by_name)
+    assert set(M2_TOOLS) | set(M3_TOOLS) <= set(by_name)
+    assert len(set(by_name) - set(M2_TOOLS) - set(M3_TOOLS)) == 18
     for name in READ_ONLY:
         assert by_name[name]["annotations"] == {"readOnlyHint": True}, name
     assert READ_ONLY | {"create_twin_session"} == set(M3_TOOLS)
@@ -1090,8 +1091,10 @@ def test_assemble_scene_lays_out_a_scene_in_an_imported_venue_for_each_template(
     assert {scenario["nodes"][device]["metadata"]["route_id"] for device in devices} == {
         "route-0001"
     }
+    # The route is walked at the pace a route is given when none is named, 1 m/s: its walkers are
+    # pedestrians whatever the template.
     assert {scenario["nodes"][device]["metadata"]["terminal_type"] for device in devices} == {
-        "vehicle" if template == "corridor_handover" else "pedestrian"
+        "pedestrian"
     }
     for device in devices:
         profile = scenario["node_profiles"][scenario["nodes"][device]["profile_id"]]
@@ -2223,7 +2226,7 @@ def test_the_guide_counts_the_tools_it_serves_and_lists_the_five_new_ones() -> N
     lines = GUIDE.read_text(encoding="utf-8").splitlines()
 
     rows = [line for line in lines if line.startswith("| `tools/list` |")]
-    assert len(rows) == 1 and rows[0].startswith("| `tools/list` | The 27 tools, ")
+    assert len(rows) == 1 and rows[0].startswith("| `tools/list` | The 45 tools, ")
     for tool in M3_TOOLS:
         assert [line for line in lines if line.startswith(f"| `{tool}` |")], tool
     assert not [line for line in lines if "22 tools" in line]

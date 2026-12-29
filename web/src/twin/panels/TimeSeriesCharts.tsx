@@ -11,6 +11,9 @@
  * On each chart, the windows in which the chosen terminal was behind a building are shaded, and
  * every event of the run's timeline that falls in the charts' time is marked. Each chart has a
  * table of its values beside it, and the pointer reads out every measure at one moment at once.
+ *
+ * Drawn compact, for a dock that has room for one column, the curves stand one to a line and the
+ * tables are left out: the readout under the curves still gives each measure at any moment.
  */
 
 import { useState } from "react"
@@ -32,6 +35,8 @@ export interface TimeSeriesChartsProps {
   readonly nodeId: string | null
   /** Takes the playhead to a moment, when the mark of an event is chosen. */
   readonly onSeek: (timeS: number) => void
+  /** Drawn for a dock: the curves one to a line, without their tables of values. */
+  readonly compact?: boolean
   readonly className?: string
 }
 
@@ -172,10 +177,11 @@ interface ChartProps {
   readonly hoveredS: number | null
   readonly onHover: (timeS: number | null) => void
   readonly onSeek: (timeS: number) => void
+  readonly compact: boolean
 }
 
-/** One measure over the run's time, in SVG, with a table of its values. */
-function LineChart({ measure, points, windowS, simTimeS, events, bands, hoveredS, onHover, onSeek }: ChartProps): ReactElement {
+/** One measure over the run's time, in SVG, with a table of its values unless drawn compact. */
+function LineChart({ measure, points, windowS, simTimeS, events, bands, hoveredS, onHover, onSeek, compact }: ChartProps): ReactElement {
   const theme = useChartTheme()
   const first = points[0]
   if (first === undefined) {
@@ -309,6 +315,7 @@ function LineChart({ measure, points, windowS, simTimeS, events, bands, hoveredS
           </>
         )}
       </svg>
+      {compact ? null : (
       <div className="max-h-64 overflow-auto rounded-lg border border-border">
         <table className="console-table w-full border-collapse text-left">
           <caption className="visually-hidden">{measure.title} 的数值</caption>
@@ -334,6 +341,7 @@ function LineChart({ measure, points, windowS, simTimeS, events, bands, hoveredS
           </tbody>
         </table>
       </div>
+      )}
     </figure>
   )
 }
@@ -350,7 +358,7 @@ function nearestPoint(points: readonly WindowPoint[], timeS: number): WindowPoin
 }
 
 /** The curves of a run over its time, with one playhead through them all. */
-export function TimeSeriesCharts({ points, meta, simTimeS, nodeId, onSeek, className }: TimeSeriesChartsProps): ReactElement {
+export function TimeSeriesCharts({ points, meta, simTimeS, nodeId, onSeek, compact = false, className }: TimeSeriesChartsProps): ReactElement {
   const [hoveredS, setHoveredS] = useState<number | null>(null)
   if (points.length === 0) {
     return <p className={cn("text-sm leading-6 text-muted-foreground", className)}>还没有可绘制的窗口。</p>
@@ -363,7 +371,7 @@ export function TimeSeriesCharts({ points, meta, simTimeS, nodeId, onSeek, class
 
   return (
     <div className={cn("flex min-w-0 flex-col gap-4", className)}>
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className={compact ? "flex min-w-0 flex-col gap-3" : "grid gap-4 lg:grid-cols-2"}>
         {measures.map((measure) => (
           <LineChart
             key={measure.title}
@@ -376,6 +384,7 @@ export function TimeSeriesCharts({ points, meta, simTimeS, nodeId, onSeek, class
             hoveredS={hoveredS}
             onHover={setHoveredS}
             onSeek={onSeek}
+            compact={compact}
           />
         ))}
       </div>

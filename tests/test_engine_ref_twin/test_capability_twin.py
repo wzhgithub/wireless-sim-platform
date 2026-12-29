@@ -61,6 +61,15 @@ NEW_PRIMITIVES = {
     "prop.ntn_38_811.v1": PrimitiveCategory.CHANNEL,
 }
 
+#: The three opt-in primitives of the M4 pure modules (M4-T05), declared beside the others and
+#: built each by its own builder: no preset names them, and they ask for what they read, so they
+#: are not held to the rule that their defaults satisfy them.
+OPT_IN_PRIMITIVES = {
+    "prop.ntn_rain.v1": PrimitiveCategory.CHANNEL,
+    "prop.terrain_dem.v1": PrimitiveCategory.CHANNEL,
+    "interf.ew_profile.v1": PrimitiveCategory.JAMMER,
+}
+
 LEGACY_OBSERVABLES = {
     "sinr_db",
     "interference_dbm",
@@ -168,14 +177,16 @@ def knobs_of() -> dict[str, Any]:
     return {knob.knob_id: knob for knob in reference_capability_manifest().knobs}
 
 
-def test_the_manifest_keeps_its_sixteen_primitives_and_adds_six() -> None:
+def test_the_manifest_keeps_its_sixteen_primitives_and_adds_nine() -> None:
     manifest = reference_capability_manifest()
 
     declared = {item.primitive_id: (item.category, item.version) for item in manifest.primitives}
 
+    assert len(declared) == 25
     assert {name: value[0] for name, value in declared.items()} == {
         **LEGACY_PRIMITIVES,
         **NEW_PRIMITIVES,
+        **OPT_IN_PRIMITIVES,
     }
     assert {value[1] for value in declared.values()} == {"1.0.0"}
 

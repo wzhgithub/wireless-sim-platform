@@ -10,6 +10,11 @@
  * of fifty windows at a time, never whole, and a node's slots and packets only when a person
  * drills into that node. Its keys work it wherever the person is not typing. Every number says
  * where it comes from and how far it may be trusted, and so does every file the mode exports.
+ *
+ * What else the address says of the scene reaches the mode as it reaches every mode: the view to
+ * open on, the terminal followed, the small view and the dock (`./workspaceAddress`). The dock's
+ * first page is the monitor of the scene (`../panels/MonitorDock`), which shows what the run has
+ * to show; at the foot of the scene the terminal followed is read as the window on screen measures it.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -37,7 +42,10 @@ import { StationInspector } from "../panels/StationInspector"
 import { StationTable } from "../panels/StationTable"
 import { TerminalInspector } from "../panels/TerminalInspector"
 import { TerminalList } from "../panels/TerminalList"
+import { TerminalLiveStrip } from "../panels/TerminalLiveStrip"
 import { TimeSeriesCharts } from "../panels/TimeSeriesCharts"
+import { MonitorDock } from "../panels/MonitorDock"
+import { pickDefaultFollowNodeId } from "../shared/scriptPreviewMotion"
 import { PLAYBACK_KEYS_HINT, PlaybackBar, PlaybackDetails } from "../playback/PlaybackBar"
 import { PlaybackOverlay } from "../playback/PlaybackOverlay"
 import { usePlaybackController } from "../playback/usePlaybackController"
@@ -51,10 +59,12 @@ import { TwinWorkspaceFrame } from "./TwinWorkspaceFrame"
 import type { WorkspaceTab } from "./TwinWorkspaceFrame"
 import { WorkspaceDrawer } from "./WorkspaceDrawer"
 import { WorkspaceStage, ViewControls } from "./WorkspaceStage"
+import { useFollowRequest } from "./useFollowRequest"
 import { useHostLoad } from "./useHostLoad"
 import { RunTimeline } from "./RunTimeline"
 import { useVenueChoices } from "./useVenueChoices"
 import { WORKSPACE_PART_PATH } from "./workspaceRoutes"
+import type { WorkspacePanel, WorkspaceView } from "./workspaceAddress"
 import { withQuery } from "../architecture/twinRoutes"
 import "../../pages/twin/twin.css"
 
@@ -85,21 +95,27 @@ function venueRefParts(venueRef: string): { readonly venueId: string; readonly v
 export interface PlaybackModeProps {
   /** The run the address names. */
   readonly runId: string
+  /** How the address asks the scene to be shown and the dock beside it to stand. */
+  readonly view: WorkspaceView
+  /** Asks for the dock another way: opened again where it was collapsed, or open where it named a page. */
+  readonly onPanelChange: (panel: WorkspacePanel) => void
 }
 
 /** One run's playback in the workspace, begun again when a person asks to try once more. */
-export function PlaybackMode({ runId }: PlaybackModeProps): ReactElement {
+export function PlaybackMode({ runId, view, onPanelChange }: PlaybackModeProps): ReactElement {
   const [attempt, setAttempt] = useState(0)
-  return <RunView key={attempt} runId={runId} onRetry={() => setAttempt((tries) => tries + 1)} />
+  return <RunView key={attempt} runId={runId} onRetry={() => setAttempt((tries) => tries + 1)} view={view} onPanelChange={onPanelChange} />
 }
 
 interface RunViewProps {
   readonly runId: string
   readonly onRetry: () => void
+  readonly view: WorkspaceView
+  readonly onPanelChange: (panel: WorkspacePanel) => void
 }
 
 
-function RunView({ runId, onRetry }: RunViewProps): ReactElement {
+function RunView({ runId, onRetry, view, onPanelChange }: RunViewProps): ReactElement {
   const client = useGatewayClient()
   const { t } = useTerminology()
   const toasts = useToasts()
@@ -116,7 +132,8 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
   const [manifestFailure, setManifestFailure] = useState<unknown>(null)
   const [venue, setVenue] = useState<TwinVenueJson | null>(null)
   const [venueFailure, setVenueFailure] = useState<unknown>(null)
-  const camera = useCameraControls(selectedNodeId)
+  // The camera follows the terminal the person chose, then the one the address names, then the run's own walker.
+  const camera = useCameraControls(selectedNodeId, view.followNodeId)
 
   // The playback's controls change with what it shows; what outlives a render reads the latest.
   const latest = useRef(playback)
@@ -249,6 +266,12 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
     setSelectedNodeId(nodeId)
     camera.locate(nodeId)
   }
+  /** Chooses a terminal and takes the view along after it, once it is the page's choice. */
+  const askFollow = useFollowRequest(camera, selectedNodeId)
+  const follow = (nodeId: string): void => {
+    setSelectedNodeId(nodeId)
+    askFollow(nodeId)
+  }
   const openDetail = (): void => {
     setDetailOpen(true)
     latest.current.openDetail()
@@ -302,8 +325,27 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
 
   const events = meta?.events ?? []
   const eventKinds = [...new Set(events.map((event) => event.kind))]
+  // What the scene's foot reads: the terminal chosen, then the one the address names, then the run's own walker.
+  const terminals = meta?.nodes.filter((node) => node.role === "terminal") ?? []
+  const followedId = [selectedNodeId, view.followNodeId].find((nodeId) => nodeId !== null && terminals.some((node) => node.node_id === nodeId)) ?? pickDefaultFollowNodeId(scene.nodes)
+  const followed = terminals.find((node) => node.node_id === followedId) ?? null
+  const followedSample = frame?.terminals.find((sample) => sample.node_id === followedId) ?? null
+  const timeline = <RunTimeline controls={playback} events={events} frameCount={meta === null ? null : meta.frame_count} eventsNote="随时间的曲线从「数据」页打开。" />
 
   const panels = {
+    // The monitor of the scene: what the run on screen has to show, and nothing else.
+    monitor: (
+      <MonitorDock
+        playback={playback}
+        cast={meta?.nodes ?? []}
+        waiting={playback.status === "loading" ? "正在读取这次运行…" : failed ? "这次运行没有可回放的内容。" : undefined}
+        selectedNodeId={selectedNodeId}
+        onSelect={setSelectedNodeId}
+        onLocate={locate}
+        onFollow={follow}
+        policy={null}
+      />
+    ),
     overview: (
       <>
         {failed && <ErrorNotice error={playback.error} headline="无法读取这次运行的回放：" notFoundMessage="网关中没有这次运行。" onRetry={onRetry} />}
@@ -358,7 +400,10 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
     ),
     experiments: (
       <>
-        <Panel label="这次运行的时间轴" description="运行的时间轴标出的事件，按类别计数；播放头所在窗口里的事件在「数据」页逐条列出。">
+        <Panel label="这次运行的时间轴" description="这次运行的长度、它标出的事件和播放头所在的位置；事件按类别计数，播放头所在窗口里的事件在「数据」页逐条列出。">
+          {timeline}
+        </Panel>
+        <Panel label="标出的事件" description="运行的时间轴标出的事件，按类别计数。">
           {eventKinds.length === 0 ? (
             <p className="text-sm text-muted-foreground">这次运行的时间轴没有标记事件。</p>
           ) : (
@@ -405,8 +450,6 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
   }
 
   const durationS = playback.durationS
-  const timeline = <RunTimeline controls={playback} events={events} frameCount={meta === null ? null : meta.frame_count} eventsNote="随时间的曲线从「数据」页打开。" />
-
   return (
     <TwinWorkspaceFrame
       status={{
@@ -435,6 +478,9 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
           basemapUri={venue?.coordinate_system.basemap_uri ?? null}
           planView={planView}
           onViewChange={setPlanView}
+          askedView={view.preset}
+          pipDefaultOpen={view.pip}
+          followNodeId={view.followNodeId}
           // The dots of traffic stand still while the playback does.
           trafficFlowing={playback.playing}
           overlay={
@@ -449,13 +495,15 @@ function RunView({ runId, onRetry }: RunViewProps): ReactElement {
         />
       )}
       viewControls={<ViewControls mode={mode} onModeChange={setMode} camera={camera} />}
+      live={<TerminalLiveStrip node={followed} sample={followedSample} onDrillDown={playback.status === "ready" ? openDetail : undefined} />}
       playback={<PlaybackBar controls={playback} compact />}
       numbers={numbers}
       tab={tab}
       onTabChange={setTab}
+      panel={view.panel}
+      onPanelChange={onPanelChange}
       counts={{ stations: frame?.stations.length ?? meta?.nodes.filter((node) => node.role === "gateway").length, terminals: meta?.nodes.filter((node) => node.role === "terminal").length, experiments: events.length }}
       panels={panels}
-      timeline={{ title: "运行的时间轴", children: timeline }}
       drawer={
         curvesOpen && manifest !== null ? (
           <WorkspaceDrawer title="随时间的曲线" description="全网与所选节点在各统计窗口的读数，与播放头同步。" onClose={closeCurves} size="wide">

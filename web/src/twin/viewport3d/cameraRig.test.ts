@@ -3,8 +3,8 @@ import { playbackMetaFixture, venueFixture } from "../api/twinFixtures"
 import { CAMERA_PRESET_OF_KEY, CAMERA_PRESETS } from "../shared/cameraPresets"
 import { buildTwinScene } from "../shared/twinScene"
 import type { SceneBounds, TwinScene } from "../shared/twinScene"
-import { azimuthOf, clampTarget, distanceRangeOf, focusPose, interpolatePose, landmarksOf, poseForPreset } from "./cameraRig"
-import type { CameraPose } from "./cameraRig"
+import { azimuthOf, chaseStanceFor, clampTarget, distanceRangeOf, focusPose, followPose, interpolatePose, landmarksOf, poseForPreset, trailingPose, trailingStanceOf } from "./cameraRig"
+import type { CameraPose, TrailingStance } from "./cameraRig"
 
 const bounds: SceneBounds = { minX: 0, maxX: 40, minY: 0, maxY: 24, minZ: 0, maxZ: 4 }
 const centre: readonly [number, number, number] = [20, 12, 2]
@@ -59,6 +59,145 @@ describe("the named views of a place", () => {
     expect(pose.target).toEqual([30, 3, 1])
     expect(distance(pose.position, pose.target)).toBeLessThan(20)
     expect(distance(pose.position, pose.target)).toBeGreaterThan(3)
+  })
+})
+
+/** The grounds a chase camera is asked about: a park on the flat, the same park with a basement under it, and a point of a place. */
+const grounds: readonly SceneBounds[] = [
+  { minX: -896, maxX: 896, minY: -768, maxY: 768, minZ: 0, maxZ: 128 },
+  { minX: -896, maxX: 896, minY: -768, maxY: 768, minZ: -3, maxZ: 128 },
+  { minX: 0, maxX: 1, minY: 0, maxY: 1, minZ: 0, maxZ: 1 },
+]
+
+/** The way a node goes, and the side of it its chase camera stands on: behind it, opposite the way it goes. */
+const WAYS: readonly (readonly [number, readonly [number, number]])[] = [
+  [0, [0, -1]],
+  [90, [-1, 0]],
+  [180, [0, 1]],
+  [270, [1, 0]],
+]
+
+describe("a camera that follows a node by the way it is going", () => {
+  // A walker is reported where its phone is: a metre and a half over the ground it walks on.
+  const walker: readonly [number, number, number] = [100, 100, 1.5]
+
+  it("stands about six metres behind the node, opposite the way it goes, and looks the way the node goes", () => {
+    for (const [headingDeg, behind] of WAYS) {
+      const pose = followPose(walker, grounds[0]!, headingDeg)
+      const across = pose.position[0] - walker[0]
+      const onward = pose.position[1] - walker[1]
+
+      // On the line the node moves along, and on the far side of it.
+      expect(across * behind[1] - onward * behind[0], `${headingDeg}°: off the line`).toBeCloseTo(0, 6)
+      expect(across * behind[0] + onward * behind[1], `${headingDeg}°: in front`).toBeGreaterThan(0)
+      expect(Math.hypot(across, onward), `${headingDeg}°: how far behind`).toBeGreaterThan(5.8)
+      expect(Math.hypot(across, onward), `${headingDeg}°: how far behind`).toBeLessThan(6)
+      // Six metres from the walker's torso, as the reference page's walk camera stands.
+      const torso: readonly [number, number, number] = [walker[0], walker[1], pose.target[2]]
+      expect(distance(pose.position, torso), `${headingDeg}°: from the torso`).toBeCloseTo(6, 6)
+      expect(azimuthOf(pose), `${headingDeg}°: where it looks`).toBeCloseTo(headingDeg, 6)
+    }
+  })
+
+  it("looks a little way ahead of the node, at the height of its torso, from a little over two metres up", () => {
+    for (const [headingDeg] of WAYS) {
+      const pose = followPose(walker, grounds[0]!, headingDeg)
+      const ahead = [pose.target[0] - walker[0], pose.target[1] - walker[1]] as const
+
+      expect(Math.hypot(...ahead), `${headingDeg}°: how far ahead`).toBeGreaterThan(1)
+      expect(Math.hypot(...ahead), `${headingDeg}°: how far ahead`).toBeLessThan(2.5)
+      // A metre over the ground: a walker's torso, under where the phone is held.
+      expect(pose.target[2], `${headingDeg}°: torso`).toBeCloseTo(1, 6)
+      // Low: the camera's eye is a little over two metres above the ground, as a person's view over a crowd.
+      const eye = pose.position[2] - grounds[0]!.minZ
+      expect(eye, `${headingDeg}°: eye`).toBeGreaterThan(1.8)
+      expect(eye, `${headingDeg}°: eye`).toBeLessThan(2.4)
+    }
+  })
+
+  it("keeps the camera above the place's floor, however the node is reported", () => {
+    for (const ground of grounds) {
+      for (const reported of [ground.minZ, ground.minZ - 5, -40]) {
+        for (const [headingDeg] of WAYS) {
+          const pose = followPose([100, 100, reported], ground, headingDeg)
+
+          expect(pose.position[2], `${reported} over ${ground.minZ}`).toBeGreaterThan(ground.minZ)
+          expect(pose.target[2], `${reported} over ${ground.minZ}`).toBeGreaterThanOrEqual(ground.minZ)
+          expect(pose.position[2], `${reported} over ${ground.minZ}`).toBeGreaterThan(pose.target[2])
+        }
+      }
+    }
+  })
+
+  it("rises with a node that is high up, so that it stays in view", () => {
+    const drone: readonly [number, number, number] = [100, 100, 120]
+    const pose = followPose(drone, grounds[0]!, 0)
+
+    expect(pose.position[2]).toBeGreaterThan(115)
+    expect(distance(pose.position, pose.target)).toBeLessThan(8)
+    // A low body is looked at from lower down.
+    const dog = followPose([100, 100, 0.5], grounds[0]!, 0)
+    expect(dog.position[2]).toBeLessThan(followPose(walker, grounds[0]!, 0).position[2])
+    expect(dog.position[2]).toBeGreaterThan(grounds[0]!.minZ)
+  })
+
+  it("keeps looking at the place and never past it, for a node at the place's edge", () => {
+    const pose = followPose([896, 768, 1.5], grounds[0]!, 45)
+
+    expect(clampTarget(grounds[0]!, pose.target)).toEqual(pose.target)
+  })
+
+  it("stands where it always did where no way is given, or one that is not a number", () => {
+    const before = poseForPreset("follow", grounds[0]!, walker)
+
+    expect(followPose(walker, grounds[0]!)).toEqual(before)
+    expect(followPose(walker, grounds[0]!, undefined)).toEqual(before)
+    expect(followPose(walker, grounds[0]!, Number.NaN)).toEqual(before)
+    expect(followPose(walker, grounds[0]!, Number.POSITIVE_INFINITY)).toEqual(before)
+  })
+})
+
+describe("how a camera stands about the node it looks at", () => {
+  it("is read from a pose and posed again as the same pose", () => {
+    for (const ground of grounds) {
+      for (const node of [[100, 100, 1.5], [0.5, 0.5, 0], [-896, -768, 0]] as const) {
+        for (const headingDeg of [0, 45, 270]) {
+          const pose = followPose(node, ground, headingDeg)
+          const again = trailingPose(node, ground, trailingStanceOf(pose, clampTarget(ground, node)))
+
+          // To a millionth of a millimetre: a bearing read from a pose is a sine and an arc of one another.
+          expect(again.position[0], `${node} at ${headingDeg}°`).toBeCloseTo(pose.position[0], 9)
+          expect(again.position[1], `${node} at ${headingDeg}°`).toBeCloseTo(pose.position[1], 9)
+          expect(again.position[2], `${node} at ${headingDeg}°`).toBeCloseTo(pose.position[2], 9)
+          expect(again.target[0], `${node} at ${headingDeg}°`).toBeCloseTo(pose.target[0], 9)
+          expect(again.target[1], `${node} at ${headingDeg}°`).toBeCloseTo(pose.target[1], 9)
+          expect(again.target[2], `${node} at ${headingDeg}°`).toBeCloseTo(pose.target[2], 9)
+        }
+      }
+    }
+  })
+
+  it("is the stance the chase takes, for a pose the chase makes", () => {
+    const node = clampTarget(grounds[0]!, [100, 100, 1.5])
+    const stance = trailingStanceOf(followPose([100, 100, 1.5], grounds[0]!, 90), node)
+    const goal: TrailingStance = chaseStanceFor(node, grounds[0]!, 90)
+
+    expect(stance.bearingDeg).toBeCloseTo(goal.bearingDeg, 9)
+    expect(stance.behindM).toBeCloseTo(goal.behindM, 9)
+    expect(stance.overM).toBeCloseTo(goal.overM, 9)
+    expect(stance.aheadM).toBeCloseTo(goal.aheadM, 9)
+    expect(stance.liftM).toBeCloseTo(goal.liftM, 9)
+  })
+
+  it("poses a stance from behind a node that looks north when it has not moved", () => {
+    // The stance of a camera that stands south of a node and looks north at it.
+    const stance = trailingStanceOf({ position: [10, 90, 3.5], target: [10, 100, 1.5] }, [10, 100, 1.5])
+
+    expect(stance.bearingDeg).toBe(0)
+    expect(stance.behindM).toBeCloseTo(10, 6)
+    expect(stance.overM).toBeCloseTo(2, 6)
+    expect(stance.aheadM).toBeCloseTo(0, 6)
+    expect(stance.liftM).toBeCloseTo(0, 6)
   })
 })
 

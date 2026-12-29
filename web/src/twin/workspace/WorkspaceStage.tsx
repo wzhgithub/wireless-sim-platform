@@ -8,9 +8,15 @@
  * metres, as children of the viewport. The plan is where a page's editors work (the handles of an
  * obstacle, the catcher of a tool): the switch to the plan is therefore offered wherever a page
  * has something to edit, as the record's Round 4 keeps it.
+ *
+ * What the page's address asks of the scene reaches the viewports through the stage: the view to
+ * open on ({@link WorkspaceStageProps.askedView}), the terminal the small view follows
+ * ({@link WorkspaceStageProps.followNodeId}) and whether the small view is shown at all
+ * ({@link WorkspaceStageProps.pipDefaultOpen}), as a link carries them when it opens a scene, a
+ * run or a place in the console.
  */
 
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 import type { ReactElement, ReactNode } from "react"
 import { Button, CheckField } from "../../ui/kit"
 import type { GroundPointer } from "../viewport2d/Viewport2D"
@@ -47,6 +53,19 @@ export interface WorkspaceStageProps {
   readonly coverageLegend?: boolean
   /** Whether the dots of traffic run along the access lines; a playback that stands still stills them. */
   readonly trafficFlowing?: boolean
+  /**
+   * The view the page's address asks the scene to open on. It is taken when the stage is shown and
+   * again when the address names another; where the address names none, the view is the page's own.
+   */
+  readonly askedView?: CameraPresetId
+  /**
+   * Whether the small view is shown before a person chooses, where the page's address says. Where it
+   * says nothing, the viewport decides: the small view is shown where the scene is drawn in three
+   * dimensions and has a terminal that moves.
+   */
+  readonly pipDefaultOpen?: boolean
+  /** The terminal the small view follows where a person has chosen none; null leaves it to the scene's own. */
+  readonly followNodeId?: string | null
 }
 
 /** The place, in three dimensions or as a plan, filling its room. */
@@ -65,6 +84,9 @@ export function WorkspaceStage({
   coverage = null,
   coverageLegend = true,
   trafficFlowing = true,
+  askedView,
+  pipDefaultOpen,
+  followNodeId = null,
 }: WorkspaceStageProps): ReactElement {
   // The viewport is on screen before the place is read: when the place arrives — or changes for
   // another — the view is taken to the whole of it again, as the viewport itself does for a view
@@ -74,6 +96,16 @@ export function WorkspaceStage({
   useEffect(() => {
     reset()
   }, [place, reset])
+  // The view the address asks for is taken after the place's own reset, so that it is the view on
+  // screen: once when the stage is shown, and again when the address names another. The way a view
+  // is taken follows the page's choice of a node, so the latest way is kept, not the first.
+  const takeView = useRef(camera.takePreset)
+  takeView.current = camera.takePreset
+  useEffect(() => {
+    if (askedView !== undefined) {
+      takeView.current(askedView)
+    }
+  }, [askedView])
   return (
     <div data-viewport-role="main" className="absolute inset-0">
       {mode === "3d" ? (
@@ -86,6 +118,8 @@ export function WorkspaceStage({
           coverage={coverage}
           coverageLegend={coverageLegend}
           trafficFlowing={trafficFlowing}
+          pipDefaultOpen={pipDefaultOpen}
+          followNodeId={followNodeId}
           className="h-full w-full"
         />
       ) : (
@@ -126,6 +160,9 @@ export interface ViewControlsProps {
 /** How a mode of the view is named. */
 export const STAGE_MODE_WORD: Readonly<Record<StageMode, string>> = { "3d": "三维场景", plan: "二维平面" }
 
+/** A control of the view, in a pill of glass: the chosen one on the accent in white, as the reference page draws its own. */
+const GLASS_CONTROL = "cursor-pointer rounded-tag px-2.5 py-1 text-[13px] leading-5 font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground aria-[pressed=true]:bg-blue aria-[pressed=true]:text-white aria-[pressed=true]:hover:bg-blue-hover aria-[pressed=true]:hover:text-white"
+
 /** The controls of the view and the layers, floating over the scene. */
 export function ViewControls({ mode, onModeChange, camera, layers = [], children }: ViewControlsProps): ReactElement {
   const changeMode = (next: StageMode): void => {
@@ -137,14 +174,14 @@ export function ViewControls({ mode, onModeChange, camera, layers = [], children
   const offered = layers.filter((layer) => layer.modes === undefined || layer.modes.includes(mode))
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <div role="group" aria-label="视图方式" className="flex gap-1 rounded-control bg-muted p-1">
+      <div role="group" aria-label="视图方式" className="flex gap-0.5">
         {(["3d", "plan"] as const).map((candidate) => (
           <button
             key={candidate}
             type="button"
             aria-pressed={mode === candidate}
             onClick={() => changeMode(candidate)}
-            className="cursor-pointer rounded-chip px-2.5 py-1 text-field text-foreground transition-colors hover:bg-card/60 aria-[pressed=true]:bg-card aria-[pressed=true]:font-medium aria-[pressed=true]:text-blue-text aria-[pressed=true]:shadow-xs"
+            className={GLASS_CONTROL}
           >
             {STAGE_MODE_WORD[candidate]}
           </button>
@@ -155,14 +192,14 @@ export function ViewControls({ mode, onModeChange, camera, layers = [], children
       {mode === "plan" && (
         <div role="group" aria-label="视角" className="flex flex-wrap gap-1">
           {CAMERA_PRESETS.map((preset) => (
-            <Button key={preset.id} variant="outline" size="sm" className="bg-card/90" onClick={() => camera.takePreset(preset.id)}>
+            <Button key={preset.id} variant="ghost" size="sm" className={GLASS_CONTROL} onClick={() => camera.takePreset(preset.id)}>
               {preset.label}
             </Button>
           ))}
         </div>
       )}
       {offered.length > 0 && (
-        <div role="group" aria-label="图层" className="flex flex-wrap gap-x-3 gap-y-1 rounded-control bg-card/80 px-2.5 py-1.5">
+        <div role="group" aria-label="图层" className="flex flex-wrap gap-x-3 gap-y-1 rounded-tag bg-accent/70 px-2.5 py-1.5">
           {offered.map((layer) => (
             <CheckField key={layer.id} label={layer.label} checked={layer.shown} onChange={layer.onToggle} />
           ))}

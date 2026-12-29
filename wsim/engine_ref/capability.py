@@ -4,10 +4,13 @@
 ``ModelSpecRef`` a scenario may point at the reference engine adapter.
 It declares the sixteen core ``Engine Primitive`` schemas, the four the Digital Twin adds
 (waypoint routes, Doppler fast fading, PRB scheduling, an uplink granted by the station), the two
-the satellite line adds (the mobility of an orbit, the channel of TR 38.811), the observable
-state a ``Control Policy Plugin`` may read through ``SimViewSnapshot``, the writable ``Control
-Knob`` definitions (value schema, target level, ``apply_boundary``, ``dirty_graphs``) and the
-``Materialized IR`` versions the four readers accept.
+the satellite line adds (the mobility of an orbit, the channel of TR 38.811) and the three opt-in
+ones of the M4 pure modules (the rain on a slant path, a digital elevation model and an
+electronic-warfare profile, each built by its own builder in :mod:`wsim.engine_ref.primitives`
+and refused where a slot reads a channel or a waveform), the observable state a ``Control Policy
+Plugin`` may read through ``SimViewSnapshot``, the writable ``Control Knob`` definitions (value
+schema, target level, ``apply_boundary``, ``dirty_graphs``) and the ``Materialized IR`` versions
+the four readers accept.
 
 Conventions
 -----------
@@ -101,6 +104,19 @@ NTN_DEFAULT_ENVIRONMENT = "suburban"
 UL_GRANT_SCHEDULERS = ("rr", "pf")
 #: Identifier of the MAC by which a station grants the blocks of its uplink to its terminals.
 UL_GRANT_MAC = "mac.ul_grant.v1"
+#: The rain on a slant path between a station on the ground and a satellite, by ITU-R P.838-3 and
+#: the reduction factor of ITU-R P.618 (M4-T02): opt-in, the parameters of
+#: :mod:`wsim.engine_ref.ntn_rain` and not the channel of a link.
+NTN_RAIN_PRIMITIVE = "prop.ntn_rain.v1"
+#: A digital elevation model and what the ground does to a line of sight (M4-T03): opt-in, the
+#: grid and the settings of :mod:`wsim.engine_ref.terrain_dem` and not the channel of a link.
+TERRAIN_DEM_PRIMITIVE = "prop.terrain_dem.v1"
+#: How a jammer of the electronic-warfare module fills its band (M4-T03): opt-in, one profile of
+#: :data:`EW_PROFILES` with the parameters that profile reads, and not the waveform of a jammer.
+EW_PROFILE_PRIMITIVE = "interf.ew_profile.v1"
+#: The profiles of ``interf.ew_profile.v1``, by name, as its ``profile`` parameter names them: a
+#: sweep across a band, a reaction to a detected signal, and a band about a detected signal.
+EW_PROFILES: tuple[str, ...] = ("sweep", "reactive", "follower")
 
 # --- knob ids -----------------------------------------------------------------
 
@@ -139,6 +155,86 @@ def _object(properties: dict[str, Any], *, required: tuple[str, ...] = ()) -> di
 
 def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
     return {"oneOf": [{"type": "null"}, schema]}
+
+
+def _described(schema: dict[str, Any], description: str) -> dict[str, Any]:
+    return {**schema, "description": description}
+
+
+def _ew_profile_schema() -> dict[str, Any]:
+    """The parameters of ``interf.ew_profile.v1``: those of its three profiles, in one closed
+    object. ``profile`` is required, and the profile named decides which other parameters are
+    asked for, written below the object as one of three branches: a sweep names its band and its
+    period, a reactive jammer its dwell and a follower its bandwidth."""
+    sweep = {
+        "properties": {"profile": {"const": "sweep"}},
+        "required": ["profile", "band_low_hz", "band_high_hz", "sweep_period_s"],
+    }
+    reactive = {
+        "properties": {"profile": {"const": "reactive"}},
+        "required": ["profile", "dwell_s"],
+    }
+    follower = {
+        "properties": {"profile": {"const": "follower"}},
+        "required": ["profile", "jam_bandwidth_hz"],
+    }
+    return {
+        **_object(
+            {
+                "profile": {
+                    "enum": list(EW_PROFILES),
+                    "description": "How the jammer fills its band (wsim.engine_ref.military_ew):"
+                    " sweep, a band of a fixed width whose place rises across a wider band;"
+                    " reactive, on the air from a delay after a signal is detected; follower, a"
+                    " band about where a detected signal is believed to be. The parameters the"
+                    " profile named reads are required with it.",
+                },
+                "band_low_hz": _number(
+                    minimum=0,
+                    description="The lower edge of the band a sweep crosses, in hertz.",
+                ),
+                "band_high_hz": _number(
+                    exclusiveMinimum=0,
+                    description="The upper edge of the band a sweep crosses, in hertz; above the"
+                    " lower edge.",
+                ),
+                "sweep_bandwidth_hz": _number(
+                    exclusiveMinimum=0,
+                    description="The width of the band a sweep fills at an instant, in hertz; no"
+                    " wider than the band it crosses. The whole width of that band when omitted,"
+                    " which fills it without moving.",
+                ),
+                "sweep_period_s": _number(
+                    exclusiveMinimum=0,
+                    description="The time in which a sweep rises across its band and returns to its"
+                    " bottom, in seconds.",
+                ),
+                "reaction_delay_s": _number(
+                    minimum=0,
+                    description="How long a reactive jammer takes to react to a detected signal, in"
+                    " seconds; 0 when omitted.",
+                ),
+                "dwell_s": _number(
+                    exclusiveMinimum=0,
+                    description="How long a reactive jammer stays on the air once it reacts, in"
+                    " seconds.",
+                ),
+                "jam_bandwidth_hz": _number(
+                    exclusiveMinimum=0,
+                    description="The width of the band a follower fills, in hertz.",
+                ),
+                "tracking_error_hz": _number(
+                    description="How far a follower believes the detected signal to be from"
+                    " where it is, in hertz; 0 when omitted.",
+                ),
+            },
+            required=("profile",),
+        ),
+        "description": "Opt-in: the parameters of a profile of the electronic-warfare module,"
+        " built by wsim.engine_ref.primitives.build_ew_profile. Not the waveform of a jammer of a"
+        " run: the engine refuses it in a slot that reads a waveform.",
+        "allOf": [{"oneOf": [sweep, reactive, follower]}],
+    }
 
 
 def _vector3(**limits: Any) -> dict[str, Any]:
@@ -610,6 +706,117 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 "end_s": _nullable(_number(minimum=0.0)),
             }
         ),
+    ),
+    # The three opt-in primitives of the M4 pure modules (M4-T05). Each is built by its own
+    # builder in wsim.engine_ref.primitives; a slot that reads a channel or a waveform refuses
+    # them, so nothing is simulated as if one of them were what the slot reads.
+    PrimitiveSchema(
+        primitive_id=NTN_RAIN_PRIMITIVE,
+        category=PrimitiveCategory.CHANNEL,
+        version="1.0.0",
+        params_json_schema=_described(
+            _object(
+                {
+                    "rain_rate_mm_h": _number(
+                        minimum=0,
+                        maximum=500,
+                        description="Rain rate exceeded 0.01 percent of the time where the station"
+                        " stands, in mm/h, read by the power law of ITU-R P.838-3. 0, the clear"
+                        " sky, when omitted.",
+                    ),
+                    "rain_height_km": _number(
+                        minimum=0,
+                        description="The height of the rain above the ground, in km; 3 when"
+                        " omitted.",
+                    ),
+                    "station_height_km": _number(
+                        minimum=0,
+                        description="The height of the station above the ground, in km. At or above"
+                        " the rain height the rain counts for nothing; 0 when omitted.",
+                    ),
+                    "polarization_tilt_deg": _number(
+                        description="The tilt of the polarisation the coefficients of ITU-R P.838-3"
+                        " are blended by: 0 is horizontal, 90 vertical and 45, when omitted,"
+                        " circular.",
+                    ),
+                }
+            ),
+            "Opt-in: the parameters of the rain on a slant path between a station on the ground and"
+            " a satellite (wsim.engine_ref.ntn_rain), built by"
+            " wsim.engine_ref.primitives.build_ntn_rain. Not the channel of a link: the engine"
+            " refuses it in a slot that reads a channel.",
+        ),
+    ),
+    PrimitiveSchema(
+        primitive_id=TERRAIN_DEM_PRIMITIVE,
+        category=PrimitiveCategory.CHANNEL,
+        version="1.0.0",
+        params_json_schema=_described(
+            _object(
+                {
+                    "dem": _object(
+                        {
+                            "elevations_m": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "items": _number(),
+                                },
+                                "description": "The height of the ground at each sample of the"
+                                " grid, in metres, as rows of equal length:"
+                                " elevations_m[row][column] is the sample at origin_xy_m + (column,"
+                                " row) * step_m.",
+                            },
+                            "origin_xy_m": {
+                                "type": "array",
+                                "items": _number(),
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "description": "Where the first sample stands, as [x, y] in"
+                                " metres.",
+                            },
+                            "step_m": _number(
+                                exclusiveMinimum=0,
+                                description="The distance between two neighbouring samples of the"
+                                " grid, in metres.",
+                            ),
+                            "nodata": _nullable(
+                                _number(
+                                    description="The height that marks a sample with no height of"
+                                    " its own, where the ground is not read; null, when omitted,"
+                                    " marks none."
+                                )
+                            ),
+                        },
+                        required=("elevations_m", "origin_xy_m", "step_m"),
+                    ),
+                    "k_factor": _number(
+                        exclusiveMinimum=0,
+                        description="The factor by which the Earth is taken to be more effective"
+                        " than its radius under the ground of a line of sight. 4/3, the standard"
+                        " atmosphere, when omitted.",
+                    ),
+                    "num_samples": _integer(
+                        minimum=2,
+                        description="The evenly spaced interior points a path is read at, besides"
+                        " every point where it crosses a line of the grid; 64 when omitted.",
+                    ),
+                },
+                required=("dem",),
+            ),
+            "Opt-in: a digital elevation model and how a line of sight is read over it"
+            " (wsim.engine_ref.terrain_dem), built by"
+            " wsim.engine_ref.primitives.build_terrain_dem. Not the channel of a link: the engine"
+            " refuses it in a slot that reads a channel.",
+        ),
+    ),
+    PrimitiveSchema(
+        primitive_id=EW_PROFILE_PRIMITIVE,
+        category=PrimitiveCategory.JAMMER,
+        version="1.0.0",
+        params_json_schema=_ew_profile_schema(),
     ),
 )
 

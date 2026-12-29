@@ -21,7 +21,7 @@ The matrix, in the order an agent meets it:
    found by anybody else.
 5. A satellite steered at a target on the ground across a pass, and the dish of the station that
    follows it.
-6. The 27 tools the server lists.
+6. The 45 tools the server lists.
 
 No tool stores a walk that ``map_walk_csv`` answers. The first case does by hand what a later tool
 will do — writes the batch into the store and stores the venue again under a version that names it
@@ -107,7 +107,9 @@ M3_TOOLS = (
     "import_venue",
     "map_walk_csv",
 )
-TOOL_COUNT = 22 + len(M3_TOOLS)
+#: How many tools the server lists: the twenty-two of M2, the five of M3 and the eighteen of M4
+#: (M4-T09 to M4-T12), none named twice.
+TOOL_COUNT = 22 + len(M3_TOOLS) + 18
 
 #: The keys of the envelope a failed call answers with, and the codes these tests meet.
 ENVELOPE = frozenset({"error_code", "http_status", "message", "details", "hint"})
@@ -430,10 +432,10 @@ def _references_of(node: Any) -> Iterator[str]:
             yield from _references_of(item)
 
 
-def test_the_server_lists_27_tools_once_each_under_valid_schemas(rig: Rig) -> None:
-    """Exactly the twenty-two tools of M2 and the five of M3, none named twice. Every input schema
-    is an object schema that is itself a valid JSON Schema, whatever it refers to is defined in it,
-    and it names as required only arguments it describes."""
+def test_the_server_lists_45_tools_once_each_under_valid_schemas(rig: Rig) -> None:
+    """Exactly the twenty-two tools of M2, the five of M3 and the eighteen of M4, none named twice.
+    Every input schema is an object schema that is itself a valid JSON Schema, whatever it refers
+    to is defined in it, and it names as required only arguments it describes."""
     tools = rig.tools()
     by_name = {tool["name"]: tool for tool in tools}
 

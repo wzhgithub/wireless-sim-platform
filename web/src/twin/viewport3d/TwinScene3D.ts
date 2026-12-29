@@ -71,8 +71,8 @@ import type { BodyEntry, BodyKind } from "./bodies"
 import { bodyUnder, firstBoxHit } from "./buildingHit"
 import { buildBuildings, placementOf, polygonBody } from "./buildings"
 import type { BuiltBuildings } from "./buildings"
-import { clampTarget, FLIGHT_SECONDS, interpolatePose, landmarksOf, poseForView, reachOf } from "./cameraRig"
-import type { CameraPose, CameraView, SceneLandmarks } from "./cameraRig"
+import { chaseStanceFor, clampTarget, FLIGHT_SECONDS, followPose, interpolatePose, landmarksOf, poseForView, reachOf, trailingPose, trailingStanceOf } from "./cameraRig"
+import type { CameraPose, CameraView, SceneLandmarks, TrailingStance } from "./cameraRig"
 import { coverageColourOf, coverageLegendOf, sharesOf } from "./coverageOverlay"
 import type { CoverageOverlaySpec, LegendTick } from "./coverageOverlay"
 import { facadeStyleOf, hashOf, paintFacade, paintRoof } from "./facades"
@@ -208,6 +208,59 @@ export const HANDOVER_RING_SECONDS = 1.4
 
 /** How near the point the camera looks at a node is drawn with a body under its mark, in metres. */
 export const BODY_RANGE_M = 120
+
+/**
+ * How far a node must have moved for the move to say which way it is going, in metres. The move
+ * is measured from where the node stood when it last showed which way it was going — and not
+ * from where it stood in the window before — so that the short steps a walker is drawn in, sixty
+ * or more to the second, add up to one move. A node that only trembles by less than this, this
+ * way and that, never gets that far from that place: it keeps the way it last went, or faces
+ * north, and a camera behind it is not sent swinging round.
+ */
+const HEADING_LEAST_M = 0.05
+
+/**
+ * How quickly the follow view swings in behind a node that has turned: the share of what is left
+ * of the swing that is covered each second, so that most of a turn is made in half a second and
+ * the camera is still within two. It is the same share of what remains each frame, so the swing
+ * starts at once, slows as it comes to its place, and never goes past it.
+ */
+const SWING_PER_S = 4
+
+/** A swing is over when the camera is this near its place behind the node: a twentieth of a degree round, and five millimetres. */
+const SWING_SETTLED_DEG = 0.05
+const SWING_SETTLED_M = 0.005
+
+/** How much of the way from where a swing began must be covered before the camera is taken to have left it: all but a ten-thousandth. */
+const SWING_BLENDED = 1 - 1e-4
+
+/** The measures of a stance, changing as the camera swings from one to another. */
+type SwingStance = { -readonly [Measure in keyof TrailingStance]: TrailingStance[Measure] }
+
+/**
+ * A swing of the camera in behind the node it follows. The camera sets off from exactly where it
+ * stood when the swing began — which may be off the line through the node, where a flight landed
+ * where the node was — and closes the same share of what separates it from its place each frame.
+ */
+interface CameraSwing {
+  /** Where the camera stood, and what it looked at, when the swing began. */
+  readonly from: CameraPose
+  /** How the camera stands about the node as the swing goes on. */
+  readonly stance: SwingStance
+  /** How much of the way from where it began to that stance the camera has covered, from 0 up to 1. */
+  blended: number
+}
+
+/** The shorter of the two ways round a circle from one bearing to another, in degrees: left in the range −180 to 180. */
+const shortestTurn = (fromDeg: number, toDeg: number): number => ((toDeg - fromDeg + 540) % 360) - 180
+
+/** Whether a camera on a swing has arrived at the stance it was swinging to: near enough that the last of the way is not to be seen. */
+const swungTo = (swing: TrailingStance, goal: TrailingStance): boolean =>
+  Math.abs(shortestTurn(swing.bearingDeg, goal.bearingDeg)) < SWING_SETTLED_DEG &&
+  Math.abs(swing.behindM - goal.behindM) < SWING_SETTLED_M &&
+  Math.abs(swing.overM - goal.overM) < SWING_SETTLED_M &&
+  Math.abs(swing.aheadM - goal.aheadM) < SWING_SETTLED_M &&
+  Math.abs(swing.liftM - goal.liftM) < SWING_SETTLED_M
 
 /** How long a dot of traffic takes to run along a line, in seconds. */
 const LINK_DOT_SECONDS = 1.6
@@ -423,6 +476,14 @@ export class TwinScene3D {
   /** The view the camera was last asked for; "free" once a person has moved the camera by hand. */
   #view: CameraView | "free" = "overview"
   #followedPosition: Vec3 | null = null
+  /**
+   * Whether the camera is to swing in behind the node it follows in the follow view, because the
+   * node has a way it is going and the camera is not behind it on that way; {@link TwinScene3D.advance}
+   * carries the swing on a little each frame.
+   */
+  #swingWanted = false
+  /** The swing the camera is making in behind the node it follows, while it makes one; null before it begins and after it ends. */
+  #swing: CameraSwing | null = null
 
   #placeDrawn = ""
   /** The bodies a ray can be asked about that are not boxes: polygons, whose shape only their geometry knows. */
@@ -437,8 +498,11 @@ export class TwinScene3D {
   #marks: MarkLayer | null = null
   #tags: TagLayer | null = null
   #bodies: BodyLayer | null = null
-  /** Where each node stood in the window before, to know which way it is moving. */
-  #before = new Map<string, Vec3>()
+  /**
+   * Where each node stood when it last showed which way it was going, or where it was first seen
+   * if it has not moved since: the place its next move is measured from.
+   */
+  #headingFrom = new Map<string, Vec3>()
   #headings = new Map<string, number>()
   /** The bodies the nodes of the window would be given, drawn for those near where the camera stands. */
   #bodyEntries: readonly BodyEntry[] = []
@@ -498,12 +562,14 @@ export class TwinScene3D {
     this.#flight = null
     this.#followedAt = null
     this.#view = "free"
+    this.#endSwing()
     this.#look(worldOf(pose.position), worldOf(clampTarget(this.#bounds, pose.target)))
   }
 
   /** Starts a flight from the view the camera is in to another; {@link advance} carries it there. */
   flyTo(pose: CameraPose, seconds: number = FLIGHT_SECONDS): void {
     this.#view = "free"
+    this.#endSwing()
     this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds }
   }
 
@@ -512,9 +578,14 @@ export class TwinScene3D {
     const followed = twin.nodes.find((node) => node.id === followedId) ?? null
     this.#followedId = preset === "follow" ? followedId : null
     this.#followedAt = null
+    this.#endSwing()
     this.#landmarks = landmarksOf(twin)
     this.#followedPosition = followed?.position ?? null
-    const pose = poseForView(preset, twin.bounds, followed?.position ?? null, this.#landmarks)
+    // A node that has already shown which way it is going is followed from behind it on that way,
+    // and not from the view that keeps the place's north away from the camera.
+    const heading = followed === null ? undefined : this.#headings.get(followed.id)
+    const pose =
+      preset === "follow" && followed !== null && heading !== undefined ? followPose(followed.position, twin.bounds, heading) : poseForView(preset, twin.bounds, followed?.position ?? null, this.#landmarks)
     this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds: FLIGHT_SECONDS }
     this.#view = preset
   }
@@ -522,6 +593,7 @@ export class TwinScene3D {
   /** Flies to the close view of one node, to show a person where it is. */
   flyToFocus(node: Vec3, twin: TwinScene): void {
     this.#followedId = null
+    this.#endSwing()
     this.#followedPosition = node
     const pose = poseForView("focus", twin.bounds, node, this.#landmarks)
     this.#flight = { from: this.pose(), to: { position: pose.position, target: clampTarget(this.#bounds, pose.target) }, elapsed: 0, seconds: FLIGHT_SECONDS }
@@ -530,13 +602,27 @@ export class TwinScene3D {
 
   /** Keeps a node where the camera looks as it moves, from the view the camera is in; null follows none. */
   follow(nodeId: string | null, twin: TwinScene): void {
-    this.#followedId = nodeId
-    this.#followedAt = null
     const node = twin.nodes.find((candidate) => candidate.id === nodeId)
-    if (node !== undefined) {
+    const at = node === undefined ? null : worldOf(node.position)
+    const same = nodeId === this.#followedId && node !== undefined
+    this.#followedId = nodeId
+    if (same && this.#view === "follow" && this.#followedAt !== null && at !== null) {
+      // The follow view already has this node: the camera keeps how it stands about it — behind
+      // it on the way it is going, where it is going anywhere — and moves only as the node does.
+      const moved = at.clone().sub(this.#followedAt)
+      if (moved.lengthSq() > 0) {
+        this.#look(this.camera.position.clone().add(moved), this.#target.clone().add(moved))
+      }
+      this.#followedAt = at.clone()
+      return
+    }
+    this.#followedAt = null
+    if (!same) {
+      this.#endSwing()
+    }
+    if (node !== undefined && at !== null) {
       // The camera keeps its distance and its height; only the point it looks at moves.
       const offset = this.camera.position.clone().sub(this.#target)
-      const at = worldOf(node.position)
       this.#look(at.clone().add(offset), at)
       this.#followedAt = at.clone()
     }
@@ -558,6 +644,8 @@ export class TwinScene3D {
       if (flight.elapsed >= flight.seconds) {
         this.#flight = null
       }
+    } else {
+      this.#carrySwing(seconds)
     }
     this.#spreadPulses(seconds)
     this.#runDotsAlongLinks()
@@ -565,17 +653,18 @@ export class TwinScene3D {
   }
 
   /**
-   * Whether anything in the scene is moving of its own accord — a flight, the ring of a
-   * handover, the dots of traffic on the lines — so that a canvas knows to draw the next frame.
-   * A scene where nothing moves is drawn once and then left alone.
+   * Whether anything in the scene is moving of its own accord — a flight, the camera swinging in
+   * behind a node it follows, the ring of a handover, the dots of traffic on the lines — so that
+   * a canvas knows to draw the next frame. A scene where nothing moves is drawn once and then
+   * left alone.
    */
   isAnimating(): boolean {
-    return this.#flight !== null || this.#pulses.length > 0 || (this.#trafficFlowing && this.#trafficDotCount() > 0)
+    return this.#flight !== null || this.#swingWanted || this.#pulses.length > 0 || (this.#trafficFlowing && this.#trafficDotCount() > 0)
   }
 
-  /** Whether a flight or handover pulse requires full-rate frames (excluding steady traffic dots). */
+  /** Whether a flight, a swing of the follow view or a handover pulse requires full-rate frames (excluding steady traffic dots). */
   hasActiveMotion(): boolean {
-    return this.#flight !== null || this.#pulses.length > 0
+    return this.#flight !== null || this.#swingWanted || this.#pulses.length > 0
   }
 
   /** Whether the dots of traffic run along the lines. A page may still them, as the reference page lets a person switch its lines off. */
@@ -604,6 +693,7 @@ export class TwinScene3D {
     this.#flight = null
     this.#followedAt = null
     this.#view = "free"
+    this.#endSwing()
     const kept = worldOf(clampTarget(this.#bounds, venueOf(target)))
     this.camera.position.copy(position)
     this.#target.copy(kept)
@@ -621,6 +711,7 @@ export class TwinScene3D {
     // A zoom is a person's own move: from then on the camera is free, within arm's reach of what
     // it looks at and no further than the whole place twice over.
     this.#view = "free"
+    this.#endSwing()
     const reach = reachOf(this.#bounds)
     const distance = Math.min(reach * 3, Math.max(2, offset.length() / factor))
     this.#look(this.#target.clone().add(offset.setLength(distance)), this.#target)
@@ -650,6 +741,73 @@ export class TwinScene3D {
     this.camera.lookAt(target)
     this.camera.updateMatrixWorld()
     this.#movedByScene = true
+  }
+
+  /** Ends a swing of the camera towards the node it follows, where one is under way or wanted. */
+  #endSwing(): void {
+    this.#swingWanted = false
+    this.#swing = null
+  }
+
+  /**
+   * Asks for the camera to swing in behind the node it follows, where it does not stand behind
+   * it already on the way the node is going. A swing already under way is left to go on, towards
+   * the node's new way; where a flight has the camera, the swing waits for the flight to land.
+   */
+  #swingBehind(node: Vec3, headingDeg: number): void {
+    if (this.#swing !== null) {
+      return
+    }
+    if (this.#flight !== null) {
+      this.#swingWanted = true
+      return
+    }
+    const where = clampTarget(this.#bounds, node)
+    if (!swungTo(trailingStanceOf(this.pose(), where), chaseStanceFor(where, this.#bounds, headingDeg))) {
+      this.#swingWanted = true
+    }
+  }
+
+  /**
+   * Carries the swing on by the time that passed, and is still when it has arrived. The camera
+   * closes the same share of what is left of the way each frame: of the turn round the node, and
+   * of the way from where it stood when the swing began to the line behind the node. It is asked
+   * of each frame while a swing is wanted and no flight has the camera; a view a person has taken
+   * by hand ends the swing.
+   */
+  #carrySwing(seconds: number): void {
+    const followed = this.#followedId
+    const headingDeg = followed === null ? undefined : this.#headings.get(followed)
+    const at = this.#followedAt
+    if (!this.#swingWanted || this.#view !== "follow" || at === null || headingDeg === undefined) {
+      this.#endSwing()
+      return
+    }
+    const where = clampTarget(this.#bounds, venueOf(at))
+    const goal = chaseStanceFor(where, this.#bounds, headingDeg)
+    const soFar = this.#swing
+    if (soFar !== null && soFar.blended >= SWING_BLENDED && swungTo(soFar.stance, goal)) {
+      // Arrived: the camera is put exactly in its place, and from then on nothing in it moves.
+      this.#endSwing()
+      const arrived = trailingPose(where, this.#bounds, goal)
+      this.#look(worldOf(arrived.position), worldOf(clampTarget(this.#bounds, arrived.target)))
+      return
+    }
+    const share = 1 - Math.exp(-SWING_PER_S * seconds)
+    const stance: SwingStance = soFar?.stance ?? { ...trailingStanceOf(this.pose(), where) }
+    stance.bearingDeg += shortestTurn(stance.bearingDeg, goal.bearingDeg) * share
+    stance.behindM += (goal.behindM - stance.behindM) * share
+    stance.overM += (goal.overM - stance.overM) * share
+    stance.aheadM += (goal.aheadM - stance.aheadM) * share
+    stance.liftM += (goal.liftM - stance.liftM) * share
+    const blended = soFar === null ? 0 : soFar.blended + (1 - soFar.blended) * share
+    const from = soFar?.from ?? this.pose()
+    const place = trailingPose(where, this.#bounds, stance)
+    // The camera is still exactly where it began on the first frame of the swing, and leaves it
+    // smoothly from there.
+    const pose = blended >= SWING_BLENDED ? place : interpolatePose(from, place, blended)
+    this.#swing = { from, stance, blended }
+    this.#look(worldOf(pose.position), worldOf(clampTarget(this.#bounds, pose.target)))
   }
 
   // -- asking the scene ------------------------------------------------------------------
@@ -1015,6 +1173,7 @@ export class TwinScene3D {
         // A flight still on its way to the view of the smaller place ends here, not there.
         this.#flight = null
         this.#followedAt = null
+        this.#endSwing()
         const pose = poseForView(this.#view, twin.bounds, this.#followedPosition, this.#landmarks)
         this.#look(worldOf(pose.position), worldOf(clampTarget(this.#bounds, pose.target)))
       }
@@ -1094,7 +1253,7 @@ export class TwinScene3D {
     this.#tags = null
     this.#bodies = null
     this.#traffic = null
-    this.#before.clear()
+    this.#headingFrom.clear()
     this.#headings.clear()
     this.#bodyEntries = []
     this.#overlayDirty = true
@@ -1339,20 +1498,27 @@ export class TwinScene3D {
       if (kind === null || at === undefined) {
         continue
       }
-      // Which way a node faces is the way it went since the window before; a node that stands
-      // still keeps the way it last went, or faces north.
-      const before = this.#before.get(node.id)
-      if (before !== undefined && (before[0] !== node.position[0] || before[1] !== node.position[1])) {
-        this.#headings.set(node.id, (Math.atan2(node.position[0] - before[0], node.position[1] - before[1]) * 180) / Math.PI)
+      // Which way a node faces is the way it went since it last showed which way it was going.
+      // Its steps are counted from that place until they are a move of
+      // {@link HEADING_LEAST_M} or more; then they say which way it is going, and the next move
+      // is counted from here. A node that stands still, or only trembles, keeps the way it last
+      // went, or faces north.
+      const from = this.#headingFrom.get(node.id)
+      if (from === undefined) {
+        this.#headingFrom.set(node.id, node.position)
+      } else {
+        const across = node.position[0] - from[0]
+        const onward = node.position[1] - from[1]
+        if (Math.hypot(across, onward) >= HEADING_LEAST_M) {
+          this.#headings.set(node.id, (Math.atan2(across, onward) * 180) / Math.PI)
+          this.#headingFrom.set(node.id, node.position)
+        }
       }
       bodies.push({ id: node.id, kind, at: this.#bodyOrigin(twin, kind, at), colour: this.#nodeColour.get(node.id) ?? "#888888", headingDeg: this.#headings.get(node.id) ?? 0 })
     }
     this.#bodyEntries = bodies
     this.#bodies.set(bodies, this.camera.position, BODY_RANGE_M)
     this.#bodiesDirty = false
-    for (const node of twin.nodes) {
-      this.#before.set(node.id, node.position)
-    }
   }
 
   /**
@@ -1881,6 +2047,12 @@ export class TwinScene3D {
       // The camera moves as the node does, so that it keeps its distance and its angle on the node.
       this.#followedAt = now.clone()
       this.#look(this.camera.position.add(moved), this.#target.add(moved))
+      const headingDeg = this.#headings.get(this.#followedId)
+      if (this.#view === "follow" && headingDeg !== undefined) {
+        // In the follow view the node's way comes first: where it has turned, the camera swings
+        // round to behind it on the way it now goes.
+        this.#swingBehind(venueOf(now), headingDeg)
+      }
     }
   }
 

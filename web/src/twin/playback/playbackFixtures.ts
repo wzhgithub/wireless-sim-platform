@@ -30,3 +30,28 @@ export async function settles(times = 8): Promise<void> {
     await Promise.resolve()
   }
 }
+
+/**
+ * Says what the simulated browser answers when a page asks whether the person prefers less
+ * motion: that they do, that they do not, or — asked nothing — that it cannot be asked at all.
+ * A test that changes it puts it back (`motionPreferred(false)`), as the test browser has it.
+ */
+export function motionPreferred(preferred: boolean | "unaskable"): void {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value:
+      preferred === "unaskable"
+        ? undefined
+        : (query: string): MediaQueryList => ({
+            matches: preferred && query === "(prefers-reduced-motion: reduce)",
+            media: query,
+            onchange: null,
+            addListener: () => undefined,
+            removeListener: () => undefined,
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined,
+            dispatchEvent: () => false,
+          }),
+  })
+}
