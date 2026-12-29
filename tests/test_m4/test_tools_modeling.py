@@ -2473,6 +2473,48 @@ def test_doppler_precomp_moves_the_carrier_against_the_shift_it_expects(
     assert wrong["compensated_tx_freq_hz"] == closing["compensated_tx_freq_hz"]
 
 
+def test_doppler_precomp_reads_a_velocity_and_its_error_strictly_inside_the_speed_of_light(
+    offline: tuple[McpServer, UserRecord],
+) -> None:
+    """A link whose range does not change leaves the carrier as it is: the nominal frequency is
+    what is transmitted, and nothing is left over. The speed of light itself is refused for the
+    velocity and for the error of its estimate, at either sign: at minus that speed the
+    transmitter would be moved to a carrier of no hertz at all, and at it to twice the nominal.
+    The quickest figures the tool reads stand one floating-point step inside it, and the schema
+    says the same to a client."""
+    at_rest = _steer(
+        offline,
+        **_STEER("doppler_precomp", radial_velocity_mps=0.0, velocity_estimate_error_mps=0.0),
+    )
+
+    assert at_rest == {
+        "nominal_freq_hz": 2.0e9,
+        "predicted_shift_hz": 0.0,
+        "compensated_tx_freq_hz": 2.0e9,
+        "residual_error_hz": 0.0,
+    }
+
+    quickest = C_MPS - math.ulp(C_MPS)
+    asked = _STEER(
+        "doppler_precomp", radial_velocity_mps=quickest, velocity_estimate_error_mps=-quickest
+    )
+    expected = doppler_precompensate(2.0e9, quickest, velocity_estimate_error_mps=-quickest)
+
+    assert _steer(offline, **asked) == {
+        "nominal_freq_hz": expected.nominal_freq_hz,
+        "predicted_shift_hz": expected.predicted_shift_hz,
+        "compensated_tx_freq_hz": expected.compensated_tx_freq_hz,
+        "residual_error_hz": expected.residual_error_hz,
+    }
+    declared = _registered()["steer_satellite_beam"]["inputSchema"]["properties"]
+    for argument in ("radial_velocity_mps", "velocity_estimate_error_mps"):
+        assert declared[argument]["exclusiveMinimum"] == -C_MPS, argument
+        assert declared[argument]["exclusiveMaximum"] == C_MPS, argument
+        assert "minimum" not in declared[argument], argument
+        assert "maximum" not in declared[argument], argument
+        assert "strictly less than the speed of light" in declared[argument]["description"]
+
+
 # ---------------------------------------------------------------------------
 # isl_route: one route over a snapshot, or the next hop of every node
 # ---------------------------------------------------------------------------
@@ -2773,6 +2815,30 @@ def test_isl_route_gives_the_next_hop_of_every_node_towards_each_destination(
             _STEER("doppler_precomp", radial_velocity_mps=C_MPS + 1.0),
             "radial_velocity_mps",
             "out_of_range",
+        ),
+        pytest.param(
+            _STEER("doppler_precomp", radial_velocity_mps=C_MPS),
+            "radial_velocity_mps",
+            "out_of_range",
+            id="at-the-speed-of-light",
+        ),
+        pytest.param(
+            _STEER("doppler_precomp", radial_velocity_mps=-C_MPS),
+            "radial_velocity_mps",
+            "out_of_range",
+            id="at-minus-the-speed-of-light",
+        ),
+        pytest.param(
+            _STEER("doppler_precomp", velocity_estimate_error_mps=C_MPS),
+            "velocity_estimate_error_mps",
+            "out_of_range",
+            id="an-error-at-the-speed-of-light",
+        ),
+        pytest.param(
+            _STEER("doppler_precomp", velocity_estimate_error_mps=-C_MPS),
+            "velocity_estimate_error_mps",
+            "out_of_range",
+            id="an-error-at-minus-the-speed-of-light",
         ),
         pytest.param(
             _STEER("doppler_precomp", velocity_estimate_error_mps=True),

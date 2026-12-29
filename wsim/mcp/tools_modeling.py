@@ -1289,10 +1289,20 @@ def _rain_attenuation(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _doppler_precomp(args: dict[str, Any]) -> dict[str, Any]:
-    """A transmitter's carrier moved against the shift its link is expected to cause."""
+    """A transmitter's carrier moved against the shift its link is expected to cause.
+
+    The velocity and the error of its estimate are read strictly inside the speed of light, at
+    either sign. At that speed the carrier would be moved by the whole of itself: to no carrier
+    at all for a link closing at it, and to twice the nominal for one receding.
+    """
     carrier = _number(args, "carrier_freq_hz", low=0.0, low_open=True, high=_MAX_FREQUENCY_HZ)
     velocity = _number(
-        args, "radial_velocity_mps", low=-SPEED_OF_LIGHT_MPS, high=SPEED_OF_LIGHT_MPS
+        args,
+        "radial_velocity_mps",
+        low=-SPEED_OF_LIGHT_MPS,
+        high=SPEED_OF_LIGHT_MPS,
+        low_open=True,
+        high_open=True,
     )
     error = _number(
         args,
@@ -1300,6 +1310,8 @@ def _doppler_precomp(args: dict[str, Any]) -> dict[str, Any]:
         default=0.0,
         low=-SPEED_OF_LIGHT_MPS,
         high=SPEED_OF_LIGHT_MPS,
+        low_open=True,
+        high_open=True,
     )
     read = _by_engine(
         "carrier_freq_hz",
@@ -2011,15 +2023,19 @@ def _register_computing_tools(server: McpServer) -> None:
                     ),
                     "radial_velocity_mps": _numbered(
                         "The rate at which the range of the link closes, in metres a second: it"
-                        " is at most the speed of light in size.",
+                        " is strictly less than the speed of light in size.",
                         low=-SPEED_OF_LIGHT_MPS,
                         high=SPEED_OF_LIGHT_MPS,
+                        low_open=True,
+                        high_open=True,
                     ),
                     "velocity_estimate_error_mps": _numbered(
                         "By how much the link's true radial velocity exceeds the estimate, in"
-                        " metres a second.",
+                        " metres a second: strictly less than the speed of light in size.",
                         low=-SPEED_OF_LIGHT_MPS,
                         high=SPEED_OF_LIGHT_MPS,
+                        low_open=True,
+                        high_open=True,
                         default=0.0,
                     ),
                     "edges": {
