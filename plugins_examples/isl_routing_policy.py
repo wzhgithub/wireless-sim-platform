@@ -44,7 +44,9 @@ By ``objective`` ``min_hops`` — the rule of the constellation — a route has 
 and, among those of as many, the least delay; by ``min_delay`` the least delay. The last link
 of such a route is the ``Feeder Link`` down to the station and crosses no ``Inter-Satellite
 Link``. The routes end at the station ``feeder_station_id`` names or, where none is named, at
-each node of the snapshot that its links lead to and none leaves. A snapshot that is no list of
+each node of the snapshot that its links lead to and none leaves. A dead end of the grid is no
+station where it is a satellite the terminal is linked to, and the way from a node to itself is
+never read as a route: a satellite reaches no station of its own. A snapshot that is no list of
 sound links is refused.
 
 Everything the policy remembers — for each terminal, since when it has been with its satellite
@@ -365,16 +367,20 @@ def _snapshot(value: Any, objective: IslObjective) -> tuple[IslEdge, ...]:
     return tuple(edges)
 
 
-def _stations(edges: tuple[IslEdge, ...], named: str | None) -> tuple[str, ...]:
+def _stations(
+    edges: tuple[IslEdge, ...], named: str | None, satellites: frozenset[str]
+) -> tuple[str, ...]:
     """The Feeder Stations the routes over a snapshot end at.
 
-    The one named is the station; where none is named, every node of the snapshot is a station
-    that its links lead to and none leaves.
+    The one named is the station, whatever node it names. Where none is named, every node of the
+    snapshot is a station that its links lead to and none leaves — but no satellite: a satellite
+    the terminal is linked to is one wherever the links of the snapshot leave it, and one they
+    only lead to is a dead end of the grid, not a station on the ground.
     """
     if named is not None:
         return (named,)
     leaving = {edge.src_id for edge in edges}
-    return tuple(sorted({edge.dst_id for edge in edges} - leaving))
+    return tuple(sorted({edge.dst_id for edge in edges} - leaving - satellites))
 
 
 def _solved_routes(
@@ -389,19 +395,25 @@ def _solved_routes(
 
     The last link of a route is the Feeder Link down to the station and is no Inter-Satellite
     Link: of the links a route has, it crosses all but the last. A link that stands down carries
-    nothing, and a satellite every route of which needs one reaches no station.
+    nothing, and a satellite every route of which needs one reaches no station. Nor does a
+    satellite reach a station it is named as: the way from a node to itself crosses no link, and
+    is never read as a way down to a station.
     """
     reached: dict[str, tuple[int, float]] = {}
     for satellite in wanted:
         best: tuple[int, float, tuple[str, ...]] | None = None
         for station in stations:
-            route = solve_isl_route(edges, satellite, station, objective=objective)
-            if route is None:
+            if station == satellite:
                 continue
+            route = solve_isl_route(edges, satellite, station, objective=objective)
+            if route is None or len(route.hops) < 2:
+                continue  # no way to the station, or none that crosses a link down to it
             rank = (len(route.hops), route.total_delay_s, route.hops)
             if best is None or rank < best:
                 best = rank
         if best is not None:
+            # The route has two nodes at least, so the count of its Inter-Satellite Links is
+            # never below nought.
             reached[satellite] = (best[0] - 2, best[1])
     return reached
 
@@ -429,20 +441,24 @@ def _remember(memory: dict[str, Any], serving: Any, sim_time_s: float) -> dict[s
 
 
 def _routes(
-    view: SimViewSnapshot, settings: _Settings, wanted: Iterable[str]
+    view: SimViewSnapshot,
+    settings: _Settings,
+    wanted: Iterable[str],
+    satellites: frozenset[str],
 ) -> dict[str, tuple[int, float]]:
     """For each of ``wanted`` that reaches a Feeder Station, ``(feeder_hops, route_delay_s)``:
     how many ``Inter-Satellite Link`` s its best route to a station crosses, and the time a signal
     takes over it.
 
     Where the view carries a snapshot of the links, the routes are solved over it and the two
-    route observables are not read; where it carries none, they are read.
+    route observables are not read; where it carries none, they are read. ``satellites`` are the
+    satellites the terminal is linked to; where no station is named, none of them is read as one.
     """
     carried = view.extra.get(SNAPSHOT_OBSERVABLE)
     if carried is None:
         return _read_routes(view, wanted)
     edges = _snapshot(carried, settings.objective)
-    stations = _stations(edges, settings.feeder_station_id)
+    stations = _stations(edges, settings.feeder_station_id, satellites)
     return _solved_routes(edges, stations, wanted, settings.objective)
 
 
@@ -484,7 +500,7 @@ def _decide(
         for satellite in sorted(linked)
         if _seen_well(sight, elevation, satellite, settings.min_elevation_deg)
     ]
-    routes = _routes(view, settings, wanted)
+    routes = _routes(view, settings, wanted, linked)
     candidates = sorted(routes)
     # A handover still waited for is behind the terminal once the satellite it named is no longer
     # one it can be handed over to. Left standing, it would pass for a handover the engine has

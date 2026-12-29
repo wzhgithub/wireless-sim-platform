@@ -1471,6 +1471,68 @@ def test_a_snapshot_with_no_link_down_to_a_station_leaves_every_satellite_unreac
         assert drive.actions == []
 
 
+def test_a_satellite_that_no_link_leaves_is_no_feeder_station() -> None:
+    """sat-3 is a dead end of the snapshot: sat-1 leads to it and no link leaves it. It is a
+    satellite the terminal is linked to, and where no station is named a node that the links
+    lead to and none leaves is a Feeder Station only if it is no satellite. So sat-3 reaches no
+    station, and a terminal served by sat-2 — which has the Feeder Link — stays with it: it is
+    not handed to sat-3 as to a satellite nought Inter-Satellite Links from a station."""
+    snapshot = [
+        edge(S1, S2, 0.004),
+        edge(S2, S1, 0.004),
+        edge(S2, STATION, 0.012),
+        edge(S1, S3, 0.004),
+    ]
+    no_observables = (FEEDER_HOPS, ROUTE_DELAY)
+
+    stays = isl(min_dwell_s=0.0)
+    stays.at(0.0, terminal_view(0.0, serving=S2, edges=snapshot, drop=no_observables))
+    assert stays.actions == []
+
+    # Served by the dead end itself, the terminal is handed to sat-2 at once.
+    dead_end = isl(min_dwell_s=100.0)
+    found = dead_end.at(0.0, terminal_view(0.0, serving=S3, edges=snapshot, drop=no_observables))
+    assert dead_end.actions == [(0.0, UE, S2)]
+    assert "no Feeder Station" in found[0].reason
+
+
+def test_over_a_snapshot_of_the_grid_alone_no_satellite_reaches_a_feeder_station() -> None:
+    """The snapshot holds ``Inter-Satellite Link`` s alone, and sat-3 is where they end. It is
+    no Feeder Station, so no satellite reaches one and the terminal is left where it is."""
+    grid_alone = [edge(S2, S3, 0.004), edge(S1, S2, 0.004), edge(S2, S1, 0.004)]
+
+    for serving in (S1, S2, S3):
+        drive = isl(min_dwell_s=0.0)
+        drive.at(
+            0.0,
+            terminal_view(0.0, serving=serving, edges=grid_alone, drop=(FEEDER_HOPS, ROUTE_DELAY)),
+        )
+        assert drive.actions == [], serving
+
+
+def test_a_satellite_named_as_the_station_reaches_no_station_of_its_own() -> None:
+    """A station named in the parameters is kept as the station, whatever node it names. The
+    route from a node to itself crosses no link, so it is never read as a way down to a
+    station: served by the satellite so named, the terminal is handed to the satellite that
+    leads to it."""
+    snapshot = [edge(S1, S3, 0.004)]
+    drive = isl(min_dwell_s=100.0, feeder_station_id=S3)
+
+    found = drive.at(
+        0.0,
+        terminal_view(
+            0.0,
+            serving=S3,
+            linked=(S1, S3),
+            edges=snapshot,
+            drop=(FEEDER_HOPS, ROUTE_DELAY),
+        ),
+    )
+
+    assert drive.actions == [(0.0, UE, S1)]
+    assert "no Feeder Station" in found[0].reason
+
+
 #: Snapshots that are no list of sound links, each unsound in one way.
 UNSOUND: list[Any] = [
     STATION,
