@@ -530,7 +530,7 @@ def test_primitives_are_listed_compactly_by_default(gateway: Gateway) -> None:
     answer = _ok(gateway, gateway.other, "list_primitives", {})
     published = {item.primitive_id: item for item in gateway.service.capabilities().primitives}
 
-    assert answer["count"] == 22 == len(answer["primitives"])
+    assert answer["count"] == 25 == len(answer["primitives"])
     assert {item["primitive_id"] for item in answer["primitives"]} == set(published)
     for item in answer["primitives"]:
         # Compact: no parameter schema, and only the names of the parameters.
@@ -579,7 +579,7 @@ def test_primitive_schemas_are_read_in_full_on_request(gateway: Gateway) -> None
     answer = _ok(gateway, gateway.other, "list_primitives", {"include_schemas": True})
     published = {item.primitive_id: item for item in gateway.service.capabilities().primitives}
 
-    assert answer["count"] == 22 == len(answer["primitives"])
+    assert answer["count"] == 25 == len(answer["primitives"])
     for item in answer["primitives"]:
         assert set(item) == {
             "primitive_id",
@@ -1531,10 +1531,10 @@ def test_primitive_schemas_too_large_for_a_budget_are_cut_to_fit_it(gateway: Gat
     )
 
     assert cut["truncated"] is True
-    assert cut["count"] == 22
-    assert 0 < len(cut["primitives"]) < 22
+    assert cut["count"] == 25
+    assert 0 < len(cut["primitives"]) < 25
     assert cut["primitives"] == whole["primitives"][: len(cut["primitives"])]
-    assert cut["omitted_items"] == 22 - len(cut["primitives"])
+    assert cut["omitted_items"] == 25 - len(cut["primitives"])
     assert cut["total_bytes"] == _bytes(whole)
     # Without the schemas the same listing fits the budget whole.
     compact = _ok(gateway, gateway.other, "list_primitives", {}, budget=TIGHT_BUDGET)
