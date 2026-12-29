@@ -1,11 +1,12 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { HANDOVER, playbackFramesPageFixture, playbackMetaFixture, terminalId } from "../api/twinFixtures"
 import { GatewayError } from "../../api/gatewayClient"
 import type { PlaybackDetailResponseJson } from "../api/types"
 import { FrameStore } from "./frameStore"
-import { PlaybackEngine, PLAYBACK_SPEEDS } from "./PlaybackEngine"
+import { motionPreferred } from "./playbackFixtures"
+import { PlaybackEngine, PLAYBACK_SPEEDS, prefersReducedMotion } from "./PlaybackEngine"
 import type { FrameStoreSources } from "./frameStore"
-import type { FrameScheduler } from "./PlaybackEngine"
+import type { FrameScheduler, PlaybackOptions } from "./PlaybackEngine"
 
 const shape = { stationCount: 2, terminalCount: 4 }
 
@@ -44,18 +45,35 @@ const settles = async (times = 8): Promise<void> => {
   }
 }
 
+/**
+ * A playback made over a run that has been read already, and that waits to be asked before it
+ * plays: these cases are about what a person asks of it. How it starts by itself is the matter
+ * of `opening` below.
+ */
 async function started(
   options: { readonly holdFrom?: number; readonly refuseFrom?: number; readonly refuseTimes?: number } = {},
   scheduler: FrameScheduler | null = null,
+  engineOptions: PlaybackOptions = { autoplay: false },
 ) {
   const run = runOf(options)
   const store = new FrameStore(run.sources)
   await store.load()
   await settles()
-  const engine = new PlaybackEngine(store, scheduler)
+  const engine = new PlaybackEngine(store, scheduler, engineOptions)
   await settles()
   return { engine, store, ...run }
 }
+
+/** A playback made over a run that has not been read yet, as a page makes it: the run is read when `load` is asked for. */
+function opening(engineOptions: PlaybackOptions = {}, scheduler: FrameScheduler | null = null) {
+  const run = runOf()
+  const store = new FrameStore(run.sources)
+  const engine = new PlaybackEngine(store, scheduler, engineOptions)
+  return { engine, store, ...run, load: () => store.load() }
+}
+
+// Each case leaves the simulated browser as it found it: a person who has not asked for less motion.
+afterEach(() => motionPreferred(false))
 
 /** A scheduler that keeps every frame asked for until the test gives the time, as a browser's would. */
 function heldFrames() {
@@ -144,9 +162,11 @@ describe("playing a run back", () => {
     expect(engine.snapshot().simTimeS).toBeCloseTo(1, 2)
   })
 
-  it("stops at the end of the run, and starts over from there when asked to play again", async () => {
+  it("stops at the end of the run when it is set not to start over, and starts over from there when asked to play again", async () => {
     const { engine } = await started()
 
+    // A playback starts over by itself unless said otherwise.
+    engine.setLoop(false)
     engine.seek(59.5)
     await settles()
     engine.play()
@@ -162,10 +182,9 @@ describe("playing a run back", () => {
     expect(engine.snapshot().ended).toBe(false)
   })
 
-  it("starts over by itself at the end when set to loop, and goes on playing", async () => {
+  it("starts over by itself at the end, and goes on playing", async () => {
     const { engine } = await started()
 
-    engine.setLoop(true)
     engine.seek(59.5)
     await settles()
     engine.play()
@@ -354,6 +373,7 @@ describe("asking for the time only while the playhead moves", () => {
   it("asks for nothing more once the run has ended by itself", async () => {
     const frames = heldFrames()
     const { engine } = await started({}, frames.scheduler)
+    engine.setLoop(false)
     engine.seek(59.5)
     await settles()
     engine.play()
@@ -488,5 +508,309 @@ describe("a page of the run that cannot be read after earlier pages were", () =>
 
     expect(engine.snapshot().error).toBeNull()
     expect(engine.snapshot().simTimeS).toBeGreaterThan(5)
+  })
+})
+
+describe("starting over by itself at the end", () => {
+  it("is how a playback is set when nothing says otherwise, and is set otherwise when made or when asked", async () => {
+    expect((await started()).engine.snapshot().loop).toBe(true)
+
+    const engine = (await started({}, null, { loop: false })).engine
+    expect(engine.snapshot().loop).toBe(false)
+
+    engine.setLoop(true)
+    expect(engine.snapshot().loop).toBe(true)
+  })
+
+  it("carries the playhead on from the start of the run by as much as it went past the end", async () => {
+    const { engine } = await started()
+
+    engine.seek(59.75)
+    await settles()
+    engine.play()
+    engine.tick(0)
+    engine.tick(500)
+
+    // A quarter of a second past the end of the run is a quarter of a second into it.
+    expect(engine.snapshot().simTimeS).toBeCloseTo(0.25, 9)
+    expect(engine.snapshot().frameIndex).toBe(2)
+    expect(engine.snapshot().ended).toBe(false)
+    expect(engine.snapshot().playing).toBe(true)
+    await settles()
+    expect(engine.snapshot().buffering).toBe(false)
+    expect(engine.snapshot().frame?.window_index).toBe(2)
+  })
+
+  it("asks for the time for as long as it starts over, and for nothing once it is let go", async () => {
+    const frames = heldFrames()
+    const { engine } = await started({}, frames.scheduler)
+
+    engine.setSpeed(15)
+    engine.play()
+    // A frame every fiftieth of a second, each given after the pages it asked for have arrived.
+    for (let passed = 0; passed < 90; passed += 1) {
+      frames.give(passed * 50)
+      await settles()
+    }
+
+    // Eighty-nine frames at fifteen times the speed carry the playhead 66.75 seconds: past the
+    // end of the run once. The run's first page, let go behind the playhead, is read again at
+    // the turn, and the frame on which it comes back only sets the clock: 6 seconds into the run.
+    expect(engine.snapshot().playing).toBe(true)
+    expect(engine.snapshot().ended).toBe(false)
+    expect(engine.snapshot().simTimeS).toBeCloseTo((88 * 0.75) % 60, 5)
+    expect(engine.snapshot().buffering).toBe(false)
+    expect(frames.outstanding()).toBe(1)
+
+    engine.dispose()
+    expect(frames.outstanding()).toBe(0)
+  })
+})
+
+describe("playing by itself once the run is there", () => {
+  it("plays as soon as the first frame of the run has arrived, and asks for the time", async () => {
+    const frames = heldFrames()
+    const { engine, load } = opening({}, frames.scheduler)
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+
+    await load()
+    await settles()
+
+    expect(engine.snapshot().frame?.window_index).toBe(0)
+    expect(engine.snapshot().playing).toBe(true)
+    expect(frames.outstanding()).toBe(1)
+    frames.give(0)
+    frames.give(500)
+    expect(engine.snapshot().simTimeS).toBeCloseTo(0.5, 5)
+  })
+
+  it("plays when it is made over a run that has been read already", async () => {
+    const run = runOf()
+    const store = new FrameStore(run.sources)
+    await store.load()
+    const frames = heldFrames()
+
+    const engine = new PlaybackEngine(store, frames.scheduler)
+
+    expect(engine.snapshot().playing).toBe(true)
+    // One tick carries half a second at the most, whatever time passed since the one before.
+    frames.give(0)
+    frames.give(500)
+    frames.give(1000)
+    expect(engine.snapshot().simTimeS).toBeCloseTo(1, 5)
+  })
+
+  it("is moving, and goes on only as it is told the time, where nothing schedules frames", async () => {
+    const { engine, load } = opening()
+
+    await load()
+    await settles()
+
+    expect(engine.snapshot().playing).toBe(true)
+    expect(engine.snapshot().simTimeS).toBe(0)
+    engine.tick(0)
+    engine.tick(500)
+    engine.tick(1000)
+    expect(engine.snapshot().simTimeS).toBeCloseTo(1, 5)
+  })
+
+  it("does not play when the page says not to, and plays when asked", async () => {
+    const frames = heldFrames()
+    const { engine, load } = opening({ autoplay: false }, frames.scheduler)
+
+    await load()
+    await settles()
+
+    expect(engine.snapshot().frame?.window_index).toBe(0)
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+
+    engine.play()
+    expect(engine.snapshot().playing).toBe(true)
+    expect(frames.outstanding()).toBe(1)
+  })
+
+  it("does not play while the run's first page cannot be read", async () => {
+    const frames = heldFrames()
+    const run = runOf({ refuseFrom: 0 })
+    const store = new FrameStore(run.sources)
+    const engine = new PlaybackEngine(store, frames.scheduler)
+
+    await store.load()
+    await settles()
+
+    expect(engine.snapshot().status).toBe("failed")
+    expect(engine.snapshot().error).toBeInstanceOf(GatewayError)
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+  })
+})
+
+describe("never playing by itself against the person or the page", () => {
+  it("does not start again once the person has paused it, whatever arrives afterwards", async () => {
+    const frames = heldFrames()
+    const { engine, store, load } = opening({}, frames.scheduler)
+    await load()
+    await settles()
+    expect(engine.snapshot().playing).toBe(true)
+
+    engine.pause()
+    // Another page of the run arrives, as it does while the playhead is near the end of one.
+    store.ensureAround(60)
+    await settles()
+    expect(engine.snapshot().seriesRevision).toBeGreaterThan(0)
+
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+  })
+
+  it("does not start when the person paused it before the run's first frame arrived", async () => {
+    const frames = heldFrames()
+    const { engine, load } = opening({}, frames.scheduler)
+
+    engine.pause()
+    await load()
+    await settles()
+
+    expect(engine.snapshot().frame?.window_index).toBe(0)
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+
+    // It is a paused playback like any other: it plays when asked.
+    engine.play()
+    expect(frames.outstanding()).toBe(1)
+  })
+
+  it("lets the page pause it as it is told of the run's first frame, and then stays paused", async () => {
+    const frames = heldFrames()
+    // The same run told of to a page that does not pause it plays, so the pause is what keeps this one still.
+    const freer = opening({}, frames.scheduler)
+    await freer.load()
+    await settles()
+    expect(freer.engine.snapshot().playing).toBe(true)
+    freer.engine.dispose()
+
+    const { engine, load } = opening({}, frames.scheduler)
+    engine.subscribe(() => engine.pause())
+
+    await load()
+    await settles()
+
+    expect(engine.snapshot().frame?.window_index).toBe(0)
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+  })
+
+  it("does not start again once it has been let go, though the page opens the run again over it", async () => {
+    const frames = heldFrames()
+    const { engine, store, load } = opening({}, frames.scheduler)
+    await load()
+    await settles()
+    expect(engine.snapshot().playing).toBe(true)
+
+    engine.dispose()
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+
+    // The page was mounted again over the same playback, as a browser in development does.
+    await store.load()
+    await settles()
+
+    expect(engine.snapshot().frame?.window_index).toBe(0)
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+  })
+
+  it("does not start when it is let go before the run's first frame arrived, whatever becomes of that frame", async () => {
+    const frames = heldFrames()
+    const { engine, load } = opening({}, frames.scheduler)
+
+    const reading = load()
+    engine.dispose()
+    await reading
+    await settles()
+
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+  })
+})
+
+describe("a person who asks the browser for less motion", () => {
+  it("is not played at by itself, though nothing else says not to", async () => {
+    motionPreferred(true)
+    const frames = heldFrames()
+    const { engine, load } = opening({}, frames.scheduler)
+
+    await load()
+    await settles()
+
+    expect(engine.snapshot().frame?.window_index).toBe(0)
+    expect(engine.snapshot().loop).toBe(true)
+    expect(engine.snapshot().playing).toBe(false)
+    expect(frames.outstanding()).toBe(0)
+
+    // The run is there to be played: it starts when the person asks.
+    engine.play()
+    expect(engine.snapshot().playing).toBe(true)
+    expect(frames.outstanding()).toBe(1)
+  })
+
+  it("is not played at by itself even where the page asks for it", async () => {
+    motionPreferred(true)
+    const frames = heldFrames()
+    const { engine, load } = opening({ autoplay: true }, frames.scheduler)
+
+    await load()
+    await settles()
+
+    expect(engine.snapshot().frame?.window_index).toBe(0)
+    expect(engine.snapshot().playing).toBe(false)
+  })
+
+  it("is asked at the moment the playback is made, and not as the run goes on", async () => {
+    const asked: string[] = []
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string): MediaQueryList => {
+        asked.push(query)
+        return { matches: false, media: query } as MediaQueryList
+      },
+    })
+    const { engine, load } = opening()
+
+    await load()
+    await settles()
+
+    expect(asked).toEqual(["(prefers-reduced-motion: reduce)"])
+    expect(engine.snapshot().playing).toBe(true)
+  })
+})
+
+describe("whether the person asks the browser for less motion", () => {
+  it("is read from the browser's own setting", () => {
+    motionPreferred(true)
+    expect(prefersReducedMotion()).toBe(true)
+
+    motionPreferred(false)
+    expect(prefersReducedMotion()).toBe(false)
+  })
+
+  it("is no where the browser cannot be asked, and nothing is thrown", () => {
+    motionPreferred("unaskable")
+
+    expect(() => prefersReducedMotion()).not.toThrow()
+    expect(prefersReducedMotion()).toBe(false)
+  })
+
+  it("is no where there is no browser at all, and nothing is thrown", () => {
+    vi.stubGlobal("window", undefined)
+    try {
+      expect(() => prefersReducedMotion()).not.toThrow()
+      expect(prefersReducedMotion()).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

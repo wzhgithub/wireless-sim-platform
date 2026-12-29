@@ -2,6 +2,12 @@
  * The kinds of moment a run's timeline marks, in a word and with a colour of their own
  * (features 43 and 64). A kind keeps its colour wherever it is marked — on the timeline, on a
  * chart, in a feed — so that a person learns it once.
+ *
+ * The colour is a place in the chart theme's palette, and each kind is given its place by what
+ * it means. A handover is a mark like any other and takes the blue that leads. A control
+ * decision is the policy at work and takes the teal of what is running. Interference takes
+ * purple. A blockage is a warning and takes the orange, as the barrier on the reference page's
+ * rail does. A fault is what went wrong and takes the rose, the nearest to red the palette holds.
  */
 
 import type { PlaybackEventKind } from "../api/types"
@@ -27,7 +33,16 @@ export function eventKindWord(kind: PlaybackEventKind): string {
   return words[kind]
 }
 
-/** A kind's place in the fixed order, which is the colour the chart theme gives it. */
+/** Each kind's place in the chart theme's palette: blue, teal, purple, orange and rose, in that order. */
+const PALETTE_PLACE_OF_KIND: Readonly<Record<PlaybackEventKind, number>> = {
+  handover: 0,
+  control_decision: 1,
+  interference: 2,
+  occlusion: 3,
+  fault: 4,
+}
+
+/** A kind's place in the palette, which is the colour the chart theme gives it; the first where a kind is not one of these. */
 export function eventKindSlot(kind: PlaybackEventKind): number {
-  return Math.max(0, EVENT_KINDS.indexOf(kind))
+  return PALETTE_PLACE_OF_KIND[kind] ?? 0
 }

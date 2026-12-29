@@ -2,7 +2,11 @@
  * The bar that works the playback of a run (features 40–45, 67 and 70): play and pause, a step
  * of one window on and back, the speed from a quarter to fifteen times, a return to the first
  * window, a loop at the end, the run's own time on a clock, the timeline with the run's events
- * marked on it, and — once a node's detail is open — a step of one slot through that detail.
+ * shaded on its rail and anchored under it, and — once a node's detail is open — a step of one
+ * slot through that detail.
+ *
+ * A playback starts by itself and starts over at its end unless the person says otherwise, so
+ * the bar opens on a run already playing and with its loop ticked.
  *
  * The bar works a playback through {@link PlaybackBarControls}, the few things it shows and the
  * few things it can ask of it. A page's keys do the same: the line of guidance under the bar
@@ -13,7 +17,7 @@ import { Pause, Play, SkipBack, StepBack, StepForward } from "lucide-react"
 import type { ReactElement } from "react"
 import { cn } from "../../lib/utils"
 import { Button, CheckField, LabeledField, SelectBox } from "../../ui/kit"
-import type { PlaybackDetailResponseJson, PlaybackMetaJson } from "../api/types"
+import type { PlaybackDetailResponseJson, PlaybackEventMarkerJson, PlaybackMetaJson } from "../api/types"
 import { HintBar } from "../shared/HintBar"
 import type { FrameStoreStatus } from "./frameStore"
 import { PLAYBACK_SPEEDS } from "./PlaybackEngine"
@@ -42,6 +46,8 @@ export interface PlaybackBarControls {
   setSpeed(speed: PlaybackSpeed): void
   setLoop(loop: boolean): void
   seek(timeS: number): void
+  /** Puts the playhead at the very event the run's timeline marks; given where the playback knows of its events. */
+  seekToEvent?(event: PlaybackEventMarkerJson | null): void
   restart(): void
   stepWindow(delta: 1 | -1): void
   stepSlot(delta: 1 | -1): void
@@ -132,7 +138,14 @@ export function PlaybackBar({ controls, onOpenDetail, compact = false, className
         <CheckField label="循环播放" checked={loop} onChange={(checked) => controls.setLoop(checked)} />
       </div>
 
-      <TimelineScrubber simTimeS={simTimeS} durationS={durationS} windowS={windowS} events={meta?.events ?? []} onSeek={(timeS) => controls.seek(timeS)} />
+      <TimelineScrubber
+        simTimeS={simTimeS}
+        durationS={durationS}
+        windowS={windowS}
+        events={meta?.events ?? []}
+        onSeek={(timeS) => controls.seek(timeS)}
+        onSeekToEvent={controls.seekToEvent === undefined ? undefined : (event) => controls.seekToEvent?.(event)}
+      />
 
       {compact ? null : <PlaybackDetails controls={controls} onOpenDetail={onOpenDetail} />}
     </div>

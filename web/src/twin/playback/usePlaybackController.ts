@@ -8,6 +8,11 @@
  * `GatewayClient.request`, so that a refusal comes back as one typed error in `error` and nothing
  * is thrown at the page.
  *
+ * How the run starts — whether it plays by itself, and whether it starts over at its end — is
+ * read when the run is opened. The page says of it in the options it gives; where it says nothing
+ * of one, the run's address may (`autoplay` and `loop`, as the viewport is opened with them:
+ * {@link playbackOptionsFromSearch}); where neither says, the playback keeps its own default.
+ *
  * The clock is told the time by the browser's animation frames. When the page names another run,
  * the first is let go and the other read.
  */
@@ -20,7 +25,7 @@ import type { PlaybackEventMarkerJson } from "../api/types"
 import { FrameStore } from "./frameStore"
 import type { FrameStoreSources, WindowPoint } from "./frameStore"
 import { PlaybackEngine } from "./PlaybackEngine"
-import type { FrameScheduler, PlaybackSpeed, PlaybackState } from "./PlaybackEngine"
+import type { FrameScheduler, PlaybackOptions, PlaybackSpeed, PlaybackState } from "./PlaybackEngine"
 
 export interface PlaybackController extends PlaybackState {
   play(): void
@@ -80,34 +85,79 @@ interface Session {
   start(): void
   /** Lets the run go. */
   dispose(): void
+  /** Whether the run was let go since this session was made. Such a session is never started again. */
+  letGo: boolean
 }
 
-function openSession(client: GatewayClient, runId: string): Session {
+/** Whether the query of an address says yes or no for one name; undefined where it says neither. */
+function saidIn(query: URLSearchParams, name: "autoplay" | "loop"): boolean | undefined {
+  const value = query.get(name)
+  if (value === null) {
+    return undefined
+  }
+  // A name on its own is a yes.
+  if (value === "" || /^(?:1|true|on|yes)$/i.test(value)) {
+    return true
+  }
+  return /^(?:0|false|off|no)$/i.test(value) ? false : undefined
+}
+
+/**
+ * How a run's address says the run starts. Two names are read, `autoplay` and `loop`, as the
+ * viewport is opened with them (`open_in_viewport`): each is a yes as `1`, `true`, `on`, `yes` or
+ * the name on its own, and a no as `0`, `false`, `off` or `no`. A value said another way is no
+ * answer, and so is every other name in the address.
+ */
+export function playbackOptionsFromSearch(search: string): PlaybackOptions {
+  const query = new URLSearchParams(search)
+  const autoplay = saidIn(query, "autoplay")
+  const loop = saidIn(query, "loop")
+  return { ...(autoplay === undefined ? {} : { autoplay }), ...(loop === undefined ? {} : { loop }) }
+}
+
+function openSession(client: GatewayClient, runId: string, options: PlaybackOptions): Session {
+  const fromAddress = playbackOptionsFromSearch(typeof window === "undefined" ? "" : window.location.search)
   const store = new FrameStore(sourcesOf(client, runId))
-  const engine = new PlaybackEngine(store, browserFrameScheduler)
-  return {
+  const engine = new PlaybackEngine(store, browserFrameScheduler, {
+    autoplay: options.autoplay ?? fromAddress.autoplay,
+    loop: options.loop ?? fromAddress.loop,
+  })
+  const session: Session = {
     runId,
     engine,
+    letGo: false,
     start: () => {
       void store.load()
     },
-    dispose: () => engine.dispose(),
+    dispose: () => {
+      session.letGo = true
+      engine.dispose()
+    },
   }
+  return session
 }
 
 /**
  * The playback of a run: what it shows, and every way of moving it. Nothing is read until the
  * page is on screen; a refusal is in `error`, as the typed error the gateway's client answers.
+ *
+ * `options` say how the run starts; they are read when a run is opened, and not after.
  */
-export function usePlaybackController(runId: string): PlaybackController {
+export function usePlaybackController(runId: string, options: PlaybackOptions = {}): PlaybackController {
   const client = useGatewayClient()
-  const [session, setSession] = useState<Session>(() => openSession(client, runId))
+  const [session, setSession] = useState<Session>(() => openSession(client, runId, options))
   if (session.runId !== runId) {
     // Another run is named: this one is let go when the other is started.
-    setSession(openSession(client, runId))
+    setSession(openSession(client, runId, options))
   }
 
   useEffect(() => {
+    if (session.letGo) {
+      // Mounted again over the same run after being let go, as a browser in development does. A
+      // playback that was let go is never started by itself again, so the run is opened afresh.
+      setSession(openSession(client, runId, options))
+      return
+    }
     session.start()
     return () => session.dispose()
   }, [session])

@@ -4,8 +4,10 @@
  *
  * The engine keeps a virtual clock — `sim_time_s`, the run's own time — and moves it with the
  * wall clock at the speed chosen, from a quarter to fifteen times the speed the run was made at.
- * It pauses and goes on, starts over, starts again by itself at the end when set to loop, steps
- * one window (100 ms) at a time, and steps one slot (1 ms) at a time through one node's detail.
+ * A playback plays by itself as soon as the run's first frame is there to show, and starts over
+ * by itself at its end, unless the person or the page says otherwise ({@link PlaybackOptions}).
+ * It pauses and goes on, starts over, steps one window (100 ms) at a time, and steps one slot
+ * (1 ms) at a time through one node's detail.
  * The frames it shows come from a {@link FrameStore}, which reads them a page at a time; when
  * the playhead reaches a window that has not arrived, the clock waits for it rather than
  * skipping it.
@@ -38,6 +40,26 @@ const LONGEST_TICK_SECONDS = 0.5
 /** A way of asking for the engine to be told the time on the next frame; answers how to take the request back. */
 export interface FrameScheduler {
   readonly request: (callback: (nowMs: number) => void) => () => void
+}
+
+/** How a playback starts, said when it is made. What is left unsaid is the playback's own default. */
+export interface PlaybackOptions {
+  /**
+   * Whether the run plays by itself as soon as its first frame is there to show. Left unsaid, it
+   * does — unless the person asks the browser for less motion, which is honoured whatever is said
+   * here. A playback that was paused, or let go, is never started by itself again.
+   */
+  readonly autoplay?: boolean
+  /** Whether the run starts over by itself when the playhead reaches its end. Left unsaid, it does. */
+  readonly loop?: boolean
+}
+
+/**
+ * Whether the person asks the browser for less motion. Where there is no browser to ask, or none
+ * that answers, they are taken to ask for nothing.
+ */
+export function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
 }
 
 /** What the playback shows, and how it stands. */
@@ -74,7 +96,7 @@ export interface PlaybackState {
 }
 
 /** What the playback shows before anything is asked of it, for a store that has read a run's shape (or failed to). */
-function atRest(store: FrameStore): PlaybackState {
+function atRest(store: FrameStore, loop: boolean): PlaybackState {
   const meta = store.meta
   const windowS = (meta?.window_ms ?? 100) / 1000
   return {
@@ -88,7 +110,7 @@ function atRest(store: FrameStore): PlaybackState {
     buffering: false,
     ended: false,
     speed: 1,
-    loop: false,
+    loop,
     selectedNodeId: null,
     detail: null,
     detailLoading: false,
@@ -120,12 +142,24 @@ export class PlaybackEngine {
   #disposed = false
   /** The moment the playhead was going to when the page holding it was refused, to be reached once that page is read. */
   #resumeAtS: number | null = null
+  #loopByDefault: boolean
+  /**
+   * Whether the playback is still to be started by itself. It is from the moment it is made
+   * until its first frame is there to show, and no longer once it has started, once the person
+   * has paused it, or once it has been let go.
+   */
+  #startOwed: boolean
 
-  constructor(store: FrameStore, scheduler: FrameScheduler | null = null) {
+  constructor(store: FrameStore, scheduler: FrameScheduler | null = null, options: PlaybackOptions = {}) {
     this.#store = store
     this.#scheduler = scheduler
-    this.#state = atRest(store)
+    this.#loopByDefault = options.loop ?? true
+    // A person who asks the browser for less motion is never played at by itself, whatever the page asks for.
+    this.#startOwed = options.autoplay !== false && !prefersReducedMotion()
+    this.#state = atRest(store, this.#loopByDefault)
     store.subscribe(() => this.#framesArrived())
+    // Made over a run that has been read already: its first frame is there to show now.
+    this.#startByItself()
   }
 
   /**
@@ -152,15 +186,16 @@ export class PlaybackEngine {
     return this.#store.readWholeSeries()
   }
 
-  /** Lets the playback go: it asks for the time no more, and keeps nothing. */
+  /** Lets the playback go: it asks for the time no more, keeps nothing, and is never started by itself again. */
   dispose(): void {
     this.#disposed = true
+    this.#startOwed = false
     this.#detailGeneration += 1
     this.#stopTicking?.()
     this.#stopTicking = null
     this.#listeners.clear()
     this.#store.dispose()
-    this.#state = atRest(this.#store)
+    this.#state = atRest(this.#store, this.#loopByDefault)
   }
 
   /**
@@ -185,8 +220,9 @@ export class PlaybackEngine {
     this.#startTicking()
   }
 
-  /** Stops the playhead where it is. */
+  /** Stops the playhead where it is. From here on the playback is the person's to start: it is not started by itself again. */
   pause(): void {
+    this.#startOwed = false
     this.#stopTicking?.()
     this.#stopTicking = null
     this.#set({ playing: false })
@@ -330,7 +366,8 @@ export class PlaybackEngine {
       return
     }
     if (loop) {
-      this.#set(this.#viewAt(reached % durationS, { ended: false }, true))
+      // Past the end of the run by as much as the playhead went: that far into the run again.
+      this.#set(this.#viewAt(durationS > 0 ? reached % durationS : 0, { ended: false }, true))
       return
     }
     this.#stopTicking?.()
@@ -454,5 +491,20 @@ export class PlaybackEngine {
     for (const listener of this.#listeners) {
       listener()
     }
+    this.#startByItself()
+  }
+
+  /**
+   * Starts the playback where it is still to be started by itself and there is now a frame to
+   * show. It is asked of each time what the playback shows changes, and only after those
+   * listening were told: a page that pauses the playback as it hears of the run's first frame
+   * has its way.
+   */
+  #startByItself(): void {
+    if (!this.#startOwed || this.#disposed || this.#state.playing || this.#state.frame === null) {
+      return
+    }
+    this.#startOwed = false
+    this.play()
   }
 }
