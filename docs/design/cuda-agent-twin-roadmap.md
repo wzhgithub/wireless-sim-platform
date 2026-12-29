@@ -174,7 +174,7 @@ L1 GPU 算力层   统一 ComputeBackend（仅 NVIDIA CUDA Linux 服务器；本
 
 ### M4 · 多域核心能力、Agent 原生 MCP（27 → 45 工具）与通用课题四风格孪生
 
-> **状态（2026-12-29）**：**代码在 `feat/m4-capabilities-and-twin-ui` 落地（待合入 `main`）。本节写成时 `M4-T01`–`M4-T14` 已合入该分支；`M4-T15`（工作台改版）已在自己的切片分支交付，与本节所属的文档同步（`M4-T16`）同属第五波；`M4-T17`（零替身端到端集成测试，以及完整的 Web 检查、测试与构建）是收尾切片，其结果不在本节。**
+> **状态（2026-12-29）**：**全部 17 个切片（`M4-T01`–`M4-T17`）均已在 `feat/m4-capabilities-and-twin-ui` 完成并合入 `main`（全新本地克隆门禁：`make lint` / `make typecheck` / `make schema-check` 通过，`tests/test_m4/` `2481 passed, 8 skipped, 3 warnings`；真实 NVIDIA CUDA GPU 与浏览器实机巡检仍待验收）。**
 
 - 多域核心能力（`M4-T01`–`M4-T07`）：
   - *M4-T01 批量算力内核* `wsim/compute/kernels/` 在 M1 的三个内核之外新增四个：`link_budget_batch.py`（`compute_link_budget_batch`，成批链路预算与信噪比、信干噪比）、`monte_carlo_sweep.py`（`run_monte_carlo_sweep`，阴影衰落下一个链路的信干噪比蒙特卡洛，取样全部出自一个种子）、`coverage_batch.py`（`compute_coverage_batch`，网格上每一点来自各基站的功率、服务基站与信干噪比）、`doppler_matrix.py`（`compute_doppler_matrix`，两组节点两两之间的径向速度、`Carrier Doppler Shift`、时延与相位率）。公式只写一遍，由算力后端决定求值的数组库：`compute_backend` 取 `numpy`、`torch_cpu` 或 `cuda`，点名而后端不可得时抛 `ENGINE_UNAVAILABLE`，不静默换成 NumPy；结果一律为 float64。开发机上只验证过 NumPy 分支，`cuda` 分支的实测见 M1 的 Linux 验收清单。
