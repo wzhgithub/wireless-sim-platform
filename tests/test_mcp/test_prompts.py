@@ -5,7 +5,7 @@ The matrix: that the four prompts register under their names and nothing else do
 renders MCP messages from its arguments, needs the arguments it declares, ignores the ones it does
 not declare and refuses what it cannot render; that no answer exceeds the context budget, whatever
 the arguments; that a prompt names only tools that exist and fields the platform has; and that the
-guide names every tool and every prompt and keeps the tools of the next milestone apart.
+guide names every tool and every prompt and lists the tools of M3 among the tools of the server.
 
 Nothing stands in for the server: every prompt is asked for through ``McpServer.handle_message``.
 A prompt is text and asks the gateway for nothing, so the service of the context is an object that
@@ -70,9 +70,11 @@ SIMULATION_AND_ANALYSIS: tuple[str, ...] = (
 
 M2_TOOLS = DISCOVERY_AND_SCENE + SIMULATION_AND_ANALYSIS
 
-#: The tools of the milestone after this one. A prompt must not offer them, and the guide must
-#: name them only as what is still to come.
-M3_TOOLS = frozenset({"import_venue", "assemble_scene"})
+#: The five tools of M3 (M3-T06), which the prompts of M2 do not offer; the guide lists them as
+#: tools of the server.
+M3_TOOLS = frozenset(
+    {"assemble_scene", "create_twin_session", "experiment_detail", "import_venue", "map_walk_csv"}
+)
 
 #: Each prompt's arguments in the order it declares them, and whether each is required.
 ARGUMENTS: dict[str, tuple[tuple[str, bool], ...]] = {
@@ -878,9 +880,10 @@ def test_the_guide_states_what_it_was_written_to_state(stated: str) -> None:
     assert stated in _guide()
 
 
-def test_the_guide_keeps_the_tools_of_the_next_milestone_to_that_milestone() -> None:
-    lines = _guide().splitlines()
-    for tool in sorted(M3_TOOLS):
-        naming = [line for line in lines if tool in line]
-        assert naming, f"{tool} is not said to be still to come"
-        assert all("M3" in line for line in naming), naming
+def test_the_guide_lists_the_tools_m3_brought_as_tools_of_the_server() -> None:
+    """The five tools of M3 are tools the server offers: the guide lists them together, in the
+    group of the real-scene tools."""
+    sections = _sections(_guide())
+    titled = [title for title in sections if "Real-scene" in title]
+    assert len(titled) == 1, titled
+    assert set(ROW.findall(sections[titled[0]])) == M3_TOOLS
