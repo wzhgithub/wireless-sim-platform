@@ -11,8 +11,10 @@ command line was given, which names a ``User`` of the gateway's store. Without a
 one that names nobody, there is no connection. No call is ever answered for an anonymous caller,
 and none is ever made as an administrator the server chose on the caller's behalf.
 
-:func:`build_mcp_server` is the server that both transports serve. Everything here is the
-standard library and the rest of ``wsim``; nothing of the Web framework is imported here.
+:func:`build_mcp_server` is the server that both transports serve, and every tool module of
+``wsim.mcp`` registers its tools on it, once: a tool module that is not asked there is served by
+neither transport. Everything here is the standard library and the rest of ``wsim``; nothing of
+the Web framework is imported here.
 """
 
 from __future__ import annotations
@@ -41,7 +43,11 @@ from wsim.mcp import (
     strict_json_text,
 )
 from wsim.mcp.prompts import register_builtin_prompts
+from wsim.mcp.tools_compose import register_compose_tools
+from wsim.mcp.tools_data import register_data_tools
+from wsim.mcp.tools_exec_gpu import register_exec_gpu_tools
 from wsim.mcp.tools_m3 import register_m3_tools
+from wsim.mcp.tools_modeling import register_modeling_tools
 from wsim.mcp.tools_scene import register_scene_tools
 from wsim.mcp.tools_sim import register_sim_tools
 from wsim.store.identity import UserRecord
@@ -89,17 +95,23 @@ def build_mcp_server(
     version: str = "0.1.0",
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
 ) -> McpServer:
-    """A new server with the 27 tools and the 4 built-in prompts registered on it.
+    """A new server with the 45 tools and the 4 built-in prompts registered on it.
 
     Each call builds a server of its own: nothing is on it that an earlier call or another
-    process registered, and its tools and prompts are listed by name. ``name`` and ``version``
-    are what ``initialize`` answers as ``serverInfo``; ``max_response_bytes`` is the largest
-    context budget the server honours, and must leave room for an answer.
+    process registered, and its tools and prompts are listed by name. Every tool module is asked
+    for its tools once; as the registry refuses a second tool under a name it has, no tool is on
+    the server twice, and a name two modules share is refused when the server is built. ``name``
+    and ``version`` are what ``initialize`` answers as ``serverInfo``; ``max_response_bytes`` is
+    the largest context budget the server honours, and must leave room for an answer.
     """
     server = McpServer(name=name, version=version, max_response_bytes=max_response_bytes)
     register_scene_tools(server)
     register_sim_tools(server)
     register_m3_tools(server)
+    register_exec_gpu_tools(server)
+    register_modeling_tools(server)
+    register_data_tools(server)
+    register_compose_tools(server)
     register_builtin_prompts(server)
     return server
 

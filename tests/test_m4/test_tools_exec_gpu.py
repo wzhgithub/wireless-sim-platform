@@ -1,7 +1,7 @@
 """The boundary tests of the execution, analysis, GPU compute and administration tools (M4-T09).
 
-The matrix: that the six tools register beside the twenty-seven a transport builds, each with a
-valid schema that says what it takes; that ``manage_run`` reads a real gateway over a real store
+The matrix: that the six tools are among the forty-five a transport builds, each with a valid
+schema that says what it takes; that ``manage_run`` reads a real gateway over a real store
 and does not find another user's run, job or trace; that ``run_analysis`` and ``algorithm_lab``
 answer with the gateway's own analyses and refuse a malformed request with a 400; that
 ``gpu_compute_kernel`` runs the seven compute kernels on NumPy with the numbers the kernels
@@ -521,23 +521,27 @@ def _no_pytorch(*_: Any, **__: Any) -> ComputeDevice:
 
 
 # ---------------------------------------------------------------------------
-# Registration: six tools beside the twenty-seven, each with a schema that says what it needs
+# Registration: six tools, each with a schema that says what it needs
 # ---------------------------------------------------------------------------
 
 
-def test_the_six_tools_register_on_an_empty_server_and_beside_the_twenty_seven() -> None:
+def test_the_six_tools_register_on_an_empty_server_and_on_the_server_a_transport_builds() -> None:
     """Exactly the six tools, each once, on a server of their own and on the server a transport
-    builds; and a second server is given its own copies."""
+    builds, which registers them itself; and a second server is given its own copies."""
     alone = McpServer()
     register_exec_gpu_tools(alone)
     assert [tool["name"] for tool in alone.list_tools()] == sorted(TOOLS)
 
+    # The server a transport builds holds the six already, once each, beside the thirty-nine
+    # other tools: registering them on it again is refused, and changes nothing on it.
     transported = build_mcp_server()
-    before = len(transported.list_tools())
-    register_exec_gpu_tools(transported)
     listed = transported.list_tools()
-    assert len(listed) == before + len(TOOLS) == len({tool["name"] for tool in listed})
-    assert {tool["name"] for tool in listed} >= set(TOOLS)
+    names = [tool["name"] for tool in listed]
+    assert len(listed) == 45 == len(set(names))
+    assert [name for name in names if name in TOOLS] == sorted(TOOLS)
+    with pytest.raises(ValueError, match="already registered"):
+        register_exec_gpu_tools(transported)
+    assert transported.list_tools() == listed
     # Nothing one server keeps of its schemas is what another server is given.
     mine = next(tool for tool in alone.list_tools() if tool["name"] == TOOLS[0])
     mine["inputSchema"]["properties"].clear()

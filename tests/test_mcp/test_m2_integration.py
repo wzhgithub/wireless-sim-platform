@@ -4,7 +4,7 @@ Nothing of the platform is doubled and nothing is patched. A real ``wsim mcp ser
 stdio`` child process serves a store of its own over pipes that stay open across turns; the
 Streamable HTTP transport is asked of the real ``create_gateway_app``, with every other route of
 the gateway and a Web Console build mounted beside it, through a real ``TestClient``; and the 22
-tools of M2 are each called over one transport or the other, among the 27 the server lists. The
+tools of M2 are each called over one transport or the other, among the 45 the server lists. The
 accounts are made and identified by the gateway itself (``owner``, ``attacker`` and ``admin``),
 and each calls with an access token of their own.
 
@@ -88,7 +88,47 @@ M3_TOOLS = (
     "import_venue",
     "map_walk_csv",
 )
-ALL_TOOLS = tuple(sorted((*SCENE_TOOLS, *SIM_TOOLS, *M3_TOOLS)))
+#: The six tools of execution, analysis, compute kernels and administration (M4-T09), the seven
+#: of modeling, measured walks, snapshots and the satellite and electronic-warfare figures
+#: (M4-T10), the four of data assets and realtime streams (M4-T11) and the one that composes a
+#: scene (M4-T12), by name.
+EXEC_GPU_TOOLS = (
+    "algorithm_lab",
+    "gpu_compute_kernel",
+    "manage_gpu_host",
+    "manage_run",
+    "manage_scheduler",
+    "run_analysis",
+)
+MODELING_TOOLS = (
+    "attach_measured_walk",
+    "ew_terrain_compute",
+    "manage_snapshot",
+    "manage_terminology",
+    "restore_site",
+    "steer_satellite_beam",
+    "upload_gltf",
+)
+DATA_TOOLS = (
+    "ingest_data_asset",
+    "manage_data_asset",
+    "manage_realtime_poller",
+    "manage_realtime_stream",
+)
+COMPOSE_TOOLS = ("compose_scenario",)
+ALL_TOOLS = tuple(
+    sorted(
+        (
+            *SCENE_TOOLS,
+            *SIM_TOOLS,
+            *M3_TOOLS,
+            *EXEC_GPU_TOOLS,
+            *MODELING_TOOLS,
+            *DATA_TOOLS,
+            *COMPOSE_TOOLS,
+        )
+    )
+)
 
 #: The four built-in prompts (M2-T04), by name.
 PROMPTS = ("calibrate-venue", "diagnose-link-failure", "discover-and-plan", "run-and-compare")
@@ -781,7 +821,8 @@ def test_over_stdio_one_open_connection_carries_discovery_two_runs_and_their_pla
         # sent after it, as the ids of every line and of every request say at the end of the test.
         server.send(message("notifications/initialized"))
         tools = server.ask(message("tools/list", req_id=next(server.ids)))["result"]["tools"]
-        assert len(tools) == 27 and [tool["name"] for tool in tools] == list(ALL_TOOLS)
+        assert len(tools) == len(ALL_TOOLS) == 45
+        assert [tool["name"] for tool in tools] == list(ALL_TOOLS)
         assert all(
             tool["description"] and tool["inputSchema"]["type"] == "object" for tool in tools
         )
