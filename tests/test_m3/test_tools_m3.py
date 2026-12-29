@@ -1090,8 +1090,10 @@ def test_assemble_scene_lays_out_a_scene_in_an_imported_venue_for_each_template(
     assert {scenario["nodes"][device]["metadata"]["route_id"] for device in devices} == {
         "route-0001"
     }
+    # The route is walked at the pace a route is given when none is named, 1 m/s: its walkers are
+    # pedestrians whatever the template.
     assert {scenario["nodes"][device]["metadata"]["terminal_type"] for device in devices} == {
-        "vehicle" if template == "corridor_handover" else "pedestrian"
+        "pedestrian"
     }
     for device in devices:
         profile = scenario["node_profiles"][scenario["nodes"][device]["profile_id"]]
