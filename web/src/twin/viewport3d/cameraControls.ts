@@ -4,7 +4,10 @@
  * ask through the same controls, so that pressing 3 and pressing 跟随 do one thing.
  *
  * The follow view follows the node the page has selected, and keeps following the last one when
- * the selection is cleared. The focus view is asked for one node by its id.
+ * the selection is cleared. Where neither names a node, it follows the scene's own terminal — the
+ * one a page chooses for it, as {@link pickDefaultFollowNodeId} does — so that pressing 跟随 on a
+ * place with a walker in it follows the walker, and does not stand still looking at nothing. The
+ * focus view is asked for one node by its id.
  */
 
 import { useCallback, useRef, useState } from "react"
@@ -23,8 +26,14 @@ export interface CameraControls {
   reset(): void
 }
 
-/** The camera controls of a page, for the node the page has selected. */
-export function useCameraControls(selectedNodeId: string | null): CameraControls {
+/**
+ * The camera controls of a page, for the node the page has selected.
+ *
+ * @param selectedNodeId The node the person chose, which the follow view follows first.
+ * @param defaultFollowNodeId The node the follow view falls back on where no node was chosen and none was followed before —
+ *   a scene's own terminal to follow, or null where the scene has none.
+ */
+export function useCameraControls(selectedNodeId: string | null, defaultFollowNodeId: string | null = null): CameraControls {
   const [order, setOrder] = useState<CameraRequest>({ preset: "overview", serial: 1 })
   const [followedNodeId, setFollowedNodeId] = useState<string | null>(null)
   const lastFollowed = useRef<string | null>(null)
@@ -32,7 +41,7 @@ export function useCameraControls(selectedNodeId: string | null): CameraControls
   const takePreset = useCallback(
     (preset: CameraPresetId): void => {
       if (preset === "follow") {
-        const target = selectedNodeId ?? lastFollowed.current
+        const target = selectedNodeId ?? lastFollowed.current ?? defaultFollowNodeId
         lastFollowed.current = target
         setFollowedNodeId(target)
       } else {
@@ -40,7 +49,7 @@ export function useCameraControls(selectedNodeId: string | null): CameraControls
       }
       setOrder((previous) => ({ preset, serial: previous.serial + 1 }))
     },
-    [selectedNodeId],
+    [selectedNodeId, defaultFollowNodeId],
   )
 
   const locate = useCallback((nodeId: string): void => {

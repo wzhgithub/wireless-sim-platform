@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest"
 import { HANDOVER, OCCLUSION, playbackFrameFixture, playbackMetaFixture, stationId, venueFixture } from "../api/twinFixtures"
 import { buildTwinScene } from "../shared/twinScene"
 import type { TwinScene } from "../shared/twinScene"
-import { focusPose, poseForPreset } from "./cameraRig"
+import { azimuthOf, focusPose, poseForPreset } from "./cameraRig"
 import type { CameraPose } from "./cameraRig"
 import { TwinScene3D } from "./TwinScene3D"
 import { MarkLayer } from "./marks"
@@ -598,5 +598,259 @@ describe("a camera that fits its viewport", () => {
     rig.resize(300, 900)
 
     expect(shareOfHalf()).toBeGreaterThan(wide)
+  })
+})
+
+/** The scene with one terminal standing at a place of the ground, reported where a walker's phone is: a metre and a half up. */
+const walkerAt = (base: TwinScene, x: number, y: number): TwinScene => ({ ...base, nodes: base.nodes.map((node) => (node.id === "ue-002" ? { ...node, position: [x, y, 1.5] } : node)) })
+
+const FRAME = 1 / 60
+
+/** Carries the scene on for a while, a frame at a time, as the canvas that draws it does. */
+const play = (rig: TwinScene3D, seconds: number): void => {
+  for (let frame = 0; frame < Math.round(seconds / FRAME); frame += 1) {
+    rig.advance(FRAME)
+  }
+}
+
+/** Takes the follow view of the walker, and lets the flight to it land. */
+const following = (scene: TwinScene): TwinScene3D => {
+  const rig = rigOf(scene)
+  rig.flyToPreset("follow", scene, "ue-002")
+  play(rig, 2)
+  return rig
+}
+
+describe("the follow view of a node that is on the move", () => {
+  it("is the view it always took until the node has a way it is going", () => {
+    const scene = sceneOf()
+    const rig = rigOf(scene)
+    rig.flyToPreset("follow", scene, "ue-002")
+    play(rig, 2)
+    // Behind the walker and above it, with the place's north away from the camera.
+    expect(azimuthOf(rig.pose())).toBeCloseTo(0, 6)
+
+    rig.update(walkerAt(scene, 10, 10))
+    play(rig, 1)
+
+    expect(azimuthOf(rig.pose())).toBeCloseTo(0, 6)
+    expect(rig.hasActiveMotion()).toBe(false)
+  })
+
+  it("swings in behind the node, on the way it is going, a little at a time, and then is still", () => {
+    const scene = sceneOf()
+    const rig = following(scene)
+
+    rig.update(walkerAt(scene, 10, 10))
+    rig.update(walkerAt(scene, 14, 10))
+
+    // The swing does not begin by a jump: its first frame leaves the camera exactly where it was.
+    expect(azimuthOf(rig.pose())).toBeCloseTo(0, 6)
+    expect(rig.hasActiveMotion()).toBe(true)
+    expect(rig.isAnimating()).toBe(true)
+    rig.advance(FRAME)
+    expect(azimuthOf(rig.pose())).toBeCloseTo(0, 6)
+
+    // A tenth of a second in, it has begun to turn, and has not turned by a jump.
+    play(rig, 0.1)
+    const early = azimuthOf(rig.pose())
+    expect(early).toBeGreaterThan(0)
+    expect(early).toBeLessThan(15)
+
+    play(rig, 4)
+    const settled = rig.pose()
+    // Looking east, from west of the walker: behind it, on its own line.
+    expect(azimuthOf(settled)).toBeCloseTo(90, 1)
+    expect(settled.position[0]).toBeLessThan(14)
+    expect(settled.position[1]).toBeCloseTo(10, 2)
+    // Low, a little over two metres over the ground.
+    expect(settled.position[2] - scene.bounds.minZ).toBeGreaterThan(1.8)
+    expect(settled.position[2] - scene.bounds.minZ).toBeLessThan(2.4)
+    expect(rig.hasActiveMotion()).toBe(false)
+    expect(rig.isAnimating()).toBe(false)
+
+    // Nothing is moving now: the camera is left where it is, and neither creeps nor turns.
+    play(rig, 3)
+    expect(rig.pose()).toEqual(settled)
+    expect(rig.hasActiveMotion()).toBe(false)
+  })
+
+  it("takes its place behind the node whichever of the four ways it goes", () => {
+    // The way the walker goes — its heading, clockwise from north — and how far it steps that way.
+    const ways: readonly (readonly [number, number, number])[] = [
+      [0, 0, 4],
+      [90, 4, 0],
+      [180, 0, -4],
+      [270, -4, 0],
+    ]
+    for (const [headingDeg, stepX, stepY] of ways) {
+      const scene = sceneOf()
+      const rig = following(scene)
+      rig.update(walkerAt(scene, 10, 10))
+      rig.update(walkerAt(scene, 10 + stepX, 10 + stepY))
+      play(rig, 4)
+
+      const pose = rig.pose()
+      // On the walker's line, and behind it: the camera is on the side the walker came from.
+      const back = [pose.position[0] - (10 + stepX), pose.position[1] - (10 + stepY)] as const
+      expect(back[0] * stepY - back[1] * stepX, `${headingDeg}°: off the line`).toBeCloseTo(0, 6)
+      expect(back[0] * stepX + back[1] * stepY, `${headingDeg}°: behind`).toBeLessThan(0)
+      expect(azimuthOf(pose), `${headingDeg}°: where it looks`).toBeCloseTo(headingDeg, 1)
+      expect(rig.hasActiveMotion(), `${headingDeg}°: still`).toBe(false)
+    }
+  })
+
+  it("goes with a node that goes straight on, keeping its distance, and swings again at a corner", () => {
+    const scene = sceneOf()
+    const rig = following(scene)
+    rig.update(walkerAt(scene, 10, 10))
+    rig.update(walkerAt(scene, 14, 10))
+    play(rig, 4)
+    const behind: CameraPose = rig.pose()
+
+    rig.update(walkerAt(scene, 18, 10))
+    play(rig, 3)
+
+    expect(rig.pose().position[0]).toBeCloseTo(behind.position[0] + 4, 6)
+    expect(rig.pose().target[0]).toBeCloseTo(behind.target[0] + 4, 6)
+    expect(azimuthOf(rig.pose())).toBeCloseTo(90, 1)
+
+    // It turns north at a corner: the camera comes round behind it again.
+    rig.update(walkerAt(scene, 18, 14))
+    expect(rig.hasActiveMotion()).toBe(true)
+    play(rig, 4)
+
+    expect(azimuthOf(rig.pose())).toBeCloseTo(0, 1)
+    expect(rig.pose().position[1]).toBeLessThan(14)
+    expect(rig.hasActiveMotion()).toBe(false)
+  })
+
+  it("is left alone by a node that stands still, or whose place changes by no more than a stray digit", () => {
+    const scene = sceneOf()
+    const rig = following(scene)
+    rig.update(walkerAt(scene, 10, 10))
+    rig.update(walkerAt(scene, 14, 10))
+    play(rig, 4)
+    const settled = rig.pose()
+
+    rig.update(walkerAt(scene, 14, 10))
+    expect(rig.hasActiveMotion()).toBe(false)
+
+    // Three millimetres this way and that is not a turn: the walker keeps facing east, the camera
+    // keeps its place behind it, and nothing asks for the scene to be drawn again.
+    rig.update(walkerAt(scene, 14.002, 10.001))
+    expect(rig.bodyHeadingDeg("ue-002")).toBeCloseTo(90, 6)
+    expect(rig.hasActiveMotion()).toBe(false)
+    play(rig, 2)
+    expect(azimuthOf(rig.pose())).toBeCloseTo(azimuthOf(settled), 6)
+    expect(rig.hasActiveMotion()).toBe(false)
+  })
+
+  it("keeps its distance and its angle when the canvas tells it again, window after window, which node it follows", () => {
+    const scene = sceneOf()
+    const rig = following(scene)
+    // As the canvas draws each window: the scene is drawn, and then the node followed is told again.
+    rig.update(walkerAt(scene, 10, 10))
+    rig.follow("ue-002", walkerAt(scene, 10, 10))
+    rig.update(walkerAt(scene, 14, 10))
+    rig.follow("ue-002", walkerAt(scene, 14, 10))
+    play(rig, 4)
+    const settled = rig.pose()
+    expect(azimuthOf(settled)).toBeCloseTo(90, 1)
+
+    rig.update(walkerAt(scene, 18, 10))
+    rig.follow("ue-002", walkerAt(scene, 18, 10))
+    play(rig, 2)
+
+    // The walker keeps its place in the view: the camera has gone east with it, and no other way.
+    expect(rig.pose().position[0]).toBeCloseTo(settled.position[0] + 4, 6)
+    expect(rig.pose().target[0]).toBeCloseTo(settled.target[0] + 4, 6)
+    expect(rig.pose().position[1]).toBeCloseTo(settled.position[1], 6)
+    expect(azimuthOf(rig.pose())).toBeCloseTo(90, 1)
+    expect(rig.hasActiveMotion()).toBe(false)
+  })
+
+  it("lands behind a node that is already on its way when the follow view is taken", () => {
+    const scene = sceneOf()
+    const rig = rigOf(scene)
+    // The walker has gone east once already, seen from the opening view.
+    rig.update(walkerAt(scene, 10, 10))
+    rig.update(walkerAt(scene, 14, 10))
+
+    rig.flyToPreset("follow", walkerAt(scene, 14, 10), "ue-002")
+    play(rig, 2)
+
+    expect(azimuthOf(rig.pose())).toBeCloseTo(90, 1)
+    expect(rig.pose().position[0]).toBeLessThan(14)
+    expect(rig.hasActiveMotion()).toBe(false)
+  })
+
+  it("leaves the camera where a person put it, and does not swing it behind the node", () => {
+    const scene = sceneOf()
+    const rig = following(scene)
+    rig.update(walkerAt(scene, 10, 10))
+    rig.update(walkerAt(scene, 14, 10))
+    play(rig, 4)
+
+    // Dragged by hand to stand east of the walker, looking west at it.
+    rig.adoptCamera(new Vector3(20, 2, -10), new Vector3(14, 1.5, -10))
+    const own = rig.pose()
+    expect(azimuthOf(own)).toBeCloseTo(270, 6)
+
+    rig.update(walkerAt(scene, 18, 10))
+    play(rig, 3)
+
+    expect(rig.pose()).toEqual(own)
+    expect(rig.hasActiveMotion()).toBe(false)
+  })
+
+  it("waits for a flight to land before it swings, and sets off from where the flight lands", () => {
+    const scene = sceneOf()
+    const rig = rigOf(scene)
+    rig.flyToPreset("follow", scene, "ue-002")
+    // The walker goes east while the camera is still on its way to the follow view.
+    rig.update(walkerAt(scene, 10, 10))
+    rig.update(walkerAt(scene, 14, 10))
+    play(rig, 0.6)
+
+    // Half-way through its flight the camera is still on the flight's path, looking north.
+    expect(azimuthOf(rig.pose())).toBeCloseTo(0, 6)
+
+    // The flight lands — where the walker was, to the side of where it is now. The swing sets off
+    // from exactly where the camera landed: its first frame leaves it there, and a tenth of a
+    // second later it has moved a little way, and not by a jump.
+    play(rig, 0.6)
+    const landed = rig.pose()
+    expect(azimuthOf(landed)).toBeCloseTo(0, 6)
+    expect(rig.hasActiveMotion()).toBe(true)
+    play(rig, FRAME)
+    expect(rig.pose()).toEqual(landed)
+    play(rig, 0.1)
+    const step = Math.hypot(rig.pose().position[0] - landed.position[0], rig.pose().position[1] - landed.position[1], rig.pose().position[2] - landed.position[2])
+    expect(step).toBeGreaterThan(0.001)
+    expect(step).toBeLessThan(1)
+
+    play(rig, 4)
+
+    // Behind the walker, on the way it went.
+    expect(azimuthOf(rig.pose())).toBeCloseTo(90, 1)
+    expect(rig.pose().position[0]).toBeLessThan(14)
+    expect(rig.hasActiveMotion()).toBe(false)
+  })
+
+  it("stops swinging when the person takes the camera while the swing is under way", () => {
+    const scene = sceneOf()
+    const rig = following(scene)
+    rig.update(walkerAt(scene, 10, 10))
+    rig.update(walkerAt(scene, 14, 10))
+    play(rig, 0.1)
+    expect(rig.hasActiveMotion()).toBe(true)
+
+    rig.adoptCamera(new Vector3(20, 2, -10), new Vector3(14, 1.5, -10))
+    const own = rig.pose()
+    play(rig, 3)
+
+    expect(rig.pose()).toEqual(own)
+    expect(rig.hasActiveMotion()).toBe(false)
   })
 })

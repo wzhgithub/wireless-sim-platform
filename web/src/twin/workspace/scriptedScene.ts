@@ -28,8 +28,11 @@ export function scriptedSceneOf(bundle: TwinSceneBundleJson, venue: TwinVenueJso
     if (node === undefined || profile === undefined) {
       return []
     }
-    const metadata = profile["metadata"]
-    const type = typeof metadata === "object" && metadata !== null ? (metadata as Record<string, unknown>)["terminal_type"] : undefined
+    // What kind of terminal a node is lives in the node's own metadata, where every scene the
+    // engine runs writes it (`terminal_type`, with the route a mover follows and its speed). A
+    // profile says only what a node's role, its mobility and its interfaces are, and has no
+    // metadata: it is asked only for a scene that left the type off its nodes.
+    const type = terminalTypeOf(node["metadata"]) || terminalTypeOf(profile["metadata"])
     // A node keeps the role its profile gives it: a relay is drawn as the station it stands in for,
     // and is counted among the nodes in support of the terminals, not among the base stations.
     const role = profile.role
@@ -37,11 +40,20 @@ export function scriptedSceneOf(bundle: TwinSceneBundleJson, venue: TwinVenueJso
       {
         node_id: nodeId,
         role,
-        terminal_type: typeof type === "string" ? type : "",
+        terminal_type: type,
         position_m: node.position_m,
         serving_node_id: null,
       },
     ]
   })
   return { cast, durationS: draft.scenario.duration_s, scenarioId: draft.scenario.scenario_id }
+}
+
+/** The type a node's metadata gives it, as its own word; empty where the metadata is not an object or does not name one. */
+function terminalTypeOf(metadata: unknown): string {
+  if (typeof metadata !== "object" || metadata === null) {
+    return ""
+  }
+  const type = (metadata as Record<string, unknown>)["terminal_type"]
+  return typeof type === "string" ? type : ""
 }

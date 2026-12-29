@@ -3,8 +3,10 @@ import { StrictMode, useState } from "react"
 import type { ReactElement } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { playbackFrameFixture, playbackMetaFixture, venueFixture } from "../api/twinFixtures"
+import type { PlaybackMetaJson } from "../api/types"
 import { chartThemeFor } from "../../ui/chartTheme"
 import { buildTwinScene } from "../shared/twinScene"
+import { pickDefaultFollowNodeId } from "../shared/scriptPreviewMotion"
 import type { CoverageFieldResponseJson } from "../api/types"
 import { coverageColour } from "../shared/coverageColours"
 import { fitView } from "../viewport2d/projection"
@@ -23,19 +25,47 @@ const webglContextsAsked = (getContext: ReturnType<typeof vi.spyOn>): number =>
 
 const WIDTH = 800
 const HEIGHT = 600
-const scene = buildTwinScene({
-  venue: venueFixture(),
-  meta: playbackMetaFixture({ stationCount: 2, terminalCount: 6 }),
-  frame: null,
-  selectedNodeId: null,
-})
+const shape = { stationCount: 2, terminalCount: 6 }
+const metaOf = (terminalTypeOf: (terminal: number) => string = (terminal) => (terminal % 2 === 1 ? "pedestrian" : "agv")): PlaybackMetaJson => {
+  const meta = playbackMetaFixture(shape)
+  let terminal = 0
+  return { ...meta, nodes: meta.nodes.map((node) => (node.role === "terminal" ? { ...node, terminal_type: terminalTypeOf((terminal += 1)) } : node)) }
+}
+const scene = buildTwinScene({ venue: venueFixture(), meta: metaOf(), frame: null, selectedNodeId: null })
+
+/** The same place with terminals that stand still — cameras on their poles — and so no node that a view could follow on the move. */
+const stillScene = buildTwinScene({ venue: venueFixture(), meta: metaOf(() => "fixed_camera"), frame: null, selectedNodeId: null })
 
 let camera: CameraControls | null = null
 
 /** The viewport with the camera controls a page keeps, and what the page chose. */
-function Harness({ onSelect, coverage, onScene, scene: shown = scene, trafficFlowing }: { readonly onSelect?: (nodeId: string | null) => void; readonly coverage?: CoverageOverlaySpec | null; readonly onScene?: (made: TwinScene3D) => void; readonly scene?: TwinScene; readonly trafficFlowing?: boolean }): ReactElement {
+function Harness({
+  onSelect,
+  coverage,
+  onScene,
+  scene: shown = scene,
+  trafficFlowing,
+  pipDefault = false,
+  followNodeId,
+  followsScene,
+}: {
+  readonly onSelect?: (nodeId: string | null) => void
+  readonly coverage?: CoverageOverlaySpec | null
+  readonly onScene?: (made: TwinScene3D) => void
+  readonly scene?: TwinScene
+  readonly trafficFlowing?: boolean
+  /**
+   * What the page says of the small view before a person chooses: that it is open or closed, or
+   * `"scene"` where the page says nothing and the scene decides. A test that says nothing of it
+   * gets a closed one, so that each looks at one view.
+   */
+  readonly pipDefault?: boolean | "scene"
+  readonly followNodeId?: string | null
+  /** The page tells its camera which terminal of the scene to follow where nothing is chosen. */
+  readonly followsScene?: boolean
+}): ReactElement {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
-  const controls = useCameraControls(selectedNodeId)
+  const controls = useCameraControls(selectedNodeId, followsScene ? pickDefaultFollowNodeId(shown.nodes) : null)
   camera = controls
   return (
     <>
@@ -50,6 +80,8 @@ function Harness({ onSelect, coverage, onScene, scene: shown = scene, trafficFlo
         coverage={coverage}
         trafficFlowing={trafficFlowing}
         onScene={onScene}
+        pipDefaultOpen={pipDefault === "scene" ? undefined : pipDefault}
+        followNodeId={followNodeId}
       />
       <output aria-label="相机指令">{`${controls.order.preset}#${controls.order.serial}`}</output>
     </>
@@ -57,6 +89,24 @@ function Harness({ onSelect, coverage, onScene, scene: shown = scene, trafficFlo
 }
 
 const order = (): string => screen.getByRole("status", { name: "相机指令" }).textContent ?? ""
+
+/** The view that fills the viewport, and the small one in its corner, as each says what it shows. */
+const bigView = (): HTMLElement => {
+  const found = document.querySelector<HTMLElement>('[data-viewport-role="main"][data-view]')
+  if (found === null) {
+    throw new Error("no view fills the viewport")
+  }
+  return found
+}
+const smallView = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-viewport-role="inset"]')
+
+/** Presses a node on the view that fills the viewport, where it is drawn. */
+const press = (nodeId: string): void => {
+  const plan = within(bigView()).getByRole("application", { name: "场所平面图" })
+  const [x, y] = pixelOf(nodeId)
+  fireEvent.pointerDown(plan, { clientX: x, clientY: y, button: 0, pointerId: 1 })
+  fireEvent.pointerUp(plan, { clientX: x, clientY: y, button: 0, pointerId: 1 })
+}
 
 function pixelOf(nodeId: string): readonly [number, number] {
   const node = scene.nodes.find((candidate) => candidate.id === nodeId)
@@ -235,7 +285,8 @@ describe("the 3D viewport where WebGL is not to be had", () => {
   })
 
   it("shows a second, small view of the whole place, and swaps what the two views show", () => {
-    render(<Harness />)
+    // A place with nothing on the move: its small view has no node to follow, and shows the whole place.
+    render(<Harness scene={stillScene} />)
     expect(document.querySelectorAll('[data-viewport-role="inset"]')).toHaveLength(0)
 
     const viewOf = (role: "main" | "inset"): string =>
@@ -379,6 +430,320 @@ describe("the 3D viewport where WebGL is to be had", () => {
     expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl")
     // The corner view looks in from the place's south-west corner: north-east, 45 degrees round.
     await waitFor(() => expect(compass.textContent).toContain("45°"), { timeout: 6000 })
+  }, 20000)
+})
+
+describe("the small view that follows a walker, on the plan", () => {
+  it("stays closed from the start on the plan, though the scene has a pedestrian, and follows the first of them when a person opens it", () => {
+    render(<Harness pipDefault="scene" />)
+
+    // Where three dimensions are not to be had there is no camera to follow anything with, and a
+    // second plan beside the first would only repeat it: the small view waits to be asked for.
+    expect(smallView()).toBeNull()
+    expect(screen.getByRole("button", { name: "显示小窗" }).getAttribute("aria-pressed")).toBe("false")
+
+    fireEvent.click(screen.getByRole("button", { name: "显示小窗" }))
+
+    expect(smallView()?.getAttribute("data-view")).toBe("follow")
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
+    // Its caption names who it follows, and offers to swap it with the main view.
+    expect(smallView()?.textContent).toContain("ue-001 · 跟随")
+    // The main view stays the page's own view of the whole place.
+    expect(bigView().getAttribute("data-view")).toBe("overview")
+    expect(bigView().getAttribute("data-followed-node")).toBeNull()
+    expect(screen.getByRole("button", { name: "关闭小窗" }).getAttribute("aria-pressed")).toBe("true")
+  })
+
+  it("follows the first pedestrian before a car or a drone that the scene lists earlier", () => {
+    const walkersAndOthers = buildTwinScene({
+      venue: venueFixture(),
+      meta: metaOf((terminal) => ["vehicle", "uav", "pedestrian", "agv", "vehicle", "robot_dog"][terminal - 1] ?? "fixed"),
+      frame: null,
+      selectedNodeId: null,
+    })
+
+    // On the plan the small view is shown because the page says so.
+    render(<Harness pipDefault scene={walkersAndOthers} />)
+
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-003")
+  })
+
+  it("follows the first terminal that moves at all where the scene has no pedestrian", () => {
+    const movers = buildTwinScene({ venue: venueFixture(), meta: metaOf(() => "agv"), frame: null, selectedNodeId: null })
+
+    render(<Harness pipDefault scene={movers} />)
+
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
+  })
+
+  it("stays closed on a scene with no terminal that moves, and shows the whole place when a person opens it", () => {
+    render(<Harness pipDefault="scene" scene={stillScene} />)
+
+    expect(smallView()).toBeNull()
+    expect(screen.getByRole("button", { name: "显示小窗" }).getAttribute("aria-pressed")).toBe("false")
+
+    fireEvent.click(screen.getByRole("button", { name: "显示小窗" }))
+
+    expect(smallView()?.getAttribute("data-view")).toBe("overview")
+    expect(smallView()?.getAttribute("data-followed-node")).toBeNull()
+    expect(smallView()?.textContent).toContain("总览")
+  })
+
+  it("is kept closed by a page that says so, though the scene has a pedestrian", () => {
+    render(<Harness pipDefault={false} />)
+
+    expect(smallView()).toBeNull()
+
+    // A person may still open it, and it follows the walker.
+    fireEvent.click(screen.getByRole("button", { name: "显示小窗" }))
+
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
+  })
+
+  it("takes a page's word each time the page changes it, over what the scene would decide", () => {
+    const { rerender } = render(<Harness pipDefault="scene" scene={stillScene} />)
+    expect(smallView()).toBeNull()
+
+    // The page says to open it, on a scene where nothing moves.
+    rerender(<Harness pipDefault scene={stillScene} />)
+    expect(smallView()).not.toBeNull()
+    expect(smallView()?.getAttribute("data-view")).toBe("overview")
+
+    // The page says nothing again: the scene decides, and here that is to stay closed.
+    rerender(<Harness pipDefault="scene" scene={stillScene} />)
+    expect(smallView()).toBeNull()
+  })
+
+  it("follows the terminal a person chose in the main view, before the scene's own", () => {
+    render(<Harness pipDefault />)
+
+    press("ue-003")
+
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-003")
+    expect(smallView()?.textContent).toContain("ue-003 · 跟随")
+  })
+
+  it("follows the terminal a page names, where no person has chosen one", () => {
+    const { unmount } = render(<Harness pipDefault followNodeId="ue-005" />)
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-005")
+    unmount()
+
+    // A name that is no terminal of the scene, or none, leaves the choice to the scene.
+    render(<Harness pipDefault followNodeId="gnb-01" />)
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
+  })
+
+  it("swaps with the main view when its caption is pressed, and swaps back", () => {
+    render(<Harness pipDefault />)
+
+    fireEvent.click(screen.getByRole("button", { name: "交换主视角与小窗：ue-001 · 跟随" }))
+
+    // The main view now follows the walker, and the small one shows the whole place.
+    expect(bigView().getAttribute("data-view")).toBe("follow")
+    expect(bigView().getAttribute("data-followed-node")).toBe("ue-001")
+    expect(smallView()?.getAttribute("data-view")).toBe("overview")
+    expect(screen.getByRole("button", { name: "交换主视角与小窗：总览" })).toBeDefined()
+
+    fireEvent.click(screen.getByRole("button", { name: "交换主视角与小窗：总览" }))
+
+    expect(bigView().getAttribute("data-view")).toBe("overview")
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
+  })
+
+  it("swaps with the main view when the small view itself is pressed, where the press is not a drag of it", () => {
+    render(<Harness pipDefault />)
+    const small = smallView()
+    if (small === null) {
+      throw new Error("no small view")
+    }
+    const plan = within(small).getByRole("application", { name: "场所平面图" })
+
+    // Held down in the small view and let go a pixel or two away: a press on it.
+    fireEvent.pointerDown(plan, { clientX: 600, clientY: 40, button: 0, pointerId: 1 })
+    fireEvent.click(plan, { clientX: 601, clientY: 41 })
+
+    expect(bigView().getAttribute("data-view")).toBe("follow")
+    expect(smallView()?.getAttribute("data-view")).toBe("overview")
+
+    // Held down and moved across the small view: the view is turned or panned, and is not swapped.
+    fireEvent.pointerDown(plan, { clientX: 600, clientY: 40, button: 0, pointerId: 1 })
+    fireEvent.click(plan, { clientX: 640, clientY: 60 })
+
+    expect(bigView().getAttribute("data-view")).toBe("follow")
+    expect(smallView()?.getAttribute("data-view")).toBe("overview")
+  })
+
+  it("shows the whole place while the main view itself follows a node", () => {
+    render(<Harness pipDefault followsScene />)
+
+    // Asked to follow with nothing chosen, the page's camera follows the scene's own pedestrian.
+    // (The view's own button is named by its label; the small view's caption speaks of following too.)
+    fireEvent.click(screen.getByRole("button", { name: /^跟随/ }))
+
+    expect(camera?.followedNodeId).toBe("ue-001")
+    expect(order()).toMatch(/^follow#/)
+    expect(bigView().getAttribute("data-view")).toBe("follow")
+    expect(bigView().getAttribute("data-followed-node")).toBe("ue-001")
+    expect(smallView()?.getAttribute("data-view")).toBe("overview")
+    expect(smallView()?.textContent).toContain("总览")
+  })
+
+  it("is put away by its button, and brought back following the same walker", () => {
+    render(<Harness pipDefault />)
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭小窗" }))
+    expect(smallView()).toBeNull()
+    // The main view is left as it was.
+    expect(bigView().getAttribute("data-view")).toBe("overview")
+
+    fireEvent.click(screen.getByRole("button", { name: "显示小窗" }))
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
+  })
+
+  it("keeps the main view where the page's camera put it while the small view follows a walker", () => {
+    render(<Harness pipDefault />)
+
+    act(() => camera?.locate("ue-004"))
+
+    expect(bigView().getAttribute("data-view")).toBe("focus")
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
+  })
+})
+
+describe("the small view that follows a walker, in three dimensions", () => {
+  beforeEach(stubWebGL)
+
+  /** The viewport on a page, left once the browser has let its scene be drawn in three dimensions. */
+  const drawn = async (page: ReactElement): Promise<void> => {
+    render(page)
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+  }
+
+  it("is open from the start on a scene that has a pedestrian, and follows the first of them", async () => {
+    await drawn(<Harness pipDefault="scene" />)
+
+    expect(smallView()?.getAttribute("data-view")).toBe("follow")
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
+    // Its caption names who it follows, and offers to swap it with the main view.
+    expect(smallView()?.textContent).toContain("ue-001 · 跟随")
+    // The main view stays the page's own view of the whole place.
+    expect(bigView().getAttribute("data-view")).toBe("overview")
+    expect(bigView().getAttribute("data-followed-node")).toBeNull()
+    expect(screen.getByRole("button", { name: "关闭小窗" }).getAttribute("aria-pressed")).toBe("true")
+  })
+
+  it("stays closed from the start on a scene with no terminal that moves, and shows the whole place when a person opens it", async () => {
+    await drawn(<Harness pipDefault="scene" scene={stillScene} />)
+
+    expect(smallView()).toBeNull()
+    // One canvas, and so one context: nothing is drawn for a view that is not on screen.
+    expect(askedOf).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "显示小窗" }).getAttribute("aria-pressed")).toBe("false")
+
+    fireEvent.click(screen.getByRole("button", { name: "显示小窗" }))
+
+    await waitFor(() => expect(askedOf).toHaveLength(2))
+    expect(smallView()?.getAttribute("data-view")).toBe("overview")
+    expect(smallView()?.getAttribute("data-followed-node")).toBeNull()
+  })
+
+  it("is kept closed by a page that says so, though the scene has a pedestrian", async () => {
+    await drawn(<Harness pipDefault={false} />)
+
+    expect(smallView()).toBeNull()
+    expect(askedOf).toHaveLength(1)
+  })
+
+  it("is opened for a terminal a page names, where the scene has none that moves", async () => {
+    await drawn(<Harness pipDefault="scene" scene={stillScene} followNodeId="ue-002" />)
+
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-002")
+  })
+
+  it("is closed again by itself when the scene can no longer be drawn in three dimensions and the plan takes its place", async () => {
+    await drawn(<Harness pipDefault="scene" />)
+    expect(smallView()).not.toBeNull()
+
+    // The browser takes back the context of the view that fills the viewport.
+    const canvas = document.querySelector('[aria-label="三维场景视图"] canvas')
+    if (canvas === null) {
+      throw new Error("no canvas")
+    }
+    act(() => {
+      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }))
+    })
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("compat"))
+
+    // The small view was open only because the scene was drawn in three dimensions. It closes
+    // with that, and the plan stands alone; a person may still open a second one.
+    expect(smallView()).toBeNull()
+    expect(screen.getAllByRole("application", { name: "场所平面图" })).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "显示小窗" }))
+
+    expect(smallView()?.getAttribute("data-followed-node")).toBe("ue-001")
+  })
+
+  it("opens a graphics context for each canvas on screen: two while the small view is shown, and one when it is put away", async () => {
+    const scenesReleased = vi.spyOn(TwinScene3D.prototype, "dispose")
+    render(<Harness pipDefault="scene" />)
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+
+    // Two canvases, each with the context it asked for: no context was asked of anything else.
+    expect(document.querySelectorAll('[aria-label="三维场景视图"] canvas')).toHaveLength(2)
+    expect(askedOf).toHaveLength(2)
+    expect(new Set(askedOf).size).toBe(2)
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭小窗" }))
+
+    // The small view's canvas, its scene and its context are let go with it.
+    expect(document.querySelectorAll('[aria-label="三维场景视图"] canvas')).toHaveLength(1)
+    await waitFor(() => expect(contextsReleased).toBe(1))
+    expect(scenesReleased).toHaveBeenCalledTimes(1)
+    expect(askedOf[0]).toBe(document.querySelector('[aria-label="三维场景视图"] canvas'))
+
+    fireEvent.click(screen.getByRole("button", { name: "显示小窗" }))
+
+    await waitFor(() => expect(askedOf).toHaveLength(3))
+    expect(document.querySelectorAll('[aria-label="三维场景视图"] canvas')).toHaveLength(2)
+  })
+
+  it("follows the walker in the small view alone, and the compass reads the main view", async () => {
+    // What each scene the viewport makes is asked of, read at the scene's own door.
+    const flownTo = vi.spyOn(TwinScene3D.prototype, "flyToPreset")
+    const told = vi.fn()
+    render(<Harness pipDefault="scene" onScene={told} />)
+    const compass = screen.getByRole("status", { name: "指南针" })
+    await waitFor(() => expect(screen.getByRole("region", { name: "三维场景视图" }).getAttribute("data-mode")).toBe("webgl"))
+
+    // The view that fills the viewport is asked for the whole place and follows no one; the small
+    // view is asked to follow the pedestrian.
+    expect(flownTo).toHaveBeenCalledWith("overview", scene, null)
+    expect(flownTo).toHaveBeenCalledWith("follow", scene, "ue-001")
+    // A page that asks for the scene is told of the one that fills the viewport, once, and not of the small one's.
+    expect(told).toHaveBeenCalledTimes(1)
+    expect(told.mock.calls[0]?.[0]?.followedNodeId()).toBeNull()
+    const small = flownTo.mock.contexts.find((context): context is TwinScene3D => context instanceof TwinScene3D && context.followedNodeId() === "ue-001")
+    const walker = scene.nodes.find((node) => node.id === "ue-001")
+    if (small === undefined || walker === undefined) {
+      throw new Error("no small view following the pedestrian")
+    }
+    // Its camera comes to the walker, where it looks.
+    await waitFor(() => expect(small.pose().target[0]).toBeCloseTo(walker.position[0], 3), { timeout: 6000 })
+    expect(small.pose().target[1]).toBeCloseTo(walker.position[1], 3)
+
+    // The main view goes to the corner, north-east: the compass reads 45 degrees.
+    fireEvent.click(screen.getByRole("button", { name: /角落/ }))
+    await waitFor(() => expect(compass.textContent).toContain("45°"), { timeout: 6000 })
+
+    // Swapped: the main view is the one that follows the walker and looks north, and the compass
+    // reads that — not the 45 degrees of the corner view, which is now the small one. The whole
+    // reading is compared: "0°" is the end of "10°" and "20°" as well.
+    fireEvent.click(screen.getByRole("button", { name: "交换主视角与小窗：ue-001 · 跟随" }))
+    await waitFor(() => expect(compass.textContent).toMatch(/^0°$/), { timeout: 6000 })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(compass.textContent).toBe("0°")
+    expect(bigView().getAttribute("data-followed-node")).toBe("ue-001")
   }, 20000)
 })
 
