@@ -28,6 +28,7 @@ import json
 import logging
 import math
 import time
+import warnings
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import partial
@@ -38,6 +39,7 @@ import numpy as np
 import pytest
 from jsonschema import Draft202012Validator
 
+from wsim.adapters import adapter_for
 from wsim.compiler import load_preset_file
 from wsim.compute.backend import resolve_backend
 from wsim.compute.kernels.coupling import (
@@ -58,6 +60,8 @@ from wsim.compute.kernels.orbit_visibility import (
 )
 from wsim.compute.kernels.ray_aabb import AabbArrays, intersect_rays_aabbs
 from wsim.contracts import (
+    BindingMap,
+    DataAssetKind,
     EngineBackendKind,
     ExperimentSpec,
     JobKind,
@@ -2777,3 +2781,301 @@ def test_manage_gpu_host_lists_the_presets_registered_on_the_host(rig: Rig) -> N
     ]
     assert listed[0]["sha256"] == rig.service.list_presets()[0].sha256
     assert set(listed[0]) == {"preset_id", "version", "sha256"}
+
+
+# ---------------------------------------------------------------------------
+# Review round 1: a statistic that overflows, and the name of a dataset
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("spread", [0.0, 1e308])
+def test_a_sweep_whose_statistics_overflow_answers_with_null_and_not_an_internal_error(
+    rig: Rig, spread: float
+) -> None:
+    """A mean too large for the statistics taken over the trials leaves them infinite or not a
+    number. Each is written ``null``, as a number of an array is, and the answer is strict JSON:
+    no sweep is answered with an internal error for what its own statistics came to."""
+    for named in ({}, {"compute_backend": "numpy"}):
+        # The overflow is inside the kernel, in the statistics it takes over the trials, and
+        # NumPy says so; the warning is the platform's and is what this input is for.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            answer = _ok(
+                rig,
+                rig.owner,
+                "gpu_compute_kernel",
+                {
+                    "kernel": "monte_carlo",
+                    "mean_sinr_db": 1e308,
+                    "shadowing_std_db": spread,
+                    "num_trials": 8,
+                    "seed": 42,
+                    **named,
+                },
+            )
+        assert answer["mean_sinr_db"] is None
+        assert len(answer["sample_sinr_db"]) == 8
+        for name in ("p05_sinr_db", "p50_sinr_db", "p95_sinr_db", "outage_probability"):
+            assert answer[name] is None or math.isfinite(answer[name]), (name, answer[name])
+        assert answer["outage_probability"] is not None
+        assert 0.0 <= answer["outage_probability"] <= 1.0
+
+
+RA_CTC = "plugins_examples.ra_ctc_benchmark"
+
+#: Names that are no name of an archived curve asset: a path, a URL, text, a name with
+#: whitespace in it, a part missing, and a digest of the wrong length or case.
+NOT_A_DATASET = [
+    "/etc/passwd",
+    "file:///etc/passwd",
+    "http://host/curve",
+    "not-a-dataset",
+    "etc/passwd",
+    "curve\\1",
+    "..",
+    "a/../b",
+    "@1",
+    "curve@",
+    " curve@1",
+    "curve@1 ",
+    "curve @1",
+    "curve@1 2",
+    "",
+    "0" * 63,
+    "0" * 65,
+    "F" * 64,
+]
+
+
+@pytest.mark.parametrize("named", NOT_A_DATASET)
+@pytest.mark.parametrize("algorithm_id", [MC_FM, RA_CTC, VIRT_RT])
+def test_a_name_that_is_no_dataset_name_is_refused_whatever_the_algorithm(
+    rig: Rig, named: str, algorithm_id: str
+) -> None:
+    """A dataset is named by the digest of an archived curve asset or as ``<asset_id>@<version>``.
+    Anything else — a path, a URL, text — is refused with a 400 before any algorithm runs,
+    whether the algorithm reads a dataset or not, and whether one is run or several compared."""
+    for arguments in (
+        {"action": "run", "algorithm_id": algorithm_id, "inputs": {"dataset_uri": named}},
+        {
+            "action": "compare",
+            "algorithm_ids": [algorithm_id],
+            "inputs": {"dataset_uri": named},
+        },
+    ):
+        payload = _bad(rig, rig.owner, "algorithm_lab", arguments, "inputs")
+        assert payload["details"]["reason"] == "not_a_dataset_name"
+        assert payload["details"]["field"] == "dataset_uri"
+
+
+def test_a_dataset_digest_without_a_dataset_name_is_refused(rig: Rig) -> None:
+    """A digest is given for a dataset, so the dataset must be named: one digest alone is
+    refused with a 400, and no algorithm is run on it."""
+    for arguments in (
+        {"action": "run", "algorithm_id": MC_FM, "inputs": {"dataset_sha256": "0" * 64}},
+        {
+            "action": "compare",
+            "algorithm_ids": [MC_FM],
+            "inputs": {"dataset_sha256": "0" * 64},
+        },
+    ):
+        payload = _bad(rig, rig.owner, "algorithm_lab", arguments, "inputs")
+        assert payload["details"]["reason"] == "missing_argument"
+        assert payload["details"]["field"] == "dataset_uri"
+
+
+@dataclass(frozen=True)
+class Curve:
+    """An archived curve asset stored through the gateway by another user."""
+
+    asset_id: str
+    version: str
+    sha256: str
+
+    @property
+    def named(self) -> str:
+        return f"{self.asset_id}@{self.version}"
+
+
+@pytest.fixture(scope="module")
+def curve(rig: Rig, tmp_path_factory: pytest.TempPathFactory) -> Curve:
+    """An archived curve asset, the queue model of an ns-3 run as it exports it, ingested by
+    another user through the gateway's own door."""
+    rows = json.dumps(
+        [
+            {
+                "window_index": index,
+                "queue_depth_mb": round(1.0 + (index % 7) * 0.5, 3),
+                "throughput_mbps": round(12.0 - (index % 5) * 0.25, 3),
+            }
+            for index in range(311)
+        ]
+    ).encode()
+    raw = tmp_path_factory.mktemp("m4-t09-curve") / "ns3-queue.json"
+    raw.write_bytes(rows)
+    stored = rig.service.ingest_asset(
+        rig.other,
+        adapter_for(DataAssetKind.ARCHIVE_CURVE),
+        raw,
+        "m4-t09-ns3-queue",
+        "1",
+        BindingMap(),
+    )
+    return Curve(stored.asset_id, stored.version, stored.sha256)
+
+
+def _on_the_curve(algorithm_id: str, **named: str) -> dict[str, Any]:
+    inputs = {
+        "dataset_uri": f"{named.get('asset_id', 'm4-t09-ns3-queue')}@{named.get('version', '1')}"
+    }
+    return {
+        "action": "run",
+        "algorithm_id": algorithm_id,
+        "inputs": {
+            **inputs,
+            **{key: value for key, value in named.items() if key == "dataset_sha256"},
+        },
+    }
+
+
+def test_a_dataset_is_read_by_who_may_read_it_and_is_not_found_for_anybody_else(
+    rig: Rig, curve: Curve
+) -> None:
+    """The algorithm that compares its model with an archived curve reads the asset of the user
+    who may read it, by name or by digest. Another user's asset is not found for anybody else,
+    and an Administrator reads it."""
+    compared = _ok(rig, rig.other, "algorithm_lab", _on_the_curve(RA_CTC))["result"]
+    step = compared["pipeline"][2]
+    assert (step["step_id"], step["status"]) == ("compare_archive", "succeeded")
+    assert compared["provenance"] == "archive_curve"
+    plain = _ok(rig, rig.other, "algorithm_lab", {"action": "run", "algorithm_id": RA_CTC})[
+        "result"
+    ]
+    assert (plain["provenance"], plain["pipeline"][2]["status"]) == (
+        "demo_script_reference",
+        "skipped",
+    )
+
+    by_digest = {"action": "run", "algorithm_id": RA_CTC, "inputs": {"dataset_uri": curve.sha256}}
+    named_by_digest = _ok(rig, rig.other, "algorithm_lab", by_digest)["result"]
+    # The same curves read by digest give the same measurements. Only the name echoed back, the
+    # time each step took and the input digest of the step that reads the dataset differ.
+    assert named_by_digest["provenance"] == "archive_curve"
+    assert named_by_digest["metrics"] == compared["metrics"]
+    assert named_by_digest["input"]["dataset_uri"] == curve.sha256
+    not_found: list[dict[str, Any]] = [
+        _on_the_curve(RA_CTC),
+        by_digest,
+        {
+            "action": "compare",
+            "algorithm_ids": [RA_CTC],
+            "inputs": {"dataset_uri": curve.named},
+        },
+    ]
+    for arguments in not_found:
+        refused = _refused(rig, rig.owner, "algorithm_lab", NOT_FOUND, 404, arguments)
+        assert refused["message"] == (
+            f"no archived curve asset is named {arguments['inputs']['dataset_uri']!r}"
+        )
+    assert _untimed(_ok(rig, rig.admin, "algorithm_lab", _on_the_curve(RA_CTC))["result"]) == (
+        _untimed(compared)
+    )
+
+
+@pytest.mark.parametrize("algorithm_id", [MC_FM, RA_CTC, VIRT_RT])
+def test_another_users_asset_is_not_found_whatever_the_algorithm(
+    rig: Rig, curve: Curve, algorithm_id: str
+) -> None:
+    """An algorithm that reads no dataset does not look at the name of one, and ran on the name of
+    another user's asset. The asset is looked for before any algorithm runs, and is not found for
+    anybody but its owner and an Administrator, on either action."""
+    not_found: list[dict[str, Any]] = [
+        {"action": "run", "algorithm_id": algorithm_id, "inputs": {"dataset_uri": curve.named}},
+        {"action": "run", "algorithm_id": algorithm_id, "inputs": {"dataset_uri": curve.sha256}},
+        {
+            "action": "compare",
+            "algorithm_ids": [algorithm_id],
+            "inputs": {"dataset_uri": curve.named},
+        },
+    ]
+    for arguments in not_found:
+        refused = _refused(rig, rig.owner, "algorithm_lab", NOT_FOUND, 404, arguments)
+        assert refused["details"] == {
+            "dataset_uri": arguments["inputs"]["dataset_uri"],
+            "reason": "unknown_dataset",
+        }
+    assert (
+        _ok(
+            rig,
+            rig.other,
+            "algorithm_lab",
+            {"action": "run", "algorithm_id": algorithm_id, "inputs": {"dataset_uri": curve.named}},
+        )["result"]["algorithm_id"]
+        == algorithm_id
+    )
+
+
+@pytest.mark.parametrize("named", ["m4-t09-nothing@1", "0" * 64])
+@pytest.mark.parametrize("algorithm_id", [MC_FM, RA_CTC, VIRT_RT])
+def test_a_well_shaped_name_of_no_asset_is_not_found_whatever_the_algorithm(
+    rig: Rig, algorithm_id: str, named: str
+) -> None:
+    """A name that is shaped like a dataset's but names no asset the caller may read is not found,
+    in the same words for every algorithm."""
+    refused = _refused(
+        rig,
+        rig.owner,
+        "algorithm_lab",
+        NOT_FOUND,
+        404,
+        {"action": "run", "algorithm_id": algorithm_id, "inputs": {"dataset_uri": named}},
+    )
+    assert refused["message"] == f"no archived curve asset is named {named!r}"
+
+
+def test_a_digest_that_is_not_the_one_of_the_asset_is_refused_with_a_400_and_never_a_500(
+    rig: Rig, curve: Curve
+) -> None:
+    """A dataset named by its asset and version, with a digest that is not the one the asset was
+    registered with, is the caller's mistake: it is refused with a 400 on either action, where
+    the platform's own refusal of it carries the status of an internal error."""
+    wrong = "0" * 64
+    for arguments in (
+        _on_the_curve(RA_CTC, dataset_sha256=wrong),
+        {
+            "action": "compare",
+            "algorithm_ids": [RA_CTC],
+            "inputs": {"dataset_uri": curve.named, "dataset_sha256": wrong},
+        },
+    ):
+        payload = _bad(rig, rig.other, "algorithm_lab", arguments, "inputs")
+        assert payload["details"]["reason"] == "digest_mismatch"
+        assert payload["details"]["field"] == "dataset_sha256"
+    # The digest the asset was registered with is accepted, as giving it is optional.
+    _ok(rig, rig.other, "algorithm_lab", _on_the_curve(RA_CTC, dataset_sha256=curve.sha256))
+
+
+def test_a_venue_of_another_user_is_not_found_as_what_an_algorithm_runs_on(
+    rig: Rig, fields: Fields
+) -> None:
+    """An algorithm runs on the data of a venue the caller may read; a venue of anybody else's
+    is not found, on either action."""
+    for arguments in (
+        {"action": "run", "algorithm_id": MC_FM, "inputs": {"venue_id": "other-lab"}},
+        {"action": "compare", "algorithm_ids": [MC_FM], "inputs": {"venue_id": "other-lab"}},
+    ):
+        _refused(rig, rig.owner, "algorithm_lab", NOT_FOUND, 404, arguments)
+    own = _ok(
+        rig,
+        rig.other,
+        "algorithm_lab",
+        {"action": "run", "algorithm_id": MC_FM, "inputs": {"venue_id": "other-lab"}},
+    )["result"]
+    assert own["input"]["venue_id"] == "other-lab"
+    public = _ok(
+        rig,
+        rig.owner,
+        "algorithm_lab",
+        {"action": "run", "algorithm_id": MC_FM, "inputs": {"venue_id": "campus-small"}},
+    )["result"]
+    assert public["input"]["venue_id"] == "campus-small"

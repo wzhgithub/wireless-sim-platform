@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 from collections.abc import Callable, Iterator, Sequence
 from enum import Enum
 from itertools import chain
@@ -94,6 +95,7 @@ from wsim.contracts import (
     ResourceNotFoundError,
     SchedulerControlPatch,
     SchemaValidationError,
+    WsimError,
 )
 from wsim.contracts.errors import EngineUnavailableError
 from wsim.contracts.twin import AlgorithmBenchmarkInput, StationRecommendationRequest
@@ -248,6 +250,12 @@ MAX_ANSWER_VALUES = 2000
 #: The most stations a coverage grid is heard from. The kernel holds several values for every
 #: point and every station while it computes, and the answer names a station by its index.
 MAX_STATIONS = 200
+
+#: The digest of an archived curve asset, as a dataset is named by one: sixty-four hexadecimal
+#: digits in lower case, which is the only form the platform reads a digest in.
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+#: What may not be inside the name of an asset or of a version: a path or an address is no name.
+_NOT_IN_A_NAME = ("/", "\\", "..", "://")
 
 _DEFAULT_TRIALS = 1024
 _DEFAULT_SEED = 42
@@ -757,20 +765,25 @@ def _fits(
     )
 
 
-def _listed(array: Any) -> Any:
-    """An array as JSON carries it: lists nested as the array's axes.
+def _listed(value: Any) -> Any:
+    """A number or an array of a kernel's answer as JSON carries it: an array as lists nested as
+    its axes.
 
     A number that is NaN or infinite is written ``null``, since JSON has no other way to write
-    no number. A kernel writes one where a segment misses a box and where no band is shared,
-    and nowhere else unless its inputs overflow a float.
+    no number, whether it stands alone or inside an array. A kernel writes one where a segment
+    misses a box and where no band is shared. Inputs that overflow a float make more of them: a
+    sweep taken about a mean too large leaves its own statistics infinite or not a number, and
+    a statistic is written ``null`` as an entry of an array is.
     """
-    if not isinstance(array, np.ndarray):
-        return array
-    if array.dtype.kind == "f" and not bool(np.isfinite(array).all()):
-        kept: Any = array.astype(object)
-        kept[~np.isfinite(array)] = None
+    if isinstance(value, (float, np.floating)) and not math.isfinite(float(value)):
+        return None
+    if not isinstance(value, np.ndarray):
+        return value
+    if value.dtype.kind == "f" and not bool(np.isfinite(value).all()):
+        kept: Any = value.astype(object)
+        kept[~np.isfinite(value)] = None
         return kept.tolist()
-    return array.tolist()
+    return value.tolist()
 
 
 def _document(result: Any) -> dict[str, Any]:
@@ -1068,7 +1081,101 @@ def _benchmark_input(args: dict[str, Any]) -> AlgorithmBenchmarkInput:
             field="seed",
             maximum=_MAX_INT64,
         )
+    _dataset_named(inputs)
     return inputs
+
+
+def _is_a_name(text: str) -> bool:
+    """Whether ``text`` can be the name of an asset or of a version: not empty, and holding no
+    whitespace, no slash or backslash, no ``..`` and no ``://``."""
+    if not text or any(character.isspace() for character in text):
+        return False
+    return not any(part in text for part in _NOT_IN_A_NAME)
+
+
+def _dataset_named(inputs: AlgorithmBenchmarkInput) -> None:
+    """Refuse a dataset named by what is no name of one, and a digest given for no dataset.
+
+    A dataset is named by the digest of an archived curve asset or as ``<asset_id>@<version>``.
+    The platform reads the name only where an algorithm sets its model beside an archived curve,
+    answers a name of another shape with the status of an internal error, and does not so much
+    as look at it for an algorithm that reads no dataset. The name is judged here, before any
+    algorithm runs, so that the same name is not refused for one algorithm and silently taken
+    for another.
+    """
+    named, digest = inputs.dataset_uri, inputs.dataset_sha256
+    if named is None:
+        if digest is not None:
+            raise _refusal(
+                "inputs",
+                "names the digest of a dataset and names no dataset",
+                reason="missing_argument",
+                field="dataset_uri",
+            )
+        return
+    if _DIGEST.fullmatch(named):
+        return
+    asset_id, at, version = named.partition("@")
+    if not at or not _is_a_name(asset_id) or not _is_a_name(version):
+        raise _refusal(
+            "inputs",
+            f"names a dataset as {named!r}, which is neither the digest of an archived curve"
+            " asset nor <asset_id>@<version>",
+            reason="not_a_dataset_name",
+            field="dataset_uri",
+        )
+
+
+def _dataset_of_the_caller(ctx: McpContext, inputs: AlgorithmBenchmarkInput) -> None:
+    """Refuse with a 404 unless the archived curve asset the dataset names is one the caller may
+    read.
+
+    The platform looks for the asset only where an algorithm sets its model beside an archived
+    curve, so an algorithm that reads no dataset runs on the name of an asset that is unknown or
+    another user's. The asset is looked for here among those the caller may see, before any
+    algorithm runs, and is not found in the words the platform uses: a name is answered the same
+    way whatever the algorithm, and an asset of anybody else's is not told from an unknown one.
+    """
+    named = inputs.dataset_uri
+    if named is None:
+        return
+    visible = _service(ctx).list_assets(ctx.actor)
+    if "@" in named:
+        asset_id, _, version = named.partition("@")
+        found = any(record.asset_id == asset_id and record.version == version for record in visible)
+    else:
+        # As the platform reads it: where a digest is given beside the name, that is the one.
+        digest = inputs.dataset_sha256 or named
+        found = any(record.sha256 == digest for record in visible)
+    if not found:
+        raise ResourceNotFoundError(
+            f"no archived curve asset is named {named!r}",
+            details={"dataset_uri": named, "reason": "unknown_dataset"},
+        )
+
+
+def _benchmarked(compute: Callable[[], Any]) -> Any:
+    """What ``compute`` answers, with one refusal of the platform answered as the caller's.
+
+    A dataset named by its asset and version, together with a digest that is not the one the
+    asset was registered with, is refused by the platform under the code of an internal error
+    (500), although nothing is wrong but the request. It is answered here as a 400 that names
+    the argument, and nothing else the platform raises is touched.
+    """
+    try:
+        return compute()
+    except WsimError as error:
+        if error.details.get("reason") == "digest_mismatch" and "dataset_uri" in error.details:
+            raise _refusal(
+                "inputs",
+                "names the digest of an archived curve asset that is not the one the asset"
+                " was registered with",
+                reason="digest_mismatch",
+                field="dataset_sha256",
+                dataset_uri=error.details.get("dataset_uri"),
+                sha256=error.details.get("sha256"),
+            ) from error
+        raise
 
 
 def _algorithm_lab(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1081,22 +1188,23 @@ def _algorithm_lab(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
         return {"algorithms": [_dump(summary) for summary in analyses.algorithms_list()]}
     params = _object(args, "params") or {}
     if action == "run":
+        algorithm_id = _required_text(args, "algorithm_id")
+        inputs = _benchmark_input(args)
+        _dataset_of_the_caller(ctx, inputs)
         return {
             "result": _dump(
-                analyses.run_algorithm(
-                    ctx.actor, _required_text(args, "algorithm_id"), _benchmark_input(args), params
+                _benchmarked(
+                    lambda: analyses.run_algorithm(ctx.actor, algorithm_id, inputs, params)
                 )
             )
         }
     algorithm_ids = _names(args, "algorithm_ids")
-    return {
-        "results": [
-            _dump(result)
-            for result in analyses.compare_algorithms(
-                ctx.actor, algorithm_ids, _benchmark_input(args), params
-            )
-        ]
-    }
+    inputs = _benchmark_input(args)
+    _dataset_of_the_caller(ctx, inputs)
+    compared = _benchmarked(
+        lambda: analyses.compare_algorithms(ctx.actor, algorithm_ids, inputs, params)
+    )
+    return {"results": [_dump(result) for result in compared]}
 
 
 def _operation(args: dict[str, Any], kernel: str) -> str | None:
@@ -2024,7 +2132,8 @@ def register_exec_gpu_tools(server: McpServer) -> None:
                         "What the algorithms are run on, as the platform's AlgorithmBenchmarkInput:"
                         " run_id of a finished run; venue_id of a Twin Venue; dataset_uri and"
                         " dataset_sha256 of an archived curve asset, named as <asset_id>@<version> "
-                        "or by its digest and never by a path; and seed, a whole number from 0 to"
+                        "or by its digest and never by a path, the digest given only beside the"
+                        " name; and seed, a whole number from 0 to"
                         " 9223372036854775807 that the algorithm's random stream is drawn from."
                         " Left out, an algorithm runs on its own modelled data.",
                     ),
