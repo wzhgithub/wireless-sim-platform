@@ -446,6 +446,42 @@ def test_a_terminal_is_typed_by_whether_it_stands_still_walks_or_drives() -> Non
     assert driving == Counter({"vehicle": 2, "base_station": 3})
 
 
+#: The pace a route is taken at above which a terminal that walks it is a vehicle.
+VEHICLE_ABOVE_MPS = 3.0
+
+
+@pytest.mark.parametrize("template", SUPPORTED_TEMPLATES)
+@pytest.mark.parametrize(
+    ("speed_mps", "terminal_type"),
+    [(1.2, "pedestrian"), (3.0, "pedestrian"), (3.01, "vehicle"), (40.0, "vehicle")],
+    ids=["walking", "at-three", "just-above-three", "driving"],
+)
+def test_a_terminal_that_walks_a_route_is_a_vehicle_only_above_three_metres_a_second(
+    template: TemplateName, speed_mps: float, terminal_type: str
+) -> None:
+    """A terminal that walks a route is a ``pedestrian`` at 3 m/s and below and a ``vehicle`` above
+    it, whatever the template of the scene: the corridor of a scene of handover does not make its
+    walkers vehicles when its route is taken at a walking pace, and a campus does not keep them
+    pedestrians when its route is driven. The type is read from the speed of the route the terminal
+    walks, which is the speed its own mobility moves it at."""
+    road = VenueRoute(
+        route_id="road",
+        waypoints_m=((6.0, 20.0, 0.0), (54.0, 20.0, 0.0)),
+        default_speed_mps=speed_mps,
+    )
+    spec = assembled(office(routes=(road,)), template, num_terminals=2).scenario
+    walkers = [
+        node for node in spec.nodes.values() if node.metadata["terminal_type"] != "base_station"
+    ]
+
+    assert len(walkers) == 2
+    for node in walkers:
+        assert node.metadata["terminal_type"] == terminal_type, (template, speed_mps)
+        assert node.metadata["route_id"] == "road"
+        assert float(node.metadata["speed_mps"]) == speed_mps
+        assert spec.node_profiles[node.profile_id].mobility.params["speed_mps"] == speed_mps
+
+
 # -- 3. A scene on the uplink a station grants --
 
 

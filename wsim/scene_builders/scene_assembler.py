@@ -37,7 +37,7 @@ gateway nearest to where it stands at the start.
 
 Every node says what kind of node it is in ``metadata["terminal_type"]``: a gateway is a
 ``base_station``, a terminal that stands still is ``fixed``, and one that walks a route is a
-``pedestrian`` or, in a scene of handover along a road, a ``vehicle``.
+``vehicle`` where the route is taken at more than 3 m/s and a ``pedestrian`` otherwise.
 
 A terminal that walks a route follows ``mob.waypoints.v1``. Its ``position_m`` is where it sets
 out on the route, or the nearest clear place to it where a body stands on the route there, and
@@ -134,6 +134,9 @@ _FRAME_SLOTS = 10
 #: caller names another number.
 _SLOT_S = 0.001
 _TOTAL_PRBS = 50
+#: The speed a route is taken at, in metres a second, above which a terminal that walks it is a
+#: ``vehicle``; at it and below, a ``pedestrian``.
+_VEHICLE_ABOVE_MPS = 3.0
 #: How far the ground a layout uses lies from the bounds of a venue, as a share of each side.
 _INSET = 0.1
 #: The search for a clear place looks out from a covered point in this many rings, each a
@@ -170,14 +173,12 @@ class _Template:
     terminal_dbm: float
     gateway_lift_m: float
     terminal_lift_m: float
-    walker: str
-    """What a terminal that walks a route is called in the metadata of its node."""
 
 
 _TEMPLATES: Mapping[TemplateName, _Template] = {
-    "campus_grid": _Template(4, 6, 3.0, 30.0, 20.0, 15.0, 1.5, "pedestrian"),
-    "indoor_office": _Template(3, 4, 3.5, 20.0, 15.0, 3.0, 1.2, "pedestrian"),
-    "corridor_handover": _Template(3, 2, 2.8, 27.0, 20.0, 15.0, 1.5, "vehicle"),
+    "campus_grid": _Template(4, 6, 3.0, 30.0, 20.0, 15.0, 1.5),
+    "indoor_office": _Template(3, 4, 3.5, 20.0, 15.0, 3.0, 1.2),
+    "corridor_handover": _Template(3, 2, 2.8, 27.0, 20.0, 15.0, 1.5),
 }
 
 
@@ -948,8 +949,12 @@ def assemble_scene(
                     ),
                     interfaces=(terminal_radio,),
                 )
+                # The type follows the speed of the route the terminal walks, which is the speed
+                # its own mobility moves it at, and not the template of the scene.
                 metadata = {
-                    "terminal_type": layout.walker,
+                    "terminal_type": (
+                        "vehicle" if route.default_speed_mps > _VEHICLE_ABOVE_MPS else "pedestrian"
+                    ),
                     "route_id": route.route_id,
                     "speed_mps": str(route.default_speed_mps),
                 }
