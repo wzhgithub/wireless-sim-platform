@@ -6,9 +6,15 @@
  *
  * Every control is reached by its name, so that the keyboard and a test take the same way as a
  * pointer.
+ *
+ * The controls are drawn as the reference page draws its own, on the console's own values
+ * (ADR-0014): pills of glass — the panel's white, nine parts solid, blurred through to the scene
+ * under them, set off by a hairline and a soft shadow — each gathered where it does its work. The
+ * compass stands at the top left and the named views under it, so that the top right is left to
+ * the small view; the tools that work the view stand at the bottom right.
  */
 
-import { Compass, Maximize, Minimize, Minus, PictureInPicture2, Plus, RotateCcw, ArrowLeftRight } from "lucide-react"
+import { ArrowLeftRight, Compass, Maximize, Minimize, Minus, PictureInPicture2, Plus, RotateCcw } from "lucide-react"
 import type { ReactElement } from "react"
 import { cn } from "../../lib/utils"
 import { Button, CheckField } from "../../ui/kit"
@@ -32,7 +38,13 @@ export interface ViewportHUDProps {
   readonly className?: string
 }
 
-/** The controls that work a viewport, laid over its top-right corner and the compass over its top-left. */
+/** A pill of glass over the scene: nearly white, blurred through to what is under it, with corners of 11px. */
+const GLASS = "rounded-tile border border-card/75 bg-card/95 p-1 shadow-tile backdrop-blur-[9px]"
+
+/** A control in a pill of glass: 32px high, with corners of 7px, as the reference page's own. */
+const GLASS_BUTTON = "rounded-tag text-[13px] text-foreground hover:bg-accent hover:text-accent-foreground"
+
+/** The controls that work a viewport. */
 export function ViewportHUD({
   azimuthDeg,
   compat,
@@ -51,7 +63,7 @@ export function ViewportHUD({
     <>
       <output
         aria-label="指南针"
-        className="pointer-events-none absolute top-2 left-3 flex items-center gap-1.5 rounded-md bg-card/85 px-2 py-1 text-xs leading-5 text-muted-foreground"
+        className="pointer-events-none absolute left-3 top-3 flex items-center gap-1.5 rounded-tile border border-card/75 bg-card/95 px-2.5 py-1 text-xs leading-5 text-foreground shadow-tile backdrop-blur-[9px]"
       >
         <Compass aria-hidden="true" className="size-4" style={{ transform: `rotate(${-azimuthDeg}deg)` }} />
         {Math.round(azimuthDeg)}°
@@ -60,23 +72,29 @@ export function ViewportHUD({
         role="toolbar"
         aria-label="视图控制"
         aria-orientation="vertical"
-        className={cn("absolute top-2 right-2 flex flex-col items-end gap-2", className)}
+        className={cn("absolute left-3 top-12 flex flex-col gap-0.5", GLASS, className)}
       >
-        <div className="flex flex-col gap-1 rounded-lg border border-border bg-card/90 p-1 shadow-card">
-          {CAMERA_PRESETS.map((preset) => (
-            <Button
-              key={preset.id}
-              variant="ghost"
-              size="sm"
-              className="justify-start"
-              onClick={() => onPreset(preset.id)}
-            >
-              {preset.label}
-              {preset.key !== "" && <kbd className="ml-1 font-mono text-[11px] leading-4 text-muted-foreground">{preset.key}</kbd>}
+        {CAMERA_PRESETS.map((preset) => (
+          <Button key={preset.id} variant="ghost" size="sm" className={cn("justify-start", GLASS_BUTTON)} onClick={() => onPreset(preset.id)}>
+            {preset.label}
+            {preset.key !== "" && <kbd className="ml-1 font-mono text-[11px] leading-4 text-muted-foreground">{preset.key}</kbd>}
+          </Button>
+        ))}
+      </div>
+      <div role="toolbar" aria-label="视图工具" aria-orientation="vertical" className="absolute bottom-10 right-3 flex flex-col items-end gap-2">
+        <div className={cn("flex items-center gap-0.5", GLASS)}>
+          <Button variant="ghost" size="sm" aria-pressed={pipShown} className={GLASS_BUTTON} onClick={onTogglePip}>
+            <PictureInPicture2 />
+            {pipShown ? "关闭小窗" : "显示小窗"}
+          </Button>
+          {pipShown && (
+            <Button variant="ghost" size="sm" className={GLASS_BUTTON} onClick={onSwapPip}>
+              <ArrowLeftRight />
+              主视角与小窗互换
             </Button>
-          ))}
+          )}
         </div>
-        <div className="flex gap-1 rounded-lg border border-border bg-card/90 p-1 shadow-card">
+        <div className={cn("flex items-center gap-0.5", GLASS)}>
           <Button variant="ghost" size="icon-sm" aria-label="放大" onClick={() => onZoom(1.25)}>
             <Plus />
           </Button>
@@ -96,24 +114,7 @@ export function ViewportHUD({
             {fullscreen ? <Minimize /> : <Maximize />}
           </Button>
         </div>
-        <div className="flex gap-1 rounded-lg border border-border bg-card/90 p-1 shadow-card">
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-pressed={pipShown}
-            onClick={onTogglePip}
-          >
-            <PictureInPicture2 />
-            {pipShown ? "关闭小窗" : "显示小窗"}
-          </Button>
-          {pipShown && (
-            <Button variant="ghost" size="sm" onClick={onSwapPip}>
-              <ArrowLeftRight />
-              主视角与小窗互换
-            </Button>
-          )}
-        </div>
-        <div className="rounded-lg border border-border bg-card/90 p-2 shadow-card">
+        <div className={cn("px-2.5 py-2", GLASS)}>
           <CheckField label="二维兼容模式" checked={compat} onChange={onToggleCompat} />
         </div>
       </div>

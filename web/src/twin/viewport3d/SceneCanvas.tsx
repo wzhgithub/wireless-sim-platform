@@ -26,7 +26,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react"
 import type { ReactElement } from "react"
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js"
-import { ACESFilmicToneMapping, PCFShadowMap, SRGBColorSpace, TOUCH, WebGLRenderer } from "three"
+import { ACESFilmicToneMapping, PCFShadowMap, SRGBColorSpace, TOUCH, Vector3, WebGLRenderer } from "three"
 import type { CameraRequest } from "../shared/cameraPresets"
 import type { CoverageOverlaySpec } from "./coverageOverlay"
 import { reachOf } from "./cameraRig"
@@ -66,6 +66,9 @@ export interface SceneCanvasProps {
 
 /** How far the pointer must move before a press is a turn of the camera and not a click. */
 const CLICK_TOLERANCE_PX = 4
+
+/** Two points less than a millimetre apart are the same point: the control's arithmetic leaves a rounding in it. */
+const SAME_POINT_M2 = 1e-6
 
 /** The sharpest the canvas is drawn, in device pixels to a CSS pixel. */
 export const MOST_PIXEL_RATIO = 2
@@ -125,6 +128,12 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
     }
   }, [rig, scene, selectedNodeId])
 
+  // A view is taken each time it is asked for, and again whenever what it names changes — its
+  // preset, the node it comes close to or follows, or its number — and not by the number alone.
+  // A canvas is handed the other view's request when the two views change hands, and that request
+  // may carry a number this canvas has already answered.
+  const orderedPreset = order.preset
+  const orderedNode = order.nodeId
   const orderedSerial = order.serial
   useEffect(() => {
     if (rig === null) {
@@ -140,7 +149,7 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
     }
     // A view is taken when it is asked for; what follows is no concern of this effect.
     frameRequest.current()
-  }, [rig, orderedSerial])
+  }, [rig, orderedPreset, orderedNode, orderedSerial])
 
   const followed = followedNodeId
   useEffect(() => {
@@ -289,26 +298,52 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
     // True while the loop itself asks the control to settle, so that the control's own
     // announcement of that change is not taken for a person's.
     let settling = false
+    // Where the scene itself last put the camera. The camera found anywhere else was taken
+    // there by the control, for a person.
+    const whereScenePutIt = new Vector3()
+    // Whether the control moved the camera on its own since the frame before. The control applies
+    // what a person does to it at once — a drag, a pan, a notch of the wheel — and announces it;
+    // this is that announcement, kept for the frame that follows. It is not read from the
+    // camera's place alone: the scene may have moved the camera as well in the same gap.
+    let movedByControl = false
     // The compass reads the whole degrees; it is told only when what it reads changes.
     let lastBearing = Number.NaN
     const tick = (now: number): void => {
       running = false
       const seconds = previous === null ? 0 : Math.min(0.1, Math.max(0, (now - previous) / 1000))
       previous = now
+      // The person has had hold of the camera since the frame before. The scene is told first,
+      // before it moves the camera on: otherwise a flight still on its way, or a camera that
+      // follows a node from behind, would take the camera back from the person in this very
+      // frame. A turn or a zoom moves the camera and not the point it looks at, so that point is
+      // still the scene's own — which may have moved on since the control was last told of it.
+      if (movedByControl) {
+        movedByControl = false
+        if (drawn.takeCameraMoved()) {
+          control.target.copy(drawn.targetWorld())
+        }
+        drawn.adoptCamera(drawn.camera.position, control.target)
+        whereScenePutIt.copy(drawn.camera.position)
+      }
       drawn.advance(seconds)
-      // The scene moved the camera: the control keeps to where the scene is looking.
+      // The scene moved the camera: the control keeps to where the scene is looking, and where it
+      // now stands is taken as the scene's own place for it.
       if (drawn.takeCameraMoved()) {
         control.target.copy(drawn.targetWorld())
+        whereScenePutIt.copy(drawn.camera.position)
       }
       control.maxDistance = drawn.reachMetres() * 3
       settling = true
       const moving = control.update()
       settling = false
-      // A millimetre apart is the same point: the control's arithmetic leaves a rounding in it.
-      if (control.target.distanceToSquared(drawn.targetWorld()) > 1e-6) {
-        // The person panned: the scene takes up the view the control reached, and keeps what it
-        // looks at inside the place.
+      if (drawn.camera.position.distanceToSquared(whereScenePutIt) > SAME_POINT_M2 || control.target.distanceToSquared(drawn.targetWorld()) > SAME_POINT_M2) {
+        // The rest of a turn the person began is applied by the control inside this frame, where
+        // its announcement is the loop's own. The scene takes up the view the control reached,
+        // keeps what it looks at inside the place, and lets go of its own view: a flight still on
+        // its way, or a camera that follows a node from behind, does not take the camera back
+        // from the person on the next frame.
         drawn.adoptCamera(drawn.camera.position, control.target)
+        whereScenePutIt.copy(drawn.camera.position)
       }
       drawn.focusShadows()
       if (drawn.takeShadowDirty()) {
@@ -351,12 +386,16 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
       }
     }
     frameRequest.current = requestFrame
-    // The control announces each change a person makes to it: a turn, a pan or a zoom draws a frame.
-    control.addEventListener("change", () => {
+    // The control announces each change made to it. One announced outside the loop's own settling
+    // is the control's own doing, between frames: a person's drag, pan or notch of the wheel. It
+    // draws a frame, in which the scene is told that the camera is no longer where it put it.
+    const onChanged = (): void => {
       if (!settling) {
+        movedByControl = true
         requestFrame()
       }
-    })
+    }
+    control.addEventListener("change", onChanged)
     requestFrame()
 
     return () => {
@@ -372,7 +411,7 @@ export const SceneCanvas = forwardRef<SceneCanvasHandle, SceneCanvasProps>(funct
       element.removeEventListener("pointerup", onPointerUp)
       element.removeEventListener("pointermove", readOut)
       element.removeEventListener("pointerleave", onPointerLeave)
-      control.removeEventListener("change", requestFrame)
+      control.removeEventListener("change", onChanged)
       control.dispose()
       // Everything the canvas held is let go: the scene, the renderer, and the graphics context
       // the renderer opened for the canvas, which the browser may then give to another.

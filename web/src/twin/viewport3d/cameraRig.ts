@@ -147,8 +147,106 @@ function followDistance(bounds: SceneBounds): number {
 }
 
 /** The pose that looks at one node from behind and above it, with the place's north away from the camera. */
-export function followPose(node: Vec3, bounds: SceneBounds): CameraPose {
+function followPoseBehind(node: Vec3, bounds: SceneBounds): CameraPose {
   return poseFrom(clampTarget(bounds, node), followDistance(bounds), [0, -0.8, 0.6], bounds.minZ)
+}
+
+/**
+ * How a camera stands about the one node it looks at. The camera, the node and the point looked
+ * at lie on one line across the ground, along the compass bearing {@link TrailingStance.bearingDeg};
+ * heights are measured from where the node is reported, which for a terminal is the height of its
+ * antenna — a walker's phone, a car's roof.
+ */
+export interface TrailingStance {
+  /** Which way the camera looks, in degrees clockwise from the place's north; it stands behind the node on that line. */
+  readonly bearingDeg: number
+  /** How far behind the node the camera stands, across the ground. */
+  readonly behindM: number
+  /** How far over the node's reported place the camera is. */
+  readonly overM: number
+  /** How far ahead of the node the point looked at is, across the ground; nothing where the camera looks at the node itself. */
+  readonly aheadM: number
+  /** How far over the node's reported place the point looked at is. */
+  readonly liftM: number
+}
+
+/** How far a chase camera stands from the node it follows, as the reference page's walk camera stands from its walker. */
+export const CHASE_DISTANCE_M = 6
+
+/** How far the chase camera's line of sight falls from the horizon towards the walker's torso: about eleven degrees. */
+const CHASE_FALL_RAD = 0.194
+
+/** How far ahead of the node the chase camera looks, so that the walker stands a little below the middle of the view and the way onward fills the rest. */
+const CHASE_AHEAD_M = 1.5
+
+/** How far a walker's phone — where the node is reported — is held over the torso. */
+const PHONE_OVER_TORSO_M = 0.5
+
+const toRadians = (degrees: number): number => (degrees * Math.PI) / 180
+
+/**
+ * The pose of a camera that stands `behindM` behind a node on the bearing it looks along, `overM`
+ * over where the node is reported, and looks at a point `aheadM` ahead of the node and `liftM`
+ * over it. The node is taken to be inside the place, and the point looked at is kept there.
+ */
+export function trailingPose(node: Vec3, bounds: SceneBounds, stance: TrailingStance): CameraPose {
+  const at = clampTarget(bounds, node)
+  const along = (metres: number): readonly [number, number] => [at[0] + metres * Math.sin(toRadians(stance.bearingDeg)), at[1] + metres * Math.cos(toRadians(stance.bearingDeg))]
+  const [lookX, lookY] = along(stance.aheadM)
+  const [standX, standY] = along(-stance.behindM)
+  return {
+    position: [standX, standY, at[2] + stance.overM],
+    target: clampTarget(bounds, [lookX, lookY, at[2] + stance.liftM]),
+  }
+}
+
+/** How a pose stands about a node, read back as a stance: for a camera that looks at the node from behind it. */
+export function trailingStanceOf(pose: CameraPose, node: Vec3): TrailingStance {
+  const bearing = toRadians(azimuthOf(pose))
+  const across = pose.position[0] - node[0]
+  const onward = pose.position[1] - node[1]
+  const ahead = pose.target[0] - node[0]
+  const forward = pose.target[1] - node[1]
+  return {
+    bearingDeg: azimuthOf(pose),
+    behindM: -(across * Math.sin(bearing) + onward * Math.cos(bearing)),
+    overM: pose.position[2] - node[2],
+    aheadM: ahead * Math.sin(bearing) + forward * Math.cos(bearing),
+    liftM: pose.target[2] - node[2],
+  }
+}
+
+/**
+ * The stance the chase camera takes for a node going `headingDeg`: six metres behind it, a little
+ * over two metres above the ground for a walker, looking a little way ahead at the height of its
+ * torso. The torso is taken to be under where the node is reported, and never under the place's
+ * floor, so the camera too stays above the floor; a node reported high up — a drone — is chased
+ * at its own height.
+ */
+export function chaseStanceFor(node: Vec3, bounds: SceneBounds, headingDeg: number): TrailingStance {
+  const at = clampTarget(bounds, node)
+  const lift = Math.max(bounds.minZ - at[2], -PHONE_OVER_TORSO_M)
+  return {
+    bearingDeg: headingDeg,
+    behindM: CHASE_DISTANCE_M * Math.cos(CHASE_FALL_RAD),
+    overM: lift + CHASE_DISTANCE_M * Math.sin(CHASE_FALL_RAD),
+    aheadM: CHASE_AHEAD_M,
+    liftM: lift,
+  }
+}
+
+/**
+ * The pose that follows one node. Given the way the node is going — its heading, in degrees
+ * clockwise from the place's north — the camera trails it: behind the node on the way it goes, low
+ * and close, as the reference page's camera walks behind its pedestrian ({@link chaseStanceFor}).
+ * Without a heading, or with one that is not a number, the camera keeps to the view it always
+ * took: behind and above the node, with the place's north away from it.
+ */
+export function followPose(node: Vec3, bounds: SceneBounds, headingDeg?: number): CameraPose {
+  if (headingDeg === undefined || !Number.isFinite(headingDeg)) {
+    return followPoseBehind(node, bounds)
+  }
+  return trailingPose(node, bounds, chaseStanceFor(node, bounds, headingDeg))
 }
 
 /** The pose that comes close to one node to show a person where it is. */
