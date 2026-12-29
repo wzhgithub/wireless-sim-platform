@@ -6,7 +6,7 @@ import { letRejectionsSurface, watchUnhandledRejections } from "../datacenter/te
 import { DEFAULT_RUN_ID, JOB_ID, SESSION_ID, defaultJobFixture, requestsTo, serveDefaultRun, sessionsAskedOf } from "./workspaceFixtures"
 import type { JobStanding } from "./workspaceFixtures"
 import { walkBundleFixture } from "./workspaceFixtures"
-import { useDefaultRun } from "./useDefaultRun"
+import { MOST_WAIT_MS, useDefaultRun } from "./useDefaultRun"
 
 /** A scene to run, as the opening view hands one to the hook. */
 const sceneOf = (bundleId = "campus-walk-scene-granted-rr") => ({ bundle: walkBundleFixture({ scheduler: bundleId.endsWith("rr") ? "rr" : "pf" }), key: `${bundleId}@f` })
@@ -193,5 +193,201 @@ describe("the default run of a scene", () => {
       await letRejectionsSurface()
     })
     expect(view.result.current).toEqual({ state: "idle", reason: "no-scene" })
+  })
+})
+
+/** How many times the gateway was asked how one job stands. */
+const jobReads = (gateway: FakeGateway, jobId: string = JOB_ID): number => requestsTo(gateway, "GET", `/api/v1/jobs/${jobId}`).length
+
+/** Lets real time pass, so that anything a page left scheduled would run. */
+const letTimePass = (ms = 80): Promise<void> =>
+  act(async () => {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, ms)
+    })
+  })
+
+/** The job of the scene under proportional fairness, as the stand-in names it. */
+const OTHER_JOB_ID = "job-default-pf"
+
+describe("the reading of the job that makes the run", () => {
+  it("stops as soon as the page that waited on the run goes away: no request and no pause outlive the page", async () => {
+    const { gateway } = gatewayWithJob("running")
+    const client = new GatewayClient({ fetch: gateway.fetch })
+    const view = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1 }))
+
+    // The job stands as running, and the page reads it again and again while it waits on it.
+    await waitFor(() => expect(jobReads(gateway)).toBeGreaterThanOrEqual(3))
+    view.unmount()
+    const whenThePageWentAway = jobReads(gateway)
+
+    await letTimePass()
+    // Time went by, and the job was not read once more.
+    expect(jobReads(gateway)).toBe(whenThePageWentAway)
+  })
+
+  it("stops for the scene a page has left for another scene, and waits on the other scene's job alone", async () => {
+    const gateway = new FakeGateway()
+    serveDefaultRun(gateway, { job: "running" })
+    const client = new GatewayClient({ fetch: gateway.fetch })
+    const view = renderHook(({ scene }) => useDefaultRun(client, scene, { autoplay: true, pollMs: 1 }), {
+      initialProps: { scene: sceneOf("campus-walk-scene-granted-rr") as ReturnType<typeof sceneOf> | null },
+    })
+    await waitFor(() => expect(jobReads(gateway)).toBeGreaterThanOrEqual(3))
+
+    view.rerender({ scene: sceneOf("campus-walk-scene-granted-pf") })
+    await waitFor(() => expect(jobReads(gateway, OTHER_JOB_ID)).toBeGreaterThan(0))
+    const readsOfTheFirstScene = jobReads(gateway)
+
+    await letTimePass()
+    // The first scene's job is read no more; the second scene's is, while its run is waited on.
+    expect(jobReads(gateway)).toBe(readsOfTheFirstScene)
+    expect(jobReads(gateway, OTHER_JOB_ID)).toBeGreaterThan(1)
+    expect(stateOf(view)).toBe("asking")
+    expect(sessionsAskedOf(gateway)).toEqual(["campus-walk-scene-granted-rr", "campus-walk-scene-granted-pf"])
+  })
+
+  it("gives up where the job does not end within the time a page waits, and says so", async () => {
+    const { gateway } = gatewayWithJob("running")
+    const client = new GatewayClient({ fetch: gateway.fetch })
+    const view = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1, maxWaitMs: 12 }))
+
+    await waitFor(() => expect(stateOf(view)).toBe("refused"))
+    const refused = view.result.current
+    if (refused.state !== "refused") {
+      throw new Error("the wait was not given up")
+    }
+    // The page says what became of the run, in the words every refusal of it is shown in, and how long it waited.
+    expect(refused.message).toContain("没有自动计算这个场景")
+    expect(refused.message).toContain("没有算完这次运行")
+
+    // Nothing is read any more, and the run was submitted once and is not submitted again while the page stays.
+    const whenItGaveUp = jobReads(gateway)
+    await letTimePass()
+    expect(jobReads(gateway)).toBe(whenItGaveUp)
+    expect(sessionsAskedOf(gateway)).toEqual(["campus-walk-scene-granted-rr"])
+  })
+
+  it("waits on a job for two minutes by default, and no longer", () => {
+    expect(MOST_WAIT_MS).toBe(120_000)
+  })
+
+  it("is begun again against the same job where a page comes back to a scene whose run is still being computed, and no second run is submitted", async () => {
+    const { gateway, setStanding } = gatewayWithJob("running")
+    const client = new GatewayClient({ fetch: gateway.fetch })
+    const first = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1 }))
+    await waitFor(() => expect(jobReads(gateway)).toBeGreaterThanOrEqual(2))
+    first.unmount()
+    const whenThePageWentAway = jobReads(gateway)
+    await letTimePass(40)
+    expect(jobReads(gateway)).toBe(whenThePageWentAway)
+
+    // The page comes back: it finds the run that was submitted, and reads its job; it opens no other session.
+    const again = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1 }))
+    await waitFor(() => expect(jobReads(gateway)).toBeGreaterThan(whenThePageWentAway))
+    expect(stateOf(again)).toBe("asking")
+    expect(sessionsAskedOf(gateway)).toEqual(["campus-walk-scene-granted-rr"])
+
+    await act(async () => {
+      setStanding("succeeded")
+    })
+    await waitFor(() => expect(again.result.current).toEqual({ state: "ready", runId: DEFAULT_RUN_ID }))
+    expect(requestsTo(gateway, "POST", `/sessions/${SESSION_ID}/run`)).toHaveLength(1)
+  })
+
+  it("reads the same job again where a page comes back after its wait ran out, and submits no other run", async () => {
+    const { gateway, setStanding } = gatewayWithJob("running")
+    const client = new GatewayClient({ fetch: gateway.fetch })
+    const first = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1, maxWaitMs: 6 }))
+    await waitFor(() => expect(stateOf(first)).toBe("refused"))
+    const whenItGaveUp = jobReads(gateway)
+    first.unmount()
+
+    const again = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1, maxWaitMs: 200 }))
+    await waitFor(() => expect(jobReads(gateway)).toBeGreaterThan(whenItGaveUp))
+    expect(stateOf(again)).toBe("asking")
+    expect(sessionsAskedOf(gateway)).toEqual(["campus-walk-scene-granted-rr"])
+
+    await act(async () => {
+      setStanding("succeeded")
+    })
+    await waitFor(() => expect(again.result.current).toEqual({ state: "ready", runId: DEFAULT_RUN_ID }))
+  })
+
+  it("asks for nothing, not even a reading of the job, where the run of the scene was already made for this gateway session", async () => {
+    const { gateway } = gatewayWithJob("succeeded")
+    const client = new GatewayClient({ fetch: gateway.fetch })
+    const first = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1 }))
+    await waitFor(() => expect(stateOf(first)).toBe("ready"))
+    first.unmount()
+    const reads = jobReads(gateway)
+
+    const again = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1 }))
+    await waitFor(() => expect(stateOf(again)).toBe("ready"))
+    await letTimePass(40)
+    expect(jobReads(gateway)).toBe(reads)
+    expect(sessionsAskedOf(gateway)).toEqual(["campus-walk-scene-granted-rr"])
+  })
+
+  it("submits one run under strict mode while the job stands as running, and goes over to the run when the job ends", async () => {
+    const { gateway, setStanding } = gatewayWithJob("running")
+    const client = new GatewayClient({ fetch: gateway.fetch })
+    const view = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1 }), { wrapper: StrictMode })
+
+    // Strict mode mounts the page, lets it go and mounts it again while the job is still running.
+    await waitFor(() => expect(jobReads(gateway)).toBeGreaterThanOrEqual(3))
+    expect(stateOf(view)).toBe("asking")
+    expect(sessionsAskedOf(gateway)).toEqual(["campus-walk-scene-granted-rr"])
+    expect(requestsTo(gateway, "POST", `/sessions/${SESSION_ID}/run`)).toHaveLength(1)
+
+    await act(async () => {
+      setStanding("succeeded")
+    })
+    await waitFor(() => expect(view.result.current).toEqual({ state: "ready", runId: DEFAULT_RUN_ID }))
+    expect(sessionsAskedOf(gateway)).toEqual(["campus-walk-scene-granted-rr"])
+    expect(requestsTo(gateway, "POST", `/sessions/${SESSION_ID}/run`)).toHaveLength(1)
+  })
+
+  it("asks for the run again where a page comes back to a scene whose job ended without one", async () => {
+    const { gateway } = gatewayWithJob("failed")
+    const client = new GatewayClient({ fetch: gateway.fetch })
+    const first = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1 }))
+    await waitFor(() => expect(stateOf(first)).toBe("refused"))
+    const readsWhenItEnded = jobReads(gateway)
+    first.unmount()
+
+    // The job's failure is not held against the scene: the page that comes back submits a run and reads its job.
+    const again = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1 }))
+    await waitFor(() => expect(jobReads(gateway)).toBeGreaterThan(readsWhenItEnded))
+    expect(sessionsAskedOf(gateway)).toEqual(["campus-walk-scene-granted-rr", "campus-walk-scene-granted-rr"])
+    await waitFor(() => expect(stateOf(again)).toBe("refused"))
+  })
+
+  it("lets a page that has gone away be told nothing, though the job's answer arrives after it", async () => {
+    const gateway = new FakeGateway()
+    let release: (() => void) | null = null
+    gateway.answer("POST", "/api/v1/twin/sessions", () => ({ status: 201, body: { session_id: SESSION_ID, engine_backend: "python_ref", window_ms: 100 } }))
+    gateway.answer("POST", `/api/v1/twin/sessions/${SESSION_ID}/run`, () => ({ status: 202, body: defaultJobFixture("running") }))
+    // The reading of the job is held back until the test lets it go.
+    gateway.answer("GET", `/api/v1/jobs/${JOB_ID}`, async () => {
+      await new Promise<void>((resolve) => {
+        release = () => resolve()
+      })
+      return { status: 200, body: defaultJobFixture("succeeded") }
+    })
+    const client = new GatewayClient({ fetch: gateway.fetch })
+    const view = renderHook(() => useDefaultRun(client, sceneOf(), { autoplay: true, pollMs: 1 }))
+    await waitFor(() => expect(release).not.toBeNull())
+    expect(jobReads(gateway)).toBe(1)
+
+    view.unmount()
+    await act(async () => {
+      release?.()
+      await letRejectionsSurface()
+    })
+    // The answer is not read into a page that has gone away, and nothing follows it.
+    const reads = jobReads(gateway)
+    await letTimePass(40)
+    expect(jobReads(gateway)).toBe(reads)
   })
 })
