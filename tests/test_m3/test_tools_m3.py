@@ -35,6 +35,8 @@ from typing import Any, NamedTuple
 from uuid import uuid4
 
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 
 from wsim.adapters.csv_walk_mapper import MAX_CSV_BYTES, MAX_CSV_ROWS
 from wsim.contracts import (
@@ -48,13 +50,17 @@ from wsim.contracts import (
     ScenarioSpec,
     TwinSceneBundle,
     TwinVenue,
+    WsimError,
     sha256_bytes,
     sha256_canonical,
 )
 from wsim.contracts.enums import RealtimeEventType, RealtimeSourceKind
 from wsim.contracts.gateway_api import ExperimentDetail, TwinSessionResponse
 from wsim.gateway import GatewayService
+from wsim.gateway.app import wsim_error_handler
+from wsim.gateway.route_identity import SESSION_COOKIE
 from wsim.mcp import DEFAULT_MAX_RESPONSE_BYTES, McpContext, McpServer
+from wsim.mcp.transport_http import mcp_router
 from wsim.mcp.transport_stdio import build_mcp_server
 from wsim.realtime.validator import AcceptedRealtimeEvent, RealtimeEventValidator
 from wsim.scene_builders.scene_assembler import MAX_GATEWAYS, MAX_TERMINALS
@@ -2280,3 +2286,391 @@ def test_the_workflow_of_the_guide_takes_a_place_from_its_survey_to_a_run_to_pla
     assert all(
         variant["metrics"]["total_e2e_packets_delivered"] > 0 for variant in detail["variants"]
     )
+
+
+# ---------------------------------------------------------------------------
+# Rework round 1: what no answer could carry, and what no store could hold
+# ---------------------------------------------------------------------------
+
+#: A lone surrogate written as the six characters of a JSON escape: plain ASCII in the text of a
+#: document, and a character that no UTF-8 encoding can carry once the document is read.
+ESCAPED_SURROGATE = "\\ud800"
+#: The largest whole number a signed 64-bit integer holds: the most a store keeps for a window,
+#: and the most a seed may be.
+INT64_MAX = (1 << 63) - 1
+#: A whole number with more digits than Python writes out for an integer.
+BEYOND_DIGITS = 10**5000
+
+
+def escaped(*where: str) -> str:
+    """The campus document with a lone surrogate, written as a JSON escape, where ``where`` asks
+    for it: in the name of its first body, or in the material the body is made of."""
+    document = CAMPUS_TEXT
+    for said, written in (
+        ("Block A", f"{ESCAPED_SURROGATE} Block A"),
+        ("glass", f"gl{ESCAPED_SURROGATE}ass"),
+    ):
+        if said in where:
+            document = document.replace(said, written)
+    return document
+
+
+@pytest.mark.parametrize(
+    "where", [("Block A",), ("glass",), ("Block A", "glass")], ids=["name", "material", "both"]
+)
+def test_import_venue_refuses_a_document_whose_text_holds_a_lone_surrogate(
+    offline: Offline, where: tuple[str, ...]
+) -> None:
+    """The document is ASCII, so it is text; read, one of its strings is a character no encoding
+    can carry, and it would reach the answer. The refusal names the document, and is not a
+    failure inside the platform."""
+    document = escaped(*where)
+    assert document.isascii() and ESCAPED_SURROGATE in document
+    said = [
+        value
+        for feature in json.loads(document)["features"]
+        for value in feature["properties"].values()
+    ]
+    assert any("\ud800" in value for value in said)
+    with pytest.raises(UnicodeEncodeError):
+        "".join(said).encode("utf-8")
+
+    refused = _bad_request(offline, "import_venue", {**IMPORT, "content": document}, "content")
+    assert refused["details"]["reason"] == "not_utf8"
+
+
+def test_import_venue_still_imports_a_document_whose_lone_surrogate_reaches_nothing(
+    offline: Offline,
+) -> None:
+    """A string of the document that no obstacle and no route carries is not refused: it is not
+    what the answer would hold."""
+    # The escape is written into the text of the document itself, where a reader finds it.
+    document = campus().replace('"note": ""', f'"note": "{ESCAPED_SURROGATE}"')
+    assert document != campus() and document.isascii()
+    assert json.loads(document)["features"][-1]["properties"]["note"] == "\ud800"
+
+    answer = _made(offline, "import_venue", {**IMPORT, "content": document})
+
+    assert [obstacle["obstacle_id"] for obstacle in answer["obstacles"]] == [
+        "obstacle-0001",
+        "obstacle-0002",
+    ]
+
+
+def test_import_venue_refuses_an_osm_document_naming_a_body_by_such_a_character(
+    offline: Offline,
+) -> None:
+    """OSM XML is the other format a venue is read from. A character reference to a lone
+    surrogate is not well-formed XML, and the importer refuses it before parsing."""
+    document = OSM_TEXT.replace('v="Block A"', 'v="A&#xD800;B"')
+    assert document != OSM_TEXT and document.isascii()
+    refused = _not_taken(offline, "import_venue", {**IMPORT, "content": document}, "malformed_xml")
+    assert refused["http_status"] == 400
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param({"destination_node_id": "\ud800"}, id="destination"),
+        pytest.param({"\ud800": 1.0}, id="key"),
+        pytest.param({"hysteresis_db": [{"a": ["\ud800"]}]}, id="nested-in-a-list"),
+    ],
+)
+def test_assemble_scene_refuses_parameters_holding_a_lone_surrogate(
+    offline: Offline, value: Any
+) -> None:
+    """The parameters of the handover policy are whatever object the caller sends: a string of
+    them that no encoding can carry is refused before the scene is built."""
+    arguments = {**ASSEMBLE, "venue": imported(offline), "policy_params": value}
+    refused = _bad_request(offline, "assemble_scene", arguments, "policy_params")
+    assert refused["details"]["reason"] == "not_utf8"
+
+
+def test_assemble_scene_refuses_a_venue_holding_a_lone_surrogate(offline: Offline) -> None:
+    """The venue is read as its contract, which takes such a name; the scene could not be made
+    from it without a failure inside the platform."""
+    venue = imported(offline)
+    named = [dict(obstacle, name="\ud800") for obstacle in venue["obstacles"]]
+    routed = [dict(route, name="\ud800") for route in venue["routes"]]
+
+    for document in ({**venue, "obstacles": named}, {**venue, "routes": routed}):
+        arguments = {**ASSEMBLE, "venue": document}
+        refused = _bad_request(offline, "assemble_scene", arguments, "venue")
+        assert refused["details"]["reason"] == "not_utf8"
+
+
+def test_create_twin_session_refuses_a_scene_holding_a_lone_surrogate_and_opens_nothing(
+    gateway: Gateway, site: Site
+) -> None:
+    """Such a string would reach the store, which cannot write it: the scene is refused before
+    the gateway is asked, and no session is opened."""
+    before = _sessions_of(gateway, gateway.owner)
+
+    scene = {**site.scene, "description": "\ud800"}
+    refused = _bad_call(gateway, gateway.owner, "create_twin_session", {"bundle": scene}, "bundle")
+
+    assert refused["details"]["reason"] == "not_utf8"
+    assert _sessions_of(gateway, gateway.owner) == before
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("time,lat,lng,rsrp\n0,39.9,116.4,\ud800\n", id="in-a-cell"),
+        pytest.param("time,lat,lng,rsrp\ud800\n0,39.9,116.4,-80\n", id="in-a-header"),
+    ],
+)
+def test_map_walk_csv_refuses_a_csv_holding_a_lone_surrogate(
+    offline: Offline, content: str
+) -> None:
+    """A CSV is read as the text it is, so such a character is met in the content itself, before
+    anything is mapped."""
+    refused = _bad_request(offline, "map_walk_csv", {"content": content}, "content")
+    assert refused["details"]["reason"] == "not_utf8"
+
+
+@pytest.fixture(scope="module")
+def http(gateway: Gateway) -> Iterator[tuple[TestClient, dict[str, str]]]:
+    """The MCP route alone, served as the gateway serves it over Streamable HTTP, and the headers
+    of the owner, who calls with an access token of their own."""
+    headers_of_owner = {
+        "Authorization": (
+            "Bearer "
+            + gateway.service.create_access_token(gateway.admin, gateway.owner.user_id, "tests")[1]
+        )
+    }
+
+    def bearer_of(request: Request) -> str | None:
+        scheme, _, value = request.headers.get("Authorization", "").partition(" ")
+        return value if scheme.lower() == "bearer" and value else None
+
+    def resolve(request: Request) -> UserRecord | None:
+        return gateway.service.authenticate(
+            session_id=request.cookies.get(SESSION_COOKIE), token=bearer_of(request)
+        )
+
+    application = FastAPI()
+    application.add_exception_handler(WsimError, wsim_error_handler)
+    application.include_router(
+        mcp_router(gateway.service, resolve_user=resolve, bearer_token=bearer_of)
+    )
+    with TestClient(application) as client:
+        yield client, headers_of_owner
+
+
+def _posted(
+    http: tuple[TestClient, dict[str, str]], name: str, arguments: dict[str, Any], *, req_id: int
+) -> dict[str, Any]:
+    """The ``result`` of one ``tools/call`` posted to ``/mcp`` as the owner."""
+    client, headers = http
+    message = {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    }
+    # No encoding can carry a lone surrogate: a client sends it as the JSON escape, in ASCII.
+    body = json.dumps(message, ensure_ascii=True).encode("utf-8")
+    assert body.isascii()
+    response = client.post(
+        "/mcp", content=body, headers={**headers, "Content-Type": "application/json"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"jsonrpc", "id", "result"} and body["id"] == req_id, body
+    result: dict[str, Any] = body["result"]
+    return result
+
+
+def test_over_http_no_such_call_is_answered_as_a_failure_inside_the_platform(
+    gateway: Gateway, http: tuple[TestClient, dict[str, str]], site: Site
+) -> None:
+    """Over the real route, with the lone surrogates travelling as the JSON escapes they are,
+    each call that reached a raw error is answered with a 400 that names its argument."""
+    venue = _built(gateway, "import_venue", IMPORT)
+    calls = [
+        ("import_venue", {**IMPORT, "content": escaped("Block A", "glass")}, "content"),
+        (
+            "assemble_scene",
+            {**ASSEMBLE, "venue": venue, "policy_params": {"destination_node_id": "\ud800"}},
+            "policy_params",
+        ),
+        ("create_twin_session", {"bundle": site.scene, "window_ms": 2**63}, "window_ms"),
+        ("import_venue", {**IMPORT, "seed": 2**63}, "seed"),
+    ]
+    for req_id, (name, arguments, argument) in enumerate(calls, start=1):
+        result = _posted(http, name, arguments, req_id=req_id)
+        assert result["isError"] is True, result
+        envelope = result["structuredContent"]
+        assert (envelope["error_code"], envelope["http_status"]) == (NOT_VALID, 400), envelope
+        assert envelope["details"]["argument"] == argument
+        assert json.loads(result["content"][0]["text"]) == envelope
+
+    answered = _posted(http, "import_venue", IMPORT, req_id=len(calls) + 1)
+    assert answered["isError"] is False and answered["structuredContent"]["obstacles"]
+
+
+@pytest.mark.parametrize(
+    "window_ms",
+    [
+        pytest.param(INT64_MAX + 1, id="one-past"),
+        pytest.param(10**400, id="ten-to-the-400"),
+        pytest.param(BEYOND_DIGITS, id="too-many-digits"),
+        pytest.param(-BEYOND_DIGITS, id="negative-with-too-many-digits"),
+    ],
+)
+def test_create_twin_session_refuses_a_window_no_store_could_hold(
+    gateway: Gateway, site: Site, window_ms: int
+) -> None:
+    """The store keeps a window in a signed 64-bit integer. A greater one is refused with a 400
+    before the store is asked, and not by the store failing."""
+    before = _sessions_of(gateway, gateway.owner)
+    refused = _bad_call(
+        gateway,
+        gateway.owner,
+        "create_twin_session",
+        {"bundle": site.scene, "window_ms": window_ms},
+        "window_ms",
+    )
+    assert refused["details"]["reason"] == "out_of_range"
+    assert (refused["details"]["minimum"], refused["details"]["maximum"]) == (1, INT64_MAX)
+    # The refusal states the bound exactly, and not as a rounded power of ten.
+    assert f"at most {INT64_MAX}," in refused["message"]
+    assert len(refused["message"]) < 200
+    assert _sessions_of(gateway, gateway.owner) == before
+
+
+def test_create_twin_session_takes_the_largest_window_a_store_holds(
+    gateway: Gateway, site: Site
+) -> None:
+    opened = _ok(
+        gateway,
+        gateway.owner,
+        "create_twin_session",
+        {"bundle": site.scene, "window_ms": INT64_MAX},
+    )
+    assert opened["window_ms"] == INT64_MAX
+    read = gateway.service.twin.get_session(gateway.owner, opened["session_id"])
+    assert read.window_ms == INT64_MAX
+
+
+@pytest.mark.parametrize("tool", ["import_venue", "assemble_scene"])
+@pytest.mark.parametrize(
+    "seed",
+    [
+        pytest.param(INT64_MAX + 1, id="one-past"),
+        pytest.param(10**4000, id="four-thousand-digits"),
+        pytest.param(BEYOND_DIGITS, id="too-many-digits"),
+        pytest.param(-(10**4000), id="negative-of-four-thousand-digits"),
+        pytest.param(-BEYOND_DIGITS, id="negative-with-too-many-digits"),
+    ],
+)
+def test_no_tool_takes_a_seed_greater_than_any_integer_of_64_bits(
+    offline: Offline, tool: str, seed: int
+) -> None:
+    """A seed is written out to derive a stream from it, and written into the answer: one of
+    more digits than Python writes is refused with a 400, whatever its sign."""
+    baseline: dict[str, dict[str, Any]] = {
+        "import_venue": IMPORT,
+        "assemble_scene": {**ASSEMBLE, "venue": imported(offline)},
+    }
+    refused = _bad_request(offline, tool, {**baseline[tool], "seed": seed}, "seed")
+    assert refused["details"]["reason"] == "out_of_range"
+    assert (refused["details"]["minimum"], refused["details"]["maximum"]) == (0, INT64_MAX)
+    assert len(refused["message"]) < 200
+
+
+@pytest.mark.parametrize("tool", ["import_venue", "assemble_scene"])
+def test_the_largest_seed_of_64_bits_is_taken(offline: Offline, tool: str) -> None:
+    baseline: dict[str, dict[str, Any]] = {
+        "import_venue": IMPORT,
+        "assemble_scene": {**ASSEMBLE, "venue": imported(offline)},
+    }
+    answer = _made(offline, tool, {**baseline[tool], "seed": INT64_MAX})
+    seed = answer["seed"] if tool == "import_venue" else answer["scenario"]["base_seed"]
+    assert seed == INT64_MAX
+
+
+@pytest.mark.parametrize("argument", ["num_gateways", "num_terminals"])
+@pytest.mark.parametrize("value", [BEYOND_DIGITS, -BEYOND_DIGITS], ids=["positive", "negative"])
+def test_a_count_of_too_many_digits_is_refused_without_being_written_out(
+    offline: Offline, argument: str, value: int
+) -> None:
+    """The refusal itself must be made: the digits of such a number are not written into it,
+    which is what Python refuses to do."""
+    arguments = {**ASSEMBLE, "venue": imported(offline), argument: value}
+    refused = _bad_request(offline, "assemble_scene", arguments, argument)
+    assert refused["details"]["reason"] == "out_of_range"
+    assert "bits" in refused["message"] and len(refused["message"]) < 200
+
+
+@pytest.mark.parametrize(
+    "seed", [INT64_MAX + 1, BEYOND_DIGITS], ids=["one-past", "too-many-digits"]
+)
+def test_assemble_scene_refuses_a_venue_whose_seed_no_scene_could_be_seeded_with(
+    offline: Offline, seed: int
+) -> None:
+    """Where no seed is given the scene takes the venue's own, and the venue is written out to
+    be named by its digest: a seed beyond any integer of 64 bits is refused there as well."""
+    venue = {**imported(offline), "seed": seed}
+    for arguments in ({**ASSEMBLE, "venue": venue}, {**ASSEMBLE, "venue": venue, "seed": 1}):
+        refused = _bad_request(offline, "assemble_scene", arguments, "venue")
+        assert refused["details"]["reason"] == "out_of_range"
+        assert refused["details"]["field"] == "seed"
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [
+        pytest.param(2**63, id="one-past"),
+        pytest.param(BEYOND_DIGITS, id="too-many-digits"),
+        pytest.param(-BEYOND_DIGITS, id="negative-with-too-many-digits"),
+    ],
+)
+def test_create_twin_session_refuses_a_scene_whose_seed_no_store_could_keep(
+    gateway: Gateway, site: Site, seed: int
+) -> None:
+    """The seed of the scene is written into the store with the scene, and a run of the session
+    derives its streams from it: one beyond any integer of 64 bits is refused before the
+    gateway is asked, and no session is opened."""
+    before = _sessions_of(gateway, gateway.owner)
+    scenario = {**site.scene["scenario"], "base_seed": seed}
+    arguments = {"bundle": {**site.scene, "scenario": scenario}}
+    refused = _bad_call(gateway, gateway.owner, "create_twin_session", arguments, "bundle")
+    assert refused["details"]["reason"] == "out_of_range"
+    assert refused["details"]["field"] == "scenario.base_seed"
+    assert len(refused["message"]) < 200
+    assert _sessions_of(gateway, gateway.owner) == before
+
+
+def test_create_twin_session_takes_the_largest_seed_of_64_bits(
+    gateway: Gateway, site: Site
+) -> None:
+    scenario = {**site.scene["scenario"], "base_seed": INT64_MAX}
+    opened = _ok(
+        gateway,
+        gateway.owner,
+        "create_twin_session",
+        {"bundle": {**site.scene, "scenario": scenario}},
+    )
+    record = gateway.service.twin_store.get_session(
+        opened["session_id"], requester_user_id=gateway.owner.user_id, is_admin=False
+    )
+    assert record.scene.scenario.base_seed == INT64_MAX
+
+
+def test_the_schemas_declare_the_largest_window_and_seed_the_tools_take() -> None:
+    bounded: dict[tuple[str, str], tuple[int, int]] = {}
+    listed = {tool["name"]: tool for tool in build_mcp_server().list_tools()}
+    for name in M3_TOOLS:
+        for argument, described in listed[name]["inputSchema"]["properties"].items():
+            if argument in {"seed", "window_ms"}:
+                bounded[(name, argument)] = (
+                    described["minimum"],
+                    described["maximum"],
+                )
+    assert bounded == {
+        ("import_venue", "seed"): (0, INT64_MAX),
+        ("assemble_scene", "seed"): (0, INT64_MAX),
+        ("create_twin_session", "window_ms"): (1, INT64_MAX),
+    }

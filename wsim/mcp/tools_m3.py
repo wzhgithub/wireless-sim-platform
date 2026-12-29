@@ -14,7 +14,10 @@ cannot run — travels to the caller as it was raised.
 **Arguments.** An argument that is missing, of the wrong type or outside its range is refused
 with ``SCHEMA_VALIDATION_ERROR`` (400) before anything is built, and the refusal names the
 argument. An argument sent as ``null`` counts as one that was not sent. A ``bool`` is never read
-as a number or a count, and a number that is not finite is outside every range. A refusal the
+as a number or a count, a number that is not finite is outside every range, and a seed or a
+statistics window is at most the largest integer of 64 bits, which is what the store keeps. A
+string that cannot be written as UTF-8 is refused wherever it lies: a document can carry one as
+an escape, and it can be written neither into an answer nor into the store. A refusal the
 platform itself raises — of a document, by the builder that reads it — is passed on as it is:
 its ``details`` name a ``reason``.
 
@@ -59,6 +62,9 @@ __all__ = ["register_m3_tools"]
 #: The formats a venue is imported from, and the datums a height in a document is measured from.
 _FORMATS: tuple[str, ...] = ("geojson", "osm_xml")
 _HEIGHT_DATUMS: tuple[str, ...] = ("relative_to_ground", "amsl")
+#: The largest whole number a signed 64-bit integer holds. The store keeps a statistics window
+#: in one, and a seed is written out in digits to derive a stream from it.
+_MAX_INT64 = (1 << 63) - 1
 
 #: What each option of the tools is where a caller names none: what the builders take themselves,
 #: which their input schemas declare as the default.
@@ -128,10 +134,18 @@ def _required(args: dict[str, Any], name: str) -> Any:
     return value
 
 
+def _shown(bound: float) -> str:
+    """A bound as a message writes it: a whole number in all of its digits, and another number
+    shortly."""
+    return f"{bound:g}" if isinstance(bound, float) else str(bound)
+
+
 def _bounds(low: float | None, high: float | None, *, low_open: bool = False) -> str:
     """``"greater than 0 and at most 60"``, ``"at least 1"``, ``"at most 20"``."""
-    lower = None if low is None else ("greater than" if low_open else "at least") + f" {low:g}"
-    upper = None if high is None else f"at most {high:g}"
+    lower = (
+        None if low is None else ("greater than" if low_open else "at least") + f" {_shown(low)}"
+    )
+    upper = None if high is None else f"at most {_shown(high)}"
     return " and ".join(part for part in (lower, upper) if part is not None)
 
 
@@ -144,6 +158,32 @@ def _text_value(name: str, value: Any) -> str:
     except UnicodeEncodeError:
         raise _refusal(name, "must be UTF-8 text", reason="not_utf8") from None
     return value
+
+
+def _utf8_tree(argument: str, value: Any) -> None:
+    """Refuse a string of ``value``, wherever it lies among objects and arrays, that cannot be
+    written as UTF-8.
+
+    A document can carry such a string as a JSON escape, which is plain text until the document
+    is read: a property of a GeoJSON feature, or a value nested in the parameters of a policy.
+    It can be written neither into an answer nor into the store, so it is refused here as the
+    fault of ``argument``. The walk keeps a stack of its own and recurses not at all.
+    """
+    pending: list[Any] = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            try:
+                item.encode("utf-8")
+            except UnicodeEncodeError:
+                raise _refusal(
+                    argument, "holds a string that is not UTF-8 text", reason="not_utf8"
+                ) from None
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
 
 
 def _saying(name: str, text: str) -> str:
@@ -239,11 +279,19 @@ def _integer_value(name: str, value: Any) -> int:
     return value
 
 
+def _written(whole: int) -> str:
+    """``whole`` as a message writes it: in digits or, where it has more digits than Python
+    writes out for an integer, by how many bits it has."""
+    if abs(whole) <= _MAX_INT64:
+        return str(whole)
+    return f"an integer with {whole.bit_length()} bits"
+
+
 def _bounded(name: str, whole: int, at_least: int | None, at_most: int | None) -> int:
     if (at_least is not None and whole < at_least) or (at_most is not None and whole > at_most):
         raise _refusal(
             name,
-            f"must be {_bounds(at_least, at_most)}, not {whole}",
+            f"must be {_bounds(at_least, at_most)}, not {_written(whole)}",
             reason="out_of_range",
             minimum=at_least,
             maximum=at_most,
@@ -338,12 +386,14 @@ def _member[E: Enum](args: dict[str, Any], name: str, members: type[E], *, defau
 
 
 def _object(args: dict[str, Any], name: str) -> dict[str, Any] | None:
-    """An object argument: ``None`` when it is left out or is ``null``."""
+    """An object argument: ``None`` when it is left out or is ``null``. One holding a string that
+    cannot be written as UTF-8 is refused."""
     value = _sent(args, name)
     if value is None:
         return None
     if not isinstance(value, dict):
         raise _wrong_type(name, value, "an object")
+    _utf8_tree(name, value)
     return value
 
 
@@ -444,14 +494,28 @@ def _import_venue(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
             "Literal['relative_to_ground', 'amsl']",
             _one_of(args, "height_datum", _HEIGHT_DATUMS, default=_HEIGHT_DATUMS[0]),
         ),
-        seed=_integer(args, "seed", default=_DEFAULT_SEED, at_least=0),
+        seed=_integer(args, "seed", default=_DEFAULT_SEED, at_least=0, at_most=_MAX_INT64),
     )
-    return venue.model_dump(mode="json")
+    document = venue.model_dump(mode="json")
+    # A property of the document is a string of the venue: one that cannot be written is the
+    # fault of the document, and is refused before anything is answered.
+    _utf8_tree("content", document)
+    return document
 
 
 def _assemble_scene(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
     """A scene laid out in a ``Twin Venue`` by a template; nothing is stored."""
     venue = _read_as(args, "venue", TwinVenue)
+    # The scene is seeded with the venue's own seed where none is given, and the venue is written
+    # out to be named by its digest: a seed beyond any integer of 64 bits fails at either.
+    if venue.seed > _MAX_INT64:
+        raise _refusal(
+            "venue",
+            "names a seed that no integer of 64 bits holds",
+            reason="out_of_range",
+            field="seed",
+            maximum=_MAX_INT64,
+        )
     bundle = assemble_scene(
         venue,
         template=cast(
@@ -474,7 +538,7 @@ def _assemble_scene(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
         rate_pps=_number(args, "rate_pps", default=_DEFAULT_RATE_PPS, low=0.0, low_open=True),
         enable_handover=_flag(args, "enable_handover", default=True),
         policy_params=_object(args, "policy_params"),
-        seed=_integer_or_none(args, "seed", at_least=0),
+        seed=_integer_or_none(args, "seed", at_least=0, at_most=_MAX_INT64),
     )
     return bundle.model_dump(mode="json")
 
@@ -509,11 +573,21 @@ def _map_walk_csv(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
 def _create_twin_session(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
     """A ``Twin`` session opened on a scene, by the gateway and as the gateway answers it."""
     bundle = _read_as(args, "bundle", TwinSceneBundle)
+    # The store writes the scene out to keep it, and a run of the session derives its streams
+    # from the seed of the scenario: a seed beyond any integer of 64 bits fails at either.
+    if abs(bundle.scenario.base_seed) > _MAX_INT64:
+        raise _refusal(
+            "bundle",
+            "names a seed that no integer of 64 bits holds",
+            reason="out_of_range",
+            field="scenario.base_seed",
+            maximum=_MAX_INT64,
+        )
     opened = _service(ctx).twin.create_session(
         ctx.actor,
         bundle,
         _member(args, "engine_backend", EngineBackendKind, default=EngineBackendKind.PYTHON_REF),
-        _integer(args, "window_ms", default=_DEFAULT_WINDOW_MS, at_least=1),
+        _integer(args, "window_ms", default=_DEFAULT_WINDOW_MS, at_least=1, at_most=_MAX_INT64),
     )
     return opened.model_dump(mode="json")
 
@@ -624,7 +698,11 @@ def register_m3_tools(server: McpServer) -> None:
                         "default": _HEIGHT_DATUMS[0],
                     },
                     "seed": _property(
-                        "integer", "The seed of the venue.", minimum=0, default=_DEFAULT_SEED
+                        "integer",
+                        "The seed of the venue.",
+                        minimum=0,
+                        maximum=_MAX_INT64,
+                        default=_DEFAULT_SEED,
                     ),
                 },
                 ("content", "venue_id", "name"),
@@ -725,6 +803,7 @@ def register_m3_tools(server: McpServer) -> None:
                         "integer",
                         "The seed of the scene; the venue's own seed where left out.",
                         minimum=0,
+                        maximum=_MAX_INT64,
                     ),
                 },
                 ("venue", "bundle_id", "name"),
@@ -844,6 +923,7 @@ def register_m3_tools(server: McpServer) -> None:
                         "The length of the statistics windows the session's runs are aggregated"
                         " into, in milliseconds.",
                         minimum=1,
+                        maximum=_MAX_INT64,
                         default=_DEFAULT_WINDOW_MS,
                     ),
                 },
