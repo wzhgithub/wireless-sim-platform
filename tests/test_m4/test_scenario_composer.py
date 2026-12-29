@@ -24,11 +24,14 @@ import io
 import os
 import random
 import re
+import signal
 import time
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 from typing import Any, cast
 
 import numpy as np
@@ -62,11 +65,14 @@ from wsim.contracts.twin import PlaybackFrame
 from wsim.engine_ref import ReferenceDiscreteEventAdapter, reference_capability_manifest
 from wsim.engine_ref.capability import UL_GRANT_MAC
 from wsim.runtime import TickBatchedControlBridge, run_simulation
+from wsim.scene_builders import scenario_composer
 from wsim.scene_builders.scenario_composer import (
     MAX_COMPOSED_FLOWS,
     MAX_COMPOSED_JAMMERS,
     MAX_COMPOSED_LINKS,
+    MAX_COMPOSED_MCS,
     MAX_COMPOSED_NODES,
+    MAX_DECLARATION_DEPTH,
     MAX_TOTAL_PRBS,
     SUPPORTED_LINK_ROLES,
     SUPPORTED_MAC_MODES,
@@ -1863,3 +1869,212 @@ def test_the_constants_say_what_a_declaration_may_name() -> None:
         512,
         64,
     )
+    assert (MAX_COMPOSED_MCS, MAX_DECLARATION_DEPTH) == (31, 32)
+
+
+# -- 12. An index too great to double, and a tree nested too deep to copy --
+
+
+def nested(depth: int) -> dict[str, Any]:
+    """A mapping nested ``depth`` mappings deep, with nothing but a leaf at the bottom."""
+    value: dict[str, Any] = {"leaf": 1}
+    for _ in range(depth - 1):
+        value = {"deeper": value}
+    return value
+
+
+def nested_lists(depth: int) -> list[Any]:
+    """A list nested ``depth`` lists deep, with nothing but a leaf at the bottom."""
+    value: list[Any] = [1]
+    for _ in range(depth - 1):
+        value = [value]
+    return value
+
+
+def containers_deep(tree: object) -> int:
+    """How many mappings and lists ``tree`` nests one inside another, counting itself."""
+    count = 0
+    while isinstance(tree, dict | list):
+        count += 1
+        inner = tree.values() if isinstance(tree, dict) else tree
+        (only,) = inner
+        tree = only
+    return count
+
+
+def with_mac(value: Any) -> dict[str, Any]:
+    """The least scene whose terminal mounts a CSMA MAC with ``value`` for a parameter the MAC
+    does not take. The scene is built afresh and never copied, as a copy is what the composer is
+    not to make of it."""
+    declaration = simple()
+    declaration["nodes"][1]["mac"] = {"mode": "csma", "bogus": value}
+    return declaration
+
+
+def with_param(value: Any) -> dict[str, Any]:
+    """The least scene with the handover policy bound, ``value`` given as one of its parameters."""
+    declaration = simple()
+    declaration["plugins"] = [handover(params={"hysteresis_db": value})]
+    return declaration
+
+
+@contextmanager
+def promptly(limit_s: float = 60.0) -> Iterator[None]:
+    """Fail a test that is still running after ``limit_s``: a refusal that hangs is no refusal.
+
+    The limit is far above what a refusal takes, so that a machine under load fails no healthy
+    composer, and far below the minutes a composer that doubles two to the power of two to the
+    sixty-two spends on it.
+    """
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def late(signum: int, frame: FrameType | None) -> None:
+        raise AssertionError(f"still running after {limit_s:g} s")
+
+    earlier = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, limit_s)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, earlier)
+
+
+def test_a_flow_may_name_an_mcs_up_to_the_ceiling() -> None:
+    at_the_limit = composed(changed(simple(), "flows[0].mcs", MAX_COMPOSED_MCS)).scenario
+
+    assert at_the_limit.traffic_flows["flow-0"].mcs == MAX_COMPOSED_MCS
+
+
+@pytest.mark.parametrize(
+    "mcs",
+    [MAX_COMPOSED_MCS + 1, 100_000_000, 2**62],
+    ids=["the ceiling and one", "a hundred million", "two to the sixty-two"],
+)
+def test_an_mcs_beyond_the_ceiling_is_refused_before_any_rate_is_doubled(mcs: int) -> None:
+    """The engine doubles the payload rate with every step of the index. An index beyond the
+    ceiling is refused by its value, and the rate is never computed: a hundred million overflows
+    it, and two to the sixty-two is computed for minutes."""
+    with promptly():
+        error = refused(changed(simple(), "flows[0].mcs", mcs))
+
+    assert error.details["reason"] == "invalid_number"
+    assert error.details["field"] == "mcs"
+    assert str(MAX_COMPOSED_MCS) in error.message
+
+
+@pytest.mark.parametrize("failure", [OverflowError("too great"), RecursionError("too deep")])
+def test_an_overflow_or_a_recursion_under_the_composer_is_refused_and_let_out_no_other_error(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """The last guard of the composer turns an overflow or a recursion, wherever under it one
+    happens, into a refusal that names what was raised."""
+
+    def failing(*args: Any, **options: Any) -> None:
+        raise failure
+
+    monkeypatch.setattr(scenario_composer, "compile_scenario", failing)
+    error = refused(simple())
+
+    assert error.details["reason"] == "invalid_spec"
+    assert error.details["cause"] == type(failure).__name__
+
+
+@pytest.mark.parametrize("depth", [500, 2000])
+def test_a_mac_parameter_nested_too_deep_is_refused_and_never_copied(depth: int) -> None:
+    """A mapping nested 500 or 2,000 deep inside a MAC is refused as it is read, before anything
+    copies it or measures it against a schema."""
+    with promptly():
+        error = refused(with_mac(nested(depth)))
+
+    assert error.details["reason"] == "max_depth_exceeded"
+    assert error.details["limit"] == MAX_DECLARATION_DEPTH
+    assert len(error.message) <= 1000
+
+
+@pytest.mark.parametrize("depth", [800, 2000])
+def test_a_policy_parameter_nested_too_deep_is_refused_and_never_copied(depth: int) -> None:
+    """A mapping nested 800 or 2,000 deep inside the parameters of a bound policy is refused as
+    it is read, before anything copies it or measures it against the plugin's schema."""
+    with promptly():
+        error = refused(with_param(nested(depth)))
+
+    assert error.details["reason"] == "max_depth_exceeded"
+    assert error.details["limit"] == MAX_DECLARATION_DEPTH
+    assert len(error.message) <= 1000
+
+
+def test_a_parameter_nested_within_the_ceiling_is_left_to_the_rules_of_its_field() -> None:
+    """A parameter nested ten deep is within the ceiling. The schema of the MAC or of the policy
+    then refuses it for what it is, as it refuses any other value of the wrong shape."""
+    mac = refused(with_mac(nested(10)))
+    policy = refused(with_param(nested(10)))
+
+    assert mac.details["reason"] == "invalid_mac_param"
+    assert "bogus" in mac.message
+    assert policy.details["reason"] == "invalid_plugin_params"
+    assert "hysteresis_db" in policy.message
+
+
+@pytest.mark.parametrize("tree", [nested, nested_lists], ids=["mappings", "lists"])
+def test_the_ceiling_is_counted_from_the_declaration_down_to_the_parameter(tree: Any) -> None:
+    """Four containers lie above a parameter of a MAC: the declaration, its nodes, the node and
+    its MAC. A tree that brings the count to the ceiling is read, and one container beyond it is
+    refused, whether the tree is made of mappings or of lists."""
+    deepest = MAX_DECLARATION_DEPTH - 4
+    assert containers_deep(tree(deepest)) == deepest
+    at_the_limit = refused(with_mac(tree(deepest)))
+    beyond = refused(with_mac(tree(deepest + 1)))
+
+    assert at_the_limit.details["reason"] == "invalid_mac_param"
+    assert "bogus" in at_the_limit.message
+    assert beyond.details["reason"] == "max_depth_exceeded"
+
+
+def test_a_refusal_quotes_a_value_of_a_hundred_thousand_characters_only_in_part() -> None:
+    """The schema of a MAC or of a policy quotes the value it refuses. A value that long is
+    quoted in a message of at most a thousand characters, which still names the parameter."""
+    policy = refused(with_param("x" * 100_000))
+    mac = refused(changed(simple(), "nodes[1].mac", {"mode": "csma", "slot_s": "x" * 100_000}))
+
+    assert policy.details["reason"] == "invalid_plugin_params"
+    assert "hysteresis_db" in policy.message
+    assert len(policy.message) <= 1000
+    assert mac.details["reason"] == "invalid_mac_param"
+    assert "slot_s" in mac.message
+    assert len(mac.message) <= 1000
+
+
+def test_a_refusal_of_many_wrong_parameters_stays_short_however_long_each_is() -> None:
+    """Three parameters, each wrong and each fifty thousand characters long, are refused together
+    in one message: it is cut like any other, and not three times the length of the values."""
+    wrong = {
+        "mode": "tdma",
+        "frame_duration_s": "x" * 50_000,
+        "slots_per_frame": "y" * 50_000,
+        "tx_slots": "z" * 50_000,
+    }
+    error = refused(changed(simple(), "nodes[1].mac", wrong))
+
+    assert error.details["reason"] == "invalid_mac_param"
+    assert len(error.message) <= 1000
+
+
+class Unprintable:
+    """A value whose repr raises, as an object of the caller's own might."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("a repr of its own")
+
+
+def test_a_value_that_cannot_be_written_out_is_refused_all_the_same() -> None:
+    """A refusal quotes the value it refuses. A value whose repr raises is refused by its type
+    instead, and the error its repr raises is let out no more than any other."""
+    declaration = simple()
+    declaration["nodes"][1]["role"] = Unprintable()
+    error = refused(declaration)
+
+    assert error.details["reason"] == "unknown_role"
+    assert "Unprintable" in error.message

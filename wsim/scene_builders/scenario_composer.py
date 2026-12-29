@@ -102,7 +102,8 @@ declared, on ``rf0`` (the one interface a composed node mounts: another is refus
 ``flows`` is optional, and a scene without one carries no traffic. Each flow goes from
 ``src_node_id`` to ``dst_node_id`` at ``rate_pps`` packets a second, of ``packet_size_bytes``, by
 ``traffic.cbr.v1`` or by ``traffic.poisson.v1`` where ``model`` says ``poisson``, from ``start_s``
-(0) to ``end_s`` (the end of the run), at ``mcs`` (0).
+(0) to ``end_s`` (the end of the run), at ``mcs`` (0), which may be at most
+:data:`MAX_COMPOSED_MCS`.
 
 ``plugins`` is optional. Each entry binds one ``Control Policy Plugin`` the host serves, by
 ``plugin_id`` and, where more than one version is served, by ``plugin_version``, as the instance
@@ -113,6 +114,14 @@ plugin's schema. The compiler then judges the binding as it judges any other:
 a policy without a stage, a trigger that names a raw per-packet callback, two policies that write
 one ``Control Knob`` on one target, or one that reads a ``Control Blackboard`` topic nothing
 writes, is refused.
+
+How deep a declaration may nest
+-------------------------------
+
+A declaration nests mappings and lists at most :data:`MAX_DECLARATION_DEPTH` deep, counting
+itself. Nothing a scene declares lies more than about eight deep: a parameter is a number, a text
+or a short list. A tree nested deeper is refused as the declaration is read, before anything
+copies it or measures it against a schema, since either would run out of stack on it.
 
 The venue
 ---------
@@ -133,8 +142,8 @@ Every refusal is a :class:`~wsim.contracts.SchemaValidationError`, which answers
 * a key or a field: ``unknown_key``, ``missing_field``, ``invalid_text``, ``invalid_number`` (a
   ``bool``, a NaN or a string given as a number among them), ``invalid_choice``,
   ``unsupported_field`` and ``reserved_metadata_key``;
-* a count or an id: ``too_many_nodes``, ``too_many_links``, ``too_many_flows``,
-  ``too_many_jammers`` and ``duplicate_id``;
+* a count, a depth or an id: ``too_many_nodes``, ``too_many_links``, ``too_many_flows``,
+  ``too_many_jammers``, ``max_depth_exceeded`` and ``duplicate_id``;
 * a reference to what the scene does not hold: ``dangling_node_id``, ``dangling_route_id``,
   ``unknown_interface_id``, ``locked_node_missing`` and ``node_out_of_bounds``;
 * what a node is: ``unknown_role``, ``unsupported_role``, ``speed_without_route``,
@@ -150,7 +159,11 @@ Every refusal is a :class:`~wsim.contracts.SchemaValidationError`, which answers
   an id that is blank, and ``engine_unavailable``, on a host the Python engine does not name.
 
 The seed given as ``base_seed`` is refused as ``invalid_seed`` unless it is a whole number from
-zero up to what a 64-bit integer holds.
+zero up to what a 64-bit integer holds. No refusal is longer than a thousand characters: a schema
+quotes the value it refuses, and a value may be as long as the caller likes.
+
+An overflow or a recursion that happens under the composer, for whatever is declared, is refused
+like the rest, as ``invalid_spec``, and names what was raised.
 """
 
 from __future__ import annotations
@@ -220,6 +233,16 @@ MAX_COMPOSED_JAMMERS = 64
 MAX_DURATION_S = 3600.0
 #: The most ``Physical Resource Blocks`` a slot of a composed scene is divided into.
 MAX_TOTAL_PRBS = 275
+#: The highest modulation and coding scheme a flow of a composed scene may name, by index. The
+#: engine doubles the payload rate with every index, and an index in the hundreds of millions is
+#: no rate at all: it overflows, and one in the billions is computed for minutes. At 31 the rate
+#: is two thousand million times the base rate: the engine still runs a scene at it, and the
+#: reference policies choose among the first five.
+MAX_COMPOSED_MCS = 31
+#: How many mappings and lists a declaration may nest one inside another, counting the declaration
+#: itself. Nothing a scene declares lies more than about eight deep, and a tree nested hundreds
+#: deep is no parameter: it cannot even be copied without the copy running out of stack.
+MAX_DECLARATION_DEPTH = 32
 
 #: The only version of an ``Engine Primitive`` the Python engine implements.
 _PRIMITIVE_VERSION = "1.0.0"
@@ -337,8 +360,19 @@ Position = tuple[float, float, float]
 # ---------------------------------------------------------------------------
 
 
+#: The most characters a refusal is written in. A schema quotes the value it refuses, and a value
+#: is as long as the caller likes: the refusal is cut, and does not grow with it.
+_MAX_MESSAGE = 1000
+
+
 def _refused(reason: str, message: str, **details: Any) -> SchemaValidationError:
-    """A refusal that answers 400 and whose ``details`` name its ``reason``."""
+    """A refusal that answers 400 and whose ``details`` name its ``reason``.
+
+    The message is cut to :data:`_MAX_MESSAGE` characters, so that no refusal quotes a huge value
+    whole, or grows with the length of what was declared.
+    """
+    if len(message) > _MAX_MESSAGE:
+        message = message[: _MAX_MESSAGE - 3] + "..."
     return SchemaValidationError(message, details={"reason": reason, **details})
 
 
@@ -346,11 +380,16 @@ def _shown(value: object) -> str:
     """``value`` as text for a refusal, cut short where it is long.
 
     A whole number longer than a 64-bit integer is described by its length and not written out:
-    one of thousands of digits cannot be written at all.
+    one of thousands of digits cannot be written at all. A value that cannot be written out at
+    all, as one whose repr raises or a tree of containers the walk does not follow, is named by
+    its type: a refusal is written whatever the value it refuses.
     """
     if isinstance(value, int) and not isinstance(value, bool) and abs(value) > _MAX_INT64:
         return f"an integer of {value.bit_length()} bits"
-    text = repr(value)
+    try:
+        text = repr(value)
+    except Exception:
+        return f"a {type(value).__name__}"
     return text if len(text) <= 120 else text[:117] + "..."
 
 
@@ -551,16 +590,20 @@ def _texts(value: object, at: _At) -> list[str]:
 
 
 def _walkable(value: object) -> None:
-    """Refuse a string that cannot be written as UTF-8, a number that is NaN or infinite or a
-    whole number no 64-bit integer holds, or a key that is no text, wherever it lies in ``value``.
+    """Refuse, wherever it lies in ``value``, a string that cannot be written as UTF-8, a number
+    that is NaN or infinite or a whole number no 64-bit integer holds, a key that is no text, and
+    a tree of mappings and lists nested deeper than :data:`MAX_DECLARATION_DEPTH`.
 
-    The declaration is walked through mappings and lists however far they nest, by a stack of its
-    own: a container that holds itself ends the walk where it is seen again.
+    The declaration is walked through mappings and lists by a stack of its own, so that a deep tree
+    is refused for its depth and is never recursed into: the first copy of it would run the
+    composer out of stack. The depth is counted from the declaration down, each container one more
+    than the one it lies in, and it is checked before anything else is done with the container. A
+    container that holds itself ends the walk where it is seen again.
     """
-    pending: list[object] = [value]
+    pending: list[tuple[object, int]] = [(value, 1)]
     seen: set[int] = set()
     while pending:
-        item = pending.pop()
+        item, depth = pending.pop()
         if isinstance(item, str):
             try:
                 item.encode("utf-8")
@@ -568,7 +611,9 @@ def _walkable(value: object) -> None:
                 raise _refused(
                     "not_utf8", "the declaration holds a string that is not UTF-8 text"
                 ) from None
-        elif isinstance(item, int) and not isinstance(item, bool):
+        elif isinstance(item, bool):
+            continue
+        elif isinstance(item, int):
             if not -_MAX_INT64 <= item <= _MAX_INT64:
                 raise _refused(
                     "invalid_number",
@@ -580,21 +625,28 @@ def _walkable(value: object) -> None:
                 raise _refused(
                     "not_finite_number", "the declaration holds a number that is NaN or infinite"
                 )
+        elif depth > MAX_DECLARATION_DEPTH:
+            raise _refused(
+                "max_depth_exceeded",
+                "the declaration nests mappings and lists more than"
+                f" {MAX_DECLARATION_DEPTH} deep, counting itself, and no declaration is nested"
+                " deeper",
+                limit=MAX_DECLARATION_DEPTH,
+            )
         elif isinstance(item, Mapping):
-            if id(item) in seen:
-                continue
-            seen.add(id(item))
-            for key in item:
-                if not isinstance(key, str):
-                    raise _refused(
-                        "invalid_spec",
-                        f"a key of the declaration must be text; found {_shown(key)}",
-                    )
-            pending.extend(item.keys())
-            pending.extend(item.values())
+            if id(item) not in seen:
+                seen.add(id(item))
+                for key in item:
+                    if not isinstance(key, str):
+                        raise _refused(
+                            "invalid_spec",
+                            f"a key of the declaration must be text; found {_shown(key)}",
+                        )
+                pending.extend((child, depth + 1) for child in item)
+                pending.extend((child, depth + 1) for child in item.values())
         elif isinstance(item, (list, tuple)) and id(item) not in seen:
             seen.add(id(item))
-            pending.extend(item)
+            pending.extend((child, depth + 1) for child in item)
 
 
 @dataclass(frozen=True)
@@ -1121,7 +1173,12 @@ def _flow(
         poisson=_FLOW_MODELS[model] == _POISSON,
         start_s=start_s,
         stop_s=stop_s,
-        mcs=_whole(fields.get("mcs", _DEFAULT_MCS), _At("flows", "mcs", index), at_least=0),
+        mcs=_whole(
+            fields.get("mcs", _DEFAULT_MCS),
+            _At("flows", "mcs", index),
+            at_least=0,
+            at_most=MAX_COMPOSED_MCS,
+        ),
     )
 
 
@@ -1862,9 +1919,11 @@ def compose_scenario(
         raise _refused(
             "invalid_scene", "what was declared is not a scene: " + _described(error)
         ) from None
-    except (KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as error:
         # Nothing below raises these for a malformed declaration: one that reaches here is a
         # defect of the composer, and is still refused as the declaration's and never let out raw.
+        # An overflow and a recursion are caught as well, since neither is a ``ValueError``: an
+        # index too great to double overflows, and a tree too deep to copy recurses out of stack.
         raise _refused(
             "invalid_spec",
             f"the declaration could not be read: {type(error).__name__}: {error}",
@@ -2014,7 +2073,9 @@ __all__ = [
     "MAX_COMPOSED_FLOWS",
     "MAX_COMPOSED_JAMMERS",
     "MAX_COMPOSED_LINKS",
+    "MAX_COMPOSED_MCS",
     "MAX_COMPOSED_NODES",
+    "MAX_DECLARATION_DEPTH",
     "MAX_DURATION_S",
     "MAX_TOTAL_PRBS",
     "SUPPORTED_LINK_ROLES",
