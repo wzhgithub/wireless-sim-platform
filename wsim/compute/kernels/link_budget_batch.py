@@ -151,8 +151,10 @@ def _pytorch(backend: ComputeBackend) -> _ArrayLibrary:
 
     def enter(array: npt.NDArray[Any]) -> Any:
         # A boolean array stays boolean: PyTorch will not AND a float64 tensor with a boolean one.
+        # An array is made contiguous first, for PyTorch refuses one of a negative stride, as a
+        # view read backwards is, where NumPy reads it.
         return torch.tensor(
-            array,
+            np.ascontiguousarray(array),
             dtype=torch.bool if array.dtype == np.bool_ else torch.float64,
             device=device,
         )
@@ -171,8 +173,9 @@ def _library(compute_backend: str | None) -> _ArrayLibrary:
     The compute backend is resolved by :func:`wsim.compute.resolve_backend` and never chosen here.
     One named ``"numpy"`` computes with NumPy on every host. One named ``"cuda"`` is held to CUDA:
     where the host has none, the resolution itself refuses. One named ``"torch_cpu"`` computes
-    with PyTorch where the host can import it, and is refused where it cannot, since the caller
-    named a compute backend and would not be told that another had answered.
+    with PyTorch on the CPU of every host, one with CUDA included, where the host can import it,
+    and is refused where it cannot, since the caller named a compute backend and would not be told
+    that another had answered.
     """
     if compute_backend is None:
         backend = resolve_backend()
@@ -181,7 +184,8 @@ def _library(compute_backend: str | None) -> _ArrayLibrary:
     elif compute_backend == "cuda":
         backend = resolve_backend(require_cuda=True)
     elif compute_backend == "torch_cpu":
-        backend = resolve_backend(allow_torch_cpu=True)
+        # CUDA is not preferred here: with it preferred, a host that has it answers "cuda".
+        backend = resolve_backend(prefer_cuda=False, allow_torch_cpu=True)
         if backend.backend_kind != "torch_cpu":
             raise EngineUnavailableError(
                 "The 'torch_cpu' compute backend computes with PyTorch, which this host cannot"

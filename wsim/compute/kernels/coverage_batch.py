@@ -161,8 +161,10 @@ def _pytorch(backend: ComputeBackend) -> _ArrayLibrary:
 
     def enter(array: npt.NDArray[Any]) -> Any:
         # A boolean array stays boolean: PyTorch will not AND a float64 tensor with a boolean one.
+        # An array is made contiguous first, for PyTorch refuses one of a negative stride, as a
+        # view read backwards is, where NumPy reads it.
         return torch.tensor(
-            array,
+            np.ascontiguousarray(array),
             dtype=torch.bool if array.dtype == np.bool_ else torch.float64,
             device=device,
         )
@@ -188,8 +190,9 @@ def _library(compute_backend: str | None) -> _ArrayLibrary:
     The compute backend is resolved by :func:`wsim.compute.resolve_backend` and never chosen here.
     One named ``"numpy"`` computes with NumPy on every host. One named ``"cuda"`` is held to CUDA:
     where the host has none, the resolution itself refuses. One named ``"torch_cpu"`` computes
-    with PyTorch where the host can import it, and is refused where it cannot, since the caller
-    named a compute backend and would not be told that another had answered.
+    with PyTorch on the CPU of every host, one with CUDA included, where the host can import it,
+    and is refused where it cannot, since the caller named a compute backend and would not be told
+    that another had answered.
     """
     if compute_backend is None:
         backend = resolve_backend()
@@ -198,7 +201,8 @@ def _library(compute_backend: str | None) -> _ArrayLibrary:
     elif compute_backend == "cuda":
         backend = resolve_backend(require_cuda=True)
     elif compute_backend == "torch_cpu":
-        backend = resolve_backend(allow_torch_cpu=True)
+        # CUDA is not preferred here: with it preferred, a host that has it answers "cuda".
+        backend = resolve_backend(prefer_cuda=False, allow_torch_cpu=True)
         if backend.backend_kind != "torch_cpu":
             raise EngineUnavailableError(
                 "The 'torch_cpu' compute backend computes with PyTorch, which this host cannot"
@@ -455,12 +459,12 @@ def compute_coverage_batch(
         # An interferer is heard with the share of its band that lies in the served band.
         share = library.where(overlapping, overlap_hz / bandwidth_hz, 1.0)
         in_band_dbm = rsrp_dbm + 10.0 * library.log10(library.minimum(share, one_metre))
-        silent = library.enter(np.full((points, station_count), -math.inf))
-        heard_dbm = library.where(interferes, in_band_dbm, silent)
+        # What is written where a mask is clear is a number, never an array: a device takes a
+        # number there, where NumPy would take either.
+        heard_dbm = library.where(interferes, in_band_dbm, -math.inf)
         # Summed relative to the strongest interferer at a point, so that no power overflows.
         strongest_dbm = library.most_rows(heard_dbm)
-        uninterfered = library.enter(np.zeros(points))
-        loudest_dbm = library.where(strongest_dbm > -math.inf, strongest_dbm, uninterfered)
+        loudest_dbm = library.where(strongest_dbm > -math.inf, strongest_dbm, 0.0)
         relative = 10.0 ** ((heard_dbm - loudest_dbm[:, None]) / 10.0)
         interference_dbm = loudest_dbm + 10.0 * library.log10(library.sum_rows(relative))
         # The noise and the interference are added relative to the louder of the two, the same way.

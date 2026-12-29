@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import numbers
 import sys
 import warnings
 from collections.abc import Callable, Mapping, Sequence
@@ -1272,26 +1273,74 @@ def test_refusal_a_refused_matrix_leaves_the_caller_s_arrays_as_they_were() -> N
 # -- The compute backend ---------------------------------------------------------------------------
 
 
-def link_arrays(compute_backend: str | None) -> dict[str, Array]:
-    return arrays_of(link(interference_dbm=-90.0, compute_backend=compute_backend))
-
-
-def sweep_arrays(compute_backend: str | None) -> dict[str, Array]:
-    return arrays_of(sweep(num_trials=256, compute_backend=compute_backend))
-
-
-def coverage_arrays(compute_backend: str | None) -> dict[str, Array]:
+def link_arrays(compute_backend: str | None, *, backwards: bool = False) -> dict[str, Array]:
+    """The link budget of three links, given forwards or as arrays read backwards."""
+    distances = np.asarray(LINKS)
+    frequencies = np.asarray((3.5e9, 2.4e9, 3.5e9))
+    interference = np.asarray((-90.0, -80.0, -70.0))
+    if backwards:
+        distances, frequencies, interference = (
+            distances[::-1],
+            frequencies[::-1],
+            interference[::-1],
+        )
     return arrays_of(
-        coverage(station_tx_gain_db=(0.0, 3.0, 0.0, 18.0), compute_backend=compute_backend)
+        link(
+            distance_m=distances,
+            freq_hz=frequencies,
+            interference_dbm=interference,
+            compute_backend=compute_backend,
+        )
     )
 
 
-def doppler_arrays(compute_backend: str | None) -> dict[str, Array]:
-    return arrays_of(doppler(compute_backend=compute_backend))
+def sweep_arrays(compute_backend: str | None, *, backwards: bool = False) -> dict[str, Array]:
+    """A sweep: it takes no array from its caller, so reading backwards changes nothing."""
+    return arrays_of(sweep(num_trials=256, compute_backend=compute_backend))
 
 
-#: One sound call of each kernel on a named compute backend, as the arrays of its result.
-CALLS: dict[str, Callable[[str | None], dict[str, Array]]] = {
+def coverage_arrays(compute_backend: str | None, *, backwards: bool = False) -> dict[str, Array]:
+    """The coverage of four points by four stations, given forwards or read backwards."""
+    grid, stations = np.asarray(GRID), np.asarray(STATIONS)
+    powers, gains = np.asarray((23.0, 30.0, 23.0, 40.0)), np.asarray((0.0, 3.0, 0.0, 18.0))
+    if backwards:
+        grid, stations, powers, gains = grid[::-1], stations[::-1], powers[::-1], gains[::-1]
+    return arrays_of(
+        coverage(
+            grid_xy_m=grid,
+            station_pos_m=stations,
+            station_tx_power_dbm=powers,
+            station_tx_gain_db=gains,
+            compute_backend=compute_backend,
+        )
+    )
+
+
+def doppler_arrays(compute_backend: str | None, *, backwards: bool = False) -> dict[str, Array]:
+    """The Doppler matrix of the scene, given forwards or as arrays read backwards."""
+    transmitters, receivers = np.asarray(TRANSMITTERS), np.asarray(RECEIVERS)
+    transmitter_speeds, receiver_speeds = (
+        np.asarray(TRANSMITTER_SPEEDS),
+        np.asarray(RECEIVER_SPEEDS),
+    )
+    if backwards:
+        transmitters, transmitter_speeds = transmitters[::-1], transmitter_speeds[::-1]
+        receivers, receiver_speeds = receivers[::-1], receiver_speeds[::-1]
+    return arrays_of(
+        doppler(
+            tx_pos_m=transmitters,
+            tx_vel_mps=transmitter_speeds,
+            rx_pos_m=receivers,
+            rx_vel_mps=receiver_speeds,
+            compute_backend=compute_backend,
+        )
+    )
+
+
+#: One sound call of each kernel on a named compute backend, as the arrays of its result. Given
+#: ``backwards`` the arrays reach the kernel as views of a negative stride, which the array library
+#: has to take as it takes a contiguous array.
+CALLS: dict[str, Callable[..., dict[str, Array]]] = {
     "link_budget": link_arrays,
     "monte_carlo_sweep": sweep_arrays,
     "coverage": coverage_arrays,
@@ -1330,6 +1379,153 @@ def torch_without_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
         "torch",
         module_of("torch", cuda=module_of("torch.cuda", is_available=lambda: False)),
     )
+
+
+# -- A stand-in for PyTorch that computes --------------------------------------------------------
+
+
+class Tensor:
+    """A tensor as the four kernels use one: a float64 or a boolean array under PyTorch's names.
+
+    It combines with another tensor or with a number, as a tensor of the real library does, and
+    keeps its rule that a boolean tensor combines with a boolean one alone.
+    """
+
+    def __init__(self, array: npt.NDArray[Any]) -> None:
+        self.array = np.asarray(array)
+
+    @staticmethod
+    def plain(value: object) -> npt.NDArray[Any]:
+        """The array behind ``value``, which is a tensor or a number and nothing else."""
+        if isinstance(value, Tensor):
+            return value.array
+        if isinstance(value, numbers.Real) and not isinstance(value, bool):
+            return np.asarray(value, dtype=np.float64)
+        raise TypeError(f"a tensor combines with a tensor or a number, not {type(value).__name__}")
+
+    def combine(self, other: object, operation: Callable[[Any, Any], Any]) -> Tensor:
+        return Tensor(operation(self.array, self.plain(other)))
+
+    def __add__(self, other: object) -> Tensor:
+        return self.combine(other, np.add)
+
+    def __radd__(self, other: object) -> Tensor:
+        return self.combine(other, lambda left, right: right + left)
+
+    def __sub__(self, other: object) -> Tensor:
+        return self.combine(other, np.subtract)
+
+    def __rsub__(self, other: object) -> Tensor:
+        return self.combine(other, lambda left, right: right - left)
+
+    def __mul__(self, other: object) -> Tensor:
+        return self.combine(other, np.multiply)
+
+    def __rmul__(self, other: object) -> Tensor:
+        return self.combine(other, lambda left, right: right * left)
+
+    def __truediv__(self, other: object) -> Tensor:
+        return self.combine(other, np.divide)
+
+    def __neg__(self) -> Tensor:
+        return Tensor(-self.array)
+
+    def __rpow__(self, base: object) -> Tensor:
+        return self.combine(base, lambda left, right: np.power(right, left))
+
+    def __gt__(self, other: object) -> Tensor:
+        return self.combine(other, np.greater)
+
+    def boolean(self) -> npt.NDArray[np.bool_]:
+        """The tensor as a boolean array, if a boolean one is what it is."""
+        if self.array.dtype != np.bool_:
+            raise TypeError("a boolean tensor is needed here, and a float64 tensor was given")
+        return cast("npt.NDArray[np.bool_]", self.array)
+
+    def __and__(self, other: Tensor) -> Tensor:
+        return Tensor(self.boolean() & other.boolean())
+
+    def __invert__(self) -> Tensor:
+        return Tensor(~self.boolean())
+
+    def __getitem__(self, item: Any) -> Tensor:
+        return Tensor(self.array[item])
+
+    def amax(self, dim: int) -> Tensor:
+        return Tensor(self.array.max(axis=dim))
+
+    def argmax(self, dim: int) -> Tensor:
+        return Tensor(self.array.argmax(axis=dim))
+
+    def sum(self, dim: int) -> Tensor:
+        return Tensor(self.array.sum(axis=dim))
+
+    def cpu(self) -> Tensor:
+        return self
+
+    def numpy(self) -> npt.NDArray[Any]:
+        return self.array
+
+
+def stand_in_torch(*, cuda: bool) -> ModuleType:
+    """PyTorch as a host without the library can run the kernels with.
+
+    It computes with NumPy under the names the kernels use, and keeps three rules of the real
+    library that its first review of these kernels found to matter: ``torch.tensor`` refuses an
+    array of a negative stride, ``torch.full_like`` takes a number and never a tensor as the value
+    it writes, and a tensor combines with a tensor or a number alone. It stands for no more: the
+    parity test that imports the real library stays the authority where that library is installed.
+    """
+    boolean, double = object(), object()
+
+    def tensor(array: npt.NDArray[Any], dtype: object = None, device: object = None) -> Tensor:
+        if any(stride < 0 for stride in array.strides):
+            raise ValueError("At least one stride in the given numpy array is negative")
+        return Tensor(np.asarray(array, dtype=np.bool_ if dtype is boolean else np.float64))
+
+    def full_like(array: Tensor, fill: object) -> Tensor:
+        if isinstance(fill, Tensor):
+            raise TypeError(
+                "full_like(): argument 'fill_value' (position 2) must be Number, not Tensor"
+            )
+        return Tensor(np.full(array.array.shape, fill, dtype=array.array.dtype))
+
+    def where(mask: Tensor, array: Tensor, other: Tensor) -> Tensor:
+        return Tensor(np.where(mask.array, array.array, other.array))
+
+    def named(
+        operation: Callable[[Any, Any], Any],
+    ) -> Callable[[Tensor, Tensor], Tensor]:
+        return lambda first, second: Tensor(operation(first.array, second.array))
+
+    linalg = module_of(
+        "torch.linalg",
+        vector_norm=lambda offsets, dim: Tensor(np.linalg.norm(offsets.array, axis=dim)),
+    )
+    return module_of(
+        "torch",
+        __version__="stand-in",
+        bool=boolean,
+        float64=double,
+        device=lambda name: name,
+        tensor=tensor,
+        full_like=full_like,
+        where=where,
+        maximum=named(np.maximum),
+        minimum=named(np.minimum),
+        log10=lambda values: Tensor(np.log10(values.array)),
+        linalg=linalg,
+        cuda=module_of(
+            "torch.cuda", is_available=lambda: cuda, get_device_name=lambda index: "a stand-in"
+        ),
+        version=module_of("torch.version", cuda="a stand-in" if cuda else None),
+    )
+
+
+@pytest.fixture
+def torch_host(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Puts a stand-in for PyTorch on the host, where ``import torch`` then answers with it."""
+    return lambda **keywords: monkeypatch.setitem(sys.modules, "torch", stand_in_torch(**keywords))
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
@@ -1375,18 +1571,115 @@ def test_refusal_a_compute_backend_that_is_not_one_of_the_three_names_is_refused
     assert error.details["reason"] == "invalid_compute_backend"
 
 
+@pytest.mark.parametrize("backwards", [False, True], ids=["forwards", "reversed"])
 @pytest.mark.parametrize("kernel", KERNELS)
-def test_backend_pytorch_gives_the_numpy_numbers_where_pytorch_is_installed(kernel: str) -> None:
+def test_backend_pytorch_gives_the_numpy_numbers_where_pytorch_is_installed(
+    kernel: str, backwards: bool
+) -> None:
     """Runs where PyTorch is installed.
 
-    It covers PyTorch's CPU compute backend, and its CUDA one where the host has NVIDIA CUDA.
+    It covers PyTorch's CPU compute backend, its CUDA one where the host has NVIDIA CUDA, and the
+    arrays given as views of a negative stride.
     """
     torch = pytest.importorskip("torch")
     kinds = ["torch_cpu", "cuda"] if torch.cuda.is_available() else ["torch_cpu"]
-    reference = CALLS[kernel]("numpy")
+    reference = CALLS[kernel]("numpy", backwards=backwards)
     for kind in kinds:
-        for field, array in CALLS[kernel](kind).items():
+        for field, array in CALLS[kernel](kind, backwards=backwards).items():
             assert_close(array, reference[field], what=f"{kernel}.{field} on {kind}")
+
+
+def test_the_stand_in_for_pytorch_keeps_the_rules_the_review_found() -> None:
+    """The stand-in is held to what it claims, so that the tests built on it keep their force."""
+    torch = stand_in_torch(cuda=False)
+    backwards = np.arange(3.0)[::-1]
+    assert any(stride < 0 for stride in backwards.strides)
+    with pytest.raises(ValueError, match="negative"):
+        torch.tensor(backwards)
+    with pytest.raises(TypeError, match="must be Number"):
+        torch.full_like(torch.tensor(np.zeros(3)), torch.tensor(np.zeros(3)))
+    with pytest.raises(TypeError, match="boolean"):
+        torch.tensor(np.arange(3.0)) & torch.tensor(np.asarray([True, False, True]))
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_backend_torch_cpu_is_asked_for_as_the_cpu_of_every_host(
+    monkeypatch: pytest.MonkeyPatch, torch_host: Callable[..., None], kernel: str
+) -> None:
+    """``"torch_cpu"`` names PyTorch on the CPU, on a host that has CUDA as much as on one without.
+
+    Left to its default the resolution prefers CUDA, answers ``"cuda"`` on such a host, and the
+    kernel then refuses the compute backend its caller asked for.
+    """
+    asked: list[dict[str, object]] = []
+
+    def resolving(**keywords: object) -> ComputeBackend:
+        asked.append(keywords)
+        return backend_of("torch_cpu")
+
+    for module in MODULES:
+        monkeypatch.setattr(module, "resolve_backend", resolving)
+    torch_host(cuda=True)
+    computed = CALLS[kernel]("torch_cpu")
+    # The NumPy numbers are taken afterwards, so that ``asked`` holds the one call under test.
+    assert asked == [{"prefer_cuda": False, "allow_torch_cpu": True}]
+    for field, array in computed.items():
+        assert_close(array, CALLS[kernel]("numpy")[field], what=f"{kernel}.{field}")
+
+
+#: The compute backends a host offers: one with PyTorch and no CUDA takes NumPy and PyTorch on
+#: the CPU, and one with CUDA takes those and CUDA. Each row is ``(the host has CUDA, the name)``.
+HOSTS: list[tuple[bool, str | None]] = [
+    (False, "numpy"),
+    (False, "torch_cpu"),
+    (False, None),
+    (True, "numpy"),
+    (True, "torch_cpu"),
+    (True, "cuda"),
+    (True, None),
+]
+HOST_NAMES = [
+    "cpu host, numpy",
+    "cpu host, torch_cpu",
+    "cpu host, the host's",
+    "cuda host, numpy",
+    "cuda host, torch_cpu",
+    "cuda host, cuda",
+    "cuda host, the host's",
+]
+
+
+@pytest.mark.parametrize("backwards", [False, True], ids=["forwards", "reversed"])
+@pytest.mark.parametrize(("has_cuda", "compute_backend"), HOSTS, ids=HOST_NAMES)
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_backend_through_pytorch_every_kernel_gives_the_numpy_numbers(
+    torch_host: Callable[..., None],
+    kernel: str,
+    has_cuda: bool,
+    compute_backend: str | None,
+    backwards: bool,
+) -> None:
+    """Every kernel computes the NumPy numbers through its PyTorch branch, on the stand-in.
+
+    The branch runs on a host with CUDA and on one without, with the arrays given forwards and as
+    views of a negative stride. The first review of these kernels found the coverage writing a
+    tensor where PyTorch takes a number, a reversed array refused by ``torch.tensor``, and
+    ``"torch_cpu"`` refused on a host with CUDA.
+    """
+    torch_host(cuda=has_cuda)
+    reference = CALLS[kernel]("numpy", backwards=backwards)
+    for field, array in CALLS[kernel](compute_backend, backwards=backwards).items():
+        assert_close(array, reference[field], what=f"{kernel}.{field}")
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_backend_cuda_is_refused_on_a_host_whose_pytorch_has_no_cuda(
+    torch_host: Callable[..., None], kernel: str
+) -> None:
+    torch_host(cuda=False)
+    with pytest.raises(EngineUnavailableError) as refused:
+        CALLS[kernel]("cuda")
+    assert refused.value.http_status == 503
 
 
 # -- The process around the kernels ----------------------------------------------------------------
