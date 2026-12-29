@@ -19,6 +19,7 @@ import io
 import json
 import logging
 import os
+import re
 import selectors
 import subprocess
 import sys
@@ -35,6 +36,7 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from jsonschema.validators import validator_for
 from typer.testing import CliRunner
 
 import wsim.cli.mcp
@@ -53,6 +55,7 @@ from wsim.mcp import (
     McpContext,
     McpServer,
     ToolSpec,
+    strict_json_text,
 )
 from wsim.mcp.transport_http import MAX_MCP_REQUEST_BYTES, SESSION_HEADER, mcp_router
 from wsim.mcp.transport_stdio import (
@@ -100,7 +103,47 @@ M3_TOOLS = (
     "import_venue",
     "map_walk_csv",
 )
-ALL_TOOLS = tuple(sorted((*SCENE_TOOLS, *SIM_TOOLS, *M3_TOOLS)))
+#: The six tools of execution, analysis, compute kernels and administration (M4-T09), the seven
+#: of modeling, measured walks, snapshots and the satellite and electronic-warfare figures
+#: (M4-T10), the four of data assets and realtime streams (M4-T11) and the one that composes a
+#: scene (M4-T12), by name.
+EXEC_GPU_TOOLS = (
+    "algorithm_lab",
+    "gpu_compute_kernel",
+    "manage_gpu_host",
+    "manage_run",
+    "manage_scheduler",
+    "run_analysis",
+)
+MODELING_TOOLS = (
+    "attach_measured_walk",
+    "ew_terrain_compute",
+    "manage_snapshot",
+    "manage_terminology",
+    "restore_site",
+    "steer_satellite_beam",
+    "upload_gltf",
+)
+DATA_TOOLS = (
+    "ingest_data_asset",
+    "manage_data_asset",
+    "manage_realtime_poller",
+    "manage_realtime_stream",
+)
+COMPOSE_TOOLS = ("compose_scenario",)
+ALL_TOOLS = tuple(
+    sorted(
+        (
+            *SCENE_TOOLS,
+            *SIM_TOOLS,
+            *M3_TOOLS,
+            *EXEC_GPU_TOOLS,
+            *MODELING_TOOLS,
+            *DATA_TOOLS,
+            *COMPOSE_TOOLS,
+        )
+    )
+)
 
 #: The four built-in prompts (M2-T04), by name.
 PROMPTS = ("calibrate-venue", "diagnose-link-failure", "discover-and-plan", "run-and-compare")
@@ -344,14 +387,154 @@ def with_session(headers: dict[str, str], session_id: str) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def test_a_built_server_offers_the_27_tools_and_the_4_prompts_by_name() -> None:
+def test_a_built_server_offers_the_45_tools_and_the_4_prompts_by_name() -> None:
+    """The server a transport builds is the whole server: every tool module is asked once for its
+    tools, so each of the 45 is on it under its name and none is on it twice, with the 4 prompts
+    beside them. Two servers built apart keep apart what is registered on them."""
     first, second = build_mcp_server(), build_mcp_server()
 
     assert len(SCENE_TOOLS) == len(SIM_TOOLS) == 11 and len(M3_TOOLS) == 5
+    assert len(EXEC_GPU_TOOLS) == 6 and len(MODELING_TOOLS) == 7
+    assert len(DATA_TOOLS) == 4 and len(COMPOSE_TOOLS) == 1
+    assert len(ALL_TOOLS) == len(set(ALL_TOOLS)) == 45
     assert len(PROMPTS) == 4
     assert [tool["name"] for tool in first.list_tools()] == list(ALL_TOOLS)
     assert [prompt["name"] for prompt in first.list_prompts()] == list(PROMPTS)
-    assert first is not second and second.list_tools() == first.list_tools()
+    assert first is not second
+    assert second.list_tools() == first.list_tools()
+    assert second.list_prompts() == first.list_prompts()
+
+    # Nothing registered afterwards on one server reaches another, and no server takes a tool
+    # under a name it already has: a tool of the 45 is on each of them exactly once.
+    first.register_tool(
+        ToolSpec(
+            name="only_on_the_first",
+            description="Registered by the test on one server.",
+            input_schema={"type": "object"},
+            handler=lambda ctx, arguments: {},
+        )
+    )
+    with pytest.raises(ValueError, match="already registered"):
+        first.register_tool(
+            ToolSpec(
+                name=ALL_TOOLS[0],
+                description="A second tool under a name the server has.",
+                input_schema={"type": "object"},
+                handler=lambda ctx, arguments: {},
+            )
+        )
+    assert [tool["name"] for tool in first.list_tools()] == sorted(
+        (*ALL_TOOLS, "only_on_the_first")
+    )
+    assert [tool["name"] for tool in second.list_tools()] == list(ALL_TOOLS)
+    assert build_mcp_server().list_tools() == second.list_tools()
+
+
+def test_every_tool_the_server_offers_travels_whole_and_says_what_it_takes_on_each_transport(
+    gateway: Gateway, client: TestClient
+) -> None:
+    """``tools/list`` as a client receives it on each transport — from the built server in this
+    process, as a line of stdio and as the body of a ``POST /mcp`` — holds the same 45 tools.
+    Each says what it does and declares an object schema that is itself a valid JSON Schema. The
+    listing is strict JSON, and what a client parses on either transport is what the server
+    holds, however large the listing has grown."""
+    asked = message("tools/list", req_id=1)
+    context = McpContext(service=gateway.service, actor=gateway.owner.user)
+
+    answered = build_mcp_server().handle_message(context, asked)
+    assert answered is not None and "result" in answered
+    in_process = answered["result"]["tools"]
+    # One line of stdout, closed by a newline and holding the whole listing as strict JSON.
+    (frame,) = frames_of(served(gateway, text_of(asked) + "\n"))
+    over_stdio = frame["result"]["tools"]
+    response = client.post("/mcp", json=asked, headers=bearer(gateway.owner))
+    assert response.status_code == 200 and response.headers["content-type"] == "application/json"
+    over_http = response.json()["result"]["tools"]
+
+    assert over_stdio == over_http == in_process
+    assert [tool["name"] for tool in in_process] == list(ALL_TOOLS)
+    for tool in in_process:
+        schema = tool["inputSchema"]
+        assert tool["description"].strip(), tool["name"]
+        assert schema["type"] == "object", tool["name"]
+        validator_for(schema).check_schema(schema)
+    # Nothing in the listing is a number JSON cannot write or a character UTF-8 cannot carry.
+    assert json.loads(strict_json_text(answered)) == answered
+    json.dumps(in_process, allow_nan=False)
+
+
+#: The agent guide, which tells an agent what the server offers.
+GUIDE = Path(__file__).resolve().parents[2] / "docs" / "guide" / "agent-workflows.md"
+
+#: The tools M4 brought, each under the title of the section of the guide that lists it.
+M4_GROUPS = {
+    "Execution, analysis, GPU compute and administration tools": EXEC_GPU_TOOLS,
+    "Modeling, calibration, satellite and electronic-warfare tools": MODELING_TOOLS,
+    "Data asset and realtime tools": DATA_TOOLS,
+    "Scenario composition tools": COMPOSE_TOOLS,
+}
+
+#: A row of the guide whose first cell names a tool, as the platform writes a tool's name.
+TOOL_ROW = re.compile(r"^\| `([a-z][a-z0-9_]*)` \|")
+
+#: One argument as the second cell of a tool's row names it, with ``?`` where it is optional.
+ARGUMENT = re.compile(r"`([a-z][a-z0-9_]*)(\?)?`")
+
+
+def _section(lines: list[str], heading: str) -> str:
+    """The section of the guide under its one heading that starts with ``heading``, from that
+    heading to the next heading of its level or above."""
+    starts = [at for at, line in enumerate(lines) if line.startswith(heading)]
+    assert len(starts) == 1, heading
+    level = len(heading) - len(heading.lstrip("#"))
+    same_or_higher = re.compile(rf"#{{1,{level}}} ")
+    end = next(
+        (at for at in range(starts[0] + 1, len(lines)) if same_or_higher.match(lines[at])),
+        len(lines),
+    )
+    return "\n".join(lines[starts[0] : end])
+
+
+def test_the_guide_lists_every_tool_with_the_arguments_its_schema_ships() -> None:
+    """The server a transport builds is the one the guide describes. Each of its 45 tools has one
+    row in the section of the guide that says what the server offers, and the guide counts the
+    tools the server lists. For the eighteen tools of M4, and for ``open_in_viewport``, whose row
+    gained six arguments, that row names exactly the arguments the tool's schema declares, in the
+    order ``tools/list`` declares them, and marks as optional each one the schema does not
+    require. ``gpu_compute_kernel`` names below its row the arguments each of its kernels takes,
+    which between them are every argument of its schema."""
+    lines = GUIDE.read_text(encoding="utf-8").splitlines()
+    listed = {tool["name"]: tool for tool in build_mcp_server().list_tools()}
+
+    offered = _section(lines, "## What the server offers").splitlines()
+    matches = [match for match in map(TOOL_ROW.match, offered) if match]
+    assert sorted(match.group(1) for match in matches) == sorted(listed)
+    counted = f"| `tools/list` | The {len(listed)} tools, "
+    assert [line for line in lines if line.startswith(counted)]
+    rows = {match.group(1): match.string for match in matches}
+    held = {*EXEC_GPU_TOOLS, *MODELING_TOOLS, *DATA_TOOLS, *COMPOSE_TOOLS, "open_in_viewport"}
+    for name in sorted(held):
+        schema = listed[name]["inputSchema"]
+        required = set(schema.get("required", ()))
+        named = ARGUMENT.findall(rows[name].split(" | ")[1])
+        assert [bool(marked) for _, marked in named] == [
+            argument not in required for argument, _ in named
+        ], name
+        if name != "gpu_compute_kernel":
+            assert [argument for argument, _ in named] == list(schema["properties"]), name
+    for title, tools in M4_GROUPS.items():
+        section = _section(lines, f"### {title}")
+        listed_here = [
+            match.group(1) for match in map(TOOL_ROW.match, section.splitlines()) if match
+        ]
+        # The guide lists a group's tools in the order of its subject, not by name.
+        assert len(listed_here) == len(tools) and sorted(listed_here) == sorted(tools), title
+    # The one row that does not name every argument of its tool: under it, the guide names the
+    # arguments of each kernel, and together they are every argument of the tool's schema.
+    titled = next(title for title, tools in M4_GROUPS.items() if "gpu_compute_kernel" in tools)
+    kernels = _section(lines, f"### {titled}")
+    declared = listed["gpu_compute_kernel"]["inputSchema"]["properties"]
+    assert all(f"`{argument}`" in kernels for argument in declared)
 
 
 def test_a_built_server_carries_the_name_the_version_and_the_budget_it_was_built_with(
@@ -1287,7 +1470,8 @@ def test_over_http_a_request_without_a_session_is_answered_without_one(
 
     response = client.post("/mcp", json=message("tools/list", req_id=1), headers=owner)
     assert response.status_code == 200 and SESSION_HEADER not in response.headers
-    assert len(response.json()["result"]["tools"]) == 27
+    assert [tool["name"] for tool in response.json()["result"]["tools"]] == list(ALL_TOOLS)
+    assert len(ALL_TOOLS) == 45
 
     # An error of the protocol is the answer to the request, and is carried by a 200.
     unknown = client.post("/mcp", json=message("no/such/method", req_id=7), headers=owner)
