@@ -92,7 +92,15 @@ SIM_TOOLS = (
     "submit_simulation",
     "wait_for_job",
 )
-ALL_TOOLS = tuple(sorted((*SCENE_TOOLS, *SIM_TOOLS)))
+#: The five real-scene tools (M3-T06), by name.
+M3_TOOLS = (
+    "assemble_scene",
+    "create_twin_session",
+    "experiment_detail",
+    "import_venue",
+    "map_walk_csv",
+)
+ALL_TOOLS = tuple(sorted((*SCENE_TOOLS, *SIM_TOOLS, *M3_TOOLS)))
 
 #: The four built-in prompts (M2-T04), by name.
 PROMPTS = ("calibrate-venue", "diagnose-link-failure", "discover-and-plan", "run-and-compare")
@@ -336,10 +344,11 @@ def with_session(headers: dict[str, str], session_id: str) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def test_a_built_server_offers_the_22_tools_and_the_4_prompts_by_name() -> None:
+def test_a_built_server_offers_the_27_tools_and_the_4_prompts_by_name() -> None:
     first, second = build_mcp_server(), build_mcp_server()
 
-    assert len(SCENE_TOOLS) == len(SIM_TOOLS) == 11 and len(PROMPTS) == 4
+    assert len(SCENE_TOOLS) == len(SIM_TOOLS) == 11 and len(M3_TOOLS) == 5
+    assert len(PROMPTS) == 4
     assert [tool["name"] for tool in first.list_tools()] == list(ALL_TOOLS)
     assert [prompt["name"] for prompt in first.list_prompts()] == list(PROMPTS)
     assert first is not second and second.list_tools() == first.list_tools()
@@ -1278,7 +1287,7 @@ def test_over_http_a_request_without_a_session_is_answered_without_one(
 
     response = client.post("/mcp", json=message("tools/list", req_id=1), headers=owner)
     assert response.status_code == 200 and SESSION_HEADER not in response.headers
-    assert len(response.json()["result"]["tools"]) == 22
+    assert len(response.json()["result"]["tools"]) == 27
 
     # An error of the protocol is the answer to the request, and is carried by a 200.
     unknown = client.post("/mcp", json=message("no/such/method", req_id=7), headers=owner)

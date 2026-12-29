@@ -3,10 +3,10 @@
 Nothing of the platform is doubled and nothing is patched. A real ``wsim mcp serve --transport
 stdio`` child process serves a store of its own over pipes that stay open across turns; the
 Streamable HTTP transport is asked of the real ``create_gateway_app``, with every other route of
-the gateway and a Web Console build mounted beside it, through a real ``TestClient``; and each of
-the 22 tools is called over one transport or the other. The accounts are made and identified by
-the gateway itself (``owner``, ``attacker`` and ``admin``), and each calls with an access token
-of their own.
+the gateway and a Web Console build mounted beside it, through a real ``TestClient``; and the 22
+tools of M2 are each called over one transport or the other, among the 27 the server lists. The
+accounts are made and identified by the gateway itself (``owner``, ``attacker`` and ``admin``),
+and each calls with an access token of their own.
 
 The matrix: one stdio connection from ``initialize`` to the end of stdin, through discovery, a
 validated scenario, two runs, their playback and their comparison; a scene with a ``Live Site``
@@ -80,7 +80,15 @@ SIM_TOOLS = (
     "submit_simulation",
     "wait_for_job",
 )
-ALL_TOOLS = tuple(sorted((*SCENE_TOOLS, *SIM_TOOLS)))
+#: The five real-scene tools (M3-T06) the server lists beside them, by name.
+M3_TOOLS = (
+    "assemble_scene",
+    "create_twin_session",
+    "experiment_detail",
+    "import_venue",
+    "map_walk_csv",
+)
+ALL_TOOLS = tuple(sorted((*SCENE_TOOLS, *SIM_TOOLS, *M3_TOOLS)))
 
 #: The four built-in prompts (M2-T04), by name.
 PROMPTS = ("calibrate-venue", "diagnose-link-failure", "discover-and-plan", "run-and-compare")
@@ -773,7 +781,7 @@ def test_over_stdio_one_open_connection_carries_discovery_two_runs_and_their_pla
         # sent after it, as the ids of every line and of every request say at the end of the test.
         server.send(message("notifications/initialized"))
         tools = server.ask(message("tools/list", req_id=next(server.ids)))["result"]["tools"]
-        assert len(tools) == 22 and [tool["name"] for tool in tools] == list(ALL_TOOLS)
+        assert len(tools) == 27 and [tool["name"] for tool in tools] == list(ALL_TOOLS)
         assert all(
             tool["description"] and tool["inputSchema"]["type"] == "object" for tool in tools
         )
