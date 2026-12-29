@@ -1,10 +1,11 @@
 import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router-dom"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SessionProvider } from "../../session/SessionContext"
 import { FakeGateway } from "../../testing/fakeGateway"
 import type { FakeRequest } from "../../testing/fakeGateway"
+import { motionPreferred } from "../../twin/playback/playbackFixtures"
 import { letRejectionsSurface, serveWorkbenchGateway, watchUnhandledRejections } from "../../twin/workbench/workbenchStandIn"
 import type { StandInOptions, WorkbenchStandIn } from "../../twin/workbench/workbenchStandIn"
 import {
@@ -99,6 +100,13 @@ async function openWorkbench(network: Network, path = "/twin/workbench", page: {
 const switches = (): HTMLUListElement => screen.getByRole("list", { name: "基站开关" }) as HTMLUListElement
 
 const switchOf = (nodeId: string): HTMLElement => within(switches()).getByRole("checkbox", { name: `开关 ${nodeId}` })
+
+beforeEach(() => {
+  // A playback plays by itself once its run is there, unless the person asks the browser for
+  // less motion. These cases are about what a person does with a playback standing still, and
+  // play it by hand, so the simulated browser is told that the person asks for less motion.
+  motionPreferred(true)
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()

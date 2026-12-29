@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SessionProvider } from "../../session/SessionContext"
+import { motionPreferred } from "../../twin/playback/playbackFixtures"
 import { FakeGateway } from "../../testing/fakeGateway"
 import {
   DIGESTS,
@@ -167,6 +168,10 @@ async function opened(page: Page = "基站"): Promise<void> {
 }
 
 beforeEach(() => {
+  // A playback plays by itself once its run is there, unless the person asks the browser for
+  // less motion. These cases are about what a person does with a playback standing still, and
+  // play it by hand, so the simulated browser is told that the person asks for less motion.
+  motionPreferred(true)
   // The playback is told the time by animation frames. They, and the clock they read, are the
   // test's: the playhead moves exactly as far as a test advances them, however long the test
   // itself takes on a busy machine. Every other timer stays the browser's own.
@@ -348,7 +353,7 @@ describe("the playback of a run", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "终端详情" })).toBeNull())
   })
 
-  it("goes back to the first window, plays in a loop when asked, and scrubs to any moment", async () => {
+  it("goes back to the first window, starts over at its end until the person says otherwise, and scrubs to any moment", async () => {
     const gateway = new FakeGateway()
     serveRun(gateway)
     renderPlayback(gateway)
@@ -363,8 +368,12 @@ describe("the playback of a run", () => {
     fireEvent.click(screen.getByRole("button", { name: "回到开头" }))
     expect(clock()).toContain("00:00.0")
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "循环播放" }))
-    expect((screen.getByRole("checkbox", { name: "循环播放" }) as HTMLInputElement).checked).toBe(true)
+    // A playback starts over by itself at its end unless the person says otherwise: the box
+    // starts ticked, and a press takes that back.
+    const loop = screen.getByRole("checkbox", { name: "循环播放" }) as HTMLInputElement
+    expect(loop.checked).toBe(true)
+    fireEvent.click(loop)
+    expect(loop.checked).toBe(false)
   })
 
   it("steps one slot of a millisecond through a node's detail once it is opened", async () => {
