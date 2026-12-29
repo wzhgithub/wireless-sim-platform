@@ -15,6 +15,25 @@ const PLOT_WIDTH = 544
 const xOf = (seconds: number): number => PLOT_LEFT + ((seconds - 19) / 7) * PLOT_WIDTH
 
 describe("the curves of a run over time", () => {
+  it("draws each chart with its table of values beside it", () => {
+    render(<TimeSeriesCharts points={points} meta={meta} simTimeS={20} nodeId="gnb-01" onSeek={() => undefined} />)
+
+    expect(screen.getAllByRole("table")).toHaveLength(4)
+  })
+
+  it("draws as a dock has room for it where a page asks: the curves alone, one to a line, each with its events and its playhead", () => {
+    render(<TimeSeriesCharts compact points={points} meta={meta} simTimeS={22} nodeId="gnb-01" onSeek={() => undefined} />)
+
+    expect(screen.getAllByRole("img").map((chart) => chart.getAttribute("aria-label"))).toEqual(["全网平均 SINR", "下行吞吐", "上行吞吐", "PRB 利用率"])
+    expect(screen.queryAllByRole("table")).toHaveLength(0)
+    for (const chart of screen.getAllByRole("img")) {
+      expect(chart.querySelector("[data-playhead]")).not.toBeNull()
+      expect(chart.querySelector("[data-event-kind]")).not.toBeNull()
+    }
+    // The readout under the curves is still there, for a measure at any moment.
+    expect(screen.getByRole("status", { name: "图表读数" })).toBeDefined()
+  })
+
   it("draws the network's mean SINR, and each measure of the chosen terminal, on a chart of its own", () => {
     render(<TimeSeriesCharts points={points} meta={meta} simTimeS={20} nodeId="ue-002" onSeek={() => undefined} />)
 

@@ -180,3 +180,78 @@ describe("the list of terminals", () => {
     expect(screen.queryByRole("list", { name: "终端" })).toBeNull()
   })
 })
+
+/** The list as the monitor of the workspace draws it: the cast of a small run, and what its window measured. */
+function renderRates(measure: "power" | "rate", windowIndex = 3, onFollow?: (nodeId: string) => void): ReturnType<typeof render> {
+  const shape = { stationCount: 3, terminalCount: 8 }
+  const cast = playbackMetaFixture(shape).nodes.filter((node) => node.role === "terminal")
+  const samples = new Map(cast.map((node, index) => [node.node_id, terminalSampleFixture(index + 1, windowIndex, shape.stationCount)] as const))
+  return render(
+    <TerminalList nodes={cast} samples={samples} selectedNodeId={null} onSelect={() => undefined} onLocate={() => undefined} measure={measure} onFollow={onFollow} />,
+  )
+}
+
+/** The row of one terminal in the list. */
+const rowOf = (nodeId: string): HTMLElement | null => within(screen.getByRole("list", { name: "终端" })).getByText(nodeId).closest('[role="listitem"]')
+
+describe("what a row of the terminal list reads of a terminal", () => {
+  it("is the power it received, as the pages of a run have always read it", () => {
+    renderRates("power")
+    const sample = terminalSampleFixture(4, 3, 3)
+    expect(rowOf("ue-004")?.textContent).toContain(`${sample.rsrp_dbm!.toFixed(1)} dBm`)
+    expect(rowOf("ue-004")?.textContent).not.toContain("块")
+  })
+
+  it("is the rate it carried and the blocks it was given, where a page asks for rates", () => {
+    renderRates("rate")
+    const sample = terminalSampleFixture(4, 3, 3)
+    const row = rowOf("ue-004")
+    expect(row?.textContent).toContain(`${sample.effective_throughput_mbps.toFixed(2)} Mbit/s`)
+    expect(row?.textContent).toContain(`${String(sample.prb_used)} 块`)
+    expect(row?.textContent).not.toContain("dBm")
+  })
+
+  it("is nothing measured, as a dash, where the window on screen holds no reading of the terminal", () => {
+    const cast = playbackMetaFixture({ stationCount: 1, terminalCount: 2 }).nodes.filter((node) => node.role === "terminal")
+    render(<TerminalList nodes={cast} samples={new Map()} selectedNodeId={null} onSelect={() => undefined} onLocate={() => undefined} measure="rate" />)
+    const rows = within(screen.getByRole("list", { name: "终端" })).getAllByRole("listitem")
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row.querySelector('[data-measure="rate"]')?.textContent).toBe("—")
+      expect(row.querySelector('[data-measure="blocks"]')?.textContent).toBe("—")
+      expect(row.textContent).not.toMatch(/\d+(?:\.\d+)?\s*Mbit\/s/)
+      expect(row.textContent).not.toContain("dBm")
+    }
+  })
+})
+
+describe("the ways a row of the terminal list offers", () => {
+  it("chooses its terminal by a press anywhere on the row", () => {
+    const onSelect = vi.fn()
+    const cast = playbackMetaFixture({ stationCount: 1, terminalCount: 2 }).nodes.filter((node) => node.role === "terminal")
+    render(<TerminalList nodes={cast} samples={new Map()} selectedNodeId={null} onSelect={onSelect} onLocate={() => undefined} />)
+    fireEvent.click(within(screen.getByRole("list", { name: "终端" })).getByText("ue-002"))
+    expect(onSelect).toHaveBeenCalledWith("ue-002")
+  })
+
+  it("takes the view along after a terminal that moves, where the page offers it, and offers it for none that stands still", () => {
+    const onFollow = vi.fn()
+    renderRates("rate", 3, onFollow)
+    const list = screen.getByRole("list", { name: "终端" })
+    // Every other terminal of the fixture walks; the rest are AGVs, which move too.
+    fireEvent.click(within(list).getByRole("button", { name: "跟随 ue-002" }))
+    expect(onFollow).toHaveBeenCalledWith("ue-002")
+    expect(within(list).getAllByRole("button", { name: /^跟随 / }).length).toBeGreaterThan(1)
+  })
+
+  it("offers no way to follow a terminal where the page offers none", () => {
+    renderRates("power")
+    expect(screen.queryByRole("button", { name: /^跟随 / })).toBeNull()
+  })
+
+  it("offers no way to follow a terminal that stands still, whatever its type is called", () => {
+    const cast = [{ ...playbackMetaFixture({ stationCount: 1, terminalCount: 1 }).nodes[1]!, node_id: "cam-1", terminal_type: "fixed_camera" }]
+    render(<TerminalList nodes={cast} samples={new Map()} selectedNodeId={null} onSelect={() => undefined} onLocate={() => undefined} measure="rate" onFollow={() => undefined} />)
+    expect(screen.queryByRole("button", { name: /^跟随 / })).toBeNull()
+  })
+})

@@ -39,6 +39,7 @@ import { ConfidenceBadge } from "../shared/ConfidenceBadge"
 import { buildTwinScene, linkTrafficOf, linksOf, trafficFlowsOf } from "../shared/twinScene"
 import { useTerminology } from "../terminology/TerminologyProvider"
 import { TerminalList } from "../panels/TerminalList"
+import { TerminalLiveStrip } from "../panels/TerminalLiveStrip"
 import { PlaybackBar } from "../playback/PlaybackBar"
 import { PlaybackOverlay } from "../playback/PlaybackOverlay"
 import { usePlaybackController } from "../playback/usePlaybackController"
@@ -57,6 +58,7 @@ import { castMetaOf, nodeMixOf, withLivePositions } from "../highspeed/nodeMix"
 import { ENGINE_LABEL, LiveBinding, RunComparison, RunInspection, engineNote, sampleOfLive } from "../highspeed/CorridorPanels"
 import { TwinWorkspaceFrame } from "./TwinWorkspaceFrame"
 import type { WorkspaceTab } from "./TwinWorkspaceFrame"
+import type { WorkspacePanel, WorkspaceView } from "./workspaceAddress"
 import { WorkspaceDrawer } from "./WorkspaceDrawer"
 import { RunTimeline } from "./RunTimeline"
 import { WorkspaceStage, ViewControls } from "./WorkspaceStage"
@@ -104,7 +106,15 @@ function RunSource({ runId, onState }: { readonly runId: string; readonly onStat
 }
 
 /** The high-speed corridor, in the one screen of the workspace. */
-export function CorridorMode(): ReactElement {
+export interface CorridorModeProps {
+  /** How the address asks the scene to be shown and the dock beside it to stand. */
+  readonly view: WorkspaceView
+  /** Asks for the dock another way: opened again where it was collapsed, or open where it named a page. */
+  readonly onPanelChange: (panel: WorkspacePanel) => void
+}
+
+/** The high-speed heterogeneous corridor, in the one screen of the workspace. */
+export function CorridorMode({ view, onPanelChange }: CorridorModeProps): ReactElement {
   const client = useGatewayClient()
   const navigate = useNavigate()
   const { t } = useTerminology()
@@ -114,7 +124,8 @@ export function CorridorMode(): ReactElement {
   const [mode, setMode] = useState<StageMode>(() => (canDraw3D() ? "3d" : "plan"))
   const [planView, setPlanView] = useState<PlanView | null>(null)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
-  const camera = useCameraControls(selectedNodeId)
+  // The camera follows the terminal the person chose, then the one the address names.
+  const camera = useCameraControls(selectedNodeId, view.followNodeId)
 
   // The preset, its venue, the engines this host can run, and the streams of live data.
   const [preset, setPreset] = useState<TwinSceneBundleResponseJson | null>(null)
@@ -534,6 +545,8 @@ export function CorridorMode(): ReactElement {
 
   const places = useVenueChoices(client, HIGH_SPEED_PRESET_ID)
   const failed = playback !== null && playback.status === "failed"
+  // What the scene's foot reads: the terminal chosen, or the one the address names.
+  const followed = [selectedNodeId, view.followNodeId].flatMap((nodeId) => terminals.filter((terminal) => terminal.node_id === nodeId))[0] ?? null
 
   return (
     <TwinWorkspaceFrame
@@ -572,6 +585,9 @@ export function CorridorMode(): ReactElement {
             basemapUri={venue?.coordinate_system.basemap_uri ?? null}
             planView={planView}
             onViewChange={setPlanView}
+            askedView={view.preset}
+            pipDefaultOpen={view.pip}
+            followNodeId={view.followNodeId}
             // The dots of traffic stand still while the playback does.
             trafficFlowing={playback?.playing ?? true}
             overlay={
@@ -587,10 +603,17 @@ export function CorridorMode(): ReactElement {
         )
       }
       viewControls={<ViewControls mode={mode} onModeChange={setMode} camera={camera} />}
+      live={
+        followed === null ? undefined : (
+          <TerminalLiveStrip node={followed} sample={playback?.status === "ready" ? (samples.get(followed.node_id) ?? null) : null} />
+        )
+      }
       playback={playback === null ? undefined : <PlaybackBar controls={playback} compact />}
       numbers={numbers}
       tab={tab}
       onTabChange={setTab}
+      panel={view.panel}
+      onPanelChange={onPanelChange}
       counts={{ stations: stations.length, terminals: terminals.length }}
       panels={panels}
       timeline={{
