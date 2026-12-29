@@ -272,14 +272,18 @@ def sample_elevation_m(grid: DemGrid, x_m: float, y_m: float) -> float:
 
     lower_column, across = column
     lower_row, down = row
+    # A grid with one row or one column has no sample beyond its only one: the neighbour looked
+    # for there is that sample again, and the corner it would hold carries no weight.
+    far_row_index = min(lower_row + 1, heights.shape[0] - 1)
+    far_column_index = min(lower_column + 1, heights.shape[1] - 1)
     near_row = heights[lower_row]
-    far_row = heights[lower_row + 1]
+    far_row = heights[far_row_index]
     value_m = 0.0
     for height, weight in (
         (near_row[lower_column], (1.0 - down) * (1.0 - across)),
-        (near_row[lower_column + 1], (1.0 - down) * across),
+        (near_row[far_column_index], (1.0 - down) * across),
         (far_row[lower_column], down * (1.0 - across)),
-        (far_row[lower_column + 1], down * across),
+        (far_row[far_column_index], down * across),
     ):
         if weight == 0.0:
             continue

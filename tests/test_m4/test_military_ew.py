@@ -993,6 +993,96 @@ def test_the_edge_of_the_grid_is_the_edge_of_the_ground() -> None:
         sample_elevation_m(grid, -50.0, 10.0)
 
 
+def one_row_and_one_column(
+    heights_m: tuple[float, ...] = (0.0, 10.0, 20.0, 30.0, 40.0),
+) -> tuple[DemGrid, DemGrid]:
+    """Two grids that hold the same five heights 10 m apart from the origin: one as its only row
+    along ``x``, and one as its only column along ``y``."""
+    line = np.array(heights_m)
+
+    return DemGrid(line.reshape(1, 5), (0.0, 0.0), 10.0), DemGrid(
+        line.reshape(5, 1), (0.0, 0.0), 10.0
+    )
+
+
+def test_a_grid_with_one_row_is_read_along_its_samples_and_nowhere_beside_them() -> None:
+    row, _column = one_row_and_one_column()
+
+    for index, height_m in enumerate((0.0, 10.0, 20.0, 30.0, 40.0)):
+        assert sample_elevation_m(row, index * 10.0, 0.0) == height_m
+
+    assert sample_elevation_m(row, 25.0, 0.0) == pytest.approx(25.0)
+    assert sample_elevation_m(row, 5.0, 0.0) == pytest.approx(5.0)
+
+    # Off the row there is no ground to read: the grid is not widened by a guess.
+    for x_m, y_m in ((20.0, 0.1), (20.0, -0.1), (50.0, 0.0), (-10.0, 0.0)):
+        with pytest.raises(ValueError, match="outside"):
+            sample_elevation_m(row, x_m, y_m)
+
+
+def test_a_grid_with_one_column_is_read_along_its_samples_and_nowhere_beside_them() -> None:
+    _row, column = one_row_and_one_column()
+
+    for index, height_m in enumerate((0.0, 10.0, 20.0, 30.0, 40.0)):
+        assert sample_elevation_m(column, 0.0, index * 10.0) == height_m
+
+    assert sample_elevation_m(column, 0.0, 25.0) == pytest.approx(25.0)
+
+    for x_m, y_m in ((0.1, 20.0), (-0.1, 20.0), (0.0, 50.0), (0.0, -10.0)):
+        with pytest.raises(ValueError, match="outside"):
+            sample_elevation_m(column, x_m, y_m)
+
+
+def test_a_grid_with_one_sample_holds_that_height_and_nothing_beside_it() -> None:
+    single = DemGrid(np.array([[7.5]]), (5.0, 5.0), 10.0)
+
+    assert sample_elevation_m(single, 5.0, 5.0) == 7.5
+
+    for x_m, y_m in ((5.1, 5.0), (5.0, 4.9), (15.0, 5.0), (0.0, 0.0)):
+        with pytest.raises(ValueError, match="outside"):
+            sample_elevation_m(single, x_m, y_m)
+
+
+@pytest.mark.parametrize(
+    ("shape", "transmitter", "receiver"),
+    [
+        pytest.param((1, 5), (0.0, 0.0, 25.0), (40.0, 0.0, 25.0), id="along a single row"),
+        pytest.param((5, 1), (0.0, 0.0, 25.0), (0.0, 40.0, 25.0), id="along a single column"),
+    ],
+)
+def test_a_path_along_a_grid_with_one_row_or_one_column_is_read_like_any_other(
+    shape: tuple[int, int],
+    transmitter: tuple[float, float, float],
+    receiver: tuple[float, float, float],
+) -> None:
+    level = DemGrid(np.zeros(5).reshape(shape), (0.0, 0.0), 10.0)
+    # The same path over ground that rises to one sample in its middle, 40 m high.
+    ridged = DemGrid(np.array([0.0, 0.0, 40.0, 0.0, 0.0]).reshape(shape), (0.0, 0.0), 10.0)
+    path_length_m = 40.0
+    bulge_m = (path_length_m / 2.0) ** 2 / (2.0 * (4.0 / 3.0) * EARTH_RADIUS_M)
+
+    over_level = terrain_los_loss(level, transmitter, receiver, S_BAND_HZ)
+    over_ridge = terrain_los_loss(ridged, transmitter, receiver, S_BAND_HZ)
+
+    assert over_level.is_los is True
+    assert over_level.diffraction_loss_db == 0.0
+    assert over_level.max_obstruction_m == pytest.approx(-25.0 + bulge_m, rel=1e-9)
+    assert over_ridge.is_los is False
+    assert over_ridge.max_obstruction_m == pytest.approx(15.0 + bulge_m)
+    assert over_ridge.diffraction_loss_db == pytest.approx(
+        knife_edge_loss_db(15.0 + bulge_m, path_length_m), rel=1e-9
+    )
+
+
+def test_a_path_over_a_grid_with_one_sample_is_refused_for_having_nowhere_to_go() -> None:
+    single = DemGrid(np.array([[7.5]]), (5.0, 5.0), 10.0)
+
+    with pytest.raises(ValueError, match="must not stand at the same place"):
+        terrain_los_loss(single, (5.0, 5.0, 25.0), (5.0, 5.0, 30.0), S_BAND_HZ)
+    with pytest.raises(ValueError, match="outside"):
+        terrain_los_loss(single, (5.0, 5.0, 25.0), (15.0, 5.0, 30.0), S_BAND_HZ)
+
+
 @pytest.mark.parametrize(
     ("x_m", "y_m"), [(math.nan, 10.0), (500.0, math.inf), (True, 10.0), ("500", 10.0), (None, 10.0)]
 )
