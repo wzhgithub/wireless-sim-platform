@@ -26,6 +26,7 @@ dist/
 # 开发编排与临时可视化工件
 .scratch/
 .archify/
+.context/
 
 # 本地 git worktree（几条线并行开发时使用，不入 Git）
 .worktrees/
