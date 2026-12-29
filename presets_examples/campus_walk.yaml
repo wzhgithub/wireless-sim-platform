@@ -8,10 +8,12 @@
 #
 # The page schedules its uplink slot by slot and hands each group of its 50 Physical Resource
 # Blocks to Pedestrian A or to Terminal B in turn: alike ("等权轮询"), or with the pedestrian
-# first ("行人优先"). The engine's `mac.prb_ofdma.v1` schedules the queue of the interface that
-# mounts it, so it cannot divide one uplink slot among terminals; the bundle therefore shares the
-# uplink by turns of a TDMA frame instead. The frame is twenty slots of one millisecond: the even
-# slots are uplink slots and the odd ones the station's downlink, as the page alternates its slots.
+# first ("行人优先"). This bundle keeps those two turns as fixed turns of a TDMA frame. The page's
+# own kind of scheduler, an uplink the station grants slot by slot (`mac.ul_grant.v1`, by `rr` or
+# `pf`), cannot be written as slot tables, so it is not held here: the scene the venue's module
+# builds on it is `build_campus_walk_granted_scenario` in `presets_examples/venues/campus_walk.py`.
+# The frame of the turns is twenty slots of one millisecond: the even slots are uplink slots and
+# the odd ones the station's downlink, as the page alternates its slots.
 # Two turns of the uplink slots are held here, as two pairs of terminal profiles:
 #
 #   cw-pedestrian, cw-fixed-terminal           alike: five uplink slots each, alternating

@@ -33,14 +33,19 @@ B, which stands still at (-48, 1.5, 45) in the page's frame. Each sends uplink t
 the station answers each of them.
 
 The page schedules its uplink slot by slot, 50 Physical Resource Blocks a slot, and hands each
-group of ten to Pedestrian A or Terminal B in turn: alike, or with two turns of A to one of B. The
-engine has no uplink scheduler that divides one slot among terminals — ``mac.prb_ofdma.v1``
-schedules the queue of the interface that mounts it, so a terminal's uplink is scheduled by that
-terminal alone — so the scene shares the uplink by turns of the engine's own frame: every second
-slot is an uplink slot and the station sends downlink in the slots between, as the page alternates
-its slots; of the uplink slots the two terminals take five each in ten. The ``Scenario Preset``
-``presets_examples/campus_walk.yaml`` holds the same profiles and, beside them, the turn that
-favours the pedestrian.
+group of ten to Pedestrian A or Terminal B in turn: alike, or with two turns of A to one of B. Two
+scenes run that network. The one the platform ships keeps the page's turns as fixed turns of the
+engine's own TDMA frame: every second slot is an uplink slot and the station sends downlink in the
+slots between, as the page alternates its slots; of the uplink slots the two terminals take five
+each in ten. The ``Scenario Preset`` ``presets_examples/campus_walk.yaml`` holds the same profiles
+and, beside them, the turn that favours the pedestrian.
+
+The other scene runs the page's own kind of scheduler, the uplink a station grants
+(``mac.ul_grant.v1``): the station divides each slot of 1 ms into the page's 50 blocks and grants
+them to whichever terminal has something to send, by an equal turn (``rr``) or by proportionally
+fair order (``pf``). A slot holds two of the page's packets where a turn of the frame carries one.
+:func:`build_campus_walk_granted_scenario` builds it for either order, on the profiles of
+:func:`campus_walk_granted_profiles`.
 
 The page has A send six packets of 100 bytes a millisecond up and one down, and B five up and two
 down. The engine sends one packet a turn, so the scene keeps the page's proportions and its load —
@@ -84,6 +89,8 @@ from presets_examples.venues._common import (
 from wsim.contracts import (
     BindingMap,
     EnvironmentSpec,
+    HeterogeneousNodeSpec,
+    LogicalLinkSpec,
     ModelSpecRef,
     NodeProfile,
     NodeRole,
@@ -637,6 +644,177 @@ SCENARIO_IDS: Mapping[str, str] = {
     "pedestrian_first": "campus-walk-pedestrian-first",
 }
 
+#: The uplink a station grants, as the engine names it, and the two orders it grants in: ``rr``, an
+#: equal turn, which is the page's alike turn (等权轮询), and ``pf``, by proportional fairness.
+UL_GRANT_MAC = "mac.ul_grant.v1"
+GRANTED_SCHEDULERS: tuple[str, ...] = ("rr", "pf")
+#: A slot of the granted uplink and the blocks the station divides it into: the page's own numbers.
+GRANTED_SLOT_S = 0.001
+GRANTED_TOTAL_PRBS = 50
+#: How the scene on the granted uplink is named under each order.
+GRANTED_NAMES: Mapping[str, str] = {"rr": "等权轮询", "pf": "比例公平"}
+
+#: The profile the station of the shipped scene mounts.
+_STATION_PROFILE = "cw-base-station"
+#: The profile ids of the scene on the granted uplink: the station that grants, and the pedestrian
+#: and the fixed terminal that wait for its grants.
+GRANTING_STATION_PROFILE = "cw-granting-station"
+GRANTED_PEDESTRIAN_PROFILE = "cw-granted-pedestrian"
+GRANTED_FIXED_PROFILE = "cw-granted-fixed-terminal"
+
+
+def _granting_station_radio(scheduler: str) -> RadioInterfaceSpec:
+    """The station's radio on the granted uplink: it grants the page's 50 blocks of each slot by
+    ``scheduler``."""
+    return radio(
+        "rf0",
+        ACCESS_BAND,
+        tx_power_dbm=STATION_TX_POWER_DBM,
+        antenna="ant.directional.v1",
+        antenna_params=STATION_ANTENNA,
+        mac=UL_GRANT_MAC,
+        mac_params={
+            "scheduler": scheduler,
+            "total_prbs": GRANTED_TOTAL_PRBS,
+            "slot_duration_s": GRANTED_SLOT_S,
+        },
+    )
+
+
+def _granted_terminal_radio() -> RadioInterfaceSpec:
+    """A terminal's radio on the granted uplink. It names no slot and no order of its own: they are
+    the station's, and a terminal sends only with a grant."""
+    return radio("rf0", ACCESS_BAND, tx_power_dbm=TERMINAL_TX_POWER_DBM, mac=UL_GRANT_MAC)
+
+
+def campus_walk_granted_profiles(scheduler: str = "rr") -> dict[str, NodeProfile]:
+    """The three ``Node Profile`` s of the scene on an uplink the station grants: the station, which
+    grants by ``scheduler`` — ``"rr"`` by an equal turn or ``"pf"`` by proportional fairness — and
+    Pedestrian A and Terminal B, which send uplink only with its grants."""
+    return {
+        GRANTING_STATION_PROFILE: profile(
+            GRANTING_STATION_PROFILE, NodeRole.GATEWAY, _granting_station_radio(scheduler)
+        ),
+        GRANTED_PEDESTRIAN_PROFILE: profile(
+            GRANTED_PEDESTRIAN_PROFILE,
+            NodeRole.TERMINAL,
+            _granted_terminal_radio(),
+            mobility=_walking(),
+        ),
+        GRANTED_FIXED_PROFILE: profile(
+            GRANTED_FIXED_PROFILE, NodeRole.TERMINAL, _granted_terminal_radio()
+        ),
+    }
+
+
+def _network(station: str, pedestrian: str, fixed: str) -> dict[str, HeterogeneousNodeSpec]:
+    """The page's three nodes, each mounting the profile named for it: the station on the mast,
+    Pedestrian A at the west end of its walk and Terminal B where the page stands it."""
+    return {
+        item.node_id: item
+        for item in (
+            node(
+                _STATION_ID,
+                station,
+                STATION_POSITION,
+                _SUBNET,
+                metadata={"terminal_type": "base_station"},
+            ),
+            node(
+                _PEDESTRIAN_ID,
+                pedestrian,
+                WALK_START,
+                _SUBNET,
+                metadata={
+                    "terminal_type": "pedestrian",
+                    "route_id": _WALK_ID,
+                    "speed_mps": str(WALK_SPEED_MPS),
+                },
+            ),
+            node(
+                _FIXED_TERMINAL_ID,
+                fixed,
+                FIXED_TERMINAL_POSITION,
+                _SUBNET,
+                metadata={"terminal_type": "fixed"},
+            ),
+        )
+    }
+
+
+def _links() -> dict[str, LogicalLinkSpec]:
+    """Each terminal joined to the station both ways: an uplink and a downlink."""
+    return {
+        link.link_id: link
+        for link in (
+            *access_pair(_PEDESTRIAN_ID, _STATION_ID),
+            *access_pair(_FIXED_TERMINAL_ID, _STATION_ID),
+        )
+    }
+
+
+def _traffic() -> dict[str, TrafficFlowSpec]:
+    """The page's traffic at the engine's scale, each flow to the station or from it."""
+    return {
+        item.flow_id: item
+        for item in (
+            flow(
+                "a-up",
+                _PEDESTRIAN_ID,
+                _STATION_ID,
+                rate_pps=UPLINK_A_PPS,
+                stop_s=DURATION_S,
+                packet_size_bytes=PACKET_BYTES,
+                mcs=MCS,
+            ),
+            flow(
+                "b-up",
+                _FIXED_TERMINAL_ID,
+                _STATION_ID,
+                rate_pps=UPLINK_B_PPS,
+                stop_s=DURATION_S,
+                packet_size_bytes=PACKET_BYTES,
+                mcs=MCS,
+            ),
+            flow(
+                "a-down",
+                _STATION_ID,
+                _PEDESTRIAN_ID,
+                rate_pps=DOWNLINK_A_PPS,
+                stop_s=DURATION_S,
+                packet_size_bytes=PACKET_BYTES,
+                mcs=MCS,
+            ),
+            flow(
+                "b-down",
+                _STATION_ID,
+                _FIXED_TERMINAL_ID,
+                rate_pps=DOWNLINK_B_PPS,
+                stop_s=DURATION_S,
+                packet_size_bytes=PACKET_BYTES,
+                mcs=MCS,
+            ),
+        )
+    }
+
+
+def _page_network(
+    scenario_id: str, profiles: Mapping[str, NodeProfile], mounted: tuple[str, str, str]
+) -> ScenarioSpec:
+    """The page's network run by the engine under the page's law of distance. The station, the
+    pedestrian and the fixed terminal mount the three profiles that ``mounted`` names, taken from
+    ``profiles``."""
+    return ScenarioSpec(
+        scenario_id=scenario_id,
+        duration_s=DURATION_S,
+        environment=EnvironmentSpec(propagation=model("prop.log_distance.v1", **PAGE_PATH_LOSS)),
+        node_profiles=dict(profiles),
+        nodes=_network(*mounted),
+        logical_links=_links(),
+        traffic_flows=_traffic(),
+        base_seed=VENUE_SEED,
+    )
+
 
 def build_campus_walk_scenario(turn: str = "alike") -> ScenarioSpec:
     """The page's network run by the engine: Pedestrian A walks its route and Terminal B stands
@@ -646,100 +824,33 @@ def build_campus_walk_scenario(turn: str = "alike") -> ScenarioSpec:
     ``turn`` is ``"alike"`` for the turn that treats the two terminals alike, the scene the
     platform ships, or ``"pedestrian_first"`` for the turn that favours the pedestrian.
     """
-    pedestrian_profile, fixed_profile = PROFILES_OF_THE_TURN[turn]
-    profiles = campus_walk_profiles()
-    nodes = (
-        node(
-            _STATION_ID,
-            "cw-base-station",
-            STATION_POSITION,
-            _SUBNET,
-            metadata={"terminal_type": "base_station"},
-        ),
-        node(
-            _PEDESTRIAN_ID,
-            pedestrian_profile,
-            WALK_START,
-            _SUBNET,
-            metadata={
-                "terminal_type": "pedestrian",
-                "route_id": _WALK_ID,
-                "speed_mps": str(WALK_SPEED_MPS),
-            },
-        ),
-        node(
-            _FIXED_TERMINAL_ID,
-            fixed_profile,
-            FIXED_TERMINAL_POSITION,
-            _SUBNET,
-            metadata={"terminal_type": "fixed"},
-        ),
-    )
-    flows: tuple[TrafficFlowSpec, ...] = (
-        flow(
-            "a-up",
-            _PEDESTRIAN_ID,
-            _STATION_ID,
-            rate_pps=UPLINK_A_PPS,
-            stop_s=DURATION_S,
-            packet_size_bytes=PACKET_BYTES,
-            mcs=MCS,
-        ),
-        flow(
-            "b-up",
-            _FIXED_TERMINAL_ID,
-            _STATION_ID,
-            rate_pps=UPLINK_B_PPS,
-            stop_s=DURATION_S,
-            packet_size_bytes=PACKET_BYTES,
-            mcs=MCS,
-        ),
-        flow(
-            "a-down",
-            _STATION_ID,
-            _PEDESTRIAN_ID,
-            rate_pps=DOWNLINK_A_PPS,
-            stop_s=DURATION_S,
-            packet_size_bytes=PACKET_BYTES,
-            mcs=MCS,
-        ),
-        flow(
-            "b-down",
-            _STATION_ID,
-            _FIXED_TERMINAL_ID,
-            rate_pps=DOWNLINK_B_PPS,
-            stop_s=DURATION_S,
-            packet_size_bytes=PACKET_BYTES,
-            mcs=MCS,
-        ),
-    )
-    return ScenarioSpec(
-        scenario_id=SCENARIO_IDS[turn],
-        duration_s=DURATION_S,
-        environment=EnvironmentSpec(propagation=model("prop.log_distance.v1", **PAGE_PATH_LOSS)),
-        node_profiles=profiles,
-        nodes={item.node_id: item for item in nodes},
-        logical_links={
-            link.link_id: link
-            for link in (
-                *access_pair(_PEDESTRIAN_ID, _STATION_ID),
-                *access_pair(_FIXED_TERMINAL_ID, _STATION_ID),
-            )
-        },
-        traffic_flows={item.flow_id: item for item in flows},
-        base_seed=VENUE_SEED,
+    pedestrian, fixed = PROFILES_OF_THE_TURN[turn]
+    return _page_network(
+        SCENARIO_IDS[turn],
+        campus_walk_profiles(),
+        (_STATION_PROFILE, pedestrian, fixed),
     )
 
 
-def build_campus_walk_bundle(venue: TwinVenue | None = None) -> TwinSceneBundle:
-    """The page's scene: Pedestrian A's walk, with a reading taken of each terminal as A passes
-    behind the building and of A again once it has passed it.
+def build_campus_walk_granted_scenario(scheduler: str = "rr") -> ScenarioSpec:
+    """The page's network on an uplink the station grants: the same three nodes, links and traffic
+    as the shipped scene, with the station dividing each slot into the page's 50 blocks and granting
+    them to the terminals that have something to send.
 
-    A is behind the building from :data:`BEHIND_FROM_S` s to :data:`BEHIND_TO_S` s of its walk, by
-    the page's own geometry; the first readings are taken in the middle of that stretch.
+    ``scheduler`` is ``"rr"`` for an equal turn or ``"pf"`` for proportional fairness.
     """
-    venue = venue if venue is not None else build_campus_walk_venue()
-    readings: Sequence[TimelineAction] = (
+    return _page_network(
+        f"{VENUE_ID}-granted-{scheduler}",
+        campus_walk_granted_profiles(scheduler),
+        (GRANTING_STATION_PROFILE, GRANTED_PEDESTRIAN_PROFILE, GRANTED_FIXED_PROFILE),
+    )
+
+
+def _readings() -> tuple[TimelineAction, ...]:
+    """A reading taken of each terminal as A passes behind the building, and of A again once it has
+    passed it. A is behind the building from :data:`BEHIND_FROM_S` s to :data:`BEHIND_TO_S` s of its
+    walk, by the page's own geometry; the first readings are taken in the middle of that stretch."""
+    return (
         TimelineAction(
             action_id="sample-a-27",
             kind="sample",
@@ -762,20 +873,55 @@ def build_campus_walk_bundle(venue: TwinVenue | None = None) -> TwinSceneBundle:
             params={"metric": "sinr_db"},
         ),
     )
+
+
+def _bundle_over(venue: TwinVenue, scenario: ScenarioSpec, **named: str) -> TwinSceneBundle:
+    """A scene of the campus made into a ``Twin Scene Bundle`` over ``venue``, with the readings of
+    the walk and the map of the page's two names."""
     return TwinSceneBundle(
-        bundle_id=BUNDLE_ID,
-        name="步行园区：行人 A 从中心楼后走过",
-        description="按参考页面「课题四」重建的步行园区：一座基站、沿路行走 80 m 的行人 A、"
-        "站立不动的固定终端 B，各自向基站发送上行业务，基站再向它们发送下行数据。"
-        "链路损耗按页面形式的对数距离模型由引擎计算；楼宇遮挡不由引擎自身的传播模型计算。",
         venue=TwinVenueRef(
             venue_id=venue.venue_id, version=venue.version, sha256=sha256_canonical(venue)
         ),
-        scenario=build_campus_walk_scenario(),
-        timeline_actions=tuple(readings),
+        scenario=scenario,
+        timeline_actions=_readings(),
         binding_map=BindingMap(
             raw_to_node_id={"A": _PEDESTRIAN_ID, "B": _FIXED_TERMINAL_ID},
             raw_to_interface_id={"rf": "rf0"},
             raw_time_origin_iso="2026-11-18T09:00:00.000Z",
         ),
+        **named,
+    )
+
+
+def build_campus_walk_bundle(venue: TwinVenue | None = None) -> TwinSceneBundle:
+    """The page's scene: Pedestrian A's walk, with a reading taken of each terminal as A passes
+    behind the building and of A again once it has passed it."""
+    venue = venue if venue is not None else build_campus_walk_venue()
+    return _bundle_over(
+        venue,
+        build_campus_walk_scenario(),
+        bundle_id=BUNDLE_ID,
+        name="步行园区：行人 A 从中心楼后走过",
+        description="按参考页面「课题四」重建的步行园区：一座基站、沿路行走 80 m 的行人 A、"
+        "站立不动的固定终端 B，各自向基站发送上行业务，基站再向它们发送下行数据。"
+        "链路损耗按页面形式的对数距离模型由引擎计算；楼宇遮挡不由引擎自身的传播模型计算。",
+    )
+
+
+def build_campus_walk_granted_bundle(
+    venue: TwinVenue | None = None, scheduler: str = "rr"
+) -> TwinSceneBundle:
+    """The page's scene on an uplink the station grants, in the order ``scheduler`` names (``"rr"``
+    or ``"pf"``): the same walk and the same readings as the shipped scene, with the station
+    granting the page's 50 blocks of each slot instead of the terminals taking fixed turns."""
+    venue = venue if venue is not None else build_campus_walk_venue()
+    return _bundle_over(
+        venue,
+        build_campus_walk_granted_scenario(scheduler),
+        bundle_id=f"{BUNDLE_ID}-granted-{scheduler}",
+        name=f"步行园区：基站调度上行（{GRANTED_NAMES[scheduler]}）",
+        description="按参考页面「课题四」重建的步行园区，上行由基站逐时隙授予："
+        "一座基站把每个时隙的 50 个物理资源块授予行人 A 与固定终端 B；"
+        "行人 A 沿路行走 80 m，固定终端 B 站立不动；基站再向它们发送下行数据。"
+        "链路损耗按页面形式的对数距离模型由引擎计算；楼宇遮挡不由引擎自身的传播模型计算。",
     )

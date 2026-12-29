@@ -18,13 +18,26 @@ Three templates say what the scene is like:
   so that the policy hands each of them on from one gateway to the next. The exponent is 2.8.
 
 Every node mounts one ``Radio Interface``, ``rf0``, in the band the caller names, with an isotropic
-antenna and ``mac.tdma.v1``: a frame of ten milliseconds with a slot for every node, so that no
-two of them are given the same slot however many there are. Where there are more than fourteen
-nodes a slot is shorter than the airtime of one packet, and a transmission then runs on into the
-slots that follow its own. The gateways are peers. Each gateway that neighbours another on the
-layout is joined to it by two ``Logical Link`` s of role ``relay``, and no ``RELAY`` node stands
-between them. A terminal is linked to every gateway, so that it can be handed over to any of
-them, and sends to the gateway nearest to where it stands at the start.
+antenna, and its MAC is the caller's to choose by ``mac_mode``. The default, ``"tdma"``, mounts
+``mac.tdma.v1``: a frame of ten milliseconds at least with a slot for every node, so that no two
+of them are given the same slot however many there are. No slot is shorter than a millisecond,
+which holds the 0.704 ms a 64-byte packet at MCS 0 is on the air, so with more than ten nodes the
+frame grows by a millisecond a slot. The other mode, ``"ul_grant"``, mounts ``mac.ul_grant.v1``: a
+gateway grants the uplinks of the terminals it serves, and its own packets, from ``total_prbs``
+``Physical Resource Blocks`` in each slot of one millisecond, in the order ``ul_scheduler`` names,
+by an equal turn (``"rr"``) or by proportional fairness (``"pf"``); a terminal sends only with a
+grant. The gateways share the band, and each grants the uplink of its own cell without knowing of
+the others, so every gateway after the first mounts a profile of its own, ``gateway-{node_id}``,
+whose slot grid starts at its own share of a slot.
+
+The gateways are peers. Each gateway that neighbours another on the layout is joined to it by
+two ``Logical Link`` s of role ``relay``, and no ``RELAY`` node stands between them. A terminal
+is linked to every gateway, so that it can be handed over to any of them, and sends to the
+gateway nearest to where it stands at the start.
+
+Every node says what kind of node it is in ``metadata["terminal_type"]``: a gateway is a
+``base_station``, a terminal that stands still is ``fixed``, and one that walks a route is a
+``pedestrian`` or, in a scene of handover along a road, a ``vehicle``.
 
 A terminal that walks a route follows ``mob.waypoints.v1``. Its ``position_m`` is where it sets
 out on the route, or the nearest clear place to it where a body stands on the route there, and
@@ -46,8 +59,9 @@ blank; a node of a scene cannot be named by nothing, so such an id is refused.
 
 Every refusal is a :class:`~wsim.contracts.SchemaValidationError`, which answers 400, and names a
 ``reason`` in its ``details``: an option that makes no scene (``invalid_option``), a template that
-is not one of the three (``unknown_template``), a count out of range (``invalid_count`` or
-``too_many_gateways``), fewer gateways than a ``Live Site`` locks
+is not one of the three (``unknown_template``), a MAC that is not one of the two
+(``unknown_mac_mode``), an order a station does not grant by (``unknown_scheduler``), a count out
+of range (``invalid_count`` or ``too_many_gateways``), fewer gateways than a ``Live Site`` locks
 (``locked_node_count_exceeded``), parameters the handover policy does not take
 (``invalid_policy_params``), and a venue in which the scene cannot be written to its contracts
 (``invalid_scene``, which names the field that could not be written). No error of the contracts
@@ -93,22 +107,33 @@ from wsim.contracts import (
 from wsim.store.rng import SeededRng
 
 TemplateName = Literal["campus_grid", "indoor_office", "corridor_handover"]
+MacMode = Literal["tdma", "ul_grant"]
+UplinkScheduler = Literal["rr", "pf"]
 
 SUPPORTED_TEMPLATES: tuple[TemplateName, ...] = (
     "campus_grid",
     "indoor_office",
     "corridor_handover",
 )
+SUPPORTED_MAC_MODES: tuple[MacMode, ...] = ("tdma", "ul_grant")
+#: The orders a station that grants the uplink grants by, as the Python engine names them.
+SUPPORTED_SCHEDULERS: tuple[UplinkScheduler, ...] = ("rr", "pf")
 
 MAX_GATEWAYS = 32
 MAX_TERMINALS = 64
+#: The most ``Physical Resource Blocks`` a station that grants the uplink may divide a slot into.
+MAX_TOTAL_PRBS = 275
 
 #: The only version of an ``Engine Primitive`` the Python engine implements.
 _PRIMITIVE_VERSION = "1.0.0"
-#: A TDMA frame: ten milliseconds, with ten slots at least. A slot is shorter than the airtime
-#: of one 64-byte packet at MCS 0 (0.704 ms) once there are more than fourteen nodes.
-_FRAME_S = 0.01
+#: A TDMA frame has ten slots at least. Beyond ten slots it grows by a millisecond a slot, so that
+#: no slot is shorter than the airtime of one 64-byte packet at MCS 0 (0.704 ms), and no
+#: transmission runs on into the slot of another node.
 _FRAME_SLOTS = 10
+#: The slot of a station that grants the uplink, and the blocks it divides the slot into unless the
+#: caller names another number.
+_SLOT_S = 0.001
+_TOTAL_PRBS = 50
 #: How far the ground a layout uses lies from the bounds of a venue, as a share of each side.
 _INSET = 0.1
 #: The search for a clear place looks out from a covered point in this many rings, each a
@@ -206,6 +231,44 @@ def _text(name: str, value: object, *, blank: bool = False) -> str:
         wanted = "text" if blank else "text that says something"
         raise _refused("invalid_option", f"{name} must be {wanted}; found {value!r}", option=name)
     return value
+
+
+def _mac_mode(mode: object) -> MacMode:
+    """``mode`` as one of the two MACs the nodes of a scene can mount, or a refusal."""
+    if mode not in SUPPORTED_MAC_MODES:
+        raise _refused(
+            "unknown_mac_mode",
+            f"mac_mode names one of {', '.join(SUPPORTED_MAC_MODES)}, the MACs the nodes of a scene"
+            f" mount; {mode!r} is none of them",
+            option="mac_mode",
+        )
+    return mode
+
+
+def _scheduler(order: object) -> UplinkScheduler:
+    """``order`` as one of the orders a station that grants the uplink grants by, or a refusal."""
+    if order not in SUPPORTED_SCHEDULERS:
+        raise _refused(
+            "unknown_scheduler",
+            f"ul_scheduler names one of {', '.join(SUPPORTED_SCHEDULERS)}, the orders a station"
+            f" that grants the uplink grants by; {order!r} is none of them",
+            option="ul_scheduler",
+        )
+    return order
+
+
+def _blocks(count: object) -> int:
+    """``count`` as a number of ``Physical Resource Blocks`` a slot can be divided into, which is
+    from one to :data:`MAX_TOTAL_PRBS`, or a refusal."""
+    blocks = _whole("total_prbs", count)
+    if not 1 <= blocks <= MAX_TOTAL_PRBS:
+        raise _refused(
+            "invalid_count",
+            f"total_prbs must be from 1 to {MAX_TOTAL_PRBS}; found {blocks}",
+            limit=MAX_TOTAL_PRBS,
+            option="total_prbs",
+        )
+    return blocks
 
 
 def _policy_params(given: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -518,16 +581,43 @@ def _model(primitive: str, **params: Any) -> ModelSpecRef:
     return ModelSpecRef(type=primitive, version=_PRIMITIVE_VERSION, params=params)
 
 
-def _radio(power_dbm: float, band: tuple[float, float], slots: int) -> RadioInterfaceSpec:
-    """The one ``Radio Interface`` every node of a scene mounts: an isotropic antenna and a TDMA
-    MAC in a frame with ``slots`` slots."""
+def _tdma_mac(slots_per_frame: int) -> ModelSpecRef:
+    """``mac.tdma.v1``: a frame with a slot for every node of the scene, none shorter than a
+    millisecond, so that each holds one packet of the scene."""
+    frame_duration_s = max(0.01, slots_per_frame * 0.001)
+    return _model("mac.tdma.v1", frame_duration_s=frame_duration_s, slots_per_frame=slots_per_frame)
+
+
+def _granting_mac(
+    scheduler: UplinkScheduler, total_prbs: int, *, offset_s: float = 0.0
+) -> ModelSpecRef:
+    """``mac.ul_grant.v1`` as a gateway mounts it: the slot of its cell and where on the band
+    of slots its grid starts, the blocks the slot is divided into, and the order they are
+    granted in."""
+    return _model(
+        "mac.ul_grant.v1",
+        slot_duration_s=_SLOT_S,
+        slot_offset_s=offset_s,
+        total_prbs=total_prbs,
+        scheduler=scheduler,
+    )
+
+
+def _granted_mac() -> ModelSpecRef:
+    """``mac.ul_grant.v1`` as a terminal mounts it: nothing of its own. The slot and the order are
+    the station's, and a terminal sends only with a grant."""
+    return _model("mac.ul_grant.v1")
+
+
+def _radio(power_dbm: float, band: tuple[float, float], mac: ModelSpecRef) -> RadioInterfaceSpec:
+    """The one ``Radio Interface`` a node mounts: an isotropic antenna and the ``mac`` given."""
     return RadioInterfaceSpec(
         interface_id="rf0",
         band_center_hz=band[0],
         bandwidth_hz=band[1],
         tx_power_dbm=power_dbm,
         antenna=_model("ant.isotropic.v1"),
-        protocol_stack=_model("mac.tdma.v1", frame_duration_s=_FRAME_S, slots_per_frame=slots),
+        protocol_stack=mac,
     )
 
 
@@ -704,6 +794,9 @@ def assemble_scene(
     enable_handover: bool = True,
     policy_params: Mapping[str, Any] | None = None,
     seed: int | None = None,
+    mac_mode: MacMode = "tdma",
+    ul_scheduler: UplinkScheduler = "rr",
+    total_prbs: int = 50,
 ) -> TwinSceneBundle:
     """Assemble a scene that runs in ``venue``, laid out after ``template``.
 
@@ -715,6 +808,15 @@ def assemble_scene(
     sends with ``tx_power_dbm`` where it is given and otherwise with the power the template gives
     its kind of node. Each terminal sends ``rate_pps`` packets a second, from the start of the run
     to its end, to the gateway nearest to where it stands at the start.
+
+    ``mac_mode`` chooses the MAC every node mounts. ``"tdma"``, the default, shares the band by a
+    frame with a slot for every node. ``"ul_grant"`` has each gateway grant the uplinks of the
+    terminals it serves, and its own packets, from ``total_prbs`` ``Physical Resource Blocks`` in
+    each slot of one millisecond, in the order ``ul_scheduler`` names, ``"rr"`` or ``"pf"``. The
+    three options are checked whatever the mode: an unknown mode or order, or a number of
+    blocks that is not a whole number from 1 to :data:`MAX_TOTAL_PRBS`, is refused before
+    anything is built — in the default mode too, where the order and the blocks would otherwise
+    be ignored.
 
     With ``enable_handover`` the A3 handover policy is bound over every node and asked every
     200 ms, with ``policy_params`` as its parameters; it names no destination of its own, so that
@@ -741,6 +843,9 @@ def assemble_scene(
     power = (
         None if tx_power_dbm is None else _number("tx_power_dbm", tx_power_dbm, above_zero=False)
     )
+    mac = _mac_mode(mac_mode)
+    scheduler = _scheduler(ul_scheduler)
+    blocks = _blocks(total_prbs)
     run_seed = venue.seed if seed is None else _whole("seed", seed)
     if run_seed < 0:
         raise _refused(
@@ -775,9 +880,16 @@ def assemble_scene(
         station_ids, device_ids = _names(locked, stations, devices)
 
         # -- profiles and nodes
-        slots = max(_FRAME_SLOTS, stations + devices)
-        gateway_radio = _radio(layout.gateway_dbm if power is None else power, band, slots)
-        terminal_radio = _radio(layout.terminal_dbm if power is None else power, band, slots)
+        if mac == "tdma":
+            station_mac = terminal_mac = _tdma_mac(max(_FRAME_SLOTS, stations + devices))
+        else:
+            # The compiler requires the MAC at both ends of every link: a terminal waits for the
+            # grants of the gateway it sends to.
+            station_mac = _granting_mac(scheduler, blocks)
+            terminal_mac = _granted_mac()
+        gateway_dbm = layout.gateway_dbm if power is None else power
+        gateway_radio = _radio(gateway_dbm, band, station_mac)
+        terminal_radio = _radio(layout.terminal_dbm if power is None else power, band, terminal_mac)
         profiles: dict[str, NodeProfile] = {
             "gateway": NodeProfile(
                 profile_id="gateway",
@@ -793,10 +905,30 @@ def assemble_scene(
             ),
         }
         nodes: dict[str, HeterogeneousNodeSpec] = {}
-        for node_id, place in zip(station_ids, station_places, strict=True):
+        for index, (node_id, place) in enumerate(zip(station_ids, station_places, strict=True)):
+            profile_id = "gateway"
+            if mac != "tdma" and index:
+                # The gateways share the band, and each grants the uplink of its own cell without
+                # knowing of the others. The slot grid of every cell after the first starts at its
+                # own share of a slot, so that the grants of neighbouring cells do not all begin on
+                # the same symbols and speak over one another.
+                profile_id = f"gateway-{node_id}"
+                offset_s = index * _SLOT_S / stations
+                profiles[profile_id] = NodeProfile(
+                    profile_id=profile_id,
+                    role=NodeRole.GATEWAY,
+                    mobility=_model("mob.static.v1"),
+                    interfaces=(
+                        _radio(
+                            gateway_dbm,
+                            band,
+                            _granting_mac(scheduler, blocks, offset_s=offset_s),
+                        ),
+                    ),
+                )
             nodes[node_id] = HeterogeneousNodeSpec(
                 node_id=node_id,
-                profile_id="gateway",
+                profile_id=profile_id,
                 position_m=place,
                 metadata={"terminal_type": "base_station"},
             )
