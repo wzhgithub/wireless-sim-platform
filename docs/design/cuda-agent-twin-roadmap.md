@@ -127,7 +127,7 @@ L1 GPU 算力层   统一 ComputeBackend（仅 NVIDIA CUDA Linux 服务器；本
 > **状态（2026-12-29）**：**代码已在 `feat/agent-mcp-server` 落地（待合入 `main`）**
 
 - 在现有 `GatewayService` 之上封装标准 MCP Server：JSON-RPC 2.0，协议版本 `2025-03-26`（兼容 `2024-11-05`），零新增第三方依赖。传输为 `stdio`（`wsim mcp serve --transport stdio`，按行分隔的 JSON-RPC，stdout 只写响应）与 Streamable HTTP（网关根路径 `/mcp`，只服务 `POST` 与 `DELETE`）。
-- 核心工具面（已落地 22 个 = 11 + 11）：
+- 核心工具面（M2 已落地 22 个 = 11 + 11；M3-T06 在其上增加 5 个，服务器现共列出 27 个）：
   - *发现与场景（11）*：`host_capabilities`、`list_primitives`、`list_venues`、`list_constellations`、`list_plugins`、`list_scenes`、`inspect_scene`、`save_venue`、`save_scene`、`validate_scene`、`edit_scene`
   - *仿真、覆盖与孪生分析（11）*：`compute_coverage`、`submit_simulation`、`submit_experiment`、`job_status`、`wait_for_job`、`calibrate_field`、`compare_runs`、`recommend_stations`、`playback_query`、`realtime_status`、`open_in_viewport`
 - 内置 MCP Prompts（4 个）：`discover-and-plan`、`run-and-compare`、`calibrate-venue`、`diagnose-link-failure`；配套指南 `docs/guide/agent-workflows.md`。
@@ -150,11 +150,26 @@ L1 GPU 算力层   统一 ComputeBackend（仅 NVIDIA CUDA Linux 服务器；本
 - 没有远程代理模式：`stdio` 只服务本机存储（`--store-root`），尚无 `--gateway-url` 把 `stdio` 转发到远程 HTTPS 网关。
 
 ### M3 · 现实场景原子能力补强（注册为 MCP 工具）
-- `import_venue`：`GeoJSON / OSM XML → TwinVenue` 离线导入器（纯标准库 + WGS84→ENU 切平面投影 + 默认材质衰减）。
-- `assemble_scene`：模板化 `TwinVenue → ScenarioSpec / TwinSceneBundle` 装配器（自动布站、分配业务与切换策略）。
-- 地面多 `GATEWAY` 对等回传切换路由（解除必须人工挂单核心 `RELAY` 的限制）。
-- 卫星波束指向地面与馈电天线跟踪目标（解决此前固定天底指向导致的低送达率问题）。
-- 实测走测 CSV 通用列映射绑定（辅助 Agent 快速完成 `Binding Map` 与 `BiasRegression` 留出误差校准）。
+
+> **状态（2026-12-29）**：**七个切片（`M3-T01`–`M3-T07`）代码均已落地于 `feat/real-scene-capabilities`（待合入 `main`）**
+
+- 现实场景能力（已落地 7 个切片 = 5 项原子能力 + MCP 暴露 + 端到端集成）：
+  - *M3-T01 离线场所导入* `wsim/scene_builders/venue_import.py`：`GeoJSON / OSM XML → TwinVenue` 离线导入器（纯标准库 + WGS84→ENU 切平面投影 + 默认材质衰减）。只接收调用方传入的文档文本，不读主机文件、不联网；带 `<!DOCTYPE` / `<!ENTITY` 的 XML 在解析前即被拒绝。
+  - *M3-T02 模板装配* `wsim/scene_builders/scene_assembler.py`：模板化 `TwinVenue → TwinSceneBundle` 装配器（`campus_grid` / `indoor_office` / `corridor_handover`），自动布站、分配业务并绑定切换策略，遵守 `SiteBoundaryConfig`。
+  - *M3-T03 对等切换* `plugins_examples/handover_a3.py`：地面多 `GATEWAY` 经对等回传链路切换与转发（解除必须人工挂单核心 `RELAY` 的限制，`GATEWAY` 掉线时可故障切换）。
+  - *M3-T04 波束指向与天线跟踪* `wsim/engine_ref/beams.py` / `ntn_link.py`：卫星波束指向地面目标（`NtnLinks.set_beam_target`）与馈电天线跟踪增益（`NtnLinks.feeder_tracking_gain_db`），解决此前固定天底指向导致的低送达率问题。两者均按需开启，不开启时波束仍按天底指向，读数与此前逐位一致。
+  - *M3-T05 走测 CSV 映射* `wsim/adapters/csv_walk_mapper.py`：通用列映射绑定，把走测 CSV 变成 `measured_walk`（实时事件批）、`Binding Map` 与 `link_rows`，并带 `Data Origin` 标注（辅助 Agent 快速完成 `Binding Map` 与 `BiasRegression` 留出误差校准）。
+  - *M3-T06 MCP 暴露* `wsim/mcp/tools_m3.py`：注册 `import_venue`、`assemble_scene`、`map_walk_csv`、`create_twin_session`、`experiment_detail` 五个工具，MCP 工具由 22 个增至 27 个，并补上 M2 留下的两处 Agent 闭环缺口（开启 `Twin` 会话、读取 `Experiment` 各变体的 `Run`）。
+  - *M3-T07 端到端集成* `tests/test_m3/test_m3_integration.py`：零替身集成测试（14 个用例），经真实 `build_mcp_server()` → `McpServer.handle_message` 驱动完整 Agent 闭环：GeoJSON / OSM 导入 → 装配 → 会话 → 参考引擎真实运行 → 回放 → 走测 CSV 映射与 `RealtimeEventValidator` 校验 → `calibrate_field` 校准 → `recommend_stations`；`Live Site` 的 `403 SITE_BOUNDARY_LOCKED` 与跨用户 `404`；实验扫参与 `experiment_detail`；可转向波束的一次过境与地面天线跟踪；`tools/list` 恰好 27 个工具。
+- `wsim/contracts/`、`schemas/`、`pyproject.toml`、`Makefile`、`wsim/gpu_pool/` 均未改动，未新增第三方依赖。
+
+**已知边界**：
+
+- 波束转向只作用于 `NtnLinks` 信道的读数（增益、损耗、是否服务）；`SatelliteGeometry` 的波束授权与 `Physical Resource Block` 分配、以及 `checkpoint_state.py` 的检查点仍按天底指向计算，波束目标也不写入检查点（从检查点恢复运行后需重新设置）。
+- 装配器统一使用 `mac.tdma.v1`（帧长 10 ms、槽位取 `max(10, 节点数)`）：节点超过 14 个时，单槽空口时间短于一个 64 字节包的发送时长（0.704 ms）。
+- `map_walk_csv` 的 `link_rows` 以规范节点 ID 命名，并携带 `rsrp_dbm`；而 `LinkLossOrSnrAdapter` 直接读取 `LINK_LOSS_OR_SNR` 资产时，需要的是经 `Binding Map` 翻译的原始 ID 与 `path_loss_db` / `sinr_db` 等标量度量，两者不能直接对接。
+- 只含 `path_loss_db` 的走测 CSV 仍会生成 `rf_measurement` 事件，但实时事件 IDL 要求该类事件至少带 `rsrp_dbm` / `sinr_db` / `rx_power_dbm` 之一，`RealtimeEventValidator` 会拒绝这些事件。
+- 目前没有 MCP 工具或网关路由把 `map_walk_csv` 的结果直接存入 `TwinVenue.precomputed_fields`：`calibrate_field` 只拟合 `Twin Venue` 已随版本存储的 `measured_walk`，`map_walk_csv → calibrate_field` 之间仍缺少承载步骤（M3-T07 的集成测试以手工写入存储的方式补上这一步）。
 
 ## 4. 必须兜底的关键工程细节（防遗漏清单）
 

@@ -41,6 +41,7 @@ from wsim.mcp import (
     strict_json_text,
 )
 from wsim.mcp.prompts import register_builtin_prompts
+from wsim.mcp.tools_m3 import register_m3_tools
 from wsim.mcp.tools_scene import register_scene_tools
 from wsim.mcp.tools_sim import register_sim_tools
 from wsim.store.identity import UserRecord
@@ -88,7 +89,7 @@ def build_mcp_server(
     version: str = "0.1.0",
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
 ) -> McpServer:
-    """A new server with the 22 tools and the 4 built-in prompts registered on it.
+    """A new server with the 27 tools and the 4 built-in prompts registered on it.
 
     Each call builds a server of its own: nothing is on it that an earlier call or another
     process registered, and its tools and prompts are listed by name. ``name`` and ``version``
@@ -98,6 +99,7 @@ def build_mcp_server(
     server = McpServer(name=name, version=version, max_response_bytes=max_response_bytes)
     register_scene_tools(server)
     register_sim_tools(server)
+    register_m3_tools(server)
     register_builtin_prompts(server)
     return server
 

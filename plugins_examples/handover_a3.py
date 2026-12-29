@@ -25,6 +25,19 @@ it, the terminal's view still names the old station, and the policy does not dec
 neighbour is a target only if a ``Logical Link`` joins it to the terminal, because the next hop
 must be a neighbour the terminal can actually send to.
 
+Two more keep it right where the stations are gateways that forward for each other over a peer
+backhaul. A gateway or a relay in the ``Control Scope`` is left alone: both are ``Base Stations``,
+and neither is ever handed over as a terminal is. A scope that holds every node makes this policy
+the writer of the gateways' routing too, and a next hop written on two gateways that forward for
+each other sends a packet back and forth between them. And a terminal is handed over only to
+another node that is a ``Base Station``: to a gateway or a relay of which the scope holds a view,
+never to a terminal beside it and never to itself.
+
+A handover the policy is waiting for is behind it once the station it named can no longer be
+handed over to, because it went silent or was unlinked. The next handover is then decided afresh:
+a terminal whose serving station and chosen station went silent in turn is handed on to the next
+gateway at once, and never left waiting for one that is gone.
+
 Everything the policy remembers — for each terminal, when Event A3 first held, since when it has
 been with its station, and which handover it is waiting for — is kept in the state it returns, in
 the way of a ``centralized`` policy. The policy object holds nothing between two batches, reads no
@@ -41,6 +54,7 @@ from wsim.contracts import (
     ControlAction,
     ControlExecutionMode,
     DeterministicRng,
+    NodeRole,
     PluginKind,
     PluginManifest,
     SchemaValidationError,
@@ -106,6 +120,10 @@ CONFIG_SCHEMA: dict[str, Any] = {
 
 #: Key of the routing override that redirects a terminal's traffic to every destination.
 EVERY_DESTINATION = "*"
+#: Roles of the nodes that forward a packet between their ``Radio Interface``s, and are on the
+#: ground the roles of a ``Base Station``. A node of either role is never handed over; a terminal
+#: is handed over to a node of either role alone.
+_FORWARDING_ROLES = (NodeRole.GATEWAY, NodeRole.RELAY)
 #: Virtual-time tolerance: instants live on a nanosecond grid.
 _EPS_S = 1e-9
 
@@ -160,6 +178,8 @@ class HandoverA3Policy:
                 continue  # a Radio Interface's view: the handover is decided for the node
             node_id = target_id[len("node:") :]
             view = target_views[target_id]
+            if _is_forwarding_node(view):
+                continue  # a gateway or a relay forwards: it is never handed over as a terminal is
             if SERVING_OBSERVABLE not in view.extra or NEIGHBORS_OBSERVABLE not in view.extra:
                 continue  # not a view that says what the node hears: an interface, or many nodes
             memory = _remember(
@@ -170,6 +190,8 @@ class HandoverA3Policy:
             decision = _decide(
                 view,
                 memory,
+                node_id=node_id,
+                target_views=target_views,
                 sim_time_s=sim_time_s,
                 hysteresis_db=hysteresis_db,
                 time_to_trigger_s=time_to_trigger_s,
@@ -209,7 +231,9 @@ def _destination(params: Mapping[str, Any], target_views: Mapping[str, SimViewSn
     """The ``dst_node_id`` of the handover's routing override.
 
     A named ``destination_node_id`` is used as given. Without one, a lone gateway in the scope is
-    where the terminals' traffic is bound; otherwise every destination is redirected.
+    where the terminals' traffic is bound; otherwise every destination is redirected. Gateways
+    that are peers, each serving the same terminals, are never that lone one: with two or more in
+    the scope a terminal's traffic follows the gateway that serves it, whichever it is.
     """
     given = params.get("destination_node_id")
     if given is not None:
@@ -245,17 +269,42 @@ def _remember(memory: dict[str, Any], serving: str | None, sim_time_s: float) ->
     return memory
 
 
+def _is_forwarding_node(view: SimViewSnapshot) -> bool:
+    """``True`` when the node of ``view`` is a ``GATEWAY`` or a ``RELAY``: a node that forwards a
+    packet between its ``Radio Interface``s, and is never handed over as a terminal is."""
+    roles = view.extra.get("roles", ())
+    return any(role in _FORWARDING_ROLES for role in roles)
+
+
+def _is_base_station(target_views: Mapping[str, SimViewSnapshot], station: str) -> bool:
+    """Whether ``station`` is a node a terminal may be handed over to.
+
+    On the ground a ``Base Station`` is a gateway or a relay, and the view of ``station`` in the
+    scope says which the node is: one of any other role, a terminal beside the first for
+    instance, is never a target. A station of which the scope holds no view, or a view that does
+    not say what the node is, is taken for a base station, as it is in a scope that holds the
+    terminals alone.
+    """
+    view = target_views.get(f"node:{station}")
+    if view is None or not view.extra.get("roles"):
+        return True  # the scope says nothing of what the node is
+    return _is_forwarding_node(view)
+
+
 def _decide(
     view: SimViewSnapshot,
     memory: dict[str, Any],
     *,
+    node_id: str,
+    target_views: Mapping[str, SimViewSnapshot],
     sim_time_s: float,
     hysteresis_db: float,
     time_to_trigger_s: float,
     min_time_of_stay_s: float,
     min_target_rsrp_dbm: float,
 ) -> tuple[str, str] | None:
-    """``(station, reason)`` to hand the terminal over to, or ``None`` to leave it where it is."""
+    """``(station, reason)`` to hand the terminal ``node_id`` over to, or ``None`` to leave it
+    where it is."""
     serving = view.extra[SERVING_OBSERVABLE]
     heard: Mapping[str, Any] = view.extra[NEIGHBORS_OBSERVABLE]
     if serving is None:
@@ -265,11 +314,19 @@ def _decide(
         station
         for station, value in heard.items()
         if station != serving
+        and station != node_id
         and station in linked
+        and _is_base_station(target_views, station)
         and isinstance(value, (int, float))
         and not isinstance(value, bool)
         and float(value) >= min_target_rsrp_dbm
     ]
+    # A handover still waited for is behind the terminal once the station it named is no longer
+    # one it can be handed over to — it went silent, or was unlinked. Left standing, it would
+    # pass for a handover the engine has not applied yet when that station is heard again, and
+    # the terminal would never be handed to it.
+    if memory.get("pending") is not None and memory["pending"] not in candidates:
+        memory["pending"] = None
     if not candidates:
         memory["a3_since_s"] = None
         return None

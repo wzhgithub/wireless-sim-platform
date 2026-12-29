@@ -90,7 +90,7 @@ A request that carries no credentials, or credentials that identify nobody, is a
 | `initialize` | The first request of a connection. Negotiates the protocol version and names the server. |
 | `notifications/initialized` | Sent by the client after `initialize`. A notification, which nothing answers. |
 | `ping` | Checks that the connection is alive. Answered with an empty result. |
-| `tools/list` | The 22 tools, each with its description, its input schema and its annotations. |
+| `tools/list` | The 27 tools, each with its description, its input schema and its annotations. |
 | `tools/call` | Calls one tool with an object of arguments. |
 | `prompts/list` | The 4 prompts, each with its arguments. |
 | `prompts/get` | Renders one prompt from its arguments. |
@@ -151,6 +151,25 @@ is a thin adapter over what the gateway does over HTTP, and refuses what the gat
 | `realtime_status` | `stream_id?` | The realtime streams through which a `Live Site` reports to the platform: every stream the `User` may read with its counts, or one stream with its snapshot. |
 | `open_in_viewport` | `kind`, `target_id`, `version?`, `window_idx?` | The link that opens a `Run`, a scene, a `Twin Venue` or a `Constellation` in the Web Console. |
 
+### Real-scene tools (5)
+
+What an agent uses to start from a place of the `User`'s own instead of from what the platform
+ships. `import_venue`, `assemble_scene` and `map_walk_csv` take a document as text and answer
+with a document: nothing is fetched, nothing is read from a file of the host, and nothing is
+stored. `content` is always the document itself, of at most 4 MiB, and never a path.
+
+| Tool | Arguments | What it answers |
+| --- | --- | --- |
+| `import_venue` | `content`, `venue_id`, `name`, `fmt?`, `version?`, `kind?`, `origin?`, `default_height_m?`, `height_datum?`, `seed?` | A `Twin Venue` made from a GeoJSON or an OSM XML document: its polygons as obstacles and its lines as routes, in metres east and north of `origin`. |
+| `assemble_scene` | `venue`, `bundle_id`, `name`, `template?`, `description?`, `duration_s?`, `num_gateways?`, `num_terminals?`, `band_center_hz?`, `bandwidth_hz?`, `tx_power_dbm?`, `rate_pps?`, `enable_handover?`, `policy_params?`, `seed?` | A scene laid out in a `Twin Venue` by a template, `campus_grid`, `indoor_office` or `corridor_handover`: its gateways, terminals, `Logical Link` s, traffic and the A3 handover policy, and the `ScenarioSpec` that runs it. |
+| `map_walk_csv` | `content`, `stream_id?`, `column_map?`, `node_id_map?`, `origin_lon_lat?`, `default_object_id?`, `default_dst_node_id?`, `default_height_m?`, `time_origin_iso?`, `source_note?` | A measured walk made from the CSV of a walk test, of at most 2500 readings: its readings as a realtime batch, the `Binding Map` of the collector's ids, and one link row for each reading. |
+| `create_twin_session` | `bundle`, `engine_backend?`, `window_ms?` | A `Twin` session opened on a scene for the `User`: its `session_id`, its `Engine Backend` and its statistics windows. It is the one tool of the five that changes what is stored. |
+| `experiment_detail` | `experiment_id` | One `Experiment` with its variants: for each, the `Run` it made, how it ended and what it measured. |
+
+An answer too large for the context budget is cut back as described below. A scene of many
+gateways and terminals, or a walk of many readings, may be: assemble again with fewer, or map a
+shorter CSV.
+
 ### Prompts (4)
 
 A prompt is a short text that walks an agent through one workflow: the tools to call in order,
@@ -195,6 +214,8 @@ that would change any of them is refused with `403` and the `error_code` `SITE_B
 - `save_venue` or `save_scene` with a version that unlocks, moves, switches off or shrinks what
   belongs to the `Live Site`;
 - `edit_scene` with an edit that would do the same;
+- `create_twin_session` with a scene that leaves the `Live Site` other than its factory default
+  has it, as one that lacks a locked station;
 - `recommend_stations` asked to consider switching off a locked station: `details.violations`
   names the stations at fault.
 
@@ -216,7 +237,7 @@ with a `Job`. Nothing has run at that moment.
 - **Send an `idempotency_key` with a submission.** A request sent again under the same key is
   answered with the `Job` it first made, and never starts another.
 - **Read what a `Job` made from `target_ref_id`,** once it has succeeded: the id of the `Run`, or
-  of the `Experiment`.
+  of the `Experiment`. Read an `Experiment` with `experiment_detail`.
 
 ### Every answer fits a budget
 
@@ -336,16 +357,32 @@ The `baseline_run_id` is the `target_ref_id` of the `Job` that made the baseline
    venue's scene. The answer says which `Base Station`s may be switched off, and never offers a
    station of the `Live Site`.
 
-## What is not here yet
+## A real scene, from a survey to a run
 
-Two tools of the roadmap belong to M3, the milestone after this one. This server does not serve
-them, and an agent asked for what they would do should say so.
+The three workflows above start from what the platform already holds. The real-scene tools start
+from a place of the `User`'s own and take it to a `Run`. What follows is the shape of it;
+`tools/list` gives every argument of each tool.
 
-- `import_venue` (M3): the offline importer that turns GeoJSON and OSM XML into a `Twin Venue`.
-- `assemble_scene` (M3): the template assembler that turns a `Twin Venue` into a `ScenarioSpec` or
-  a scene, placing stations and assigning traffic.
+1. Call `import_venue` with the GeoJSON or the OSM XML of the place as `content`, and with a
+   `venue_id` and a `name`. The answer is a `Twin Venue`.
+2. Call `save_venue` with that document as `venue`. The answer carries the `sha256` of the venue,
+   which the scene of the next step names it by.
+3. Call `assemble_scene` with the `Twin Venue` as `venue`, and with a `bundle_id` and a `name`.
+   The answer is a scene: a `Twin Scene Bundle` whose `scenario` is a `ScenarioSpec` with
+   gateways, terminals and traffic, laid out after its `template`.
+4. Run the scene, or work in it:
+   - To run it, call `submit_simulation` with the `scenario` of the scene and an
+     `idempotency_key`, follow the `Job` with `wait_for_job`, and read the `Run` with
+     `playback_query`.
+   - To work in it, call `save_scene` with the scene as `bundle`, then `create_twin_session` with
+     it. The `session_id` is what `edit_scene` and `recommend_stations` are called with.
+5. To sweep seeds or parameters over the scene, call `submit_experiment` with an `ExperimentSpec`
+   whose `scenario` is the one of the scene. Once its `Job` has succeeded, call
+   `experiment_detail` with its `target_ref_id` to read each variant with its metrics.
+6. To read a walk test of the place, call `map_walk_csv` with its CSV as `content`. The answer is
+   a measured walk with its `Binding Map` and its link rows, for the agent to read and compare.
+   `calibrate_field` fits only a walk the `Twin Venue` ships, and no tool stores a mapped walk as
+   one: a walk of the `User`'s own cannot be calibrated through this server yet.
 
-Until they arrive, a `Twin Venue` is stored with `save_venue` and a scene with `save_scene`, both
-as documents the agent writes itself. M3 also brings routing between several `GATEWAY` nodes on
-the ground, satellite beams steered towards the ground and feeder antennas that track their
-targets, and a general column mapper for the CSV files of measured walks.
+Every `Live Site` is kept along the way. A scene assembled in a venue that has one holds every
+node the venue locks, as its first gateways.
