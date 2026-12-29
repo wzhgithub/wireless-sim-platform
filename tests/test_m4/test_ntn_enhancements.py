@@ -20,6 +20,7 @@ import math
 import random
 from collections.abc import Iterator
 from dataclasses import FrozenInstanceError
+from fractions import Fraction
 from typing import Any, Literal
 
 import pytest
@@ -569,15 +570,17 @@ def test_the_fewest_hops_come_first_and_then_the_least_delay() -> None:
     assert route == IslRoute("A", "D", ("A", "B", "D"), 0.5, 100.0)
 
 
-def test_the_delay_a_route_is_chosen_by_is_the_delay_it_reports() -> None:
-    """Two paths of three links join ``A`` to ``D`` and take 0.6 s on paper. Added one to the next
-    from the source, the links of ``("A", "B", "C", "D")`` — 0.1, 0.2 and 0.3 s — come to a hair
-    over 0.6 while those of ``("A", "E", "F", "D")`` come to 0.6. The delay of a route is the sum
-    of its links as the route reports it, and there both come to 0.6. So the two paths tie and the
+def test_paths_whose_links_sum_to_the_same_exactly_tie_and_the_identifiers_decide() -> None:
+    """Two paths of three links join ``A`` to ``D``. The links of the first are 0.1, 0.2 and
+    0.3 s and those of the second 0.3, 0.2 and 0.1 s: the same three delays, so the same exact
+    sum, whatever a running total of floats makes of their order. The two paths tie and the
     identifiers decide — by the fewest hops, three links being as many as three, as by the least
-    delay. A route is never chosen for a delay other than the one it reports."""
+    delay. Each reports the same delay, 0.6, which is the exact sum rounded to a float."""
     assert 0.1 + 0.2 + 0.3 != 0.3 + 0.2 + 0.1
-    assert sum((0.1, 0.2, 0.3)) == sum((0.3, 0.2, 0.1)) == 0.6
+    assert Fraction(0.1) + Fraction(0.2) + Fraction(0.3) == Fraction(0.3) + Fraction(
+        0.2
+    ) + Fraction(0.1)
+    assert math.fsum((0.1, 0.2, 0.3)) == math.fsum((0.3, 0.2, 0.1)) == 0.6
     edges = [
         IslEdge("A", "B", 0.1, 100.0),
         IslEdge("B", "C", 0.2, 100.0),
@@ -591,6 +594,58 @@ def test_the_delay_a_route_is_chosen_by_is_the_delay_it_reports() -> None:
         assert route == IslRoute("A", "D", ("A", "B", "C", "D"), 0.6, 100.0)
     assert isl_routing_table(edges, ["D"])[("A", "D")] == "B"
     assert isl_routing_table(edges, ["D"], objective="min_hops")[("A", "D")] == "B"
+
+
+_A_FLOAT_SUM_TRAP = [
+    IslEdge("A", "B", 0.2, 100.0),
+    IslEdge("B", "C", 0.1, 100.0),
+    IslEdge("C", "D", 0.2, 100.0),
+    IslEdge("A", "C", 0.3, 100.0),
+]
+
+
+def test_routes_are_ordered_by_the_exact_sum_of_their_links_and_not_by_a_sum_of_floats() -> None:
+    """Two paths join ``A`` to ``D``: through ``B`` and ``C``, over links of 0.2, 0.1 and 0.2 s, and
+    through ``C`` alone, over links of 0.3 and 0.2 s. Added as floats, the first two links of the
+    longer path come to 0.30000000000000004 — more than the 0.3 of ``A -> C`` — while each whole
+    path comes to 0.5. A search that settles a node once and compares floats sets the longer path
+    aside at ``C``, and could not then honour a tie between the whole paths. Taken exactly, as the
+    fractions the floats hold, the shorter path is less, by 2^-55: it wins outright and no tie
+    arises. The same holds with every delay a thousand times smaller. The winner reports 0.5, its
+    exact sum rounded to a float."""
+    assert sum((0.2, 0.1)) == 0.30000000000000004 > 0.3
+    assert sum((0.2, 0.1, 0.2)) == sum((0.3, 0.2)) == 0.5
+    shorter = Fraction(0.3) + Fraction(0.2)
+    longer = Fraction(0.2) + Fraction(0.1) + Fraction(0.2)
+    assert shorter - longer == -Fraction(1, 2**55)
+    for scale in (1.0, 0.001):
+        edges = [
+            IslEdge(edge.src_id, edge.dst_id, edge.delay_s * scale, edge.capacity_mbps)
+            for edge in _A_FLOAT_SUM_TRAP
+        ]
+        total = math.fsum((0.3 * scale, 0.2 * scale))
+        for objective in OBJECTIVES:
+            route = solve_isl_route(edges, "A", "D", objective=objective)
+            assert route == IslRoute("A", "D", ("A", "C", "D"), total, 100.0)
+        table = isl_routing_table(edges, list("ABCD"), objective="min_delay")
+        assert table[("A", "D")] == "C"
+        for src_id, dst_id in itertools.permutations("ABCD", 2):
+            enumerated = _enumerated(edges, src_id, dst_id, "min_delay", 0.0)
+            assert table.get((src_id, dst_id)) == (
+                None if enumerated is None else enumerated.hops[1]
+            )
+
+
+def test_a_route_whose_delay_is_beyond_every_float_reports_an_infinite_delay() -> None:
+    """Two links of 1e308 s join ``A`` to ``C`` through ``B``. Their exact sum, 2e308 s, is beyond
+    what a float holds: the route is still found, and ordered by that sum, and reports ``inf``. A
+    direct link of 1.7e308 s is less than the two together, so it is taken when there is one."""
+    beyond = [IslEdge("A", "B", 1e308, 100.0), IslEdge("B", "C", 1e308, 100.0)]
+    route = solve_isl_route(beyond, "A", "C", objective="min_delay")
+    assert route == IslRoute("A", "C", ("A", "B", "C"), math.inf, 100.0)
+    direct = [IslEdge("A", "C", 1.7e308, 100.0), *beyond]
+    route = solve_isl_route(direct, "A", "C", objective="min_delay")
+    assert route == IslRoute("A", "C", ("A", "C"), 1.7e308, 100.0)
 
 
 def test_the_table_names_the_next_hop_of_every_reachable_pair_and_no_self_loop() -> None:
@@ -690,8 +745,10 @@ def _enumerated(
     edges: list[IslEdge], src_id: str, dst_id: str, objective: Objective, floor_mbps: float
 ) -> IslRoute | None:
     """The best route from ``src_id`` to ``dst_id`` by trying every simple path and, on each, every
-    parallel link: a second way to the answer that shares nothing with the solver. Among the links
-    of a hop that tie, the widest is taken."""
+    parallel link: a second way to the answer that shares nothing with the solver. A path is ranked
+    by the exact sum of the delays of its links — each the exact fraction its float holds — and then
+    by its identifiers; by the fewest hops the count of links comes first. Among the links of a hop
+    that tie, the widest is taken. The route reports the sum rounded to a float."""
     links = _usable_links(edges, floor_mbps)
     best: tuple[tuple[object, ...], IslRoute] | None = None
     for path in _simple_paths(links, src_id, dst_id):
@@ -700,14 +757,14 @@ def _enumerated(
             for between, after in itertools.pairwise(path)
         ]
         for legs in itertools.product(*per_leg):
-            delay_s = sum(edge.delay_s for edge in legs)
+            exact = sum((Fraction(edge.delay_s) for edge in legs), Fraction(0))
             widest = min(edge.capacity_mbps for edge in legs)
             key: tuple[object, ...] = (
-                (len(path) - 1, delay_s, path, -widest)
+                (len(path) - 1, exact, path, -widest)
                 if objective == "min_hops"
-                else (delay_s, path, -widest)
+                else (exact, path, -widest)
             )
-            route = IslRoute(src_id, dst_id, path, delay_s, widest)
+            route = IslRoute(src_id, dst_id, path, math.fsum(edge.delay_s for edge in legs), widest)
             if best is None or key < best[0]:
                 best = (key, route)
     return None if best is None else best[1]
@@ -782,11 +839,19 @@ def test_a_route_is_the_best_of_the_simple_paths_when_they_are_all_tried() -> No
     assert found > 500
 
 
-def _random_small_snapshot(rng: random.Random, *, decimal: bool) -> list[IslEdge]:
-    """A snapshot of four nodes in which most links have no delay, so that many paths tie and
-    cycles of links without delay arise. The other delays are tenths of a second — which a binary
-    float cannot hold exactly — when ``decimal`` is set, and quarters of a second otherwise."""
-    delays = [0.0, 0.0, 0.0, 0.1, 0.2, 0.3] if decimal else [0.0, 0.0, 0.0, 0.25, 0.5, 1.0]
+_DELAY_ALPHABETS: dict[str, list[float]] = {
+    "quarters of a second, mostly no delay": [0.0, 0.0, 0.0, 0.25, 0.5, 1.0],
+    "tenths of a second, mostly no delay": [0.0, 0.0, 0.0, 0.1, 0.2, 0.3],
+    "tenths of a second": [0.1, 0.2, 0.3],
+    "tenths of a millisecond": [0.0001, 0.0002, 0.0003],
+}
+
+
+def _random_small_snapshot(rng: random.Random, delays: list[float]) -> list[IslEdge]:
+    """A snapshot of four nodes whose links take their delays from ``delays``. Where most of them
+    are nought, many paths tie and cycles of links without delay arise; where they are tenths of a
+    second or of a millisecond, no float holds them exactly and a sum of them depends on the order
+    in which they are added."""
     edges: list[IslEdge] = []
     for src_id in "ABCD":
         for dst_id in "ABCD":
@@ -798,27 +863,28 @@ def _random_small_snapshot(rng: random.Random, *, decimal: bool) -> list[IslEdge
     return edges
 
 
-def test_over_small_snapshots_with_many_links_of_no_delay_both_match_the_enumeration() -> None:
-    """Eight hundred snapshots of four nodes drawn with a seed, in most of which many links have no
-    delay and in hundreds a cycle of such links closes. For every ordered pair, by both
-    objectives, a route asked for alone and the next hop the whole table names are what
-    enumerating every simple path gives."""
+def test_over_small_snapshots_of_every_alphabet_of_delays_both_match_the_enumeration() -> None:
+    """Four hundred snapshots of four nodes for each of four alphabets of delay, drawn with a
+    seed. For every ordered pair, by both objectives, a route asked for alone and the next hop the
+    whole table names are what enumerating every simple path gives, a path being ranked by the
+    exact sum of its links. In hundreds of the snapshots a cycle of links without delay closes."""
     rng = random.Random(20261230)
     pairs = list(itertools.permutations("ABCD", 2))
     with_a_cycle = 0
-    for index in range(800):
-        edges = _random_small_snapshot(rng, decimal=index % 2 == 1)
-        without_delay = {(edge.src_id, edge.dst_id) for edge in edges if edge.delay_s == 0.0}
-        if any((second, first) in without_delay for first, second in without_delay):
-            with_a_cycle += 1
-        for objective in OBJECTIVES:
-            table = isl_routing_table(edges, list("ABCD"), objective=objective)
-            assert not any(source == destination for source, destination in table)
-            for src_id, dst_id in pairs:
-                route = solve_isl_route(edges, src_id, dst_id, objective=objective)
-                assert route == _enumerated(edges, src_id, dst_id, objective, 0.0)
-                assert table.get((src_id, dst_id)) == (None if route is None else route.hops[1])
-    assert with_a_cycle > 300
+    for delays in _DELAY_ALPHABETS.values():
+        for _ in range(400):
+            edges = _random_small_snapshot(rng, delays)
+            without_delay = {(edge.src_id, edge.dst_id) for edge in edges if edge.delay_s == 0.0}
+            if any((second, first) in without_delay for first, second in without_delay):
+                with_a_cycle += 1
+            for objective in OBJECTIVES:
+                table = isl_routing_table(edges, list("ABCD"), objective=objective)
+                assert not any(source == destination for source, destination in table)
+                for src_id, dst_id in pairs:
+                    route = solve_isl_route(edges, src_id, dst_id, objective=objective)
+                    assert route == _enumerated(edges, src_id, dst_id, objective, 0.0)
+                    assert table.get((src_id, dst_id)) == (None if route is None else route.hops[1])
+    assert with_a_cycle > 150
 
 
 _BAD_EDGE_LISTS: list[list[Any]] = [

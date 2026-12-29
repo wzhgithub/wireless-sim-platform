@@ -15,10 +15,18 @@ over the links reversed, so that one pass gives every node's route there. By the
 runs from the source, over the links forwards: a link without delay lets two paths tie, and the
 tie is broken by the identifiers read from the source — which a search from the destination cannot
 read in time, because it compares two labels at their first node. In both searches the first label
-settled for a node is the best, and a node is never entered twice, so every route is simple. This
-module reads neither the ephemerides nor the scenario, keeps no table between two calls and traces
-nothing: it is the rule read for a snapshot the caller supplies, beside the engine's own routing
-and not in its place.
+settled for a node is the best, and a node is never entered twice, so every route is simple.
+
+The delay of a path is the exact sum of the delays of its links, each taken as the exact fraction
+the float of it holds. Added exactly, the delays do not depend on the order they are added in, so a
+path is never delayed less than a path it extends, and two whole paths are ordered as their parts
+are. Added as floats they fail both ways: 0.2 and 0.1 come to more than 0.3, though 0.2, 0.1 and
+0.2 come to as little as 0.3 and 0.2. A search that settles a node once could not honour such an
+order, so it does not read one. A route reports its delay rounded to a float.
+
+This module reads neither the ephemerides nor the scenario, keeps no table between two calls and
+traces nothing: it is the rule read for a snapshot the caller supplies, beside the engine's own
+routing and not in its place.
 
 Nothing here reads a clock or draws a number.
 """
@@ -31,6 +39,7 @@ import math
 import numbers
 from collections.abc import Iterable
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Literal
 
 __all__ = ["IslEdge", "IslObjective", "IslRoute", "isl_routing_table", "solve_isl_route"]
@@ -42,16 +51,19 @@ IslObjective = Literal["min_hops", "min_delay"]
 #: The two objectives, by name.
 _OBJECTIVES: tuple[IslObjective, ...] = ("min_hops", "min_delay")
 
-#: A link as the search reads it: the time a signal takes over it and the capacity it carries.
-_Link = tuple[float, float]
+#: A link as the search reads it: the time a signal takes over it, the capacity it carries, and
+#: that time as the exact fraction the float of it holds.
+_Link = tuple[float, float, Fraction]
 
-#: A label of a search: two costs that never fall along a path — the count of hops and the delay,
-#: or the delay and nought — the identifiers along the path from its first node, which is the source
-#: of the path and the node the label belongs to, and the delays of the links of the path in that
-#: order. The delay is the ``sum`` of those delays, the delay a route reports; each label takes it
-#: afresh, for a running total added to at either end can differ from it in the last bit. Among
-#: labels equal in their costs the path orders the heap.
-_Label = tuple[float, float, tuple[str, ...], tuple[float, ...]]
+#: A label of the search by the least delay: the exact delay of the path — the sum of the delays
+#: of its links, each the exact fraction its float holds — nought, and the identifiers along the
+#: path from its source. Among labels of equal delay the path orders the heap.
+_LeastDelayLabel = tuple[Fraction, float, tuple[str, ...]]
+
+#: A label of the search by the fewest hops: the count of links, the exact delay of the path, and
+#: the identifiers along the path from its first node towards the destination. Among labels equal
+#: in the first two the path orders the heap.
+_FewestHopsLabel = tuple[float, Fraction, tuple[str, ...]]
 
 
 @dataclass(frozen=True)
@@ -69,8 +81,8 @@ class IslEdge:
 
 @dataclass(frozen=True)
 class IslRoute:
-    """A route over a snapshot: the nodes it passes, ``src_id`` first and ``dst_id`` last; the sum
-    of the delays of its links; and the least capacity among them."""
+    """A route over a snapshot: the nodes it passes, ``src_id`` first and ``dst_id`` last; the delay
+    of its links, being their exact sum rounded to a float; and the least capacity among them."""
 
     src_id: str
     dst_id: str
@@ -132,7 +144,7 @@ def _links(
         kept = links.setdefault(dst_id, {})
         best = kept.get(src_id)
         if best is None or (delay_s, -capacity_mbps) < (best[0], -best[1]):
-            kept[src_id] = (delay_s, capacity_mbps)
+            kept[src_id] = (delay_s, capacity_mbps, Fraction(delay_s))
     return links
 
 
@@ -144,31 +156,30 @@ def _routes_to(
     once ``stop`` is settled, when a node is named.
 
     The search starts at ``destination`` and walks the links backwards. A label is ``(hops, delay,
-    path)``: the count of links, the sum of their delays read from the first node of the path, and
-    the identifiers from that node towards ``destination``. A label of fewer hops sorts before
-    every label of more, whatever the delays, so the label of a path without its last link is
-    always settled before it; among labels of as many hops the heap takes the least delay and then
-    the path. The first label settled for a node is therefore its best, and a node is settled once,
-    so no path enters a node twice — also where links have no delay of their own.
+    path)``: the count of links, the exact sum of the delays of the links, and the identifiers from
+    the first node of the path towards ``destination``. A label of fewer hops sorts before every
+    label of more, whatever the delays, so the label of a path without its last link is always
+    settled before it; among labels of as many hops the heap takes the least delay and then the
+    path. The first label settled for a node is therefore its best, and a node is settled once, so
+    no path enters a node twice — also where links have no delay of their own.
 
-    A link joins the path at its front, so the label carries the delays of its links and sums them
-    afresh: that is the sum a route reports, and no running total added to at this end is.
+    The delays are added exactly, so their sum does not depend on the end from which they are
+    added: a label carries the sum of its path as a running total.
     """
     settled: dict[str, tuple[str, ...]] = {}
-    heap: list[_Label] = [(0.0, 0.0, (destination,), ())]
+    heap: list[_FewestHopsLabel] = [(0.0, Fraction(0), (destination,))]
     while heap:
-        hops, _delay_s, path, legs = heapq.heappop(heap)
+        hops, delay, path = heapq.heappop(heap)
         node = path[0]
         if node in settled:
             continue
         settled[node] = path
         if node == stop:
             break
-        for source, (leg_s, _capacity_mbps) in links.get(node, {}).items():
+        for source, (_leg_s, _capacity_mbps, leg) in links.get(node, {}).items():
             if source in settled:
                 continue
-            longer = (leg_s, *legs)
-            heapq.heappush(heap, (hops + 1.0, sum(longer), (source, *path), longer))
+            heapq.heappush(heap, (hops + 1.0, delay + leg, (source, *path)))
     return settled
 
 
@@ -190,20 +201,24 @@ def _routes_from(
     search ends once every node of ``stop`` is settled, when any is named.
 
     The search starts at ``source`` and walks the links forwards. A label is ``(delay, path)``:
-    the sum of the delays of the links read from ``source``, which is the delay a route reports,
-    and the identifiers in that order. The label of a path sorts before that of any path extending
-    it: the longer path has no less delay and, at an equal delay, reads after the path it begins
-    with. This holds when a link has no delay of its own, and it is why the least delay is not
-    searched from the destination: there two labels are compared at their first node, and one is
-    settled before the label that would have read smaller in front of it is settled. So the first
-    label settled for a node is its best — and the search may stop there — and a node is settled
-    once, so no path enters a node twice.
+    the exact sum of the delays of the links read from ``source``, and the identifiers in that
+    order. The label of a path sorts before that of any path extending it: added exactly, the
+    longer path has no less delay and, at an equal delay, reads after the path it begins with. This
+    holds when a link has no delay of its own, and it is why the least delay is not searched from
+    the destination: there two labels are compared at their first node, and one is settled before
+    the label that would have read smaller in front of it is settled. So the first label settled
+    for a node is its best — and the search may stop there — and a node is settled once, so no path
+    enters a node twice.
+
+    The delays are added exactly because, added as floats, a path can come to less than a path it
+    extends: 0.2 and 0.1 come to more than 0.3, though 0.2, 0.1 and 0.2 come to as little as 0.3
+    and 0.2. A node would then be settled on a sum that its whole path does not keep.
     """
     settled: dict[str, tuple[str, ...]] = {}
     remaining = set(stop)
-    heap: list[_Label] = [(0.0, 0.0, (source,), ())]
+    heap: list[_LeastDelayLabel] = [(Fraction(0), 0.0, (source,))]
     while heap:
-        _delay_s, _nought, path, legs = heapq.heappop(heap)
+        delay, _nought, path = heapq.heappop(heap)
         node = path[-1]
         if node in settled:
             continue
@@ -211,11 +226,10 @@ def _routes_from(
         remaining.discard(node)
         if stop and not remaining:
             break
-        for target, (leg_s, _capacity_mbps) in links.get(node, {}).items():
+        for target, (_leg_s, _capacity_mbps, leg) in links.get(node, {}).items():
             if target in settled:
                 continue
-            longer = (*legs, leg_s)
-            heapq.heappush(heap, (sum(longer), 0.0, (*path, target), longer))
+            heapq.heappush(heap, (delay + leg, 0.0, (*path, target)))
     return settled
 
 
@@ -241,13 +255,17 @@ def solve_isl_route(
     """The best route from ``src_id`` to ``dst_id`` over a snapshot of directed links, or ``None``
     when no route made of the links that stand and carry ``min_capacity_mbps`` reaches it.
 
-    By ``min_delay`` the route is the one of least ``total_delay_s``; by ``min_hops`` the one with
-    the fewest links and, among those of as many, the one of least ``total_delay_s`` — the rule of
-    the constellation. The delay is the sum of the links read from ``src_id``, and a route is
-    compared by the delay it reports. In both a tie is broken by the identifiers along the path,
-    read from ``src_id``: the lexicographically smallest path is taken. The route's capacity is the
-    least capacity of its links, and a link whose capacity is below the floor is not taken (one
-    exactly at it still is).
+    By ``min_delay`` the route is the one of least delay; by ``min_hops`` the one with the fewest
+    links and, among those of as many, the one of least delay — the rule of the constellation. A
+    route's delay is the exact sum of the ``delay_s`` of its links, each taken as the exact fraction
+    its float holds, so that the order in which they are added counts for nothing. In both a tie
+    is broken by the identifiers along the path, read from ``src_id``: the lexicographically
+    smallest path is taken. The route's capacity is the least capacity of its links, and a link
+    whose capacity is below the floor is not taken (one exactly at it still is).
+
+    ``total_delay_s`` is the delay of the route rounded to the nearest float — the correctly
+    rounded sum, as ``math.fsum`` gives it — or ``inf`` when the exact sum is beyond what a float
+    holds. Two routes that are ordered differently may therefore report the same delay.
 
     From a node to itself the route is that node alone, with no delay and no limit on the capacity.
 
@@ -264,12 +282,17 @@ def solve_isl_route(
     if path is None:
         return None
     legs = [links[after][before] for before, after in itertools.pairwise(path)]
+    try:
+        total_delay_s = math.fsum(delay_s for delay_s, _capacity, _exact in legs)
+    except OverflowError:
+        # The exact sum is beyond what a float holds.
+        total_delay_s = math.inf
     return IslRoute(
         src_id,
         dst_id,
         path,
-        sum(delay_s for delay_s, _capacity in legs),
-        min(capacity for _delay, capacity in legs),
+        total_delay_s,
+        min(capacity for _delay, capacity, _exact in legs),
     )
 
 
@@ -282,7 +305,10 @@ def isl_routing_table(
 ) -> dict[tuple[str, str], str]:
     """The next hop of every node of a snapshot towards each of ``destinations``: ``(src_id,
     dst_id) -> next_hop_id``, one entry for each pair a route reaches, as
-    :func:`solve_isl_route` gives it for that pair with the same objective and floor.
+    :func:`solve_isl_route` gives it for that pair with the same objective and floor. The routes
+    are ordered by the exact sum of the delays of their links — each ``delay_s`` taken as the exact
+    fraction its float holds — and a tie is broken by the identifiers along the path from the
+    source, so the table names the same next hop whichever order the links were declared in.
 
     A destination holds no entry towards itself, and a destination nothing reaches holds none. The
     entries come in a fixed order — by destination for the fewest hops, by source for the least
