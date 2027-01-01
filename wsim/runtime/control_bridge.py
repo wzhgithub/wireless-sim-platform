@@ -1351,17 +1351,15 @@ class _PooledExecutor(_Executor):
         self._pool = pool
 
     def run(self, request: TickBatchRequest, timeout_s: float) -> TickBatchResponse:
-        result, error = _call_with_budget(
-            lambda: self._pool.submit_batch(request), timeout_s, request.instance_id
-        )
-        if error is None:
-            response: TickBatchResponse = result
-            return response
-        timed_out = isinstance(error, (_TimedOut, ControlTimeoutError))
-        raise _BatchFailure(
-            FallbackKind.TIMEOUT if timed_out else FallbackKind.PLUGIN_ERROR,
-            str(error) if timed_out else _describe(error),
-        ) from error
+        # Delegate directly to the pool (which bounds waiting via request.timeout_ms) instead of
+        # spawning a brand-new OS thread on every control tick.
+        del timeout_s
+        try:
+            return self._pool.submit_batch(request)
+        except ControlTimeoutError as error:
+            raise _BatchFailure(FallbackKind.TIMEOUT, str(error)) from error
+        except Exception as error:
+            raise _BatchFailure(FallbackKind.PLUGIN_ERROR, _describe(error)) from error
 
     def close(self) -> None:
         return None  # the pool is shared by every runner that holds it: never closed here

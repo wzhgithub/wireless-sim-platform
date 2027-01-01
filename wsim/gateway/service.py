@@ -51,7 +51,9 @@ Each job's passage through the gateway leaves a call record per stage of the pip
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 import uuid
 from collections.abc import Callable, Mapping
@@ -68,6 +70,7 @@ from plugins_examples.sionna_rt_adapter import is_sionna_rt_available
 from wsim.adapters import ingest_asset
 from wsim.compiler import check_host_requirements, validate_against_schema
 from wsim.compiler.presets import check_preset_keying
+from wsim.compute.arbiter import GpuBudgetArbiter, set_default_gpu_arbiter
 from wsim.contracts import (
     ArtifactIntegrityError,
     BindingMap,
@@ -118,18 +121,21 @@ from wsim.engine_lena import LenaBackendConfig
 from wsim.engine_ref.capability import detect_cpu_arch
 from wsim.gateway import identity
 from wsim.gateway.compute import HostGpuSlots
-from wsim.gateway.dispatch import JobDispatcher, dispatcher_snapshot
+from wsim.gateway.dispatch import JobDispatcher, ResourcePool, dispatcher_snapshot
 from wsim.gateway.identity import SignedInSession
 from wsim.gateway.job_options import JobRunOptions
 from wsim.gateway.pollers import PollerLoop
 from wsim.gateway.twin import TwinGateway
 from wsim.gateway.twin_analysis import TwinAnalyses
 from wsim.gpu_pool import detect_compute_device
+from wsim.materializer import MaterializationRunner
 from wsim.realtime import RealtimeIngestService, RealtimeStore
 from wsim.scheduler import (
     EXPERIMENT_SUCCEEDED,
     ExperimentScheduler,
+    MaterializationLocks,
     RunExecutor,
+    SingleFlightMaterializer,
     analyzers_of,
     envelope_of,
 )
@@ -192,6 +198,9 @@ class GatewayService:
         lena_config: LenaBackendConfig | None = None,
         lena_engine_factory: Callable[[], Any] | None = None,
         sionna_rt: bool | None = None,
+        max_queue_depth: int | None = None,
+        default_run_timeout_s: float | None = None,
+        max_experiment_cpu_workers: int | None = None,
     ) -> None:
         """
         ``executor`` is how the host runs a scenario and ``scheduler`` how it runs an experiment;
@@ -217,9 +226,10 @@ class GatewayService:
         """
         if scheduler is not None and executor is not None and scheduler.executor is not executor:
             raise ValueError("the scheduler must be the one that runs on the gateway's executor")
-        if scheduler is not None and scheduler.worker_model != "thread":
+        if scheduler is not None and scheduler.worker_model not in {"thread", "auto"}:
             raise ValueError(
-                "the gateway runs experiments on thread workers: they share the host's GPU slots"
+                "the gateway runs experiments on thread or auto workers: they share the host's"
+                " GPU slots"
             )
         if gpu_worker_slots < 1 or not 1 <= max_job_workers <= MAX_JOB_WORKERS:
             raise ValueError(
@@ -239,6 +249,13 @@ class GatewayService:
             scheduler if scheduler is not None else ExperimentScheduler(executor=self._executor)
         )
         self._store = store
+        self._mat_locks = MaterializationLocks(lock_dir=store.root / ".mat-locks")
+        self._default_run_timeout_s = default_run_timeout_s
+        self._max_experiment_cpu_workers = (
+            max_experiment_cpu_workers
+            if max_experiment_cpu_workers is not None
+            else max(1, (os.cpu_count() or 4))
+        )
         self._mark_interrupted_jobs()
         self._host_arch = host_arch if host_arch is not None else detect_cpu_arch()
         device = detect_compute_device()
@@ -246,10 +263,26 @@ class GatewayService:
         self._cuda_version = device.cuda_version
         self._sionna_rt = sionna_rt if sionna_rt is not None else is_sionna_rt_available()
         self._gpu_worker_slots = gpu_worker_slots
+        host_arbiter = GpuBudgetArbiter(max_slots=gpu_worker_slots)
+        set_default_gpu_arbiter(host_arbiter)
         self._gpu = HostGpuSlots(
-            gpu_worker_slots, policies=self._executor.plugins.pool_policies, device=device
+            gpu_worker_slots,
+            policies=self._executor.plugins.pool_policies,
+            device=device,
+            arbiter=host_arbiter,
         )
-        self._dispatcher = JobDispatcher(max_job_workers)
+        persisted = self._store.get_scheduler_settings()
+        saved_workers = persisted.get("max_job_workers")
+        effective_workers = (
+            saved_workers
+            if isinstance(saved_workers, int)
+            and not isinstance(saved_workers, bool)
+            and 1 <= saved_workers <= MAX_JOB_WORKERS
+            else max_job_workers
+        )
+        self._dispatcher = JobDispatcher(effective_workers, max_queue_depth=max_queue_depth)
+        if persisted.get("paused") is True:
+            self._dispatcher.set_limits(paused=True)
         self._claim_lock = threading.Lock()
         self._jobs_lock = threading.Lock()
         self._futures: dict[str, Future[None]] = {}
@@ -265,6 +298,7 @@ class GatewayService:
         seed_builtin_catalog(self._twin_store)
         self.twin = TwinGateway(self)
         self.twin_analyses = TwinAnalyses(self, self.twin)
+        self._recover_pending_jobs()
 
     def __repr__(self) -> str:
         return (
@@ -290,6 +324,54 @@ class GatewayService:
                 len(interrupted),
                 ", ".join(job.job_id for job in interrupted),
             )
+
+    def _recover_pending_jobs(self) -> None:
+        """Re-enqueue persisted ``PENDING`` jobs after a restart; fail unrecoverable orphans."""
+        pending = self._store.list_pending_jobs_for_recovery()
+        if not pending:
+            return
+        unrecoverable: list[str] = []
+        for job, payload_text in pending:
+            if not payload_text or job.session_id is not None:
+                unrecoverable.append(job.job_id)
+                continue
+            try:
+                request = JobSubmitRequest.model_validate_json(payload_text)
+                build_plan_digest = job.result.get("build_plan_digest")
+                if request.job_kind is JobKind.SINGLE_RUN and not isinstance(
+                    build_plan_digest, str
+                ):
+                    prepared = self._prepare(request, None)
+                else:
+                    prepared = _Prepared(
+                        target_ref_id=job.target_ref_id,
+                        result=dict(job.result),
+                        build_plan_digest=(
+                            build_plan_digest if isinstance(build_plan_digest, str) else None
+                        ),
+                    )
+                self._admit(
+                    job.job_id,
+                    self._execute,
+                    job.job_id,
+                    request,
+                    prepared,
+                    job.submitted_by_user_id,
+                    None,
+                    JobRunOptions(),
+                    pool=self._pool_for_request(request),
+                )
+            except Exception:
+                _logger.warning("pending job %s could not be recovered after restart", job.job_id)
+                unrecoverable.append(job.job_id)
+        if unrecoverable:
+            marked = self._store.interrupt_pending_jobs(unrecoverable)
+            if marked:
+                _logger.warning(
+                    "%d unrecoverable pending job(s) marked interrupted by restart: %s",
+                    len(marked),
+                    ", ".join(item.job_id for item in marked),
+                )
 
     # -- what the host is and holds -----------------------------------------------
 
@@ -488,7 +570,15 @@ class GatewayService:
         _check_request(request)
         key = idempotency_key if idempotency_key is not None else f"auto:{uuid.uuid4().hex}"
         job_id = _job_id(key, request)
-        with self._claim_lock:  # claiming a key and admitting its job is one step
+        recoverable = (
+            options.session_id is None
+            and options.extra_hook is None
+            and options.result_of is None
+            and options.after_success is None
+        )
+        # Hold _claim_lock strictly for the atomic idempotency claim + initial DB row so heavy
+        # compilation and Sionna RT ray tracing never serialize concurrent submissions across users.
+        with self._claim_lock:
             existing = self._store.get_job_by_idempotency_key(key)
             if existing is not None:
                 return _replay(existing, job_id, key)
@@ -499,7 +589,6 @@ class GatewayService:
                 api_path=options.api_path or "/api/v1/jobs",
                 analysis=options.analysis,
             )
-            # The job's record comes first: a call record names a stored job.
             job = JobRecord(
                 job_id=job_id,
                 idempotency_key=key,
@@ -512,66 +601,89 @@ class GatewayService:
                 edit_seq=options.edit_seq,
             )
             self._store.save_job(job)
-            try:
-                with recorder.stage(
-                    "gateway_ingest", request_summary=_submission_summary(request, options)
-                ) as admitted:
-                    prepared = self._prepare(request, recorder)
-                    # Everything the job's record is to hold is written here, before the job is
-                    # handed to a worker: once a worker holds it, the record is the worker's to
-                    # update, and a write from this thread could put a stale copy over its state.
-                    # The record names the trace the job's call records are found by.
-                    self._store.save_job(
-                        job.model_copy(
-                            update={
-                                "target_ref_id": prepared.target_ref_id,
-                                "result": {**prepared.result, "trace_id": recorder.trace_id},
-                            }
-                        )
-                    )
-                    identity.record_audit(
-                        self._store,
-                        submitted_by_user_id,
-                        "submit_job",
-                        identity.OUTCOME_SUCCESS,
-                        {
-                            "job_id": job_id,
-                            "job_kind": request.job_kind.value,
-                            "parent_run_id": request.parent_run_id,
-                            "engine_backend": request.engine_backend.value,
-                            "trace_id": recorder.trace_id,
-                            "session_id": options.session_id,
-                        },
-                    )
-                    self._admit(
-                        job_id,
-                        self._execute,
-                        job_id,
-                        request,
-                        prepared,
-                        submitted_by_user_id,
-                        recorder,
-                        options,
-                    )
-                    admitted.answer(
-                        job_id=job_id,
-                        status=JobStatus.PENDING.value,
-                        engine_backend=request.engine_backend.value,
-                        trace_id=recorder.trace_id,
-                    )
-            except WsimError as error:
-                recorder.fail_open(error)
+            if recoverable:
+                self._store.save_job_request_payload(
+                    job_id, json.dumps(request.model_dump(mode="json"), separators=(",", ":"))
+                )
+        try:
+            with recorder.stage(
+                "gateway_ingest", request_summary=_submission_summary(request, options)
+            ) as admitted:
+                prepared = self._prepare(request, recorder)
                 self._store.save_job(
-                    self._store.get_job(job_id).model_copy(
+                    job.model_copy(
                         update={
-                            "status": JobStatus.CANCELLED,
-                            "error_code": error.error_code,
-                            "result": {"error": envelope_of(error).model_dump(mode="json")},
+                            "target_ref_id": prepared.target_ref_id,
+                            "result": {**prepared.result, "trace_id": recorder.trace_id},
                         }
                     )
                 )
-                raise
+                identity.record_audit(
+                    self._store,
+                    submitted_by_user_id,
+                    "submit_job",
+                    identity.OUTCOME_SUCCESS,
+                    {
+                        "job_id": job_id,
+                        "job_kind": request.job_kind.value,
+                        "parent_run_id": request.parent_run_id,
+                        "engine_backend": request.engine_backend.value,
+                        "trace_id": recorder.trace_id,
+                        "session_id": options.session_id,
+                    },
+                )
+                self._admit(
+                    job_id,
+                    self._execute,
+                    job_id,
+                    request,
+                    prepared,
+                    submitted_by_user_id,
+                    recorder,
+                    options,
+                    pool=self._pool_for_request(request),
+                )
+                admitted.answer(
+                    job_id=job_id,
+                    status=JobStatus.PENDING.value,
+                    engine_backend=request.engine_backend.value,
+                    trace_id=recorder.trace_id,
+                )
+        except WsimError as error:
+            recorder.fail_open(error)
+            self._store.save_job(
+                self._store.get_job(job_id).model_copy(
+                    update={
+                        "status": JobStatus.CANCELLED,
+                        "error_code": error.error_code,
+                        "result": {"error": envelope_of(error).model_dump(mode="json")},
+                    }
+                )
+            )
+            raise
         return _response(self._store.get_job(job_id))
+
+    def cancel_job(self, actor: UserRecord, job_id: str) -> JobResponse:
+        """Cancel a ``PENDING`` or ``RUNNING`` job visible to ``actor``."""
+        current = self._store.get_job(job_id)
+        if not identity.job_visible_to(actor, current.submitted_by_user_id):
+            raise ResourceNotFoundError(
+                f"job job_id={job_id!r} is not registered", details={"job_id": job_id}
+            )
+        updated, changed = self._store.cancel_job(job_id)
+        if changed:
+            with self._jobs_lock:
+                future = self._futures.get(job_id)
+            if future is not None:
+                future.cancel()
+            identity.record_audit(
+                self._store,
+                actor.user_id,
+                "cancel_job",
+                identity.OUTCOME_SUCCESS,
+                {"job_id": job_id, "previous_status": current.status.value},
+            )
+        return _response(updated)
 
     def get_job(self, job_id: str) -> JobResponse:
         """The current state of a job (404 when unknown)."""
@@ -858,6 +970,9 @@ class GatewayService:
                 "from": before.max_job_workers,
                 "to": after.max_job_workers,
             }
+        self._store.save_scheduler_settings(
+            max_job_workers=after.max_job_workers, paused=after.paused
+        )
         if after.paused != before.paused:
             changes["paused"] = {"from": before.paused, "to": after.paused}
         if changes:
@@ -963,6 +1078,7 @@ class GatewayService:
             if future.cancel():  # only a job that never reached a worker can still be cancelled
                 self._set_status(job_id, JobStatus.CANCELLED)
         self._dispatcher.shutdown()
+        self._gpu.close()
         self.pollers.stop()
         self._realtime.close()
         self._realtime_store.close()
@@ -1011,6 +1127,7 @@ class GatewayService:
         """
         kind = request.job_kind
         backend = request.engine_backend
+        materializer = SingleFlightMaterializer(MaterializationRunner(self._store), self._mat_locks)
         if kind is JobKind.SINGLE_RUN:
             assert request.scenario is not None
             self._check_host_requirements(request.scenario)
@@ -1018,6 +1135,7 @@ class GatewayService:
                 request.scenario,
                 self._store,
                 no_cache=request.no_cache,
+                materializer=materializer,
                 engine_backend=backend,
                 stages=recorder,
             )
@@ -1034,6 +1152,7 @@ class GatewayService:
                 spec.scenario,
                 self._store,
                 no_cache=request.no_cache,
+                materializer=materializer,
                 engine_backend=backend,
                 stages=recorder,
             )
@@ -1061,8 +1180,35 @@ class GatewayService:
             result={"replay_mode": request.replay_mode.value},
         )
 
-    def _admit(self, job_id: str, task: Callable[..., None], *args: Any) -> None:
-        """Hand a recorded job to the background workers.
+    def _pool_for_request(self, request: JobSubmitRequest) -> ResourcePool:
+        """Route a job to its resource pool (``lena_io``, ``gpu_compute``, or ``cpu_sim``)."""
+        if request.engine_backend is EngineBackendKind.NS3_5G_LENA:
+            return "lena_io"
+        scenario = request.scenario
+        if request.job_kind is JobKind.EXPERIMENT and request.experiment is not None:
+            scenario = request.experiment.scenario
+        if scenario is not None:
+            if scenario.requires_sionna_rt:
+                return "gpu_compute"
+            for binding in scenario.plugin_bindings.values():
+                if "sionna" in binding.plugin_id:
+                    return "gpu_compute"
+                for (plugin_id, _version), manifest in self._executor.plugins.manifests.items():
+                    if (
+                        plugin_id == binding.plugin_id
+                        and manifest.isolation.value == "shared_gpu_pool"
+                    ):
+                        return "gpu_compute"
+        return "cpu_sim"
+
+    def _admit(
+        self,
+        job_id: str,
+        task: Callable[..., None],
+        *args: Any,
+        pool: ResourcePool = "cpu_sim",
+    ) -> None:
+        """Hand a recorded job to the background workers of ``pool``.
 
         A job waits there while the scheduler is paused or every worker is busy, and starts in the
         order it was admitted. If the gateway closes while it waits, it never runs and is recorded
@@ -1077,6 +1223,7 @@ class GatewayService:
             self._futures[job_id] = self._dispatcher.submit(
                 lambda: task(*args),
                 on_refused=lambda: self._set_status(job_id, JobStatus.CANCELLED),
+                pool=pool,
             )
 
     # -- internals: execution ------------------------------------------------------
@@ -1149,9 +1296,10 @@ class GatewayService:
                     parent_run_id=options.parent_run_id,
                     extra_hook=options.extra_hook,
                     stages=recorder,
-                    should_cancel=self._cancelled(job_id) if options.cancellable else None,
+                    should_cancel=self._cancelled(job_id),
                     venue_ref=options.venue_ref,
                     window_ms=options.window_ms,
+                    timeout_s=self._default_run_timeout_s,
                 )
             manifest = run.manifest
             result = _run_result(manifest)
@@ -1173,6 +1321,9 @@ class GatewayService:
                         no_cache=request.no_cache,
                         gpu_pool=pool,
                         engine_backend=backend,
+                        should_cancel=self._cancelled(job_id),
+                        max_host_cpu_workers=self._max_experiment_cpu_workers,
+                        timeout_s=self._default_run_timeout_s,
                     )
             finally:
                 # The scheduler has saved the experiment's row by now — whatever became of
@@ -1353,17 +1504,8 @@ def _run_result(manifest: RunManifest) -> dict[str, Any]:
 
 
 def _gpu_slots_in_use(slots: HostGpuSlots) -> int | None:
-    """How many of the host's GPU inference slots hold a batch right now, or ``None``.
-
-    The count is the one the gateway keeps: the permits its slot semaphore has lent out.
-    Nothing on the host measures the accelerator device itself, so there is no utilisation
-    to report — a count of batches in flight is all the host status page can say honestly.
-    """
-    permits = getattr(slots, "_permits", None)
-    free = getattr(permits, "_value", None)
-    if not isinstance(free, int) or not 0 <= free <= slots.total_slots:
-        return None
-    return slots.total_slots - free
+    """Exact count of host GPU inference slots holding a batch right now."""
+    return slots.slots_in_use()
 
 
 def asset_readable_by(actor: UserRecord, owner_user_id: str | None) -> bool:

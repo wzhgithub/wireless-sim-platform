@@ -1,20 +1,11 @@
-"""The compute host's GPU inference slots: bounded together, shared fairly, accounted per job.
+"""The compute host's GPU inference slots: bounded together, warm across jobs, and arbitrated.
 
-A job that runs ``shared_gpu_pool`` control policies gets an inference pool of its own — an
-experiment one bounded by its ``gpu_worker_slots``, any other job one of a single slot — so a job
-never exceeds the slots it asked for. Left at that, concurrent jobs would each claim their slots
-and together exhaust the accelerator, which is the very thing ``gpu_worker_slots`` exists to
-prevent (ADR-0009).
-
-:class:`HostGpuSlots` is the host's answer. It owns a permit per GPU inference slot the host has
-(:data:`HealthResponse.gpu_worker_slots`). Every pool it hands out takes one of those permits for
-the time a batch is actually being served, and gives it back the moment the batch is done. So at
-most that many batches run on the accelerator at any instant, whatever number of jobs hold pools;
-jobs that need no accelerator never wait for a permit; and jobs time-multiplex the slots instead of
-queueing behind one another.
-
-Waiting for a permit spends the batch's own request budget, so a host whose slots stay busy makes
-the control bridge take its fallback action exactly as a saturated single pool would — never a hang.
+:class:`HostGpuSlots` owns one persistent warm :class:`~wsim.gpu_pool.SharedGpuInferencePool` and
+coordinates execution slots and VRAM leases through a :class:`~wsim.compute.GpuBudgetArbiter`
+(ADR-0017). Model weights are loaded and bound to the accelerator once per slot and reused across
+jobs, while each job receives a lightweight :class:`HostMultiplexedPool` lease bounded by
+``min(slots, total_slots)`` that tracks its own batch statistics without tearing down the shared
+host pool when the job finishes.
 """
 
 from __future__ import annotations
@@ -24,6 +15,7 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 
+from wsim.compute.arbiter import ArbiterStats, GpuBudgetArbiter, default_gpu_arbiter
 from wsim.contracts import GpuPoolStats
 from wsim.contracts.errors import ControlTimeoutError
 from wsim.contracts.ipc import TickBatchRequest, TickBatchResponse
@@ -39,7 +31,7 @@ __all__ = ["HostGpuSlots", "HostMultiplexedPool"]
 
 
 class HostGpuSlots:
-    """The GPU inference slots of one compute host, lent to job pools batch by batch."""
+    """The GPU inference slots of one compute host, kept warm and arbitrated across jobs."""
 
     def __init__(
         self,
@@ -47,31 +39,64 @@ class HostGpuSlots:
         *,
         policies: Mapping[tuple[str, str], PolicyFactory],
         device: ComputeDevice,
+        arbiter: GpuBudgetArbiter | None = None,
     ) -> None:
         if total_slots < 1:
             raise ValueError("total_slots must be a positive integer")
         self.total_slots = total_slots
         self._policies = dict(policies)
         self._device = device
-        self._permits = threading.Semaphore(total_slots)
+        self._arbiter = arbiter if arbiter is not None else GpuBudgetArbiter(max_slots=total_slots)
+        self._warm_pool = SharedGpuInferencePool(
+            max_slots=total_slots,
+            policies=self._policies,
+            device=self._device,
+            pool_id=f"host-warm:{total_slots}",
+        )
+        self._lock = threading.Lock()
+        self._in_use = 0
+
+    @property
+    def arbiter(self) -> GpuBudgetArbiter:
+        """The ``GpuBudgetArbiter`` coordinating slots and VRAM for this host."""
+        return self._arbiter
+
+    def slots_in_use(self) -> int:
+        """Exact count of inference batches currently holding a host slot."""
+        with self._lock:
+            return self._in_use
+
+    def arbiter_stats(self) -> ArbiterStats:
+        """Current telemetry snapshot of the underlying ``GpuBudgetArbiter``."""
+        return self._arbiter.stats()
+
+    def _enter_slot(self) -> None:
+        with self._lock:
+            self._in_use += 1
+
+    def _leave_slot(self) -> None:
+        with self._lock:
+            self._in_use = max(self._in_use - 1, 0)
+
+    def close(self) -> None:
+        """Shut down the persistent warm host inference pool."""
+        self._warm_pool.close()
 
     @contextmanager
     def job_pool(self, slots: int) -> Iterator[GpuInferencePool]:
-        """An inference pool for the duration of one job, bounded by ``min(slots, total_slots)``.
+        """A per-job inference lease bounded by ``min(slots, total_slots)`` on the warm pool.
 
-        The pool is closed afterwards. A job asking for more slots than the host has gets all the
-        host has.
+        Closing the returned handle ends only the job's lease; the warm pool and loaded model
+        weights stay resident for subsequent jobs.
         """
-        granted = min(slots, self.total_slots)
+        granted = min(max(slots, 1), self.total_slots)
         pool = HostMultiplexedPool(
-            SharedGpuInferencePool(
-                max_slots=granted,
-                policies=self._policies,
-                device=self._device,
-                pool_id=f"host-slots:{granted}",
-            ),
-            self._permits,
+            self._warm_pool,
+            self._arbiter,
             self.total_slots,
+            job_slots=granted,
+            on_enter=self._enter_slot,
+            on_leave=self._leave_slot,
         )
         try:
             yield pool
@@ -80,52 +105,89 @@ class HostGpuSlots:
 
 
 class HostMultiplexedPool:
-    """One job's inference pool: its own slot bound, served on the host's slots."""
+    """One job's inference pool: bounded by its own slot cap, served on the host's warm pool."""
 
     def __init__(
         self,
         pool: SharedGpuInferencePool,
-        host_permits: threading.Semaphore,
+        arbiter: GpuBudgetArbiter | None,
         host_slots: int,
+        *,
+        job_slots: int | None = None,
+        on_enter: object = None,
+        on_leave: object = None,
     ) -> None:
         self._pool = pool
-        self._permits = host_permits
+        self._arbiter = arbiter if arbiter is not None else default_gpu_arbiter()
         self._host_slots = host_slots
+        self._job_max_slots = host_slots if job_slots is None else min(job_slots, host_slots)
+        self._job_permits = threading.BoundedSemaphore(self._job_max_slots)
+        self._on_enter = on_enter if callable(on_enter) else None
+        self._on_leave = on_leave if callable(on_leave) else None
+        self._stats_lock = threading.Lock()
+        self._active = 0
+        self._peak = 0
+        self._batches = 0
+        self._targets = 0
+        self._closed = False
 
     def submit_batch(
         self, request: TickBatchRequest, *, timeout_s: float | None = None
     ) -> TickBatchResponse:
-        """Serve ``request`` once a host slot is free, within the batch's own time budget."""
+        """Serve ``request`` once a job slot and host arbiter lease are free within budget."""
         budget_s = request.timeout_ms / 1000.0 if timeout_s is None else timeout_s
         if not budget_s > 0.0:
             raise ValueError("timeout_s must be positive: the host never waits without a bound")
         deadline = time.monotonic() + budget_s
-        if not self._permits.acquire(timeout=budget_s):
+        if not self._job_permits.acquire(timeout=budget_s):
             raise _saturated(request, budget_s, self._host_slots)
         try:
             remaining_s = deadline - time.monotonic()
             if remaining_s <= 0.0:
                 raise _saturated(request, budget_s, self._host_slots)
-            return self._pool.submit_batch(request, timeout_s=remaining_s)
+            try:
+                lease = self._arbiter.acquire(0, timeout_s=remaining_s)
+            except ControlTimeoutError as error:
+                raise _saturated(request, budget_s, self._host_slots) from error
+            with lease:
+                if self._on_enter is not None:
+                    self._on_enter()
+                with self._stats_lock:
+                    self._active += 1
+                    self._peak = max(self._peak, self._active)
+                try:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.0:
+                        raise _saturated(request, budget_s, self._host_slots)
+                    response = self._pool.submit_batch(request, timeout_s=rem)
+                    with self._stats_lock:
+                        self._batches += 1
+                        self._targets += len(request.target_views)
+                    return response
+                finally:
+                    with self._stats_lock:
+                        self._active -= 1
+                    if self._on_leave is not None:
+                        self._on_leave()
         finally:
-            self._permits.release()
+            self._job_permits.release()
 
     def stats(self) -> GpuPoolStats:
-        return self._pool.stats()
+        with self._stats_lock:
+            return GpuPoolStats(
+                max_slots=self._job_max_slots,
+                active_slots=self._active,
+                peak_concurrent_slots=self._peak,
+                total_batches_served=self._batches,
+                total_targets_served=self._targets,
+            )
 
     def model_policies(self) -> dict[tuple[str, str], ModelPolicyBinding]:
-        """What the pool served here handed each policy that computes with a model: the device and
-        the digest of the weights, by ``(plugin_id, plugin_version)``.
-
-        A run's manifest records this (``RunManifest.model_policies``), read through the control
-        bridge after the run. Forwarded, the record names the device the pool actually computed
-        the batches on — the device the gateway built this host's pools on, slot by slot; without
-        it, the bridge would have to infer the device from what it sees of the host.
-        """
+        """Device and weight digests bound by the warm host pool (recorded in ``RunManifest``)."""
         return self._pool.model_policies()
 
     def close(self) -> None:
-        self._pool.close()
+        self._closed = True
 
 
 def _saturated(request: TickBatchRequest, budget_s: float, host_slots: int) -> ControlTimeoutError:

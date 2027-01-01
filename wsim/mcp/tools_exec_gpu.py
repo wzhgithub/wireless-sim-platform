@@ -69,6 +69,7 @@ from typing import TYPE_CHECKING, Any, get_args
 import numpy as np
 from pydantic import BaseModel, ValidationError
 
+from wsim.compute.arbiter import acquire_host_gpu_lease
 from wsim.compute.backend import ComputeBackend, resolve_backend
 from wsim.compute.kernels.coupling import (
     compute_band_overlap,
@@ -1471,7 +1472,8 @@ def _gpu_compute_kernel(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]
     _check_arguments(args)
     backend = _one_of_or_none(args, "compute_backend", _BACKENDS)
     operation = _operation(args, kernel)
-    computed, computed_on = _COMPUTE[kernel](args, operation, backend)
+    with acquire_host_gpu_lease(active=(backend == "cuda")):
+        computed, computed_on = _COMPUTE[kernel](args, operation, backend)
     return {"compute_backend": computed_on, **computed}
 
 

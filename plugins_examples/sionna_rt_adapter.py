@@ -83,6 +83,8 @@ from plugins_examples.geometry_propagation import (
     link_ends,
     write_trace_with_metadata,
 )
+from wsim.compute.arbiter import acquire_host_gpu_lease
+from wsim.compute.backend import release_cuda_cache
 from wsim.contracts import (
     CollectedDataAsset,
     DeterministicRng,
@@ -206,10 +208,13 @@ class SionnaRtMaterializer:
             return self._fallback(params, out_dir, NOT_INSTALLED)
         try:
             rt = importlib.import_module("sionna.rt")
-            losses = _trace_with_sionna(rt, params)
+            with acquire_host_gpu_lease(vram_bytes=2 * 1024 * 1024 * 1024, active=True):
+                losses = _trace_with_sionna(rt, params)
         except SionnaNoPath as failure:
             return self._fallback(params, out_dir, f"{NO_PATH}: {failure}")
         except _SIONNA_FAILURES as failure:
+            if "memory" in str(failure).lower():
+                release_cuda_cache()
             return self._fallback(params, out_dir, f"{ERROR}: {type(failure).__name__}: {failure}")
         return _write_sionna_trace(params, losses, out_dir)
 

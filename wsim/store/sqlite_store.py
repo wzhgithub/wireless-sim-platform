@@ -258,6 +258,7 @@ class SqliteArtifactStore(ArtifactStore):
                 identity.upgrade_schema(conn)
                 upgrade_twin_job_columns(conn)
                 upgrade_data_origin_run_columns(conn)
+                upgrade_m5_scheduler_persistence(conn)
             except BaseException:
                 with contextlib.suppress(sqlite3.Error):
                     conn.rollback()
@@ -1366,6 +1367,104 @@ class SqliteArtifactStore(ArtifactStore):
         return [_job_from_row(row) for row in marked]
 
     @_guarded
+    def save_job_request_payload(self, job_id: str, request_json: str | None) -> None:
+        """Persist the serialized submission request of ``job_id`` for restart recovery."""
+        with self._write() as conn:
+            conn.execute(
+                f"UPDATE jobs SET request_json=?, updated_at={NOW_SQL} WHERE job_id=?",
+                (request_json, job_id),
+            )
+
+    @_guarded
+    def list_pending_jobs_for_recovery(self) -> list[tuple[JobRecord, str | None]]:
+        """Return all ``PENDING`` jobs in creation order with their stored request payload."""
+        rows = self._conn.execute(
+            "SELECT * FROM jobs WHERE status=? ORDER BY rowid ASC",
+            (JobStatus.PENDING.value,),
+        ).fetchall()
+        return [(_job_from_row(row), row["request_json"]) for row in rows]
+
+    @_guarded
+    def interrupt_pending_jobs(self, job_ids: Sequence[str]) -> list[JobRecord]:
+        """Mark unrecoverable ``PENDING`` jobs left from a prior gateway process as failed."""
+        if not job_ids:
+            return []
+        marked: list[JobRecord] = []
+        with self._write() as conn:
+            for job_id in job_ids:
+                changed = conn.execute(
+                    f"""UPDATE jobs SET status=?, error_code=?, updated_at={NOW_SQL}
+                        WHERE job_id=? AND status=?""",
+                    (
+                        JobStatus.FAILED.value,
+                        RESTART_INTERRUPTED,
+                        job_id,
+                        JobStatus.PENDING.value,
+                    ),
+                )
+                if changed.rowcount == 1:
+                    row = conn.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+                    if row is not None:
+                        marked.append(_job_from_row(row))
+        return marked
+
+    @_guarded
+    def cancel_job(self, job_id: str) -> tuple[JobRecord, bool]:
+        """Transition a ``PENDING`` or ``RUNNING`` job to ``CANCELLED`` atomically.
+
+        Returns ``(record, changed)``; raises ``ResourceNotFoundError`` if unknown.
+        """
+        with self._write() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if row is None:
+                raise ResourceNotFoundError(
+                    f"job job_id={job_id!r} is not registered", details={"job_id": job_id}
+                )
+            current = _job_from_row(row)
+            if current.status not in {JobStatus.PENDING, JobStatus.RUNNING}:
+                return current, False
+            conn.execute(
+                f"""UPDATE jobs SET status=?, error_code=?, updated_at={NOW_SQL}
+                    WHERE job_id=? AND status IN (?, ?)""",
+                (
+                    JobStatus.CANCELLED.value,
+                    "JOB_CANCELLED",
+                    job_id,
+                    JobStatus.PENDING.value,
+                    JobStatus.RUNNING.value,
+                ),
+            )
+            updated = conn.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            assert updated is not None
+            return _job_from_row(updated), True
+
+    @_guarded
+    def get_scheduler_settings(self) -> dict[str, Any]:
+        """Read persisted scheduler control settings (``max_job_workers``, ``paused``)."""
+        rows = self._conn.execute("SELECT key, value_json FROM scheduler_settings").fetchall()
+        return {str(row["key"]): json.loads(row["value_json"]) for row in rows}
+
+    @_guarded
+    def save_scheduler_settings(
+        self, *, max_job_workers: int | None = None, paused: bool | None = None
+    ) -> None:
+        """Persist scheduler control settings across gateway restarts."""
+        updates: list[tuple[str, Any]] = []
+        if max_job_workers is not None:
+            updates.append(("max_job_workers", int(max_job_workers)))
+        if paused is not None:
+            updates.append(("paused", bool(paused)))
+        if not updates:
+            return
+        with self._write() as conn:
+            for key, value in updates:
+                conn.execute(
+                    """INSERT INTO scheduler_settings (key, value_json) VALUES (?, ?)
+                       ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json""",
+                    (key, json.dumps(value)),
+                )
+
+    @_guarded
     def count_jobs(self, *, status: JobStatus | None = None, user_id: str | None = None) -> int:
         """Count jobs host-wide or of one user, optionally restricted to one status.
 
@@ -1810,6 +1909,20 @@ def upgrade_data_origin_run_columns(conn: sqlite3.Connection) -> None:
     for name, definition in _DATA_ORIGIN_RUN_COLUMNS:
         if name not in columns:
             conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {definition}")
+
+
+def upgrade_m5_scheduler_persistence(conn: sqlite3.Connection) -> None:
+    """Idempotent M5 schema additions for restart recovery of ``PENDING`` jobs and scheduler
+    settings (ADR-0017)."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+    if "request_json" not in columns:
+        conn.execute("ALTER TABLE jobs ADD COLUMN request_json TEXT")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS scheduler_settings (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL
+        )"""
+    )
 
 
 def _job_stage_event_from_row(row: sqlite3.Row) -> JobStageEvent:

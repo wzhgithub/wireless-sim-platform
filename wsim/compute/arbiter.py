@@ -17,11 +17,13 @@ import math
 import threading
 import time
 from collections import deque
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from types import TracebackType
 
 from wsim.contracts.errors import ControlTimeoutError, SchemaValidationError
+from wsim.gpu_pool.device import cuda_memory_info, release_cuda_cache, visible_cuda_devices
 
 #: No single wait is made longer than this. A request with no time limit wakes and looks again,
 #: and one whose time limit is longer keeps to it the same way. A lock cannot be asked to wait
@@ -126,6 +128,8 @@ class GpuLease:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
+        if exc_type is not None and _looks_like_oom(exc_type, exc_value):
+            release_cuda_cache()
         self.release()
 
     @property
@@ -303,3 +307,125 @@ class GpuBudgetArbiter:
         self._active_slots -= 1
         self._used_vram_bytes -= vram_bytes
         self._condition.notify_all()
+
+
+def _looks_like_oom(exc_type: type[BaseException], exc_value: BaseException | None) -> bool:
+    name = exc_type.__name__.lower()
+    if "outofmemory" in name or issubclass(exc_type, MemoryError):
+        return True
+    if exc_value is not None:
+        text = str(exc_value).lower()
+        return "out of memory" in text or "cuda oom" in text
+    return False
+
+
+class GpuArbiterRegistry:
+    """Multi-GPU arbiter registry mapping visible CUDA devices to per-device budget arbiters."""
+
+    def __init__(
+        self,
+        devices: tuple[str, ...] | None = None,
+        *,
+        max_slots_per_device: int = 1,
+        max_vram_bytes_per_device: int = 0,
+    ) -> None:
+        resolved = devices if devices is not None else (visible_cuda_devices() or ("cuda:0",))
+        if not resolved:
+            resolved = ("cuda:0",)
+        self._lock = threading.Lock()
+        self._arbiters: dict[str, GpuBudgetArbiter] = {}
+        for dev in resolved:
+            budget = max_vram_bytes_per_device
+            if budget == 0:
+                info = cuda_memory_info(dev)
+                if info is not None and info[1] > 0:
+                    # Leave 10% headroom for CUDA context and Dr.Jit / PyTorch caching allocators.
+                    budget = int(info[1] * 0.9)
+            self._arbiters[dev] = GpuBudgetArbiter(
+                max_slots=max_slots_per_device,
+                max_vram_bytes=budget,
+            )
+
+    @property
+    def devices(self) -> tuple[str, ...]:
+        return tuple(self._arbiters)
+
+    def get(self, device: str = "cuda:0") -> GpuBudgetArbiter:
+        with self._lock:
+            arbiter = self._arbiters.get(device)
+            if arbiter is None:
+                return next(iter(self._arbiters.values()))
+            return arbiter
+
+    def acquire(
+        self,
+        vram_bytes: int = 0,
+        *,
+        device: str | None = None,
+        timeout_s: float | None = None,
+    ) -> tuple[str, GpuLease]:
+        """Acquire a lease on ``device``, or the least-loaded visible device when omitted."""
+        if device is not None:
+            arbiter = self.get(device)
+            capped = min(vram_bytes, arbiter._max_vram_bytes) if arbiter._max_vram_bytes > 0 else 0
+            return device, arbiter.acquire(capped, timeout_s=timeout_s)
+        chosen = min(
+            self._arbiters,
+            key=lambda dev: (
+                self._arbiters[dev].stats().waiting_count,
+                self._arbiters[dev].stats().active_slots,
+                self._arbiters[dev].stats().used_vram_bytes,
+            ),
+        )
+        arbiter = self._arbiters[chosen]
+        capped = min(vram_bytes, arbiter._max_vram_bytes) if arbiter._max_vram_bytes > 0 else 0
+        return chosen, arbiter.acquire(capped, timeout_s=timeout_s)
+
+    def stats_by_device(self) -> dict[str, ArbiterStats]:
+        return {dev: arbiter.stats() for dev, arbiter in self._arbiters.items()}
+
+
+_HOST_ARBITER_LOCK = threading.Lock()
+_HOST_ARBITER: GpuBudgetArbiter | None = None
+
+
+def default_gpu_arbiter() -> GpuBudgetArbiter:
+    """Return the process-wide host ``GpuBudgetArbiter`` (lazily created on first access)."""
+    global _HOST_ARBITER
+    with _HOST_ARBITER_LOCK:
+        if _HOST_ARBITER is None:
+            info = cuda_memory_info("cuda:0")
+            budget = int(info[1] * 0.9) if info is not None and info[1] > 0 else 0
+            _HOST_ARBITER = GpuBudgetArbiter(max_slots=1, max_vram_bytes=budget)
+        return _HOST_ARBITER
+
+
+def set_default_gpu_arbiter(arbiter: GpuBudgetArbiter | None) -> GpuBudgetArbiter | None:
+    """Install ``arbiter`` as the process-wide host GPU arbiter; returns the previous one."""
+    global _HOST_ARBITER
+    with _HOST_ARBITER_LOCK:
+        previous = _HOST_ARBITER
+        _HOST_ARBITER = arbiter
+        return previous
+
+
+@contextmanager
+def acquire_host_gpu_lease(
+    vram_bytes: int = 0,
+    *,
+    timeout_s: float | None = None,
+    active: bool = True,
+) -> Iterator[GpuLease | None]:
+    """Acquire a lease from the host ``GpuBudgetArbiter`` when ``active`` is True.
+
+    On CPU-only paths (``active=False``) this is a zero-overhead no-op yielding ``None``.
+    When the host arbiter is slot-only (``max_vram_bytes == 0``), ``vram_bytes`` is clamped to 0.
+    """
+    if not active:
+        with nullcontext():
+            yield None
+        return
+    arbiter = default_gpu_arbiter()
+    capped = min(vram_bytes, arbiter._max_vram_bytes) if arbiter._max_vram_bytes > 0 else 0
+    with arbiter.acquire(capped, timeout_s=timeout_s) as lease:
+        yield lease

@@ -120,6 +120,8 @@ class _ArrayLibrary:
     most_rows: Callable[[Any], Any]
     best_rows: Callable[[Any], Any]
     sum_rows: Callable[[Any], Any]
+    index_1d: Callable[[Any, Any], Any]
+    serving_mask: Callable[[Any, int], Any]
 
 
 _NUMPY = _ArrayLibrary(
@@ -133,6 +135,8 @@ _NUMPY = _ArrayLibrary(
     most_rows=lambda values: values.max(axis=1),
     best_rows=lambda values: values.argmax(axis=1),
     sum_rows=lambda values: values.sum(axis=1),
+    index_1d=lambda values, indices: values[indices],
+    serving_mask=lambda indices, count: indices[:, None] == np.arange(count)[None, :],
 )
 
 
@@ -181,6 +185,10 @@ def _pytorch(backend: ComputeBackend) -> _ArrayLibrary:
         most_rows=lambda values: values.amax(dim=1),
         best_rows=lambda values: values.argmax(dim=1),
         sum_rows=lambda values: values.sum(dim=1),
+        index_1d=lambda values, indices: values[indices],
+        serving_mask=lambda indices, count: (
+            indices[:, None] == torch.arange(count, device=device)[None, :]
+        ),
     )
 
 
@@ -445,17 +453,18 @@ def compute_coverage_batch(
         )
         rsrp_dbm = library.enter(power)[None, :] + library.enter(gain)[None, :] - path_loss_db
         best_rsrp_dbm = library.most_rows(rsrp_dbm)
-        served = np.asarray(library.leave(library.best_rows(rsrp_dbm)), dtype=np.int64)
-        # The band of the station that serves a point, against the band of every station.
-        served_low = library.enter(low_hz[served])[:, None]
-        served_high = library.enter(high_hz[served])[:, None]
-        overlap_hz = library.minimum(
-            served_high, library.enter(high_hz)[None, :]
-        ) - library.maximum(served_low, library.enter(low_hz)[None, :])
+        served_dev = library.best_rows(rsrp_dbm)
+        # Keep band overlap & serving mask wholly on-device (no mid-kernel GPU->CPU->GPU ping-pong).
+        low_dev = library.enter(low_hz)
+        high_dev = library.enter(high_hz)
+        served_low = library.index_1d(low_dev, served_dev)[:, None]
+        served_high = library.index_1d(high_dev, served_dev)[:, None]
+        overlap_hz = library.minimum(served_high, high_dev[None, :]) - library.maximum(
+            served_low, low_dev[None, :]
+        )
         overlapping = overlap_hz > 0.0
-        serving = np.zeros((points, station_count), dtype=np.bool_)
-        serving[np.arange(points), served] = True
-        interferes = overlapping & ~library.enter(serving)
+        serving = library.serving_mask(served_dev, station_count)
+        interferes = overlapping & ~serving
         # An interferer is heard with the share of its band that lies in the served band.
         share = library.where(overlapping, overlap_hz / bandwidth_hz, 1.0)
         in_band_dbm = rsrp_dbm + 10.0 * library.log10(library.minimum(share, one_metre))
@@ -478,6 +487,7 @@ def compute_coverage_batch(
             + 10.0 ** ((interference_dbm - louder) / 10.0)
         )
         sinr_db = best_rsrp_dbm - noise_and_interference_dbm
+    served = np.asarray(library.leave(served_dev), dtype=np.int64)
     return CoverageBatchResult(
         grid_xy_m=grid_kept,
         best_rsrp_dbm=_kept(library.leave(best_rsrp_dbm)),

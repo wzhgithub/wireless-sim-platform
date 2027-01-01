@@ -787,7 +787,7 @@ def test_a_server_with_a_gpu_is_installed_with_the_variant_with_the_gpu_stack(
     pod = gateway_pod(objects)
     assert object_named(objects, "Deployment", "wsim-gateway")["spec"]["replicas"] == 1
     assert pod["containers"][0]["image"] == "wsim-gateway:gpu"
-    assert pod["containers"][0]["resources"]["limits"] == {"nvidia.com/gpu": "1", "memory": "2Gi"}
+    assert pod["containers"][0]["resources"]["limits"] == {"nvidia.com/gpu": "1", "memory": "16Gi"}
     # The cluster offers a runtime class named nvidia, so the pod asks for it.
     assert pod["runtimeClassName"] == "nvidia"
     claim = object_named(objects, "PersistentVolumeClaim", "wsim-store")
@@ -947,8 +947,9 @@ def test_the_engine_is_installed_under_the_registry_the_settings_name(tmp_path: 
     assert run.status == 0, run.text
     named = f"registry.internal:5000/{image}"
     objects = documents(rig.output / "kubernetes.yaml")
-    engine = object_named(objects, "Deployment", "wsim-engine")["spec"]["template"]["spec"]
-    assert engine["containers"][0]["image"] == named
+    pod = gateway_pod(objects)
+    engine = next(c for c in pod["containers"] if c["name"] == "engine")
+    assert engine["image"] == named
     compose = yaml.safe_load((rig.output / "compose.yaml").read_text(encoding="utf-8"))
     assert compose["services"]["engine"]["image"] == named
     assert record(rig.output / "install.record")["ENGINE_IMAGE"] == named
@@ -969,10 +970,7 @@ def test_a_selfcheck_of_an_installation_with_the_engine_waits_for_the_engine_too
 
     assert check.status == 0, check.text
     waited = calls_matching(rig.calls()[before:], "kubectl", *IN_NAMESPACE, "rollout", "status")
-    assert [call[-2] for call in waited] == [
-        "deployment/wsim-gateway",
-        "deployment/wsim-engine",
-    ], waited
+    assert [call[-2] for call in waited] == ["deployment/wsim-gateway"], waited
 
 
 def test_the_second_engine_is_a_deployment_without_a_network_or_a_service_account_token(
@@ -986,21 +984,26 @@ def test_the_second_engine_is_a_deployment_without_a_network_or_a_service_accoun
 
     assert run.status == 0, run.text
     objects = documents(rig.output / "kubernetes.yaml")
-    engine = object_named(objects, "Deployment", "wsim-engine")["spec"]["template"]["spec"]
-    assert engine["automountServiceAccountToken"] is False
-    assert engine["containers"][0]["image"] == image
-    # The engine mounts the work directory where the gateway mounts it, and starts its service
-    # on it: the socket the gateway is told of is in that directory.
-    assert engine["containers"][0]["args"] == ["serve", "--work-dir", WORK_DIRECTORY]
-    assert engine["containers"][0]["volumeMounts"][0]["mountPath"] == WORK_DIRECTORY
-    policy = object_named(objects, "NetworkPolicy", "wsim-engine")["spec"]
-    assert policy["policyTypes"] == ["Ingress", "Egress"]
-    assert "ingress" not in policy and "egress" not in policy
-    work = object_named(objects, "PersistentVolumeClaim", "wsim-engine-work")
-    assert work["spec"]["accessModes"] == ["ReadWriteMany"]
-    assert "engine-work" in {
-        mount["name"] for mount in gateway_pod(objects)["containers"][0]["volumeMounts"]
-    }
+    pod = gateway_pod(objects)
+    assert pod["automountServiceAccountToken"] is False
+    engine = next(c for c in pod["containers"] if c["name"] == "engine")
+    assert engine["image"] == image
+    # Co-located sidecar mounts the pod-local emptyDir work directory and runs socket probes.
+    assert engine["args"] == ["serve", "--work-dir", WORK_DIRECTORY]
+    assert engine["volumeMounts"][0]["mountPath"] == WORK_DIRECTORY
+    assert engine["readinessProbe"]["exec"]["command"] == [
+        "test",
+        "-S",
+        f"{WORK_DIRECTORY}/engine.sock",
+    ]
+    assert engine["livenessProbe"]["exec"]["command"] == [
+        "test",
+        "-S",
+        f"{WORK_DIRECTORY}/engine.sock",
+    ]
+    work_vol = next(vol for vol in pod["volumes"] if vol["name"] == "engine-work")
+    assert "emptyDir" in work_vol
+    assert "engine-work" in {mount["name"] for mount in pod["containers"][0]["volumeMounts"]}
     compose = yaml.safe_load((rig.output / "compose.yaml").read_text(encoding="utf-8"))
     assert compose["services"]["engine"]["image"] == image
     assert compose["services"]["engine"]["network_mode"] == "none"
@@ -1421,23 +1424,16 @@ def test_every_pod_template_carries_the_labels_its_selectors_find_it_by(tmp_path
 
     assert run.status == 0, run.text
     objects = documents(rig.output / "kubernetes.yaml")
-    template_labels: dict[str, dict[str, str]] = {}
-    for name in ("wsim-gateway", "wsim-engine"):
-        deployment = object_named(objects, "Deployment", name)
-        template = deployment["spec"]["template"]
-        template_labels[name] = template["metadata"]["labels"]
-        assert template_labels[name] == {
-            **deployment["spec"]["selector"]["matchLabels"],
-            "app.kubernetes.io/part-of": "wsim",
-        }
-        assert set(template) == {"metadata", "spec"}, list(template)
-    assert object_named(objects, "Service", "wsim-gateway")["spec"]["selector"] == {
-        key: template_labels["wsim-gateway"][key] for key in ("app.kubernetes.io/name",)
+    deployment = object_named(objects, "Deployment", "wsim-gateway")
+    template = deployment["spec"]["template"]
+    gw_labels = template["metadata"]["labels"]
+    assert gw_labels == {
+        **deployment["spec"]["selector"]["matchLabels"],
+        "app.kubernetes.io/part-of": "wsim",
     }
-    assert object_named(objects, "NetworkPolicy", "wsim-engine")["spec"]["podSelector"] == {
-        "matchLabels": {
-            "app.kubernetes.io/name": template_labels["wsim-engine"]["app.kubernetes.io/name"]
-        }
+    assert set(template) == {"metadata", "spec"}, list(template)
+    assert object_named(objects, "Service", "wsim-gateway")["spec"]["selector"] == {
+        key: gw_labels[key] for key in ("app.kubernetes.io/name",)
     }
 
 

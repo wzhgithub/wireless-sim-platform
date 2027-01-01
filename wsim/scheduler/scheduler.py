@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import multiprocessing
 import pickle
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
@@ -89,8 +90,9 @@ EXPERIMENT_RUNNING = "running"
 EXPERIMENT_SUCCEEDED = "succeeded"
 EXPERIMENT_FAILED = "failed"
 
-#: How runs execute concurrently: on threads of this process, or on worker processes.
-WorkerModel = Literal["thread", "process"]
+#: How runs execute concurrently: on threads, on worker processes, or automatically choosing
+#: processes for CPU-only sweeps and threads when a shared in-process GPU pool is needed.
+WorkerModel = Literal["thread", "process", "auto"]
 
 
 class SweepVariantResult(FrozenModel):
@@ -219,6 +221,8 @@ def run_variant(
     owned_pool: bool,
     baseline: RunManifest | None,
     materializer: Materializer | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    timeout_s: float | None = None,
 ) -> SweepVariantResult:
     """Compile, execute and analyse one variant; returns its result, succeeded or failed.
 
@@ -230,6 +234,11 @@ def run_variant(
     plan: BuildPlan | None = None
     manifest: RunManifest | None = None
     try:
+        if should_cancel is not None and should_cancel():
+            raise WsimError(
+                f"experiment variant {variant.variant_id!r} was cancelled before starting",
+                details={"reason": "job_cancelled", "variant_id": variant.variant_id},
+            )
         scenario = scenario_for(request.scenario, variant)
         plan = executor.compile(
             scenario,
@@ -239,14 +248,16 @@ def run_variant(
             engine_backend=request.engine_backend,
         )
         _require_pool(plan, store, executor, gpu_pool, owned_pool)
-        manifest = executor.execute(
+        manifest = executor.execute_run(
             plan,
             store,
             replay_mode=ReplayMode.LIVE_REEXEC,
             experiment_id=request.experiment_id,
             gpu_pool=gpu_pool,
             engine_backend=request.engine_backend,
-        )
+            should_cancel=should_cancel,
+            timeout_s=timeout_s,
+        ).manifest
         reports = {
             name: factory(baseline).analyze(manifest, store.root)
             for name, factory in analyzers_of(plan, executor.plugins).items()
@@ -433,6 +444,9 @@ class ExperimentScheduler:
         no_cache: bool = False,
         gpu_pool: GpuInferencePool | None = None,
         engine_backend: EngineBackendKind = EngineBackendKind.PYTHON_REF,
+        should_cancel: Callable[[], bool] | None = None,
+        max_host_cpu_workers: int | None = None,
+        timeout_s: float | None = None,
     ) -> ExperimentReport:
         """Execute every run of ``spec`` against ``store`` and return the report.
 
@@ -462,13 +476,31 @@ class ExperimentScheduler:
             )
             for variant in variants
         ]
-        pool, owned = self._pool_for(spec, gpu_pool)
+        effective_workers = min(spec.max_cpu_workers, len(requests))
+        if max_host_cpu_workers is not None:
+            effective_workers = min(effective_workers, max(1, max_host_cpu_workers))
+        use_processes = self._choose_process_model(
+            spec, requests, engine_backend=engine_backend, should_cancel=should_cancel
+        )
+        pool, owned = (None, False) if use_processes else self._pool_for(spec, gpu_pool)
         store.save_experiment(spec, EXPERIMENT_RUNNING)
         try:
-            if self._worker_model == "thread":
-                results = self._on_threads(requests, spec, store, pool, owned, baseline)
+            if not use_processes:
+                results = self._on_threads(
+                    requests,
+                    spec,
+                    store,
+                    pool,
+                    owned,
+                    baseline,
+                    max_workers=effective_workers,
+                    should_cancel=should_cancel,
+                    timeout_s=timeout_s,
+                )
             else:
-                results = self._on_processes(requests, spec, store, baseline)
+                results = self._on_processes(
+                    requests, spec, store, baseline, max_workers=effective_workers
+                )
             status = (
                 EXPERIMENT_SUCCEEDED
                 if all(result.status == EXPERIMENT_SUCCEEDED for result in results)
@@ -499,6 +531,47 @@ class ExperimentScheduler:
 
     # -- internals --------------------------------------------------------------
 
+    def _uses_shared_gpu_pool(self, spec: ExperimentSpec) -> bool:
+        for binding in spec.scenario.plugin_bindings.values():
+            for (plugin_id, _version), manifest in self._executor.plugins.manifests.items():
+                if (
+                    plugin_id == binding.plugin_id
+                    and manifest.isolation is ExecutionIsolation.SHARED_GPU_POOL
+                ):
+                    return True
+        return False
+
+    def _choose_process_model(
+        self,
+        spec: ExperimentSpec,
+        requests: list[VariantRequest],
+        *,
+        engine_backend: EngineBackendKind,
+        should_cancel: Callable[[], bool] | None,
+    ) -> bool:
+        if self._worker_model == "thread":
+            return False
+        if self._worker_model == "process":
+            return True
+        # Auto mode: use processes for multi-variant CPU-only Python sweeps when picklable.
+        if (
+            engine_backend is not EngineBackendKind.PYTHON_REF
+            or len(requests) <= 1
+            or should_cancel is not None
+            or self._uses_shared_gpu_pool(spec)
+        ):
+            return False
+        recipe = _Recipe(
+            capability=self._executor.capability,
+            engine_factory=self._executor.engine_factory,
+            plugins=self._executor.plugins,
+        )
+        try:
+            pickle.dumps(_OfflineTask(recipe, requests[0], None))
+        except (pickle.PicklingError, TypeError, AttributeError):
+            return False
+        return True
+
     def _pool_for(
         self, spec: ExperimentSpec, gpu_pool: GpuInferencePool | None
     ) -> tuple[GpuInferencePool | None, bool]:
@@ -524,11 +597,18 @@ class ExperimentScheduler:
         pool: GpuInferencePool | None,
         owned: bool,
         baseline: RunManifest | None,
+        *,
+        max_workers: int | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+        timeout_s: float | None = None,
     ) -> list[SweepVariantResult]:
-        """Run every variant on a thread pool of at most ``max_cpu_workers`` threads."""
+        """Run every variant on a thread pool of at most ``max_workers`` threads."""
         materializer = SingleFlightMaterializer(MaterializationRunner(store), self._locks)
+        worker_limit = (
+            max_workers if max_workers is not None else min(spec.max_cpu_workers, len(requests))
+        )
         with ThreadPoolExecutor(
-            max_workers=min(spec.max_cpu_workers, len(requests)),
+            max_workers=max(1, worker_limit),
             thread_name_prefix="wsim-experiment",
         ) as workers:
             futures = [
@@ -541,6 +621,8 @@ class ExperimentScheduler:
                     owned_pool=owned,
                     baseline=baseline,
                     materializer=materializer,
+                    should_cancel=should_cancel,
+                    timeout_s=timeout_s,
                 )
                 for request in requests
             ]
@@ -552,6 +634,8 @@ class ExperimentScheduler:
         spec: ExperimentSpec,
         store: SqliteArtifactStore,
         baseline: RunManifest | None,
+        *,
+        max_workers: int | None = None,
     ) -> list[SweepVariantResult]:
         """Run every variant on worker processes, each with its own connection to ``store``."""
         recipe = _Recipe(
@@ -567,8 +651,11 @@ class ExperimentScheduler:
                 " plugins are not picklable",
                 details={"reason": "unpicklable_scheduler"},
             ) from error
+        worker_limit = (
+            max_workers if max_workers is not None else min(spec.max_cpu_workers, len(requests))
+        )
         with ProcessPoolExecutor(
-            max_workers=min(spec.max_cpu_workers, len(requests)),
+            max_workers=max(1, worker_limit),
             mp_context=multiprocessing.get_context("spawn"),
             initializer=_prepare_process,
             initargs=(str(store.root),),
@@ -613,10 +700,10 @@ _PROCESS_LOCKS: MaterializationLocks | None = None
 
 
 def _prepare_process(store_root: str) -> None:
-    """Open the store once per worker process: a connection never crosses a process boundary."""
+    """Open the store once per worker process with cross-process single-flight locks."""
     global _PROCESS_STORE, _PROCESS_LOCKS
     _PROCESS_STORE = SqliteArtifactStore(store_root)
-    _PROCESS_LOCKS = MaterializationLocks()
+    _PROCESS_LOCKS = MaterializationLocks(lock_dir=_PROCESS_STORE.root / ".mat-locks")
 
 
 def _run_variant_in_process(task: _OfflineTask) -> SweepVariantResult:
