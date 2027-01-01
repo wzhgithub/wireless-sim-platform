@@ -136,6 +136,20 @@ class RadioInterfaceSpec(FrozenModel):
     per_table_ref: str | None = None
     channel_mode: ChannelAuthorityMode = ChannelAuthorityMode.PHYSICAL_MODEL
     extra_protocol_stacks: tuple[ModelSpecRef, ...] = ()
+    # M5 additive per-interface overrides (ADR-0017). Omitted from canonical JSON while None so
+    # earlier specs preserve their exact digests.
+    propagation: ModelSpecRef | None = None
+    noise_figure_db: float | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_interface_overrides(self, handler: SerializerFunctionWrapHandler) -> Any:
+        written = handler(self)
+        if isinstance(written, dict):
+            if self.propagation is None:
+                written.pop("propagation", None)
+            if self.noise_figure_db is None:
+                written.pop("noise_figure_db", None)
+        return written
 
 
 class NodeProfile(FrozenModel):
@@ -203,6 +217,16 @@ class EnvironmentSpec(FrozenModel):
     propagation: ModelSpecRef
     noise_figure_db: float = 5.0
     ambient_psd_dbm_hz: float = -174.0
+    # M5 additive fallback / hybrid propagation model (ADR-0017). Omitted when None so earlier
+    # ScenarioSpec digests stay bit-identical.
+    fallback_propagation: ModelSpecRef | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_fallback_propagation(self, handler: SerializerFunctionWrapHandler) -> Any:
+        written = handler(self)
+        if self.fallback_propagation is None and isinstance(written, dict):
+            written.pop("fallback_propagation", None)
+        return written
 
 
 class TrafficFlowSpec(FrozenModel):

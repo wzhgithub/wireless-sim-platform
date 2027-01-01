@@ -75,14 +75,18 @@ class LinkLossOrSnrAdapter(TimeSeriesAdapter):
     ) -> list[Sample]:
         psd_columns = self._psd_columns(raw)
         scalar_columns = [name for name in CHANNEL_SCALAR_MEASUREMENTS if raw.has(name)]
-        if not psd_columns and not scalar_columns:
+        # Walk-test exports (e.g. csv_walk_mapper link_rows) often supply ``rsrp_dbm`` rather than
+        # ``ref_signal_power_dbm``; accept it as the reference-signal power column when the
+        # canonical column is absent.
+        rsrp_alias = (not raw.has("ref_signal_power_dbm")) and raw.has("rsrp_dbm")
+        if not psd_columns and not scalar_columns and not rsrp_alias:
             raise SchemaValidationError(
                 "a link trace needs at least one measurement column: one of"
-                f" {', '.join(CHANNEL_SCALAR_MEASUREMENTS)}, or all four PSD columns"
+                f" {', '.join(CHANNEL_SCALAR_MEASUREMENTS)}, rsrp_dbm, or all four PSD columns"
                 f" ({', '.join(CHANNEL_PSD_COLUMNS)})",
                 details={
                     "uri": raw.uri,
-                    "candidates": list(_MEASUREMENTS),
+                    "candidates": [*_MEASUREMENTS, "rsrp_dbm"],
                     "reason": "no_measurement_columns",
                 },
             )
@@ -93,6 +97,8 @@ class LinkLossOrSnrAdapter(TimeSeriesAdapter):
             name: self._scalar(raw, name) if name in scalar_columns else [None] * raw.num_rows
             for name in CHANNEL_SCALAR_MEASUREMENTS
         }
+        if rsrp_alias:
+            values["ref_signal_power_dbm"] = self._scalar(raw, "rsrp_dbm")
         values.update(
             _read_psd(raw)
             if psd_columns
@@ -156,10 +162,19 @@ class LinkLossOrSnrAdapter(TimeSeriesAdapter):
         if not raw.has(column):
             # An absent interface column leaves the interface unspecified, never guessed.
             return [""] * raw.num_rows
-        return [
-            map_raw_id(raw_id, binding, binding_field=binding_field, column=column, row=row)
-            for row, raw_id in enumerate(raw.texts(column))
-        ]
+        mapping: dict[str, str] = getattr(binding, binding_field)
+        canonical_targets = set(mapping.values())
+        resolved: list[str] = []
+        for row, raw_id in enumerate(raw.texts(column)):
+            if raw_id not in mapping and raw_id and raw_id in canonical_targets:
+                # Allow already-canonical IDs produced by walk mappers alongside the same
+                # BindingMap without double-translation failure.
+                resolved.append(raw_id)
+                continue
+            resolved.append(
+                map_raw_id(raw_id, binding, binding_field=binding_field, column=column, row=row)
+            )
+        return resolved
 
     @staticmethod
     def _scalar(raw: RawTable, name: str) -> list[float | None]:

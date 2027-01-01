@@ -20,8 +20,10 @@ bin of the previous sample and an absent sample keeps its bins with a null densi
 from __future__ import annotations
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 
-from wsim.adapters.alignment import resolve_sim_times
+from wsim.adapters.alignment import ABSENT_SAMPLE_SOURCES, resolve_sim_times
 from wsim.adapters.canonical import (
     INTERFERENCE_PSD_SCHEMA,
     Sample,
@@ -53,6 +55,18 @@ class InterferencePsdAdapter(TimeSeriesAdapter):
     def series_id(self, series: tuple[str, ...]) -> str:
         node, interface = series
         return f"{node}:{interface}" if interface else node
+
+    def flags(self, table: pa.Table) -> tuple[bool, bool, bool]:
+        """Spectrogram assets supply full noise-plus-interference PSD when any sample is present."""
+        available = table.filter(
+            pc.invert(
+                pc.is_in(
+                    table.column("sample_source"), value_set=pa.array(sorted(ABSENT_SAMPLE_SOURCES))
+                )
+            )
+        )
+        has_psd = available.num_rows > 0 and available.column(_PSD_COLUMN).null_count == 0
+        return (False, has_psd, has_psd)
 
     def extract_samples(
         self, raw: RawTable, binding: BindingMap, policy: DataAlignmentPolicy

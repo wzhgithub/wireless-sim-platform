@@ -536,18 +536,26 @@ def _walk(
         reached.extend(corners[: leg + 1])
     # A corner the node stands on already is no corner to reach: where the node sets out from a
     # corner of a closed route, the way back from the last corner to that corner closes the loop.
-    return start, [corner for corner in reached if corner[:2] != start[:2]]
+    return start, [corner for corner in reached if corner != start]
 
 
-def _offsets_from(place: Position, corners: Sequence[Position]) -> list[list[float]]:
+def _offsets_from(
+    place: Position, corners: Sequence[Position], *, start_z: float | None = None
+) -> list[list[float]]:
     """The corners of a walk as ``mob.waypoints.v1`` takes them: offsets from the node's own
-    place, the place itself first. With no corner to reach the place is written twice over, and
-    the node stays where it is."""
+    place, the place itself first. Flat ground routes preserve the node's starting height while 3D
+    routes (e.g. UAV climb/descent) preserve relative Z deltas. With no corner to reach the place
+    is written twice over, and the node stays where it is."""
     if not corners:
         return [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    ref_z = corners[0][2] if start_z is None else start_z
+    is_3d = any(corner[2] != ref_z for corner in corners)
     return [
         [0.0, 0.0, 0.0],
-        *[[corner[0] - place[0], corner[1] - place[1], 0.0] for corner in corners],
+        *[
+            [corner[0] - place[0], corner[1] - place[1], (corner[2] - ref_z) if is_3d else 0.0]
+            for corner in corners
+        ],
     ]
 
 
@@ -751,7 +759,7 @@ def _terminals(
             share = 1.0 - share
         start, reached = _walk(corners, share, closed=route.closed_loop)
         place = ground.place(start[0], start[1], z)
-        dealt.append((place, _Walk(route, _offsets_from(place, reached))))
+        dealt.append((place, _Walk(route, _offsets_from(place, reached, start_z=start[2]))))
     return dealt
 
 

@@ -41,7 +41,14 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
-from wsim.contracts import SchemaValidationError, TwinVenue, sha256_canonical
+from wsim.contracts import (
+    ForbiddenError,
+    ResourceNotFoundError,
+    SchemaValidationError,
+    TwinVenue,
+    TwinVenueRef,
+    sha256_canonical,
+)
 from wsim.mcp import McpContext, McpServer, ToolSpec
 from wsim.scene_builders.scenario_composer import (
     MAX_COMPOSED_FLOWS,
@@ -338,8 +345,24 @@ def _compose_scenario(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
         twin = _service(ctx).twin
         if venue is None:
             # A scene belongs to a version of a venue the library holds, so the venue made round
-            # the scene is stored first, under the digest the scene names it by.
-            twin.save_venue(ctx.actor, bounding_venue(bundle))
+            # the scene is stored first, under the digest the scene names it by. If another user
+            # already owns the default composed-* id, fall back to an actor-scoped bounding venue
+            # so independent tenants never collide on identical declarations.
+            synthesized = bounding_venue(bundle)
+            try:
+                twin.save_venue(ctx.actor, synthesized)
+            except (ResourceNotFoundError, ForbiddenError):
+                scoped = bounding_venue(bundle, owner_scope=ctx.actor.user_id)
+                twin.save_venue(ctx.actor, scoped)
+                bundle = bundle.model_copy(
+                    update={
+                        "venue": TwinVenueRef(
+                            venue_id=scoped.venue_id,
+                            version=scoped.version,
+                            sha256=sha256_canonical(scoped),
+                        )
+                    }
+                )
         kept = twin.save_scene(ctx.actor, bundle)
         bundle, digest = kept.bundle, kept.sha256
     # What the caller needs to find the scene again comes first, and the scene last. An answer

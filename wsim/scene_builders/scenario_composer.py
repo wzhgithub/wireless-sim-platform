@@ -1545,21 +1545,26 @@ def _waypoints(node: _Node, bounds_m: Sequence[float] | None) -> list[list[float
     """The route a node walks as ``mob.waypoints.v1`` takes it: offsets from where the node
     stands, the place itself first.
 
-    The corners are followed on the ground and cut where they leave the venue, and the node keeps
-    the height it was given at whatever height the route lies. Where no corner is left to reach,
-    the place is written twice over and the node stays where it is.
+    Flat ground routes preserve the node's starting height; 3D routes with varying Z preserve
+    relative altitude deltas clamped within the venue's Z bounds. Where no corner is left to
+    reach, the place is written twice over and the node stays where it is.
     """
     route = node.route
     assert route is not None  # a node with no route mounts the mobility of a still node
+    route_start_z = route.waypoints_m[0][2]
+    is_3d = any(corner[2] != route_start_z for corner in route.waypoints_m)
     corners: list[list[float]] = []
-    for x, y, _ in route.waypoints_m:
+    for x, y, z in route.waypoints_m:
         if bounds_m is not None:
             x = min(max(x, bounds_m[0]), bounds_m[1])
             y = min(max(y, bounds_m[2]), bounds_m[3])
-        corners.append([x - node.place[0], y - node.place[1], 0.0])
+            if is_3d:
+                z = min(max(z, bounds_m[4]), bounds_m[5])
+        dz = (z - route_start_z) if is_3d else 0.0
+        corners.append([x - node.place[0], y - node.place[1], dz])
     # A corner the node stands on already is no corner to reach: it would only be a leg of no
     # length at the start of the route.
-    while corners and corners[0][:2] == [0.0, 0.0]:
+    while corners and corners[0] == [0.0, 0.0, 0.0]:
         del corners[0]
     return [[0.0, 0.0, 0.0], *(corners or [[0.0, 0.0, 0.0]])]
 
@@ -1849,7 +1854,9 @@ def _locked(venue: TwinVenue, nodes: Mapping[str, _Node]) -> None:
         )
 
 
-def _bounding_venue(name: str, seed: int, places: Sequence[Position]) -> TwinVenue:
+def _bounding_venue(
+    name: str, seed: int, places: Sequence[Position], *, owner_scope: str | None = None
+) -> TwinVenue:
     """A venue that is a box round ``places``, with a margin on every side."""
     lows = [min(place[axis] for place in places) for axis in range(3)]
     highs = [max(place[axis] for place in places) for axis in range(3)]
@@ -1865,7 +1872,10 @@ def _bounding_venue(name: str, seed: int, places: Sequence[Position]) -> TwinVen
         lows[2] - margin,
         highs[2] + margin,
     )
-    identity = sha256_canonical({"name": name, "seed": seed, "bounds_m": bounds})
+    payload: dict[str, Any] = {"name": name, "seed": seed, "bounds_m": bounds}
+    if owner_scope is not None:
+        payload["owner_scope"] = owner_scope
+    identity = sha256_canonical(payload)
     return TwinVenue(
         venue_id=f"composed-{identity[:16]}",
         version="1.0.0",
@@ -2038,18 +2048,19 @@ def _composed(fields: Mapping[str, Any], venue: TwinVenue | None, seed: int) -> 
     )
 
 
-def bounding_venue(bundle: TwinSceneBundle) -> TwinVenue:
+def bounding_venue(bundle: TwinSceneBundle, *, owner_scope: str | None = None) -> TwinVenue:
     """The venue a scene composed without one stands in, built again from the scene itself.
 
     It is the venue the scene's ``TwinVenueRef`` names, under the same digest, so a store can
     hold it before the scene that names it is saved. A scene composed in a venue of its own is
-    refused: that venue is the store's or the importer's to give.
+    refused: that venue is the store's or the importer's to give. When ``owner_scope`` is given,
+    builds a tenant-scoped bounding venue with an isolated ``composed-*`` id.
     """
     if not isinstance(bundle, TwinSceneBundle):
         raise _refused("invalid_scene", "bounding_venue gives the venue of a Twin Scene Bundle")
     places = [node.position_m for node in bundle.scenario.nodes.values()]
-    venue = _bounding_venue(bundle.name, bundle.scenario.base_seed, places)
-    if sha256_canonical(venue) != bundle.venue.sha256:
+    venue = _bounding_venue(bundle.name, bundle.scenario.base_seed, places, owner_scope=owner_scope)
+    if owner_scope is None and sha256_canonical(venue) != bundle.venue.sha256:
         raise _refused(
             "invalid_venue",
             f"scene {bundle.bundle_id!r} stands in a venue of its own, {bundle.venue.venue_id!r}:"

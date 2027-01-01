@@ -536,7 +536,8 @@ def exercising_primitive(primitive_id: str) -> Callable[[], ScenarioSpec]:
             if primitive_id == "jammer.pulsed.v1"
             else {}
         )
-        builder.with_jammer("red-jam", "red", waveform=primitive_id, **params)
+        waveform = "jammer.barrage.v1" if primitive_id == "mac.tx_only.v1" else primitive_id
+        builder.with_jammer("red-jam", "red", waveform=waveform, **params)
     elif primitive_id == "prop.free_space.v1":
         builder.with_propagation("prop.free_space.v1")
     elif primitive_id == "prop.passthrough.v1":

@@ -637,23 +637,37 @@ def _resolved_assets(bound_assets: tuple[BoundAsset, ...]) -> tuple[CollectedDat
     return tuple(unique[key] for key in sorted(unique))
 
 
-def _iter_model_slots(spec: ScenarioSpec) -> Iterator[tuple[str, ModelSpecRef]]:
-    """Yield ``(where, ref)`` for every model slot in the scenario, in canonical order."""
-    yield "environment.propagation", spec.environment.propagation
+def _iter_model_slots(
+    spec: ScenarioSpec,
+) -> Iterator[tuple[str, ModelSpecRef, frozenset[PrimitiveCategory]]]:
+    """Yield ``(where, ref, allowed_categories)`` for every model slot in canonical order."""
+    ch = frozenset({PrimitiveCategory.CHANNEL})
+    mob = frozenset({PrimitiveCategory.MOBILITY})
+    ant = frozenset({PrimitiveCategory.ANTENNA})
+    mac_or_phy = frozenset({PrimitiveCategory.MAC, PrimitiveCategory.PHY})
+    traf = frozenset({PrimitiveCategory.TRAFFIC})
+    jam = frozenset({PrimitiveCategory.JAMMER})
+    flt = frozenset({PrimitiveCategory.FAULT})
+
+    yield "environment.propagation", spec.environment.propagation, ch
+    if spec.environment.fallback_propagation is not None:
+        yield "environment.fallback_propagation", spec.environment.fallback_propagation, ch
     for profile_id, profile in spec.node_profiles.items():
-        yield f"node_profiles['{profile_id}'].mobility", profile.mobility
+        yield f"node_profiles['{profile_id}'].mobility", profile.mobility, mob
         for interface in profile.interfaces:
             base = f"node_profiles['{profile_id}'].interfaces['{interface.interface_id}']"
-            yield f"{base}.antenna", interface.antenna
-            yield f"{base}.protocol_stack", interface.protocol_stack
+            yield f"{base}.antenna", interface.antenna, ant
+            yield f"{base}.protocol_stack", interface.protocol_stack, mac_or_phy
+            if interface.propagation is not None:
+                yield f"{base}.propagation", interface.propagation, ch
             for index, extra in enumerate(interface.extra_protocol_stacks):
-                yield f"{base}.extra_protocol_stacks[{index}]", extra
+                yield f"{base}.extra_protocol_stacks[{index}]", extra, mac_or_phy
     for flow_id, flow in spec.traffic_flows.items():
-        yield f"traffic_flows['{flow_id}'].model", flow.model
+        yield f"traffic_flows['{flow_id}'].model", flow.model, traf
     for jammer_id, jammer in spec.jammers.items():
-        yield f"jammers['{jammer_id}'].waveform", jammer.waveform
+        yield f"jammers['{jammer_id}'].waveform", jammer.waveform, jam
     for fault_id, fault in spec.faults.items():
-        yield f"faults['{fault_id}'].rule", fault.rule
+        yield f"faults['{fault_id}'].rule", fault.rule, flt
 
 
 def _resolve_model_slots(
@@ -664,13 +678,27 @@ def _resolve_model_slots(
 ) -> dict[tuple[str, str], PluginManifest]:
     """Validate every model slot; return the Materialized Plugins any slot references.
 
-    A slot resolves to an engine primitive (pinned by exact ``type`` and ``version``) or, failing
-    that, to a registered ``MATERIALIZED_MODEL`` plugin whose IR is materialized here.
+    A slot resolves to an engine primitive (pinned by exact ``type`` and ``version``, matching the
+    slot's expected primitive category) or, failing that, to a registered ``MATERIALIZED_MODEL``
+    plugin whose IR is materialized here.
     """
     slot_plugins: dict[tuple[str, str], PluginManifest] = {}
-    for where, ref in _iter_model_slots(spec):
+    for where, ref, allowed_categories in _iter_model_slots(spec):
         primitive = engine.primitive_for(ref)
         if primitive is not None:
+            if primitive.category not in allowed_categories:
+                expected = ", ".join(sorted(cat.value for cat in allowed_categories))
+                raise SemanticValidationError(
+                    f"{where} references Engine Primitive '{ref.type}@{ref.version}' of category "
+                    f"'{primitive.category.value}', but this slot expects {expected}",
+                    details={
+                        "where": where,
+                        "model_type": ref.type,
+                        "model_version": ref.version,
+                        "category": primitive.category.value,
+                        "expected_categories": sorted(cat.value for cat in allowed_categories),
+                    },
+                )
             engine.validate_primitive_params(ref, primitive, where=where)
             continue
         manifest = plugin_lookup.optional(ref.type, ref.version)

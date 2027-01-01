@@ -78,6 +78,7 @@ from wsim.engine_ref.primitives import (
     IsotropicAntenna,
     NtnPropagation,
     PassthroughPropagation,
+    PropagationModel,
     build_propagation,
 )
 
@@ -145,13 +146,31 @@ class ChannelAuthority:
         self._backend = resolve_backend() if backend is None else backend
         environment = world.scenario.environment
         self._propagation = build_propagation(environment.propagation)
-        # The channel of TR 38.811 for the links between the satellites and the ground, when the
-        # scenario's propagation primitive is that one (ADR-0015, N3b).
-        self._ntn: NtnLinks | None = (
-            NtnLinks(world, self._propagation)
-            if isinstance(self._propagation, NtnPropagation)
+        self._fallback_propagation: PropagationModel | None = (
+            build_propagation(environment.fallback_propagation)
+            if environment.fallback_propagation is not None
             else None
         )
+        self._interface_propagations: dict[str, PropagationModel] = {
+            interface.target_id: build_propagation(interface.spec.propagation)
+            for interface in world.interfaces
+            if interface.spec.propagation is not None
+        }
+        # The channel of TR 38.811 for the links between the satellites and the ground, when the
+        # scenario's propagation primitive is that one (ADR-0015, N3b).
+        ntn_model: NtnPropagation | None = None
+        if isinstance(self._propagation, NtnPropagation):
+            ntn_model = self._propagation
+        elif isinstance(self._fallback_propagation, NtnPropagation):
+            ntn_model = self._fallback_propagation
+        else:
+            for model in self._interface_propagations.values():
+                if isinstance(model, NtnPropagation):
+                    ntn_model = model
+                    break
+        self._ntn: NtnLinks | None = NtnLinks(world, ntn_model) if ntn_model is not None else None
+        self._ambient_psd_dbm_hz = environment.ambient_psd_dbm_hz
+        self._default_noise_figure_db = environment.noise_figure_db
         self._noise_psd_dbm_hz = noise_psd_dbm_hz(
             environment.ambient_psd_dbm_hz, environment.noise_figure_db
         )
@@ -181,12 +200,37 @@ class ChannelAuthority:
         """True when the environment applies no synthetic loss of its own."""
         return isinstance(self._propagation, PassthroughPropagation)
 
+    def has_synthetic_authority_for(self, interface: InterfaceRuntime) -> bool:
+        """True when ``interface`` has a synthetic propagation model (own, env, or fallback)."""
+        if interface.target_id in self._interface_propagations:
+            return True
+        if not self.is_passthrough:
+            return True
+        return self._fallback_propagation is not None
+
+    def _effective_propagation(
+        self, dst: InterfaceRuntime | None = None
+    ) -> PropagationModel | None:
+        """Synthetic propagation model governing ``dst`` (ADR-0017)."""
+        if dst is not None and dst.target_id in self._interface_propagations:
+            return self._interface_propagations[dst.target_id]
+        if not isinstance(self._propagation, PassthroughPropagation):
+            return self._propagation
+        if self._fallback_propagation is not None:
+            return self._fallback_propagation
+        return self._propagation.coupling
+
     def policy_for(self, interface: InterfaceRuntime) -> DataAlignmentPolicy:
         return self._policies[interface.target_id]
 
-    def noise_dbm(self, bandwidth_hz: float) -> float:
-        """Thermal noise power over ``bandwidth_hz``."""
-        return noise_power_dbm(self._noise_psd_dbm_hz, bandwidth_hz)
+    def noise_dbm(self, bandwidth_hz: float, noise_figure_db: float | None = None) -> float:
+        """Thermal noise power over ``bandwidth_hz`` (honoring per-interface noise figure)."""
+        psd = (
+            self._noise_psd_dbm_hz
+            if noise_figure_db is None
+            else noise_psd_dbm_hz(self._ambient_psd_dbm_hz, noise_figure_db)
+        )
+        return noise_power_dbm(psd, bandwidth_hz)
 
     # -- wanted channels ----------------------------------------------------
 
@@ -319,7 +363,9 @@ class ChannelAuthority:
                 )
         centers = np.asarray([item.center_freq_hz for item in sources], dtype=np.float64)
         bandwidths = np.asarray([item.bandwidth_hz for item in sources], dtype=np.float64)
-        loss_db = np.array(self._synthetic_loss_matrix(distance_m, centers), dtype=np.float64)
+        loss_db = np.array(
+            self._synthetic_loss_matrix(distance_m, centers, receivers=receivers), dtype=np.float64
+        )
         self._overlay_traced_losses(loss_db, sources, receivers)
         loss_db += self._fading_matrix(sources, receivers, at_s)
         receiver_centers = np.asarray([item.center_freq_hz for item in receivers], dtype=np.float64)
@@ -401,7 +447,7 @@ class ChannelAuthority:
         needs = _has_loss if mode is ChannelAuthorityMode.MEASURED_LOSS_TRACE else _has_sinr
         resolved = self._resolve_sample(src, dst, sim_time_s, needs=needs, policy=policy)
         if resolved.use_fallback_model:
-            if self.is_passthrough:
+            if self.is_passthrough and self._fallback_propagation is None:
                 raise DataGapError(
                     "FALLBACK_MODEL gap policy cannot bridge a data gap: the environment"
                     " propagation model is passthrough, so there is no model to fall back to",
@@ -523,7 +569,7 @@ class ChannelAuthority:
             )
         centers = np.asarray([interface.center_freq_hz for interface in interfaces])
         bandwidths = np.asarray([interface.bandwidth_hz for interface in interfaces])
-        loss_db = self._synthetic_loss_matrix(distance_m, centers)
+        loss_db = self._synthetic_loss_matrix(distance_m, centers, receivers=interfaces)
         rx_gain_db = gain_db.T
         unreachable = np.zeros((size, size), dtype=np.bool_)
         if self._ntn is not None:
@@ -565,7 +611,11 @@ class ChannelAuthority:
                 [interface.tx_psd_dbm_hz for interface in interfaces], dtype=np.float64
             ),
             noise_dbm=np.asarray(
-                [self.noise_dbm(bandwidth) for bandwidth in bandwidths], dtype=np.float64
+                [
+                    self.noise_dbm(interface.bandwidth_hz, interface.spec.noise_figure_db)
+                    for interface in interfaces
+                ],
+                dtype=np.float64,
             ),
             coupling_db=gain_db - loss_db,
             rx_gain_db=np.ascontiguousarray(rx_gain_db),
@@ -656,15 +706,36 @@ class ChannelAuthority:
 
     # -- internals ------------------------------------------------------------
 
-    def _synthetic_loss_matrix(self, distance_m: NDArrayF, centers_hz: NDArrayF) -> NDArrayF:
+    def _synthetic_loss_matrix(
+        self,
+        distance_m: NDArrayF,
+        centers_hz: NDArrayF,
+        *,
+        receivers: Sequence[InterfaceRuntime] | None = None,
+    ) -> NDArrayF:
+        base_model: PropagationModel | None
         if isinstance(self._propagation, PassthroughPropagation):
-            model = self._propagation.coupling
-            if model is None:
-                return np.full(distance_m.shape, np.nan, dtype=np.float64)
-            return np.asarray(model.path_loss_db(distance_m, centers_hz[:, None]), dtype=np.float64)
-        return np.asarray(
-            self._propagation.path_loss_db(distance_m, centers_hz[:, None]), dtype=np.float64
-        )
+            base_model = (
+                self._propagation.coupling
+                if self._propagation.coupling is not None
+                else self._fallback_propagation
+            )
+        else:
+            base_model = self._propagation
+        if base_model is None:
+            result = np.full(distance_m.shape, np.nan, dtype=np.float64)
+        else:
+            result = np.asarray(
+                base_model.path_loss_db(distance_m, centers_hz[:, None]), dtype=np.float64
+            )
+        if receivers is not None and self._interface_propagations:
+            for col, receiver in enumerate(receivers):
+                override = self._interface_propagations.get(receiver.target_id)
+                if override is not None:
+                    result[:, col] = np.asarray(
+                        override.path_loss_db(distance_m[:, col], centers_hz), dtype=np.float64
+                    )
+        return result
 
     def _fading_matrix(
         self,
@@ -744,18 +815,14 @@ class ChannelAuthority:
                 loss_db[np.ix_(rows, columns)] = loss
 
     def _synthetic_loss(self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float) -> float:
-        """Loss of the environment's synthetic model (``nan`` when there is none)."""
+        """Loss of the environment's or receiver interface's synthetic model (``nan`` if none)."""
         if self._is_ntn_link(src, dst):
             assert self._ntn is not None
             if self._is_inter_satellite(src, dst):
                 return self._ntn.inter_satellite_loss_db(src, dst, at_s)
             ground, satellite = (dst, src) if is_satellite(src.node) else (src, dst)
             return self._ntn.loss_db(ground, satellite, at_s, frequency_hz=src.center_freq_hz)
-        model = (
-            self._propagation.coupling
-            if isinstance(self._propagation, PassthroughPropagation)
-            else self._propagation
-        )
+        model = self._effective_propagation(dst)
         if model is None:
             return float("nan")
         loss = float(
@@ -866,21 +933,18 @@ def validate_channel_authority(world: SimulationWorld) -> None:
       one from the environment model, or from the coupling parameters of ``prop.passthrough.v1``.
     """
     authority = world.channel
-    if authority.is_passthrough and any(
-        interface.channel_mode is ChannelAuthorityMode.PHYSICAL_MODEL and interface.can_receive
+    unbacked_physical = [
+        interface.target_id
         for interface in world.interfaces
-    ):
+        if interface.channel_mode is ChannelAuthorityMode.PHYSICAL_MODEL
+        and interface.can_receive
+        and not authority.has_synthetic_authority_for(interface)
+    ]
+    if unbacked_physical:
         raise ChannelAuthorityConflictError(
             "Radio Interfaces using ChannelAuthorityMode PHYSICAL_MODEL need a synthetic"
             " environment propagation model, but the scenario's is passthrough",
-            details={
-                "interfaces": [
-                    interface.target_id
-                    for interface in world.interfaces
-                    if interface.channel_mode is ChannelAuthorityMode.PHYSICAL_MODEL
-                    and interface.can_receive
-                ]
-            },
+            details={"interfaces": unbacked_physical},
         )
     missing = authority.pairs_without_loss_authority(authority.coupling_snapshot())
     if missing:

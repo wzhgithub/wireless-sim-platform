@@ -48,8 +48,13 @@ from wsim.mcp import McpContext, McpServer, ToolSpec
 from wsim.scene_builders.scene_assembler import (
     MAX_GATEWAYS,
     MAX_TERMINALS,
+    MAX_TOTAL_PRBS,
+    SUPPORTED_MAC_MODES,
+    SUPPORTED_SCHEDULERS,
     SUPPORTED_TEMPLATES,
+    MacMode,
     TemplateName,
+    UplinkScheduler,
     assemble_scene,
 )
 from wsim.scene_builders.venue_import import MAX_IMPORT_BYTES, import_venue
@@ -539,6 +544,15 @@ def _assemble_scene(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
         enable_handover=_flag(args, "enable_handover", default=True),
         policy_params=_object(args, "policy_params"),
         seed=_integer_or_none(args, "seed", at_least=0, at_most=_MAX_INT64),
+        mac_mode=cast(
+            "MacMode",
+            _one_of(args, "mac_mode", SUPPORTED_MAC_MODES, default=SUPPORTED_MAC_MODES[0]),
+        ),
+        ul_scheduler=cast(
+            "UplinkScheduler",
+            _one_of(args, "ul_scheduler", SUPPORTED_SCHEDULERS, default=SUPPORTED_SCHEDULERS[0]),
+        ),
+        total_prbs=_integer(args, "total_prbs", default=50, at_least=1, at_most=MAX_TOTAL_PRBS),
     )
     return bundle.model_dump(mode="json")
 
@@ -804,6 +818,31 @@ def register_m3_tools(server: McpServer) -> None:
                         "The seed of the scene; the venue's own seed where left out.",
                         minimum=0,
                         maximum=_MAX_INT64,
+                    ),
+                    "mac_mode": {
+                        "type": "string",
+                        "description": (
+                            "MAC scheme mounted on every node: tdma (default) or ul_grant"
+                            " (gateway-granted PRB uplink scheduling)."
+                        ),
+                        "enum": list(SUPPORTED_MAC_MODES),
+                        "default": SUPPORTED_MAC_MODES[0],
+                    },
+                    "ul_scheduler": {
+                        "type": "string",
+                        "description": (
+                            "Uplink PRB scheduler used when mac_mode is ul_grant: rr (round-robin)"
+                            " or pf (proportional fair)."
+                        ),
+                        "enum": list(SUPPORTED_SCHEDULERS),
+                        "default": SUPPORTED_SCHEDULERS[0],
+                    },
+                    "total_prbs": _property(
+                        "integer",
+                        "Physical Resource Blocks per slot when mac_mode is ul_grant.",
+                        minimum=1,
+                        maximum=MAX_TOTAL_PRBS,
+                        default=50,
                     ),
                 },
                 ("venue", "bundle_id", "name"),

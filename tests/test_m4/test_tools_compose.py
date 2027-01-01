@@ -1175,21 +1175,16 @@ def test_another_users_stored_scene_and_its_venue_are_not_found(rig: Rig, tag: s
 def test_a_second_user_saving_the_same_declaration_is_answered_as_for_another_users_venue(
     rig: Rig, tag: str
 ) -> None:
-    """The venue made round a scene is named by the scene alone, so two users who compose one and
-    the same declaration name one venue. The gateway gives a venue id to whoever stored a version
-    under it first, and answers the second user as it answers another user's venue: not found
-    (404), with nothing stored and nothing of the first user's changed."""
+    """Two users saving an identical composed declaration without an explicit venue get isolated
+    tenant-scoped ``composed-*`` bounding venues: neither collides with or sees the other's."""
     declaration = campus(f"{tag}-shared")
     first = _answer(rig, rig.owner, "compose_scenario", spec=declaration, save=True)
-    theirs = _scene_ids(rig, rig.other)
+    second = _answer(rig, rig.other, "compose_scenario", spec=declaration, save=True)
 
-    refused = _refusal(
-        rig, rig.other, "compose_scenario", NOT_FOUND, 404, spec=declaration, save=True
-    )
-
-    assert refused["details"] == {"venue_id": first["venue_id"]}
-    assert rig.owner.user_id not in refused["message"]
-    assert _scene_ids(rig, rig.other) == theirs
+    assert first["saved"] is True and second["saved"] is True
+    assert first["venue_id"].startswith("composed-")
+    assert second["venue_id"].startswith("composed-")
+    assert second["venue_id"] != first["venue_id"]
     assert _answer(rig, rig.owner, "compose_scenario", spec=declaration, save=True) == first
 
 

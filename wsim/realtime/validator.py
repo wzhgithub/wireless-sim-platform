@@ -407,7 +407,7 @@ def _kinematics(payload: dict[str, Any]) -> str | None:
     return None
 
 
-_RF_MEASUREMENTS = ("rsrp_dbm", "sinr_db", "rx_power_dbm")
+_RF_MEASUREMENTS = ("rsrp_dbm", "sinr_db", "rx_power_dbm", "path_loss_db")
 _RF_READINGS = ("rsrq_db", "interference_dbm", "noise_dbm")
 
 
@@ -418,8 +418,8 @@ def _rf_measurement(payload: dict[str, Any]) -> str | None:
             return _problem(name, "a finite number", payload)
     if all(payload.get(name) is None for name in _RF_MEASUREMENTS):
         return (
-            "an rf_measurement event carries at least one of rsrp_dbm, sinr_db and rx_power_dbm;"
-            " it carries none"
+            "an rf_measurement event carries at least one of rsrp_dbm, sinr_db, rx_power_dbm and"
+            " path_loss_db; it carries none"
         )
     frequency = payload.get("center_freq_hz")
     if frequency is not None and not (_is_number(frequency) and frequency > 0):

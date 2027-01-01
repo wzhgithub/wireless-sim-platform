@@ -509,7 +509,9 @@ class SimulationWorld:
         for store in self.irs.trace_stores:
             self.channel.add_trace_store(store)
         for interface in self.interfaces:
-            interface.noise_dbm = self.channel.noise_dbm(interface.bandwidth_hz)
+            interface.noise_dbm = self.channel.noise_dbm(
+                interface.bandwidth_hz, interface.spec.noise_figure_db
+            )
             interface.can_receive = not isinstance(interface.mac, TxOnlyParams)
             interface.policy = self.channel.policy_for(interface)
             interface.chain = UnifiedAdjudicationChain(
