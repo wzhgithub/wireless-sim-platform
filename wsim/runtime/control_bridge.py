@@ -191,6 +191,46 @@ def _json_default(value: Any) -> Any:
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
+def _coerce_jsonable(value: Any) -> Any:
+    """Fast-path JSON normalization matching ``json.loads(json.dumps(value))``."""
+    if value is None or type(value) in (bool, int, float, str):
+        return value
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if not isinstance(k, (str, int, float, bool)) and k is not None:
+                raise TypeError(
+                    f"keys must be str, int, float, bool or None, not {type(k).__name__}"
+                )
+            key = (
+                k
+                if type(k) is str
+                else (
+                    "null"
+                    if k is None
+                    else ("true" if k else "false")
+                    if isinstance(k, bool)
+                    else str(k)
+                )
+            )
+            out[key] = _coerce_jsonable(v)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_coerce_jsonable(item) for item in value]
+    to_list = getattr(value, "tolist", None)
+    if callable(to_list):
+        return _coerce_jsonable(to_list())
+    if isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        return float(value)
+    if isinstance(value, str):
+        return str(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def jsonable(value: Any, *, what: str) -> Any:
     """Rebuild ``value`` from JSON types only, as every isolation boundary transmits it.
 
@@ -198,7 +238,7 @@ def jsonable(value: Any, *, what: str) -> Any:
     from a subprocess or a GPU pool, and the replay log can hold it.
     """
     try:
-        return json.loads(json.dumps(value, default=_json_default))
+        return _coerce_jsonable(value)
     except (TypeError, ValueError) as error:
         raise SchemaValidationError(
             f"{what} is not JSON data, so it cannot cross an isolation boundary or be logged:"
@@ -1351,17 +1391,15 @@ class _PooledExecutor(_Executor):
         self._pool = pool
 
     def run(self, request: TickBatchRequest, timeout_s: float) -> TickBatchResponse:
-        result, error = _call_with_budget(
-            lambda: self._pool.submit_batch(request), timeout_s, request.instance_id
-        )
-        if error is None:
-            response: TickBatchResponse = result
-            return response
-        timed_out = isinstance(error, (_TimedOut, ControlTimeoutError))
-        raise _BatchFailure(
-            FallbackKind.TIMEOUT if timed_out else FallbackKind.PLUGIN_ERROR,
-            str(error) if timed_out else _describe(error),
-        ) from error
+        # Delegate directly to the pool (which bounds waiting via request.timeout_ms) instead of
+        # spawning a brand-new OS thread on every control tick.
+        del timeout_s
+        try:
+            return self._pool.submit_batch(request)
+        except ControlTimeoutError as error:
+            raise _BatchFailure(FallbackKind.TIMEOUT, str(error)) from error
+        except Exception as error:
+            raise _BatchFailure(FallbackKind.PLUGIN_ERROR, _describe(error)) from error
 
     def close(self) -> None:
         return None  # the pool is shared by every runner that holds it: never closed here

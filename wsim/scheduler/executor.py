@@ -57,6 +57,7 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 from wsim.compiler import compile_scenario
+from wsim.compute.backend import resolve_backend
 from wsim.contracts import (
     ArtifactIntegrityError,
     BuildPlan,
@@ -318,7 +319,7 @@ class RunExecutor:
         self._lena_engine_factory = lena_engine_factory
         self._lena_manifest: EngineCapabilityManifest | None = None
         self._registration_lock = threading.Lock()
-        self._lena_lock = threading.Lock()
+        self._lena_lock = threading.RLock()
         # The stores whose catalog registration this executor has already seen through.
         self._registered: WeakKeyDictionary[ArtifactStore, bool] = WeakKeyDictionary()
 
@@ -368,7 +369,9 @@ class RunExecutor:
             return self._lena_engine_factory()
         config = self._lena_config
         assert config is not None  # the stand was taken above: one of the two is always given
-        return LenaContainerEngineAdapter(config)
+        with self._lena_lock:
+            cached = self._lena_manifest
+        return LenaContainerEngineAdapter(config, manifest=cached)
 
     def capability_for(
         self, backend: EngineBackendKind = EngineBackendKind.PYTHON_REF
@@ -449,6 +452,14 @@ class RunExecutor:
         with self._registration_lock:  # reached only when every manifest was accepted
             self._registered[store] = True
 
+    def _hardware_profile_tag(self) -> str:
+        """Compute-backend + Sionna RT availability tag isolating materialization caches."""
+        from plugins_examples.sionna_rt_adapter import is_sionna_rt_available
+
+        tag = resolve_backend().cache_tag
+        sionna_tag = "sionna=on" if is_sionna_rt_available() else "sionna=off"
+        return f"{tag}:{sionna_tag}"
+
     def compile(
         self,
         scenario: ScenarioSpec,
@@ -458,6 +469,7 @@ class RunExecutor:
         materializer: Materializer | None = None,
         engine_backend: EngineBackendKind = EngineBackendKind.PYTHON_REF,
         stages: JobStageRecorder | None = None,
+        hardware_profile_tag: str | None = None,
     ) -> BuildPlan:
         """Compile ``scenario`` for ``engine_backend`` against this host and persist the plan.
 
@@ -484,6 +496,11 @@ class RunExecutor:
             "engine_backend": engine_backend.value,
         }
         plugins = dict(self._plugins.manifests)
+        hw_tag = (
+            hardware_profile_tag
+            if hardware_profile_tag is not None
+            else self._hardware_profile_tag()
+        )
         if stages is None:
             return compile_scenario(
                 scenario,
@@ -493,6 +510,7 @@ class RunExecutor:
                 materialized_plugins=dict(self._plugins.materialized_plugins),
                 materializer=inner,
                 no_cache=no_cache,
+                hardware_profile_tag=hw_tag,
             )
         with stages.stage("compile_validate", request_summary=request) as answer:
             plan = compile_scenario(
@@ -503,6 +521,7 @@ class RunExecutor:
                 materialized_plugins=dict(self._plugins.materialized_plugins),
                 materializer=timed,
                 no_cache=no_cache,
+                hardware_profile_tag=hw_tag,
             )
             assert timed is not None
             timed.close()
@@ -741,7 +760,12 @@ class RunExecutor:
         extra_hook = options.get("extra_hook")
         if extra_hook is not None:
             hook = extra_hook(hook)
-        runner = SimulationRunner(stages=stages, should_cancel=should_cancel)
+        timeout_s = options.get("timeout_s")
+        runner = SimulationRunner(
+            timeout_s=timeout_s if isinstance(timeout_s, (int, float)) else None,
+            stages=stages,
+            should_cancel=should_cancel,
+        )
         try:
             manifest = runner(
                 plan,

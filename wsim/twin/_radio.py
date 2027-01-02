@@ -27,9 +27,14 @@ import numpy as np
 import numpy.typing as npt
 
 from plugins_examples.geometry_propagation import _body, trace_ray_occlusion
-from wsim.contracts import ModelSpecRef, ScenarioSpec, VenueObstacle
-from wsim.engine_ref.physics import SPEED_OF_LIGHT_MPS, log_distance_path_loss_db, noise_power_dbm
+from wsim.contracts import ModelSpecRef, ScenarioSpec, VenueObstacle, sha256_canonical
+from wsim.engine_ref.physics import (
+    SPEED_OF_LIGHT_MPS,
+    log_distance_path_loss_db,
+    noise_power_dbm,
+)
 from wsim.engine_ref.physics import noise_psd_dbm_hz as _noise_psd_dbm_hz
+from wsim.engine_ref.primitives import IsotropicAntenna, build_antenna
 
 __all__ = [
     "CONSIDER_MARGIN_DB",
@@ -63,6 +68,9 @@ class Transmitter:
     tx_power_dbm: float
     center_freq_hz: float
     bandwidth_hz: float
+    antenna: ModelSpecRef | None = None
+    pointing_az_deg: float = 0.0
+    pointing_el_deg: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -118,6 +126,9 @@ def transmitters_of(
                     tx_power_dbm=float(interface.tx_power_dbm),
                     center_freq_hz=float(interface.band_center_hz),
                     bandwidth_hz=float(interface.bandwidth_hz),
+                    antenna=interface.antenna,
+                    pointing_az_deg=float(interface.antenna.params.get("pointing_az_deg", 0.0)),
+                    pointing_el_deg=float(interface.antenna.params.get("pointing_el_deg", 0.0)),
                 )
             )
     return tuple(taken)
@@ -132,14 +143,18 @@ def path_loss_db(
     its own, and one whose model the budget cannot evaluate is taken as free space.
     """
     distances = np.asarray(distance_m, dtype=np.float64)
-    if propagation is not None and propagation.type == "prop.log_distance.v1":
+    if propagation is not None and propagation.type in {
+        "prop.log_distance.v1",
+        "prop.doppler_fast_fading.v1",
+    }:
         params = propagation.params
         reference_loss = params.get("reference_loss_db")
+        exponent = float(params.get("exponent", params.get("path_loss_exponent", 3.0)))
         return np.asarray(
             log_distance_path_loss_db(
                 distances,
                 frequency_hz,
-                exponent=float(params.get("exponent", 3.0)),
+                exponent=exponent,
                 reference_distance_m=float(params.get("reference_distance_m", 1.0)),
                 reference_loss_db=None if reference_loss is None else float(reference_loss),
             ),
@@ -251,6 +266,46 @@ def path_key(start: Any, end: Any, frequency_hz: float, geometry: str) -> tuple[
     )
 
 
+def _tx_gain_db(transmitter: Transmitter, offsets: Vector) -> Vector:
+    """Directional transmit antenna gain in dB along each row of ``offsets``."""
+    if transmitter.antenna is None or transmitter.antenna.type == "ant.isotropic.v1":
+        return np.zeros(len(offsets), dtype=np.float64)
+    try:
+        antenna = build_antenna(transmitter.antenna, {})
+    except Exception:
+        return np.zeros(len(offsets), dtype=np.float64)
+    if isinstance(antenna, IsotropicAntenna):
+        return np.zeros(len(offsets), dtype=np.float64)
+    norms = np.linalg.norm(offsets, axis=-1, keepdims=True)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        directions = np.where(norms > 0.0, offsets / norms, 0.0)
+    return np.asarray(
+        antenna.gain_db(transmitter.pointing_az_deg, transmitter.pointing_el_deg, directions),
+        dtype=np.float64,
+    )
+
+
+def _geometry_digest(obstacles: Sequence[VenueObstacle]) -> str:
+    """Content digest of obstacle geometry and attenuation so edits never hit stale cache."""
+    if not obstacles:
+        return ""
+    ordered = sorted(obstacles, key=lambda item: item.obstacle_id)
+    return sha256_canonical(
+        [
+            (
+                item.obstacle_id,
+                item.shape,
+                item.position_m,
+                item.size_m,
+                item.rotation_deg,
+                item.footprint_m,
+                item.attenuation_db,
+            )
+            for item in ordered
+        ]
+    )[:24]
+
+
 def link_budget(
     points: npt.ArrayLike,
     transmitters: Sequence[Transmitter],
@@ -258,6 +313,7 @@ def link_budget(
     propagation: ModelSpecRef | None,
     obstacles: Sequence[VenueObstacle] = (),
     cache: OcclusionCache | None = None,
+    terrain_dem: Any = None,
 ) -> LinkBudget:
     """What each point hears from each transmitter, over the venue's geometry.
 
@@ -272,24 +328,62 @@ def link_budget(
     occluding: list[list[tuple[str, ...]]] = [[() for _ in range(count)] for _ in range(len(where))]
     if not count or not len(where):
         return LinkBudget(received, occlusion, tuple(map(tuple, occluding)), tuple(transmitters))
-    free = np.stack(
-        [
-            transmitter.tx_power_dbm
-            - path_loss_db(
-                propagation,
-                np.linalg.norm(where - np.asarray(transmitter.position_m), axis=1),
-                transmitter.center_freq_hz,
-            )
-            for transmitter in transmitters
-        ],
-        axis=1,
-    )
-    strongest = free.max(axis=1)
+    dem_grid = None
+    if terrain_dem is not None:
+        import contextlib
+
+        from wsim.engine_ref.terrain_dem import DemGrid, sample_elevation_m, terrain_los_loss
+
+        dem_elev = np.asarray(terrain_dem.elevations_m, dtype=np.float64)
+        dem_orig = (
+            tuple(terrain_dem.origin_xy_m)
+            if hasattr(terrain_dem, "origin_xy_m")
+            else (float(terrain_dem.origin_x_m), float(terrain_dem.origin_y_m))
+        )
+        dem_grid = DemGrid(
+            elevations_m=dem_elev,
+            origin_xy_m=dem_orig,
+            step_m=float(terrain_dem.step_m),
+            nodata=getattr(terrain_dem, "nodata", None),
+        )
+        where = where.copy()
+        for idx in range(len(where)):
+            with contextlib.suppress(ValueError):
+                where[idx, 2] += sample_elevation_m(
+                    dem_grid, float(where[idx, 0]), float(where[idx, 1])
+                )
+    iso_columns: list[Vector] = []
+    free_columns: list[Vector] = []
+    for transmitter in transmitters:
+        tx_pos = np.asarray(transmitter.position_m, dtype=np.float64)
+        offsets = where - tx_pos
+        iso_col = transmitter.tx_power_dbm - path_loss_db(
+            propagation,
+            np.linalg.norm(offsets, axis=1),
+            transmitter.center_freq_hz,
+        )
+        if dem_grid is not None:
+            dem_penalties = np.zeros(len(where), dtype=np.float64)
+            for idx in range(len(where)):
+                try:
+                    dem_penalties[idx] = float(
+                        terrain_los_loss(
+                            dem_grid, tx_pos, where[idx], transmitter.center_freq_hz
+                        ).diffraction_loss_db
+                    )
+                except ValueError:
+                    dem_penalties[idx] = 0.0
+            iso_col = iso_col - dem_penalties
+        iso_columns.append(iso_col)
+        free_columns.append(iso_col + _tx_gain_db(transmitter, offsets))
+    iso_free = np.stack(iso_columns, axis=1)
+    iso_strongest = iso_free.max(axis=1)
+    free = np.stack(free_columns, axis=1)
     spheres = bounding_spheres(obstacles)
     # The caster builds a body's form from the venue's obstacle on every call; built once here,
     # the same form serves every path of the estimate.
     forms = {obstacle.obstacle_id: _body(obstacle) for obstacle in obstacles}
-    geometry = "+".join(sorted(forms))
+    geometry = _geometry_digest(obstacles)
     centers = np.asarray([sphere.center for sphere in spheres], dtype=np.float64).reshape(-1, 3)
     squared_radii = np.asarray([sphere.radius**2 for sphere in spheres], dtype=np.float64)
 
@@ -300,15 +394,18 @@ def link_budget(
         heading = where[list(rows)] - origin
         offset = centers - origin
         squared_length = np.einsum("ij,ij->i", heading, heading)
+        dot = heading @ offset.T
         projected = np.clip(
-            (heading @ offset.T) / np.where(squared_length > 0.0, squared_length, 1.0)[:, None],
+            dot / np.where(squared_length > 0.0, squared_length, 1.0)[:, None],
             0.0,
             1.0,
         )
-        # The square of the distance from each body's centre to each path, for all of them at
-        # once: a body whose bounding sphere meets the path is one the path may cross.
-        clearance = np.einsum("ij,ij->i", offset, offset)[None, :] - projected * (
-            heading @ offset.T
+        # Exact squared distance ||offset - projected * heading||^2 from each obstacle centre to
+        # the finite segment [origin, target], valid even when projected is clamped to 0 or 1.
+        clearance = (
+            np.einsum("ij,ij->i", offset, offset)[None, :]
+            - 2.0 * projected * dot
+            + (projected * projected) * squared_length[:, None]
         )
         meets = clearance <= squared_radii[None, :] + 1e-9
         for position, row in enumerate(rows):
@@ -334,7 +431,7 @@ def link_budget(
         origin = np.asarray(transmitter.position_m, dtype=np.float64)
         untraced: list[int] = []
         for row in range(len(where)):
-            if free[row, column] < strongest[row] - CONSIDER_MARGIN_DB:
+            if iso_free[row, column] < iso_strongest[row] - CONSIDER_MARGIN_DB:
                 continue  # however clear, it is not the strongest heard here
             if cache is None:
                 untraced.append(row)

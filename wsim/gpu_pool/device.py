@@ -19,6 +19,7 @@ slots. Nothing here imports PyTorch when it is not installed.
 from __future__ import annotations
 
 import importlib
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from types import ModuleType
@@ -44,6 +45,8 @@ class ComputeDevice:
     cuda_version: str | None = None
     cupy_version: str | None = None
     numpy_version: str = ""
+    gpu_count: int = 0
+    available_devices: tuple[str, ...] = ()
 
     def torch_device(self) -> Any:
         """The ``torch.device`` this names, when PyTorch is importable and this is one of its
@@ -105,20 +108,75 @@ def detect_compute_device() -> ComputeDevice:
     return detected
 
 
+def visible_cuda_devices() -> tuple[str, ...]:
+    """CUDA device strings visible to this process, respecting ``CUDA_VISIBLE_DEVICES``."""
+    env_spec = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if env_spec is not None and env_spec.strip() in {"", "-1"}:
+        return ()
+    torch = _optional_module("torch")
+    if torch is None:
+        return ()
+    cuda_available = _answers(torch, "cuda", "is_available")
+    if cuda_available is None or not bool(_try(cuda_available, False)):
+        return ()
+    device_count = _answers(torch, "cuda", "device_count")
+    raw_count = _try(device_count, 1) if device_count is not None else 1
+    count = raw_count if isinstance(raw_count, int) else 1
+    return tuple(f"cuda:{index}" for index in range(max(count, 0)))
+
+
+def cuda_memory_info(device: str = "cuda:0") -> tuple[int, int] | None:
+    """Return ``(free_bytes, total_bytes)`` for ``device`` when CUDA is active, else ``None``."""
+    torch = _optional_module("torch")
+    if torch is None:
+        return None
+    cuda_available = _answers(torch, "cuda", "is_available")
+    if cuda_available is None or not bool(_try(cuda_available, False)):
+        return None
+    mem_get_info = _answers(torch, "cuda", "mem_get_info")
+    if mem_get_info is None:
+        return None
+    result = _try(lambda: mem_get_info(device))
+    if isinstance(result, tuple) and len(result) == 2:
+        return int(result[0]), int(result[1])
+    return None
+
+
+def release_cuda_cache() -> bool:
+    """Release cached PyTorch CUDA allocator blocks when CUDA is active; safe no-op elsewhere."""
+    torch = _optional_module("torch")
+    if torch is None:
+        return False
+    cuda_available = _answers(torch, "cuda", "is_available")
+    if cuda_available is None or not bool(_try(cuda_available, False)):
+        return False
+    empty_cache = _answers(torch, "cuda", "empty_cache")
+    if empty_cache is None:
+        return False
+    _try(empty_cache)
+    return True
+
+
 def _describe_torch(detected: ComputeDevice, torch: ModuleType) -> ComputeDevice:
     version = _text(getattr(torch, "__version__", None))
     cuda_version = _text(getattr(getattr(torch, "version", None), "cuda", None))
     cuda_available = _answers(torch, "cuda", "is_available")
     if cuda_available is not None and bool(_try(cuda_available, False)):
+        device_count_fn = _answers(torch, "cuda", "device_count")
+        raw_count = _try(device_count_fn, 1) if device_count_fn is not None else 1
+        count = max(raw_count if isinstance(raw_count, int) else 1, 1)
+        devices = tuple(f"cuda:{index}" for index in range(count))
         device_name = _answers(torch, "cuda", "get_device_name")
         name = _try(lambda: str(device_name(0))) if device_name is not None else None
         return ComputeDevice(
             backend=TORCH_CUDA_BACKEND,
-            device="cuda:0",
+            device=devices[0],
             gpu_model=_text(name),
             torch_version=version,
             cuda_version=cuda_version,
             numpy_version=detected.numpy_version,
+            gpu_count=count,
+            available_devices=devices,
         )
     mps_available = _answers(torch, "backends", "mps", "is_available")
     if mps_available is not None and bool(_try(mps_available, False)):

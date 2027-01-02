@@ -61,23 +61,26 @@ from wsim.engine_ref.dual_graph import (
 from wsim.engine_ref.ir_readers import (
     AntennaGainGrid,
     ChannelTraceStore,
+    EphemerisTraceStore,
     PerLookupTable,
     StreamEvent,
+    TrajectoryTraceStore,
 )
 from wsim.engine_ref.ntn_timing import InterfaceTiming, SentTiming
-from wsim.engine_ref.orbits import EARTH_RADIUS_M
+from wsim.engine_ref.orbits import EARTH_RADIUS_M, SatelliteState
 from wsim.engine_ref.physics import SPEED_OF_LIGHT_MPS, InterfererInterval, unit_vectors
 from wsim.engine_ref.primitives import (
     AntennaModel,
-    BarrageWaveform,
     CsmaParams,
+    JammerWaveform,
     LinearMobility,
     MobilityModel,
     OrbitMobility,
     PrbOfdmaParams,
-    PulsedWaveform,
+    RandomWaypointMobility,
     TdmaParams,
     TrafficModel,
+    TrajectoryMobility,
     TxOnlyParams,
     UlGrantParams,
     WaypointMobility,
@@ -123,6 +126,8 @@ class LoadedIrs:
     per_tables: dict[str, PerLookupTable] = field(default_factory=dict)
     trace_stores: tuple[ChannelTraceStore, ...] = ()
     events: tuple[StreamEvent, ...] = ()
+    trajectory_stores: dict[str, TrajectoryTraceStore] = field(default_factory=dict)
+    ephemeris_stores: dict[str, EphemerisTraceStore] = field(default_factory=dict)
 
 
 class PacketStore(Protocol):
@@ -185,6 +190,26 @@ class RunTally:
         )
 
 
+def _make_ephemeris_sampler(
+    store: EphemerisTraceStore, node_id: str
+) -> Callable[[float], SatelliteState | None]:
+    def _sample(at_s: float) -> SatelliteState | None:
+        return store.state_at(node_id, at_s)
+
+    return _sample
+
+
+def _make_trajectory_sampler(
+    store: TrajectoryTraceStore, node_id: str
+) -> Callable[[float], tuple[NDArrayF, NDArrayF, tuple[float, float, float] | None] | None]:
+    def _sample(
+        at_s: float,
+    ) -> tuple[NDArrayF, NDArrayF, tuple[float, float, float] | None] | None:
+        return store.sample(node_id, at_s)
+
+    return _sample
+
+
 def _packet_list() -> list[QueuedPacket]:
     """An empty queue of waiting packets: a list, for every interface that is not a PRB one."""
     return []
@@ -243,6 +268,9 @@ class Transmission:
     #: The timing of Release 17 the transmission was sent under, where its source declares it: the
     #: slot it was sent in and what times a feedback or a retransmission from it.
     timing: SentTiming | None = None
+    #: Opt-in sub-band OFDMA frequency allocation (``None`` for full interface bandwidth).
+    subband_center_hz: float | None = None
+    subband_bandwidth_hz: float | None = None
 
     @property
     def arrival_s(self) -> float:
@@ -282,12 +310,14 @@ class JammerRuntime:
 
     jammer_id: str
     interface: InterfaceRuntime
-    waveform: BarrageWaveform | PulsedWaveform
+    waveform: JammerWaveform
     start_s: float
     stop_s: float
     transmission: Transmission | None = None
     window_open: bool = False
     forced_enabled: bool | None = None
+    #: Active stop deadline for reactive/follower EW profiles.
+    ew_active_until_s: float = -1.0
 
 
 @dataclass
@@ -298,6 +328,7 @@ class FlowRuntime:
     model: TrafficModel | None
     rng: SeededRng
     emitted: int = 0
+    on_off_schedule: tuple[float, ...] = ()
 
 
 @dataclass
@@ -315,6 +346,8 @@ class NodeRuntime:
     next_hop_overrides: dict[str, str | None] = field(default_factory=dict)
     #: ``Cell Handover`` the node has had: changes of its ``Serving Base Station``.
     handover_count: int = 0
+    #: Virtual time until which this node pauses transmissions after a Satellite Handover.
+    handover_resume_s: float = 0.0
     #: ``True`` for a ``Satellite Node`` of a constellation whose payload is transparent: it
     #: forwards a packet to the ground without judging it, and a route may pass through it.
     transparent_payload: bool = False
@@ -376,12 +409,18 @@ class InterfaceRuntime:
     # run state
     queue: PacketStore = field(default_factory=_packet_list)
     current_tx: Transmission | None = None
+    #: Active concurrent sub-band transmissions when ``ofdma_mode == "subband_concurrent"``.
+    concurrent_txs: list[Transmission] = field(default_factory=list)
     receptions: int = 0
     opportunity_pending: bool = False
     #: Bumped whenever the TDMA slot table changes, to disarm opportunities armed on the
     #: previous grid.
     slot_table_epoch: int = 0
     busy_wait_s: float = 0.0
+    #: Binary exponential backoff stage for CSMA when ``enable_beb`` is enabled.
+    backoff_stage: int = 0
+    #: Opt-in HARQ soft-combining buffer keyed by ``flow_packet_id`` -> ``(linear_sinr, attempts)``.
+    harq_buffer: dict[str, tuple[float, int]] = field(default_factory=dict)
     rng: SeededRng | None = None
     #: Scheduler state of an interface that plans slots of blocks — one mounting
     #: ``mac.prb_ofdma.v1``, or a station mounting ``mac.ul_grant.v1``; ``None`` on every other.
@@ -410,12 +449,12 @@ class InterfaceRuntime:
     @property
     def busy(self) -> bool:
         """True while the Radio Interface is transmitting (it can then not receive)."""
-        return self.current_tx is not None
+        return self.current_tx is not None or bool(self.concurrent_txs)
 
     @property
     def idle(self) -> bool:
         """True while the Radio Interface is neither transmitting nor receiving."""
-        return self.current_tx is None and self.receptions == 0
+        return self.current_tx is None and not self.concurrent_txs and self.receptions == 0
 
     @property
     def tx_psd_dbm_hz(self) -> float:
@@ -509,11 +548,26 @@ class SimulationWorld:
         for store in self.irs.trace_stores:
             self.channel.add_trace_store(store)
         for interface in self.interfaces:
-            interface.noise_dbm = self.channel.noise_dbm(interface.bandwidth_hz)
+            interface.noise_dbm = self.channel.noise_dbm(
+                interface.bandwidth_hz, interface.spec.noise_figure_db
+            )
             interface.can_receive = not isinstance(interface.mac, TxOnlyParams)
             interface.policy = self.channel.policy_for(interface)
+            iface_phy = self.phy
+            if isinstance(
+                interface.mac, (TdmaParams, CsmaParams, PrbOfdmaParams, UlGrantParams)
+            ) and (
+                interface.mac.eesm_beta_profile != self.phy.eesm_beta_profile
+                or interface.mac.use_nr_mcs_table != self.phy.use_nr_mcs_table
+            ):
+                iface_phy = replace(
+                    self.phy,
+                    eesm_beta_profile=interface.mac.eesm_beta_profile,
+                    use_nr_mcs_table=interface.mac.use_nr_mcs_table,
+                    nr_reference_bandwidth_hz=interface.bandwidth_hz,
+                )
             interface.chain = UnifiedAdjudicationChain(
-                phy=self.phy,
+                phy=iface_phy,
                 per_table=interface.per_table,
                 out_of_range_policy=interface.policy.out_of_range_policy,
                 seed=self.seed,
@@ -534,7 +588,16 @@ class SimulationWorld:
         faults.build_faults(self)
         faults.build_event_stream(self)
         self._needs_refresh = bool(self.irs.trace_stores) or any(
-            isinstance(node.mobility, (LinearMobility, WaypointMobility, OrbitMobility))
+            isinstance(
+                node.mobility,
+                (
+                    LinearMobility,
+                    WaypointMobility,
+                    OrbitMobility,
+                    TrajectoryMobility,
+                    RandomWaypointMobility,
+                ),
+            )
             for node in self.nodes.values()
         )
         self._validate_channel_authority()
@@ -559,13 +622,44 @@ class SimulationWorld:
             if profile.role is NodeRole.SATELLITE:
                 # A Satellite Node's place is its orbit's, computed at every instant it is asked
                 # for from the constellation the plan carries (ADR-0015): it starts from nowhere.
+                orbit_model_raw = str(profile.mobility.params.get("orbit_model", "circular"))
+                eph_asset_id = profile.mobility.params.get("ephemeris_asset_id")
+                eph_store: EphemerisTraceStore | None = None
+                if isinstance(eph_asset_id, str) and eph_asset_id in self.irs.ephemeris_stores:
+                    eph_store = self.irs.ephemeris_stores[eph_asset_id]
+                elif eph_asset_id is None and len(self.irs.ephemeris_stores) == 1:
+                    eph_store = next(iter(self.irs.ephemeris_stores.values()))
+                eph_fn: Callable[[float], SatelliteState | None] | None = None
+                if eph_store is not None and eph_store.has_satellite(node_id):
+                    eph_fn = _make_ephemeris_sampler(eph_store, node_id)
                 mobility: MobilityModel = satellites.orbit_mobility(
-                    node_id, node_spec, self.plan.constellation, satellites.ground_origin_of(spec)
+                    node_id,
+                    node_spec,
+                    self.plan.constellation,
+                    satellites.ground_origin_of(spec),
+                    orbit_model="j2" if orbit_model_raw == "j2" else "circular",
+                    ephemeris_state=eph_fn,
                 )
                 origin_m = np.zeros(3, dtype=np.float64)
             else:
                 mobility = build_mobility(profile.mobility)
                 origin_m = np.asarray(node_spec.position_m, dtype=np.float64)
+                if isinstance(mobility, TrajectoryMobility):
+                    traj_store: TrajectoryTraceStore | None = None
+                    if (
+                        mobility.asset_id is not None
+                        and mobility.asset_id in self.irs.trajectory_stores
+                    ):
+                        traj_store = self.irs.trajectory_stores[mobility.asset_id]
+                    elif mobility.asset_id is None and len(self.irs.trajectory_stores) == 1:
+                        traj_store = next(iter(self.irs.trajectory_stores.values()))
+                    if traj_store is not None and traj_store.has_node(node_id):
+                        mobility = mobility.with_sampler(
+                            _make_trajectory_sampler(traj_store, node_id)
+                        )
+                elif isinstance(mobility, RandomWaypointMobility):
+                    rwp_rng = SeededRng(self.seed, f"rwp/{node_id}")
+                    mobility = mobility.bind_rng(rwp_rng.random, origin_m, spec.duration_s)
             node = NodeRuntime(
                 node_id=node_id,
                 role=profile.role,
@@ -947,6 +1041,8 @@ class SimulationWorld:
         # The timing advance and the scheduling offset, for an interface that declares the timing
         # of Release 17 (ADR-0015, "The timing of the radio interface").
         extra.update(ntn_timing.node_view(self, owners))
+        if self.satellite_routing is not None and self.satellite_routing.has_inter_satellite_links:
+            extra["isl_edges"] = self.satellite_routing.isl_edges_snapshot(self.now)
         # The residual of the Carrier Doppler Shift after the terminal's compensation is read
         # beside the shift: the scenario's parameter, zero unless it sets one (ADR-0015).
         shift = extra.get("satellite_carrier_doppler_shift_hz")
@@ -1003,6 +1099,7 @@ def _handlers() -> dict[str, Callable[[SimulationWorld, Any], None]]:
         "csma_attempt": mac.on_csma_attempt,
         "traffic_arrival": traffic.on_traffic_arrival,
         "jammer_edge": faults.on_jammer_edge,
+        "ew_sweep_step": faults.on_ew_sweep_step,
         "fault_edge": faults.on_fault_edge,
         "ir_event": faults.on_ir_event,
         "knob_due": knob_runtime.on_knob_due,

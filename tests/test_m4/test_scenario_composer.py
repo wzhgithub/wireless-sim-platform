@@ -531,12 +531,12 @@ def test_declared_links_alone_are_made_with_their_own_ids_and_roles() -> None:
 
 
 def test_more_links_than_a_scene_holds_are_refused_whether_declared_or_made() -> None:
-    """Sixty-four gateways and sixty-four terminals ask for more links than any scene holds when
+    """One hundred gateways and one hundred terminals ask for more links than any scene holds when
     the scene is left to join them, and as many declared links are refused by their count."""
     fleet = simple()
     fleet["nodes"] = [
-        *(node(f"gw-{step}", "gateway", (float(step), 0.0, 10.0)) for step in range(64)),
-        *(node(f"ue-{step}", "terminal", (float(step), 50.0, 1.5)) for step in range(64)),
+        *(node(f"gw-{step}", "gateway", (float(step), 0.0, 10.0)) for step in range(100)),
+        *(node(f"ue-{step}", "terminal", (float(step), 50.0, 1.5)) for step in range(100)),
     ]
     made = refused(fleet)
     declared = refused(
@@ -1860,12 +1860,19 @@ def test_a_policy_that_reads_what_nothing_writes_is_refused_and_is_bound_once_so
 
 
 def test_the_constants_say_what_a_declaration_may_name() -> None:
-    assert SUPPORTED_ROLES == ("gateway", "terminal", "jammer", "passive_monitor")
+    assert SUPPORTED_ROLES == (
+        "gateway",
+        "terminal",
+        "relay",
+        "satellite",
+        "jammer",
+        "passive_monitor",
+    )
     assert SUPPORTED_MAC_MODES == ("tdma", "ul_grant", "csma", "prb_ofdma")
     assert SUPPORTED_LINK_ROLES == ("access", "relay", "backup", "backbone")
     assert (MAX_COMPOSED_NODES, MAX_COMPOSED_LINKS, MAX_COMPOSED_FLOWS, MAX_COMPOSED_JAMMERS) == (
-        128,
-        2048,
+        1024,
+        16384,
         512,
         64,
     )

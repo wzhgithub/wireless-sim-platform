@@ -37,7 +37,9 @@ from pydantic import (
     NonNegativeInt,
     PositiveFloat,
     PositiveInt,
+    SerializerFunctionWrapHandler,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -277,6 +279,48 @@ class VenueCoordinateSystem(TwinFrozenModel):
     basemap_uri: str | None = None
     basemap_sha256: Sha256Hex | None = None
     origin_note: str = ""
+    # M5 structured WGS84 ENU origin (lon_deg, lat_deg, alt_m); omitted when None for digest parity.
+    origin_wgs84: tuple[float, float, float] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_origin_wgs84(self, handler: SerializerFunctionWrapHandler) -> Any:
+        written = handler(self)
+        if self.origin_wgs84 is None and isinstance(written, dict):
+            written.pop("origin_wgs84", None)
+        return written
+
+
+class TerrainDemRef(TwinFrozenModel):
+    """Content-addressed Digital Elevation Model grid stored beside a ``TwinVenue``."""
+
+    dem_id: str = Field(min_length=1)
+    uri: str = Field(min_length=1)
+    artifact_sha256: Sha256Hex
+    origin_x_m: float = 0.0
+    origin_y_m: float = 0.0
+    step_m: PositiveFloat = 10.0
+    source_note: str = ""
+
+
+class InlineDemGrid(TwinFrozenModel):
+    """Lightweight inline elevation grid for compact terrains or programmatic tests."""
+
+    origin_x_m: float = 0.0
+    origin_y_m: float = 0.0
+    step_m: PositiveFloat
+    elevations_m: tuple[tuple[float, ...], ...]
+
+    @field_validator("elevations_m")
+    @classmethod
+    def _its_elevations_form_one_table(
+        cls, values: tuple[tuple[float, ...], ...]
+    ) -> tuple[tuple[float, ...], ...]:
+        if not _is_a_table(values):
+            raise ValueError(
+                "elevations_m holds a rectangular grid of elevation samples: it is empty, or its"
+                " rows differ in length"
+            )
+        return values
 
 
 class TwinVenue(TwinFrozenModel):
@@ -302,6 +346,27 @@ class TwinVenue(TwinFrozenModel):
     routes: tuple[VenueRoute, ...] = ()
     site_boundary: SiteBoundaryConfig = Field(default_factory=SiteBoundaryConfig)
     precomputed_fields: tuple[PrecomputedFieldRef, ...] = ()
+    # M5 additive terrain elevation model; omitted when None to keep earlier venue digests exact.
+    terrain_dem_ref: TerrainDemRef | None = None
+    terrain_dem: InlineDemGrid | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_terrain(self, handler: SerializerFunctionWrapHandler) -> Any:
+        written = handler(self)
+        if isinstance(written, dict):
+            if self.terrain_dem_ref is None:
+                written.pop("terrain_dem_ref", None)
+            if self.terrain_dem is None:
+                written.pop("terrain_dem", None)
+        return written
+
+    @model_validator(mode="after")
+    def _its_terrain_has_one_source(self) -> Self:
+        if self.terrain_dem_ref is not None and self.terrain_dem is not None:
+            raise ValueError(
+                "a venue carries either terrain_dem_ref or inline terrain_dem, not both"
+            )
+        return self
 
     @model_validator(mode="after")
     def _its_bounds_enclose_a_place(self) -> Self:
@@ -698,6 +763,7 @@ class BiasRegressionRequest(TwinFrozenModel):
     """The ``Collected Data Asset`` that holds the measured walk."""
     asset_version: str = Field(min_length=1)
     binding_map: BindingMap = Field(default_factory=BindingMap)
+    method: Literal["bias_regression", "residual_kriging"] = "bias_regression"
 
 
 class BiasRegressionResponse(TwinFrozenModel):
@@ -772,6 +838,7 @@ class StationRecommendationRequest(TwinFrozenModel):
     target_coverage_ratio: Ratio = 0.95
     min_effective_throughput_mbps: NonNegativeFloat = 0.0
     max_combinations: PositiveInt = 1024
+    sample_times_s: tuple[NonNegativeFloat, ...] = ()
 
 
 class StationCombinationCandidate(TwinFrozenModel):

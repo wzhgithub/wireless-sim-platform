@@ -47,3 +47,10 @@ The platform had no installer. Putting it on a server took six steps by hand, an
 - The gateway reports a GPU only through PyTorch. It keeps doing so, and what it reports is now written into each run's manifest.
 - ADR-0009's shared pool of GPU inference, which today bounds threads and dispatches nothing to a device, receives real work in the second step.
 - The acceptance of this line rests on two records that only the owner's machines can produce: a successful installation on the server, and a job submitted from the DGX Spark.
+
+## M5 Amendment (2027-01-01): Sidecar Engine Container, Probes & Memory Sizing
+
+The original Kubernetes manifest rendered `gateway` and `engine` as two separate Deployments sharing a `ReadWriteMany` PVC for `engine.sock` without `podAffinity`. Because Linux `AF_UNIX` sockets are kernel-local, scheduling those two pods on different cluster nodes breaks every `ns3_5g_lena` run. In addition, the GPU variant gateway container had a `2Gi` memory limit, insufficient for PyTorch + Sionna RT + Mitsuba + Dr.Jit + concurrent workers.
+
+- **Sidecar co-location**: When `ns3_5g_lena` is enabled on Kubernetes, the `engine` container runs as a sidecar inside the `wsim-gateway` Pod, sharing a pod-local `emptyDir` volume for `engine.sock` and per-run workspaces. This guarantees node co-location on any multi-node cluster, eliminates the `ReadWriteMany` PVC requirement, and preserves image/process/GPL separation and `--cap-drop=ALL` hardening.
+- **Health probes & memory limits**: The `engine` container receives Kubernetes liveness/readiness probes checking `engine.sock`, and the gateway container memory limit becomes configurable via `GATEWAY_MEMORY_LIMIT` (default `16Gi` for the GPU variant, `4Gi` for the CPU variant).

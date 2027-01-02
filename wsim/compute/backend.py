@@ -30,8 +30,20 @@ from wsim.gpu_pool.device import (
     TORCH_CUDA_BACKEND,
     TORCH_MPS_BACKEND,
     ComputeDevice,
+    cuda_memory_info,
     detect_compute_device,
+    release_cuda_cache,
+    visible_cuda_devices,
 )
+
+__all__ = [
+    "ComputeBackend",
+    "ComputeBackendKind",
+    "cuda_memory_info",
+    "release_cuda_cache",
+    "resolve_backend",
+    "visible_cuda_devices",
+]
 
 #: The kinds of compute backend. Apple's MPS is not one of them.
 ComputeBackendKind = Literal["cuda", "torch_cpu", "numpy"]
@@ -203,6 +215,7 @@ def resolve_backend(
     require_cuda: bool = False,
     *,
     allow_torch_cpu: bool = False,
+    device_index: int = 0,
     device_probe: Callable[[], ComputeDevice] | None = None,
 ) -> ComputeBackend:
     """Name the compute backend this host gives the tensor kernels.
@@ -237,12 +250,18 @@ def resolve_backend(
     flags = {} if torch is None else _enforce_determinism(torch)
 
     if use_cuda:
+        devices = probe.available_devices or (probe.device,)
+        chosen_device = (
+            devices[device_index]
+            if 0 <= device_index < len(devices)
+            else f"cuda:{max(device_index, 0)}"
+        )
         backend = _backend(
             "cuda",
             numpy_version,
             None,
             flags,
-            device=probe.device,
+            device=chosen_device,
             torch_version=probe.torch_version,
             gpu_model=probe.gpu_model,
             cuda_version=probe.cuda_version,

@@ -81,8 +81,11 @@ from plugins_examples.geometry_propagation import (
     METHOD_METADATA_KEY,
     GeometryPropagationMaterializer,
     link_ends,
+    resolve_venue_params,
     write_trace_with_metadata,
 )
+from wsim.compute.arbiter import acquire_host_gpu_lease
+from wsim.compute.backend import release_cuda_cache
 from wsim.contracts import (
     CollectedDataAsset,
     DeterministicRng,
@@ -200,16 +203,20 @@ class SionnaRtMaterializer:
         out_dir: Path,
     ) -> tuple[MaterializedIrKind, Path, str]:
         del upstream_assets, rng  # no random number is drawn on either path
+        params = resolve_venue_params(params)
         if not params.get("use_sionna_rt", DEFAULTS["use_sionna_rt"]):
             return self._fallback(params, out_dir, DISABLED)
         if not is_sionna_rt_available():
             return self._fallback(params, out_dir, NOT_INSTALLED)
         try:
             rt = importlib.import_module("sionna.rt")
-            losses = _trace_with_sionna(rt, params)
+            with acquire_host_gpu_lease(vram_bytes=2 * 1024 * 1024 * 1024, active=True):
+                losses = _trace_with_sionna(rt, params)
         except SionnaNoPath as failure:
             return self._fallback(params, out_dir, f"{NO_PATH}: {failure}")
         except _SIONNA_FAILURES as failure:
+            if "memory" in str(failure).lower():
+                release_cuda_cache()
             return self._fallback(params, out_dir, f"{ERROR}: {type(failure).__name__}: {failure}")
         return _write_sionna_trace(params, losses, out_dir)
 

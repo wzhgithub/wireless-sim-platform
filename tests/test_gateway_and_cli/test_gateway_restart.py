@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from wsim.contracts import ExperimentSpec, JobKind, JobRecord, JobStatus
+from wsim.contracts import ExperimentSpec, JobKind, JobRecord, JobStatus, JobSubmitRequest
 from wsim.gateway import GatewayService
 from wsim.scheduler import EXPERIMENT_FAILED, EXPERIMENT_RUNNING, RunExecutor
 from wsim.store import RESTART_INTERRUPTED, SqliteArtifactStore
@@ -33,6 +33,16 @@ def _job(job_id: str, status: JobStatus, *, kind: JobKind = JobKind.SINGLE_RUN) 
     )
 
 
+def _persist_recoverable_pending(store: SqliteArtifactStore, job_id: str) -> None:
+    store.save_job(_job(job_id, JobStatus.PENDING))
+    payload = JobSubmitRequest(
+        job_kind=JobKind.SINGLE_RUN,
+        scenario=plain_link(),
+    ).model_dump_json()
+    store.save_job_request_payload(job_id, payload)
+    store.save_scheduler_settings(paused=True)
+
+
 @pytest.fixture
 def stopped_store(tmp_path: Path) -> Iterator[SqliteArtifactStore]:
     """A store as a gateway that stopped left it: a job in every state, and an experiment whose
@@ -42,12 +52,12 @@ def stopped_store(tmp_path: Path) -> Iterator[SqliteArtifactStore]:
         for job_id, status in (
             ("running-1", JobStatus.RUNNING),
             ("running-2", JobStatus.RUNNING),
-            ("pending-1", JobStatus.PENDING),
             ("succeeded-1", JobStatus.SUCCEEDED),
             ("failed-1", JobStatus.FAILED),
             ("cancelled-1", JobStatus.CANCELLED),
         ):
             store.save_job(_job(job_id, status))
+        _persist_recoverable_pending(store, "pending-1")
         store.save_job(_job("experiment-running", JobStatus.RUNNING, kind=JobKind.EXPERIMENT))
         store.save_experiment(
             ExperimentSpec(experiment_id="exp-1", scenario=plain_link()), EXPERIMENT_RUNNING
@@ -86,10 +96,12 @@ def test_the_jobs_that_were_pending_or_finished_when_the_gateway_stopped_are_not
         for job_id in ("pending-1", "succeeded-1", "failed-1", "cancelled-1")
     }
 
-    GatewayService(stopped_store, executor=executor).close()
-
-    for job_id, job in before.items():
-        assert stopped_store.get_job(job_id) == job
+    service = GatewayService(stopped_store, executor=executor)
+    try:
+        for job_id, job in before.items():
+            assert stopped_store.get_job(job_id) == job
+    finally:
+        service.close()
 
 
 def test_an_experiment_whose_job_was_interrupted_is_marked_failed_and_a_finished_one_is_left(
@@ -117,9 +129,23 @@ def test_after_the_mark_no_job_is_running_and_the_pending_one_is_still_queued(
 def test_a_gateway_that_starts_over_a_store_with_no_running_job_marks_nothing(
     store: SqliteArtifactStore, executor: RunExecutor
 ) -> None:
-    store.save_job(_job("pending-1", JobStatus.PENDING))
+    _persist_recoverable_pending(store, "pending-1")
+
+    service = GatewayService(store, executor=executor)
+    try:
+        assert store.get_job("pending-1").status is JobStatus.PENDING
+        assert store.get_job("pending-1").error_code is None
+    finally:
+        service.close()
+
+
+def test_an_unrecoverable_pending_job_without_payload_is_marked_interrupted(
+    store: SqliteArtifactStore, executor: RunExecutor
+) -> None:
+    store.save_job(_job("orphan-pending", JobStatus.PENDING))
 
     GatewayService(store, executor=executor).close()
 
-    assert store.get_job("pending-1").status is JobStatus.PENDING
-    assert store.get_job("pending-1").error_code is None
+    job = store.get_job("orphan-pending")
+    assert job.status is JobStatus.FAILED
+    assert job.error_code == RESTART_INTERRUPTED

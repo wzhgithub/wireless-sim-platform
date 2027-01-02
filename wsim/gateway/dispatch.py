@@ -1,35 +1,46 @@
-"""How the gateway's jobs are run: a bounded number at a time, in the order they were admitted.
+"""How the gateway's jobs are run: bounded per resource class, strict FIFO, explicit backpressure.
 
-:class:`JobDispatcher` stands between a job the gateway has admitted and the worker that runs it.
-An Administrator sets how many jobs run at once (``max_job_workers``, from 1 to
-:data:`MAX_JOB_WORKERS`) and whether the scheduler is paused:
+:class:`JobDispatcher` partitions execution across three resource classes (ADR-0017) so slow
+``ns-3 + 5G-LENA`` I/O waits never block fast ``python_ref`` CPU runs and GPU/Sionna RT jobs stay
+bounded independently:
 
-* **Running.** At most ``max_job_workers`` jobs execute at once. The others wait, and they start
-  in the order they were admitted — strictly, whatever thread the host happens to wake first.
-* **Paused.** No job starts. A job submitted while the scheduler is paused is admitted and recorded
-  as ``pending`` like any other, and waits; the ones already running are left to finish.
-* **Resumed.** The waiting jobs start in that same order, as many at a time as the limit allows,
-  until none is waiting: this is the backfill of the queue.
-* **Resized.** The new limit holds from the moment it is set. Jobs running when it is lowered are
-  left to finish; none starts until fewer than the limit are running.
+* ``cpu_sim`` — default ``python_ref`` CPU runs and sweeps;
+* ``gpu_compute`` — jobs requiring GPU acceleration (Sionna RT or ``shared_gpu_pool``);
+* ``lena_io`` — containerized ``ns-3 + 5G-LENA`` runs waiting on the sidecar engine socket.
 
-A worker is a thread of a pool that holds at most :data:`MAX_JOB_WORKERS` threads. The limit is
-kept by the dispatcher and not by the size of the pool because a pool cannot be resized once its
-threads have started, and because the order in which a pool's idle threads wake is not the order in
-which work was queued.
+Waiting jobs are held in explicit per-pool FIFO ``deque`` queues rather than parked OS threads, so:
+* admission order is race-free under concurrent submissions;
+* ``DispatcherState.waiting`` is exact even when more than 32 jobs are queued;
+* ``max_queue_depth`` enforces deterministic backpressure (raising ``EngineUnavailableError`` with
+  ``reason="queue_full"`` when saturated).
 """
 
 from __future__ import annotations
 
 import threading
+from collections import deque
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any, NamedTuple
+from concurrent.futures import Future
+from dataclasses import dataclass
+from typing import Any, Literal, NamedTuple
 
-__all__ = ["MAX_JOB_WORKERS", "JobDispatcher", "DispatcherState"]
+from wsim.contracts.errors import EngineUnavailableError
 
-#: The most jobs that may run at once on one gateway, and so the size of its pool of workers.
+__all__ = [
+    "MAX_JOB_WORKERS",
+    "RESOURCE_POOLS",
+    "DispatcherState",
+    "JobDispatcher",
+    "ResourcePool",
+    "dispatcher_snapshot",
+]
+
+#: The most jobs that may run at once per pool on one gateway.
 MAX_JOB_WORKERS = 32
+
+#: The three independent execution pools of one compute host.
+ResourcePool = Literal["cpu_sim", "gpu_compute", "lena_io"]
+RESOURCE_POOLS: tuple[ResourcePool, ...] = ("cpu_sim", "gpu_compute", "lena_io")
 
 
 class DispatcherState(NamedTuple):
@@ -38,28 +49,49 @@ class DispatcherState(NamedTuple):
     max_job_workers: int
     paused: bool
     active_workers: int
-    """Jobs holding a worker right now."""
+    """Jobs holding a worker right now across all resource pools."""
     waiting: int
-    """Jobs admitted, waiting for a worker."""
+    """Jobs admitted and queued across all resource pools."""
 
 
 class _Refused(Exception):
     """The dispatcher closed while a job waited for a worker: the job never ran."""
 
 
-class JobDispatcher:
-    """Runs admitted jobs on at most ``max_job_workers`` workers, in admission order."""
+@dataclass
+class _QueuedItem:
+    order: int
+    pool: ResourcePool
+    task: Callable[[], None]
+    on_refused: Callable[[], None]
+    future: Future[None]
 
-    def __init__(self, max_job_workers: int) -> None:
+
+class JobDispatcher:
+    """Runs admitted jobs per resource pool in strict admission order with bounded queues."""
+
+    def __init__(
+        self,
+        max_job_workers: int,
+        *,
+        max_queue_depth: int | None = None,
+    ) -> None:
         _require_limit(max_job_workers)
-        self._pool = ThreadPoolExecutor(max_workers=MAX_JOB_WORKERS, thread_name_prefix="wsim-job")
+        if max_queue_depth is not None and (
+            isinstance(max_queue_depth, bool) or max_queue_depth < 1
+        ):
+            raise ValueError(f"max_queue_depth must be a positive integer, not {max_queue_depth!r}")
         self._condition = threading.Condition()
         self._max_job_workers = max_job_workers
+        self._max_queue_depth = max_queue_depth
         self._paused = False
         self._closed = False
-        self._running = 0
-        self._waiting: set[int] = set()
         self._admitted = 0
+        self._queues: dict[ResourcePool, deque[_QueuedItem]] = {
+            pool: deque() for pool in RESOURCE_POOLS
+        }
+        self._running: dict[ResourcePool, int] = {pool: 0 for pool in RESOURCE_POOLS}
+        self._live_threads: set[threading.Thread] = set()
 
     def __repr__(self) -> str:
         state = self.state()
@@ -71,52 +103,71 @@ class JobDispatcher:
 
     @property
     def max_job_workers(self) -> int:
-        """How many jobs may execute at once."""
+        """How many jobs may execute at once per resource pool."""
         with self._condition:
             return self._max_job_workers
 
     @property
     def paused(self) -> bool:
-        """Whether no job is started, however many wait."""
+        """Whether no queued job is started, however many wait."""
         with self._condition:
             return self._paused
 
     def state(self) -> DispatcherState:
-        """The dispatcher's limits and its counts at this moment."""
+        """The dispatcher's limits and its exact counts at this moment."""
         with self._condition:
-            return DispatcherState(
-                max_job_workers=self._max_job_workers,
-                paused=self._paused,
-                active_workers=self._running,
-                waiting=len(self._waiting),
-            )
+            return self._state_locked()
+
+    def pool_waiting(self) -> dict[str, int]:
+        """Exact queued job count per resource pool."""
+        with self._condition:
+            return {pool: len(queue) for pool, queue in self._queues.items()}
+
+    def pool_active(self) -> dict[str, int]:
+        """Exact running job count per resource pool."""
+        with self._condition:
+            return {str(pool): count for pool, count in self._running.items()}
 
     def submit(
         self,
         task: Callable[[], None],
         *,
         on_refused: Callable[[], None],
+        pool: ResourcePool = "cpu_sim",
     ) -> Future[None]:
-        """Hand ``task`` to a worker when one is free and the scheduler is not paused.
+        """Enqueue ``task`` onto ``pool`` in strict FIFO admission order.
 
         ``on_refused`` is called instead of ``task`` when the dispatcher closes while the task
-        waits: the task then never runs. The order of admission is the order of ``submit`` calls.
+        waits or when its ``Future`` is cancelled before dispatch.
         """
+        if pool not in self._queues:
+            raise ValueError(f"unknown resource pool {pool!r}")
+        future: Future[None] = Future()
         with self._condition:
             if self._closed:
                 raise _Refused("the dispatcher is closed and takes no more jobs")
+            total_waiting = sum(len(q) for q in self._queues.values())
+            if self._max_queue_depth is not None and total_waiting >= self._max_queue_depth:
+                raise EngineUnavailableError(
+                    f"job queue is full ({total_waiting}/{self._max_queue_depth} queued); retry"
+                    " once active jobs complete",
+                    details={
+                        "reason": "queue_full",
+                        "waiting": total_waiting,
+                        "max_queue_depth": self._max_queue_depth,
+                        "pool": pool,
+                    },
+                )
             self._admitted += 1
-            order = self._admitted
-        return self._pool.submit(self._execute, order, task, on_refused)
+            item = _QueuedItem(self._admitted, pool, task, on_refused, future)
+            self._queues[pool].append(item)
+            self._pump_locked()
+        return future
 
     def set_limits(
         self, *, max_job_workers: int | None = None, paused: bool | None = None
     ) -> DispatcherState:
-        """Change how many jobs run at once and whether the scheduler is paused.
-
-        A limit that is not changed is left as it is. Jobs already running are never interrupted;
-        waiting jobs start at once if the new state lets them.
-        """
+        """Change how many jobs run at once and whether the scheduler is paused."""
         if max_job_workers is not None:
             _require_limit(max_job_workers)
         with self._condition:
@@ -126,59 +177,71 @@ class JobDispatcher:
                 self._max_job_workers = max_job_workers
             if paused is not None:
                 self._paused = paused
-            self._condition.notify_all()
-            return DispatcherState(
-                max_job_workers=self._max_job_workers,
-                paused=self._paused,
-                active_workers=self._running,
-                waiting=len(self._waiting),
-            )
+            self._pump_locked()
+            return self._state_locked()
 
     def shutdown(self) -> None:
-        """Stop taking jobs: those waiting never run and are refused, those running finish."""
+        """Stop taking jobs: queued jobs are refused immediately, running ones finish."""
+        refused: list[_QueuedItem] = []
         with self._condition:
             self._closed = True
-            self._condition.notify_all()
-        self._pool.shutdown(wait=True)
+            for queue in self._queues.values():
+                while queue:
+                    refused.append(queue.popleft())
+            threads = list(self._live_threads)
+        for item in refused:
+            if item.future.set_running_or_notify_cancel():
+                try:
+                    item.on_refused()
+                finally:
+                    item.future.set_result(None)
+        for thread in threads:
+            thread.join()
 
     # -- internals --------------------------------------------------------------
 
-    def _execute(
-        self, order: int, task: Callable[[], None], on_refused: Callable[[], None]
-    ) -> None:
-        if not self._enter(order):
-            on_refused()
+    def _state_locked(self) -> DispatcherState:
+        return DispatcherState(
+            max_job_workers=self._max_job_workers,
+            paused=self._paused,
+            active_workers=sum(self._running.values()),
+            waiting=sum(len(queue) for queue in self._queues.values()),
+        )
+
+    def _pump_locked(self) -> None:
+        """Start queued items on any pool that has capacity while not paused or closed."""
+        if self._closed or self._paused:
             return
+        for pool, queue in self._queues.items():
+            while queue and self._running[pool] < self._max_job_workers:
+                item = queue.popleft()
+                if not item.future.set_running_or_notify_cancel():
+                    # Future was cancelled before a worker started it.
+                    continue
+                self._running[pool] += 1
+                worker = threading.Thread(
+                    target=self._run_item,
+                    args=(item,),
+                    name=f"wsim-job-{pool}-{item.order}",
+                    daemon=True,
+                )
+                self._live_threads.add(worker)
+                worker.start()
+
+    def _run_item(self, item: _QueuedItem) -> None:
         try:
-            task()
+            item.task()
+            item.future.set_result(None)
+        except BaseException as exc:
+            if not item.future.done():
+                item.future.set_exception(exc)
         finally:
-            self._leave()
-
-    def _enter(self, order: int) -> bool:
-        """Wait until this job is the first in line and a worker is free; ``False`` if closed.
-
-        The first in line is the job with the lowest order that is waiting, so that the order of
-        admission holds whatever thread reaches this point first.
-        """
-        with self._condition:
-            self._waiting.add(order)
-            try:
-                while not self._closed:
-                    first = min(self._waiting) == order
-                    if first and not self._paused and self._running < self._max_job_workers:
-                        self._running += 1
-                        self._condition.notify_all()
-                        return True
-                    self._condition.wait()
-            finally:
-                self._waiting.discard(order)
+            current = threading.current_thread()
+            with self._condition:
+                self._running[item.pool] -= 1
+                self._live_threads.discard(current)
+                self._pump_locked()
                 self._condition.notify_all()
-            return False
-
-    def _leave(self) -> None:
-        with self._condition:
-            self._running -= 1
-            self._condition.notify_all()
 
 
 def _require_limit(max_job_workers: int) -> None:
@@ -196,4 +259,6 @@ def dispatcher_snapshot(dispatcher: JobDispatcher) -> dict[str, Any]:
         "paused": state.paused,
         "active_workers": state.active_workers,
         "waiting": state.waiting,
+        "pool_waiting": dispatcher.pool_waiting(),
+        "pool_active": dispatcher.pool_active(),
     }

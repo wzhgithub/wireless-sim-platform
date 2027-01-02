@@ -14,6 +14,14 @@ _Avoid_: Simulator script, backend core, ns-3 engine
 One of the two implementations the `Simulation Engine` is run by: the Python engine, the default, which needs nothing compiled, or the containerized `ns-3 + 5G-LENA` engine. Both are reached through the same seam and publish an `Engine Capability Manifest` of the same form.
 _Avoid_: Engine type, engine flavour, simulator, backend (alone)
 
+**Compute Backend (算力后端)**:
+The array and tensor execution substrate (`CUDA`, CPU PyTorch, or NumPy) chosen for batched simulation kernels, ray tracing, and pooled inference, together with its determinism flags and cache-isolation tag; distinct from `Engine Backend`.
+_Avoid_: Device, array backend, GPU mode, backend (alone)
+
+**GPU Budget Arbiter (GPU 预算仲裁器)**:
+The single host-wide authority that leases GPU execution slots and VRAM budgets across simulation kernels, `Sionna RT` ray tracing, pooled model inference, and direct compute requests so concurrent work does not exhaust device memory.
+_Avoid_: HostGpuSlots, GPU semaphore, CUDA lock, VRAM pool
+
 **Engine Primitive (引擎原语)**:
 A built-in, schema-validated simulation model (such as a MAC protocol, propagation model, antenna, traffic source, or fault rule) registered inside the `Simulation Engine` and selected declaratively by configuration.
 _Avoid_: Hardcoded model, magic string

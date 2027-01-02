@@ -28,6 +28,7 @@ import numpy as np
 
 from wsim.compiler import expand_control_scope
 from wsim.contracts import NodeRole, ScenarioSpec, TwinSceneBundle, VenueObstacle, VenueRoute
+from wsim.engine_ref.physics import band_of, band_overlap_hz
 from wsim.engine_ref.primitives import build_mobility, build_outage_rule
 from wsim.twin._radio import (
     OcclusionCache,
@@ -197,12 +198,21 @@ class LiveEstimator:
             obstacles=venue_obstacles,
             cache=self._cache,
         )
-        jammers = _jammers(scenario, in_service, at_s)
-        jam_power = _jamming(
+        jammers, jammer_duties = _jammers(scenario, in_service, at_s)
+        jam_heard = _jamming_budget(
             where, jammers, scenario.environment.propagation, venue_obstacles, self._cache
         )
         network = _estimate_network(
-            scenario, stations, terminals, transmitters, heard, jam_power, in_service, at_s
+            scenario,
+            stations,
+            terminals,
+            transmitters,
+            heard,
+            jammers,
+            jammer_duties,
+            jam_heard,
+            in_service,
+            at_s,
         )
         network.update(
             is_estimate=True,
@@ -240,9 +250,10 @@ def _positions(
 
 def _jammers(
     scenario: ScenarioSpec, in_service: Mapping[str, bool], at_s: float
-) -> tuple[Transmitter, ...]:
-    """The jammers emitting at ``at_s``, as transmitters of interference."""
-    emitting = []
+) -> tuple[tuple[Transmitter, ...], tuple[float, ...]]:
+    """The jammers emitting at ``at_s`` and their effective duty cycles."""
+    emitting: list[Transmitter] = []
+    duties: list[float] = []
     for jammer_id in sorted(scenario.jammers):
         jammer = scenario.jammers[jammer_id]
         if not in_service.get(jammer.node_id, True):
@@ -265,24 +276,41 @@ def _jammers(
                         tx_power_dbm=float(interface.tx_power_dbm),
                         center_freq_hz=float(interface.band_center_hz),
                         bandwidth_hz=float(interface.bandwidth_hz),
+                        antenna=interface.antenna,
+                        pointing_az_deg=float(interface.antenna.params.get("pointing_az_deg", 0.0)),
+                        pointing_el_deg=float(interface.antenna.params.get("pointing_el_deg", 0.0)),
                     )
                 )
-    return tuple(emitting)
+                duty = (
+                    float(jammer.waveform.params.get("duty_cycle", 1.0))
+                    if jammer.waveform.type == "jammer.pulsed.v1"
+                    else 1.0
+                )
+                duties.append(max(0.0, min(duty, 1.0)))
+    return tuple(emitting), tuple(duties)
 
 
-def _jamming(
+def _jamming_budget(
     where: Vector,
     jammers: Sequence[Transmitter],
     propagation: Any,
     obstacles: Sequence[VenueObstacle],
     cache: OcclusionCache,
-) -> Vector:
-    """The interference each point hears from every jammer, in milliwatts."""
-    power = np.zeros(len(where), dtype=np.float64)
+) -> Any | None:
+    """Link budget of active jammers at ``where``, keeping per-jammer bands separate."""
     if not jammers:
-        return power
-    heard = link_budget(where, jammers, propagation=propagation, obstacles=obstacles, cache=cache)
-    return (10.0 ** (heard.received_dbm / 10.0)).sum(axis=1)
+        return None
+    return link_budget(where, jammers, propagation=propagation, obstacles=obstacles, cache=cache)
+
+
+def _band_overlap_share(src: Transmitter, dst: Transmitter) -> float:
+    """Fraction of ``src`` transmit power falling inside ``dst``'s passband."""
+    s_low, s_high = band_of(src.center_freq_hz, src.bandwidth_hz)
+    d_low, d_high = band_of(dst.center_freq_hz, dst.bandwidth_hz)
+    overlap = float(band_overlap_hz(s_low, s_high, d_low, d_high))
+    if overlap <= 0.0 or src.bandwidth_hz <= 0.0:
+        return 0.0
+    return overlap / src.bandwidth_hz
 
 
 def _estimate_network(
@@ -291,7 +319,9 @@ def _estimate_network(
     terminals: Sequence[str],
     transmitters: Sequence[Transmitter],
     heard: Any,
-    jam_power: Vector,
+    jammers: Sequence[Transmitter],
+    jammer_duties: Sequence[float],
+    jam_heard: Any | None,
     in_service: Mapping[str, bool],
     at_s: float,
 ) -> dict[str, Any]:
@@ -312,15 +342,28 @@ def _estimate_network(
         serving = station_of_column[best]
         transmitter = transmitters[best]
         rsrp = float(heard.received_dbm[row][best])
-        # What else is heard on the serving station's band: the other stations on it, the jammers,
-        # and the noise of the receiver.
+        # What else is heard on the serving station's band: overlapping stations, overlapping
+        # jammers weighted by duty cycle, and the receiver thermal noise floor.
         others = 0.0
         for column, other in enumerate(transmitters):
-            if column != best and other.center_freq_hz == transmitter.center_freq_hz:
-                others += 10.0 ** (float(heard.received_dbm[row][column]) / 10.0)
+            if column == best:
+                continue
+            share = _band_overlap_share(other, transmitter)
+            if share > 0.0:
+                others += (10.0 ** (float(heard.received_dbm[row][column]) / 10.0)) * share
+        jam_mw = 0.0
+        if jam_heard is not None:
+            for jam_col, (jammer, duty) in enumerate(zip(jammers, jammer_duties, strict=True)):
+                share = _band_overlap_share(jammer, transmitter)
+                if share > 0.0 and duty > 0.0:
+                    jam_mw += (
+                        (10.0 ** (float(jam_heard.received_dbm[row][jam_col]) / 10.0))
+                        * share
+                        * duty
+                    )
         noise = 10.0 ** (noise_dbm(scenario, transmitter.bandwidth_hz) / 10.0)
         wanted = 10.0 ** (rsrp / 10.0)
-        ratio = wanted / (others + float(jam_power[row]) + noise)
+        ratio = wanted / (others + jam_mw + noise)
         sinr = 10.0 * math.log10(ratio) if ratio > 0.0 else float("-inf")
         rate, need = _rate_of(scenario, node_id, transmitter, sinr, prbs_of.get(serving, 0))
         if rsrp >= COVERAGE_RSRP_DBM:

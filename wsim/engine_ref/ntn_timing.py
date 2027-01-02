@@ -599,10 +599,15 @@ def route_of(
 
 def path_at(world: SimulationWorld, route: TimingRoute, at_s: float) -> TimingPath:
     """The route with the delay of each of its links at ``at_s``."""
+    feeder_delay = (
+        0.0
+        if route.gateway_id == route.satellite_id
+        else _delay_s(world, route.satellite_id, route.gateway_id, at_s)
+    )
     return TimingPath(
         route,
         service_delay_s=_delay_s(world, route.satellite_id, route.terminal_id, at_s),
-        feeder_delay_s=_delay_s(world, route.satellite_id, route.gateway_id, at_s),
+        feeder_delay_s=feeder_delay,
     )
 
 
@@ -666,7 +671,13 @@ def k_offset_of(
         constellation = world.plan.constellation
         assert constellation is not None
         altitude_km = world.satellites.altitude_of(route.satellite_id)
-        layout = layout_of(constellation, altitude_km, band=constellation.service_band)
+        sat_state = world.satellites.satellite_state(route.satellite_id, at_s)
+        steered = world.satellites._layout_at(route.satellite_id, sat_state)
+        layout = (
+            steered
+            if steered is not None
+            else layout_of(constellation, altitude_km, band=constellation.service_band)
+        )
         u, v = (float(value) for value in layout.boresights[beam.index])
         slant_range_m, _ = ray_from_satellite(u, v, altitude_km * 1000.0)
         round_trip_s = 2.0 * (slant_range_m / SPEED_OF_LIGHT_MPS + path.feeder_delay_s)
@@ -992,6 +1003,8 @@ def tick(interface: InterfaceRuntime, period_s: float) -> None:
     timing = interface.timing
     if timing is None:
         return
+    if not interface.queue and not timing.links:
+        return
     world = timing.world
     slot = slot_index_at(world, interface, world.now)
     pending: dict[str, list[QueuedPacket]] = {}
@@ -1120,15 +1133,20 @@ def node_view(world: SimulationWorld, owners: set[str]) -> dict[str, Any]:
 def gateway_of(world: SimulationWorld, satellite_id: str) -> str | None:
     """The node on the ground whose ``Feeder Link`` joins it to ``satellite_id``: the gateway that
     serves the satellite, the first in id order."""
-    for link in sorted(world.logical.links.values(), key=lambda item: item.link_id):
-        if link.link_role is not LinkRole.FEEDER:
-            continue
-        ends = (link.src_node_id, link.dst_node_id)
-        if satellite_id in ends:
-            other = ends[1] if ends[0] == satellite_id else ends[0]
-            if not world.nodes[other].is_satellite:
-                return other
-    return None
+    cache: dict[str, str | None] | None = getattr(world, "_gateway_of_cache", None)
+    if cache is None:
+        cache = {}
+        for link in sorted(world.logical.links.values(), key=lambda item: item.link_id):
+            if link.link_role is not LinkRole.FEEDER:
+                continue
+            src_sat = world.nodes[link.src_node_id].is_satellite
+            dst_sat = world.nodes[link.dst_node_id].is_satellite
+            if src_sat and not dst_sat:
+                cache.setdefault(link.src_node_id, link.dst_node_id)
+            elif dst_sat and not src_sat:
+                cache.setdefault(link.dst_node_id, link.src_node_id)
+        world._gateway_of_cache = cache  # type: ignore[attr-defined]
+    return cache.get(satellite_id)
 
 
 # -- the guard ---------------------------------------------------------------------------

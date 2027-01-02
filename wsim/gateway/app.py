@@ -470,6 +470,14 @@ def _router(service: GatewayService) -> APIRouter:
             )
         return job
 
+    @router.post(
+        "/jobs/{job_id}/cancel",
+        response_model=JobResponse,
+        summary="Cancel a pending or running job",
+    )
+    def cancel_job(job_id: str, actor: IdentifiedUser) -> JobResponse:
+        return service.cancel_job(actor, job_id)
+
     @router.get("/runs/{run_id}", response_model=RunResponse, summary="The RunManifest of a run")
     def get_run(run_id: str, actor: IdentifiedUser) -> RunResponse:
         _visible_run(service, actor, run_id)

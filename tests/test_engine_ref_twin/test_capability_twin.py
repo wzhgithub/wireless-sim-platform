@@ -59,6 +59,9 @@ NEW_PRIMITIVES = {
     # and the channel of TR 38.811 between a satellite and the ground.
     "mob.orbit.v1": PrimitiveCategory.MOBILITY,
     "prop.ntn_38_811.v1": PrimitiveCategory.CHANNEL,
+    "mob.trajectory_trace.v1": PrimitiveCategory.MOBILITY,
+    "mob.random_waypoint.v1": PrimitiveCategory.MOBILITY,
+    "traffic.on_off.v1": PrimitiveCategory.TRAFFIC,
 }
 
 #: The three opt-in primitives of the M4 pure modules (M4-T05), declared beside the others and
@@ -170,6 +173,16 @@ NEW_KNOBS = {
         ApplyBoundary.NEXT_FRAME_BOUNDARY,
         (DirtyGraphKind.NONE,),
     ),
+    "antenna.pointing_el_deg": (
+        KnobTargetLevel.INTERFACE,
+        ApplyBoundary.NEXT_TX_BOUNDARY,
+        (DirtyGraphKind.INTERFERENCE_GRAPH,),
+    ),
+    "antenna.beam_target": (
+        KnobTargetLevel.NODE,
+        ApplyBoundary.NEXT_FRAME_BOUNDARY,
+        (DirtyGraphKind.INTERFERENCE_GRAPH,),
+    ),
 }
 
 
@@ -182,7 +195,7 @@ def test_the_manifest_keeps_its_sixteen_primitives_and_adds_nine() -> None:
 
     declared = {item.primitive_id: (item.category, item.version) for item in manifest.primitives}
 
-    assert len(declared) == 25
+    assert len(declared) == 28
     assert {name: value[0] for name, value in declared.items()} == {
         **LEGACY_PRIMITIVES,
         **NEW_PRIMITIVES,

@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
-from wsim.adapters import ADAPTERS_BY_KIND, adapter_for
+from wsim.adapters import ADAPTERS_BY_KIND
 from wsim.contracts import (
     BindingMap,
     DataAlignmentPolicy,
@@ -606,42 +606,26 @@ def _service(ctx: McpContext) -> GatewayService:
 
 
 def _registries() -> tuple[dict[str, type[DataAdapterPlugin]], Mapping[str, DataAdapterPlugin]]:
-    """The registries a data adapter is named in: the platform's own adapters, as ``wsim ingest``
-    names them, and the data adapters of the official plugins.
-
-    Both are read here and not at the top of the module, as the gateway's asset routes read them
-    for the same reason: ``wsim.cli.main`` imports the MCP transports, which import this module,
-    so a module that imported it back would be a cycle. The scheduler, which holds the plugins,
-    is heavy for a module whose schema alone is needed to list a tool.
+    """The registries a data adapter is named in: canonical built-in adapters from
+    ``ADAPTERS_BY_KIND`` and the data adapters of the official plugins.
     """
-    from wsim.cli.main import BUILTIN_ADAPTERS
     from wsim.scheduler import official_plugins
 
-    return BUILTIN_ADAPTERS, official_plugins().data_adapters
+    built_in = {kind.value: cls for kind, cls in ADAPTERS_BY_KIND.items()}
+    return built_in, official_plugins().data_adapters
 
 
 def _known_adapters() -> list[str]:
-    """Every name a data adapter answers to, each once, as the gateway's asset routes list them.
-
-    The platform's own adapters come first, then the kinds the Digital Twin added, then the data
-    adapters of the official plugins. An adapter can stand in two of the registries, as the
-    ephemeris adapter does: it is named once, where the first registry that holds it comes.
-    """
+    """Every name a data adapter answers to, each once, as the gateway's asset routes list them."""
     built_in, registered = _registries()
-    kinds = sorted(kind.value for kind in ADAPTERS_BY_KIND)
-    return list(dict.fromkeys((*built_in, *kinds, *sorted(registered))))
+    return list(dict.fromkeys((*built_in, *sorted(registered))))
 
 
 def _adapter(name: str) -> DataAdapterPlugin:
-    """The data adapter ``name`` names, by the order in which the gateway's asset routes look
-    for it: the platform's own adapters, then the kinds the Digital Twin added, then the official
-    plugins' registered data adapters. A name no registry holds is not an argument this tool
-    reads, and is refused before this is asked."""
+    """The data adapter ``name`` names, from canonical built-ins or registered official plugins."""
     built_in, registered = _registries()
     if name in built_in:
         return built_in[name]()
-    if name in {kind.value for kind in ADAPTERS_BY_KIND}:
-        return adapter_for(name)
     if name not in registered:
         raise _refusal(
             "adapter",

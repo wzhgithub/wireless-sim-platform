@@ -162,11 +162,16 @@ class LenaContainerEngineAdapter:
         config: LenaBackendConfig,
         *,
         on_progress: Callable[[Mapping[str, Any]], None] | None = None,
+        manifest: EngineCapabilityManifest | None = None,
     ) -> None:
-        """``on_progress`` receives every progress frame the engine writes while it advances."""
+        """``on_progress`` receives every progress frame the engine writes while it advances.
+
+        When ``manifest`` is supplied (e.g., cached by ``RunExecutor``), ``capability_manifest()``
+        and ``prepare()`` skip spawning a separate throwaway discovery process/container.
+        """
         self._config = config
         self._on_progress = on_progress
-        self._manifest: EngineCapabilityManifest | None = None
+        self._manifest: EngineCapabilityManifest | None = manifest
         self._state = _NEW
         self._process: EngineConversation | None = None
         self._workspace: LenaRunWorkspace | None = None

@@ -362,9 +362,23 @@ def check_structure(topology: ScenarioTopology) -> None:
                 f"{label} starts and ends at the same node '{flow.src_node_id}'",
                 details={"flow_id": flow_id, "node_id": flow.src_node_id},
             )
+        if flow.start_s >= flow.stop_s:
+            raise SemanticValidationError(
+                f"{label} has start_s={flow.start_s} >= stop_s={flow.stop_s}",
+                details={"flow_id": flow_id, "start_s": flow.start_s, "stop_s": flow.stop_s},
+            )
 
     for jammer_id, jammer in sorted(spec.jammers.items()):
         require_interface(topology, jammer.node_id, jammer.interface_id, f"jammer '{jammer_id}'")
+        if jammer.stop_s is not None and jammer.start_s >= jammer.stop_s:
+            raise SemanticValidationError(
+                f"jammer '{jammer_id}' has start_s={jammer.start_s} >= stop_s={jammer.stop_s}",
+                details={
+                    "jammer_id": jammer_id,
+                    "start_s": jammer.start_s,
+                    "stop_s": jammer.stop_s,
+                },
+            )
 
 
 def _check_profile_interfaces(profile_id: str, profile: NodeProfile) -> None:
@@ -376,6 +390,40 @@ def _check_profile_interfaces(profile_id: str, profile: NodeProfile) -> None:
             + ", ".join(f"'{interface_id}'" for interface_id in duplicated),
             details={"profile_id": profile_id, "interface_ids": duplicated},
         )
+    for interface in profile.interfaces:
+        if interface.band_center_hz - interface.bandwidth_hz / 2.0 <= 0.0:
+            raise SemanticValidationError(
+                f"Node Profile '{profile_id}' Radio Interface '{interface.interface_id}' has "
+                f"bandwidth_hz={interface.bandwidth_hz} wider than 2 * band_center_hz="
+                f"{interface.band_center_hz}, producing a non-positive lower band edge",
+                details={
+                    "profile_id": profile_id,
+                    "interface_id": interface.interface_id,
+                    "band_center_hz": interface.band_center_hz,
+                    "bandwidth_hz": interface.bandwidth_hz,
+                },
+            )
+        if interface.protocol_stack.type == "mac.tdma.v1":
+            params = interface.protocol_stack.params
+            slots_per_frame = params.get("slots_per_frame")
+            tx_slots = params.get("tx_slots")
+            if isinstance(slots_per_frame, int) and isinstance(tx_slots, list):
+                invalid = [
+                    slot
+                    for slot in tx_slots
+                    if isinstance(slot, int) and (slot < 0 or slot >= slots_per_frame)
+                ]
+                if invalid:
+                    raise SemanticValidationError(
+                        f"Node Profile '{profile_id}' Radio Interface '{interface.interface_id}' "
+                        f"declares TDMA tx_slots {invalid} outside [0, {slots_per_frame})",
+                        details={
+                            "profile_id": profile_id,
+                            "interface_id": interface.interface_id,
+                            "slots_per_frame": slots_per_frame,
+                            "invalid_tx_slots": invalid,
+                        },
+                    )
 
 
 # ---------------------------------------------------------------------------
@@ -805,6 +853,38 @@ def check_channel_authority(
         for mount in measured_mounts
         if mount.spec.channel_mode is ChannelAuthorityMode.MEASURED_LOSS_TRACE
     ]
+    fallback = topology.spec.environment.fallback_propagation
+    if fallback is not None and is_passthrough_propagation_model(fallback.type):
+        raise ChannelAuthorityConflictError(
+            "environment.fallback_propagation cannot be a passthrough propagation model; "
+            "declare a synthetic propagation model to back hybrid interfaces or FALLBACK_MODEL",
+            details={"fallback_propagation": fallback.type},
+        )
+    for mount in topology.all_mounts():
+        iface_prop = mount.spec.propagation
+        if iface_prop is None:
+            continue
+        if is_passthrough_propagation_model(iface_prop.type):
+            raise ChannelAuthorityConflictError(
+                f"Radio Interface '{mount.node_id}/{mount.interface_id}' cannot override "
+                "propagation with a passthrough model",
+                details={
+                    "interface": f"{mount.node_id}/{mount.interface_id}",
+                    "propagation_model": iface_prop.type,
+                },
+            )
+        if mount.spec.channel_mode is ChannelAuthorityMode.MEASURED_LOSS_TRACE:
+            raise ChannelAuthorityConflictError(
+                f"Radio Interface '{mount.node_id}/{mount.interface_id}' uses "
+                "ChannelAuthorityMode MEASURED_LOSS_TRACE and cannot also set a per-interface "
+                "synthetic propagation override; use environment.fallback_propagation for gap "
+                "fallback instead",
+                details={
+                    "channel_mode": ChannelAuthorityMode.MEASURED_LOSS_TRACE.value,
+                    "interface": f"{mount.node_id}/{mount.interface_id}",
+                    "propagation_model": iface_prop.type,
+                },
+            )
     if loss_traces and not is_passthrough_propagation_model(propagation.type):
         raise ChannelAuthorityConflictError(
             f"Radio Interface(s) {labels(loss_traces)} use ChannelAuthorityMode "

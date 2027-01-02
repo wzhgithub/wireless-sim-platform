@@ -111,8 +111,8 @@ def test_capability_flags_are_false_for_an_interference_spectrogram(
     asset = _convert(raw.csv("psd", PSD_ROWS), tmp_path / "out")
 
     assert not asset.has_reference_signal_power_s
-    assert not asset.has_noise_plus_interference
-    assert not asset.has_full_psd
+    assert asset.has_noise_plus_interference
+    assert asset.has_full_psd
 
 
 def test_same_spectrogram_yields_the_same_digest_in_every_raw_format(

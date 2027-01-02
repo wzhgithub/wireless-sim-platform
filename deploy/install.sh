@@ -1260,13 +1260,17 @@ EOF
     if [ -n "$S_ENGINE_IMAGE" ]; then
         printf '            - name: engine-work\n              mountPath: %s\n' "$ENGINE_WORK_DIR"
     fi
+    local gateway_memory=${S_GATEWAY_MEMORY_LIMIT:-4Gi}
+    if [ "$VARIANT" = gpu ] && [ -z "${S_GATEWAY_MEMORY_LIMIT:-}" ]; then
+        gateway_memory=16Gi
+    fi
     cat <<EOF
           resources:
             requests:
               memory: 512Mi
               cpu: "1"
             limits:
-              memory: 2Gi$gpu_limits
+              memory: $gateway_memory$gpu_limits
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: false
@@ -1275,6 +1279,9 @@ EOF
                 - ALL
 EOF
     render_probes
+    if [ -n "$S_ENGINE_IMAGE" ]; then
+        render_engine_sidecar "$comment"
+    fi
     cat <<EOF
       volumes:
         - name: store
@@ -1285,10 +1292,9 @@ EOF
         printf '        - name: tls\n          secret:\n            secretName: %s\n' "$TLS_SECRET"
     fi
     if [ -n "$S_ENGINE_IMAGE" ]; then
-        printf '        - name: engine-work\n          persistentVolumeClaim:\n            claimName: %s\n' "$WORK_CLAIM"
+        printf '        - name: engine-work\n          emptyDir: {}\n'
     fi
     render_service
-    [ -z "$S_ENGINE_IMAGE" ] || render_engine "$comment"
 }
 
 probe_command() {
@@ -1394,68 +1400,11 @@ EOF
 EOF
 }
 
-render_engine() {
-    # render_engine COMMENT: COMMENT says where the image comes from, as for the gateway.
+render_engine_sidecar() {
+    # Co-located ns-3 + 5G-LENA sidecar container inside the gateway Pod (ADR-0016 M5 Amendment).
+    # Shares a pod-local emptyDir for AF_UNIX engine.sock so multi-node clusters never split pods.
     local comment=$1
     cat <<EOF
-
----
-# The work directory the engine and the gateway exchange files through. Both pods mount it, so
-# it has to be a volume that several nodes can mount at once: the storage class named for it, or
-# the cluster's default, must provide such volumes.
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: $WORK_CLAIM
-  namespace: $S_NAMESPACE
-  labels:
-$(labels "$ENGINE")
-spec:
-  accessModes:
-    - ReadWriteMany
-  resources:
-    requests:
-      storage: $S_ENGINE_WORK_SIZE
-EOF
-    [ -z "$S_ENGINE_WORK_STORAGE_CLASS" ] || printf '  storageClassName: %s\n' "$S_ENGINE_WORK_STORAGE_CLASS"
-    cat <<EOF
-
----
-# The containerized ns-3 + 5G-LENA engine as a service of its own (ADR-0016): a deployment
-# that is on no network and has no service-account token, shares the work directory with the
-# gateway, and is reached by no port. The image's entry point is the engine service when it is
-# given the word serve and the work directory by --work-dir; with any other arguments it becomes
-# the runner, for one run. The service makes its socket file in that directory, which is where
-# the gateway reaches it.
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: $ENGINE
-  namespace: $S_NAMESPACE
-  labels:
-$(labels "$ENGINE")
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      $NAME_LABEL: $ENGINE
-  template:
-    metadata:
-      labels:
-$(template_labels "$ENGINE")
-    spec:
-      automountServiceAccountToken: false
-      nodeSelector:
-        kubernetes.io/arch: amd64
-      securityContext:
-        # The user the gateway runs as: each reads what the other writes in the work directory.
-        runAsNonRoot: true
-        runAsUser: 10001
-        runAsGroup: 10001
-        fsGroup: 10001
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
         - name: engine
           # $comment
           image: $ENGINE_IMAGE
@@ -1479,28 +1428,24 @@ $(template_labels "$ENGINE")
             capabilities:
               drop:
                 - ALL
-      volumes:
-        - name: engine-work
-          persistentVolumeClaim:
-            claimName: $WORK_CLAIM
-
----
-# The engine is on no network: nothing reaches it and it reaches nothing, not even by name. It
-# and the gateway exchange files through the work directory alone.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: $ENGINE
-  namespace: $S_NAMESPACE
-  labels:
-$(labels "$ENGINE")
-spec:
-  podSelector:
-    matchLabels:
-      $NAME_LABEL: $ENGINE
-  policyTypes:
-    - Ingress
-    - Egress
+          readinessProbe:
+            exec:
+              command:
+                - test
+                - -S
+                - $ENGINE_WORK_DIR/engine.sock
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          livenessProbe:
+            exec:
+              command:
+                - test
+                - -S
+                - $ENGINE_WORK_DIR/engine.sock
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
 EOF
 }
 
@@ -2213,12 +2158,8 @@ confirm_running() {
         fail "网关在 $ROLLOUT_TIMEOUT 秒内没有启动起来（$seen）" "$next"
     fi
     say "$OUTPUT"
-    # The engine that is installed, by the settings of this run or by the record of the
-    # installation (a selfcheck reads it there).
-    if [ -n "$ENGINE_IMAGE" ]; then
-        checked "引擎的 Pod 没有启动时，运行 kubectl -n $S_NAMESPACE describe pod <Pod 的名字> 看原因；引擎的工作目录需要一个能提供 ReadWriteMany 卷的存储类别（设置文件里的 ENGINE_WORK_STORAGE_CLASS）。排除之后重新运行" \
-            kubectl -n "$S_NAMESPACE" rollout status "deployment/$ENGINE" --timeout=300s
-    fi
+    # On Kubernetes the engine runs as a sidecar inside deployment/$GATEWAY (ADR-0016 M5 Amendment),
+    # so the rollout check above already verifies both containers are ready.
 }
 
 # ---- The first administrator, the bundles, and the GPU ------------------------------------------------

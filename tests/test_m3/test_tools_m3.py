@@ -135,6 +135,9 @@ ARGUMENTS: dict[str, tuple[str, ...]] = {
         "enable_handover",
         "policy_params",
         "seed",
+        "mac_mode",
+        "ul_scheduler",
+        "total_prbs",
     ),
     "map_walk_csv": (
         "content",
@@ -175,6 +178,9 @@ DECLARED: dict[str, dict[str, Any]] = {
         "bandwidth_hz": 20e6,
         "rate_pps": 20.0,
         "enable_handover": True,
+        "mac_mode": "tdma",
+        "ul_scheduler": "rr",
+        "total_prbs": 50,
     },
     "map_walk_csv": {
         "stream_id": "csv-walk",

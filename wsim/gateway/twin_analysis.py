@@ -271,7 +271,7 @@ class TwinAnalyses:
                 f"venue {venue.venue_id!r} ships no measured walk named {request.asset_id!r}",
                 details={"asset_id": request.asset_id, "venue_id": venue.venue_id},
             )
-        return self.coverage.fit_measured_bias(field, walk)
+        return self.coverage.fit_measured_bias(field, walk, method=request.method)
 
     def _shipped_field(self, venue: TwinVenue, field_id: str) -> CoverageFieldResponse:
         from wsim.contracts.twin import PrecomputedFieldRef

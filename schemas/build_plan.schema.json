@@ -420,6 +420,17 @@
           "title": "Ambient Psd Dbm Hz",
           "type": "number"
         },
+        "fallback_propagation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSpecRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "noise_figure_db": {
           "default": 5.0,
           "title": "Noise Figure Db",
@@ -1301,6 +1312,18 @@
           "title": "Interface Id",
           "type": "string"
         },
+        "noise_figure_db": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Noise Figure Db"
+        },
         "per_table_ref": {
           "anyOf": [
             {
@@ -1312,6 +1335,17 @@
           ],
           "default": null,
           "title": "Per Table Ref"
+        },
+        "propagation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSpecRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "protocol_stack": {
           "$ref": "#/$defs/ModelSpecRef"

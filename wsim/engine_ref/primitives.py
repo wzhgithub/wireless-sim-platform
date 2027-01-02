@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -34,16 +34,25 @@ from wsim.engine_ref.capability import (
     NTN_ENVIRONMENTS,
     NTN_PROPAGATION,
     NTN_RAIN_PRIMITIVE,
+    ON_OFF_TRAFFIC,
     ORBIT_MOBILITY,
     PRB_SCHEDULERS,
+    RANDOM_WAYPOINT_MOBILITY,
     TERRAIN_DEM_PRIMITIVE,
+    TRAJECTORY_MOBILITY,
     UL_GRANT_MAC,
     UL_GRANT_SCHEDULERS,
 )
 from wsim.engine_ref.ir_readers import AntennaGainGrid
 from wsim.engine_ref.ntn_rain import RainAttenuationResult
 from wsim.engine_ref.ntn_timing import NTN_TIMING, TimingParams, parse_timing
-from wsim.engine_ref.orbits import SatelliteState, local_axes, satellite_state, to_local_frame
+from wsim.engine_ref.orbits import (
+    SatelliteState,
+    j2_satellite_state,
+    local_axes,
+    satellite_state,
+    to_local_frame,
+)
 from wsim.engine_ref.terrain_dem import DemGrid, TerrainLosResult
 
 NDArrayF = npt.NDArray[np.float64]
@@ -74,6 +83,10 @@ class TdmaParams:
     #: The timing of the radio interface of Release 17 the interface declares under ``ntn_timing``,
     #: or ``None`` when it declares none (ADR-0015, "The timing of the radio interface").
     timing: TimingParams | None = None
+    harq_combining: Literal["none", "chase", "ir"] = "none"
+    max_queue_packets: int | None = None
+    eesm_beta_profile: Literal["legacy_unity", "nr_3gpp"] = "legacy_unity"
+    use_nr_mcs_table: bool = False
 
     @property
     def slot_duration_s(self) -> float:
@@ -89,6 +102,12 @@ class CsmaParams:
     cca_threshold_i_over_n_db: float = CSMA_CCA_I_OVER_N_DB
     max_tx_attempts: int = MAX_TX_ATTEMPTS
     max_backoff_s: float = CSMA_MAX_BACKOFF_S
+    enable_beb: bool = False
+    cw_max_slots: int = 1024
+    harq_combining: Literal["none", "chase", "ir"] = "none"
+    max_queue_packets: int | None = None
+    eesm_beta_profile: Literal["legacy_unity", "nr_3gpp"] = "legacy_unity"
+    use_nr_mcs_table: bool = False
 
 
 #: Defaults of ``mac.prb_ofdma.v1``: a 1 ms slot of 50 Physical Resource Blocks.
@@ -118,6 +137,11 @@ class PrbOfdmaParams:
     #: The timing of the radio interface of Release 17 the interface declares under ``ntn_timing``,
     #: or ``None`` when it declares none (ADR-0015, "The timing of the radio interface").
     timing: TimingParams | None = None
+    ofdma_mode: Literal["tdma_legacy", "subband_concurrent"] = "tdma_legacy"
+    harq_combining: Literal["none", "chase", "ir"] = "none"
+    max_queue_packets: int | None = None
+    eesm_beta_profile: Literal["legacy_unity", "nr_3gpp"] = "legacy_unity"
+    use_nr_mcs_table: bool = False
 
     def __post_init__(self) -> None:
         _checked(self.slot_duration_s, "slot_duration_s", at_least=PRB_MIN_SLOT_S)
@@ -174,6 +198,10 @@ class UlGrantParams:
     scheduler: str = UL_GRANT_SCHEDULER
     max_tx_attempts: int = MAX_TX_ATTEMPTS
     slot_offset_s: float = 0.0
+    harq_combining: Literal["none", "chase", "ir"] = "none"
+    max_queue_packets: int | None = None
+    eesm_beta_profile: Literal["legacy_unity", "nr_3gpp"] = "legacy_unity"
+    use_nr_mcs_table: bool = False
 
     def __post_init__(self) -> None:
         _checked(self.slot_duration_s, "slot_duration_s", at_least=PRB_MIN_SLOT_S)
@@ -217,7 +245,9 @@ class TxOnlyParams:
 
 @dataclass(frozen=True)
 class FreeSpacePropagation:
-    """``prop.free_space.v1``: Friis loss, no parameters."""
+    """``prop.free_space.v1``: Friis loss, optional ACIR."""
+
+    acir_db: float | None = None
 
     def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
         return physics.free_space_path_loss_db(distance_m, frequency_hz)
@@ -230,6 +260,7 @@ class LogDistancePropagation:
     exponent: float = 3.0
     reference_distance_m: float = 1.0
     reference_loss_db: float | None = None
+    acir_db: float | None = None
 
     def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
         return physics.log_distance_path_loss_db(
@@ -255,6 +286,7 @@ class DopplerFastFadingPropagation:
     reference_loss_db: float | None = None
     k_factor_db: float = 6.0
     coherence_scale: float = 1.0
+    acir_db: float | None = None
 
     def __post_init__(self) -> None:
         # JSON Schema counts NaN and infinity as numbers, so a range in the schema is not enough:
@@ -334,6 +366,9 @@ class NtnPropagation:
     terrestrial_exponent: float = 3.0
     terrestrial_reference_distance_m: float = 1.0
     terrestrial_reference_loss_db: float | None = None
+    acir_db: float | None = None
+    handover_interruption_s: float = 0.0
+    forward_uplink_interference: bool = False
 
     def __post_init__(self) -> None:
         if self.environment not in NTN_ENVIRONMENTS:
@@ -408,6 +443,10 @@ class NtnRainParams:
             polarization_tilt_deg=self.polarization_tilt_deg,
         )
 
+    def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
+        """Free-space baseline; slant-path rain attenuation is added per link geometry."""
+        return physics.free_space_path_loss_db(distance_m, frequency_hz)
+
 
 @dataclass(frozen=True)
 class TerrainDemParams:
@@ -454,6 +493,10 @@ class TerrainDemParams:
             k_factor=self.k_factor,
         )
 
+    def path_loss_db(self, distance_m: npt.ArrayLike, frequency_hz: npt.ArrayLike) -> Any:
+        """Free-space baseline; ITU-R P.526 knife-edge diffraction is added per link geometry."""
+        return physics.free_space_path_loss_db(distance_m, frequency_hz)
+
 
 PropagationModel = (
     FreeSpacePropagation
@@ -461,6 +504,8 @@ PropagationModel = (
     | PassthroughPropagation
     | DopplerFastFadingPropagation
     | NtnPropagation
+    | NtnRainParams
+    | TerrainDemParams
 )
 
 
@@ -669,9 +714,23 @@ class OrbitMobility:
     satellite_index: int
     latitude_deg: float
     longitude_deg: float
+    orbit_model: Literal["circular", "j2"] = "circular"
+    ephemeris_state: Callable[[float], SatelliteState | None] | None = None
+
+    @property
+    def has_custom_state(self) -> bool:
+        return self.orbit_model != "circular" or self.ephemeris_state is not None
 
     def state_at(self, sim_time_s: float) -> SatelliteState:
         """The satellite in the frame fixed to the Earth at ``sim_time_s``."""
+        if self.ephemeris_state is not None:
+            sampled = self.ephemeris_state(sim_time_s)
+            if sampled is not None:
+                return sampled
+        if self.orbit_model == "j2":
+            return j2_satellite_state(
+                self.shell, self.plane_index, self.satellite_index, sim_time_s
+            )
         return satellite_state(self.shell, self.plane_index, self.satellite_index, sim_time_s)
 
     def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
@@ -689,7 +748,151 @@ class OrbitMobility:
         return np.array([velocity @ east, velocity @ north, velocity @ up], dtype=np.float64)
 
 
-MobilityModel = StaticMobility | LinearMobility | WaypointMobility | OrbitMobility
+@dataclass(frozen=True)
+class TrajectoryMobility:
+    """``mob.trajectory_trace.v1``: node positions & attitudes interpolated from a trace asset."""
+
+    asset_id: str | None = None
+    relative_to_origin: bool = False
+    sampler: (
+        Callable[[float], tuple[NDArrayF, NDArrayF, tuple[float, float, float] | None] | None]
+        | None
+    ) = None
+
+    def with_sampler(
+        self,
+        sampler: Callable[
+            [float], tuple[NDArrayF, NDArrayF, tuple[float, float, float] | None] | None
+        ],
+    ) -> TrajectoryMobility:
+        return TrajectoryMobility(
+            asset_id=self.asset_id,
+            relative_to_origin=self.relative_to_origin,
+            sampler=sampler,
+        )
+
+    def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        if self.sampler is None:
+            return origin_m.copy()
+        found = self.sampler(sim_time_s)
+        if found is None:
+            return origin_m.copy()
+        pos = found[0]
+        return origin_m + pos if self.relative_to_origin else pos
+
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        del origin_m
+        if self.sampler is None:
+            return np.zeros(3, dtype=np.float64)
+        found = self.sampler(sim_time_s)
+        if found is None:
+            return np.zeros(3, dtype=np.float64)
+        return found[1]
+
+    def attitude_at(self, sim_time_s: float) -> tuple[float, float, float] | None:
+        if self.sampler is None:
+            return None
+        found = self.sampler(sim_time_s)
+        return None if found is None else found[2]
+
+
+@dataclass(frozen=True)
+class RandomWaypointMobility:
+    """``mob.random_waypoint.v1``: deterministic Random Waypoint roaming over a 2D box."""
+
+    bounds_m: tuple[float, float, float, float] = (-100.0, 100.0, -100.0, 100.0)
+    min_speed_mps: float = 0.5
+    max_speed_mps: float = 2.0
+    pause_s: float = 1.0
+    relative_to_origin: bool = False
+    _times: NDArrayF | None = None
+    _positions: NDArrayF | None = None
+
+    def __post_init__(self) -> None:
+        min_x, max_x, min_y, max_y = self.bounds_m
+        if min_x > max_x or min_y > max_y:
+            raise _refusal("bounds_m", self.bounds_m, "must have min_x <= max_x and min_y <= max_y")
+        _checked(self.min_speed_mps, "min_speed_mps", above=0.0)
+        _checked(self.max_speed_mps, "max_speed_mps", at_least=self.min_speed_mps)
+        _checked(self.pause_s, "pause_s", at_least=0.0)
+
+    def bind_rng(
+        self, draw: Callable[[], float], origin_m: NDArrayF, horizon_s: float
+    ) -> RandomWaypointMobility:
+        min_x, max_x, min_y, max_y = self.bounds_m
+        if self.relative_to_origin:
+            min_x += float(origin_m[0])
+            max_x += float(origin_m[0])
+            min_y += float(origin_m[1])
+            max_y += float(origin_m[1])
+        z0 = float(origin_m[2])
+        times: list[float] = [0.0]
+        pts: list[tuple[float, float, float]] = [(float(origin_m[0]), float(origin_m[1]), z0)]
+        cursor = 0.0
+        target_end = max(float(horizon_s), 1.0) + 1.0
+        max_legs = 50_000
+        legs = 0
+        while cursor < target_end and legs < max_legs:
+            legs += 1
+            if self.pause_s > 0.0:
+                cursor += self.pause_s
+                times.append(cursor)
+                pts.append(pts[-1])
+            nx = min_x + draw() * (max_x - min_x)
+            ny = min_y + draw() * (max_y - min_y)
+            speed = self.min_speed_mps + draw() * (self.max_speed_mps - self.min_speed_mps)
+            dist = math.hypot(nx - pts[-1][0], ny - pts[-1][1])
+            dt = dist / max(speed, 1e-9)
+            if dt <= 1e-9:
+                dt = 0.1
+            cursor += dt
+            times.append(cursor)
+            pts.append((nx, ny, z0))
+        return RandomWaypointMobility(
+            bounds_m=self.bounds_m,
+            min_speed_mps=self.min_speed_mps,
+            max_speed_mps=self.max_speed_mps,
+            pause_s=self.pause_s,
+            relative_to_origin=self.relative_to_origin,
+            _times=np.asarray(times, dtype=np.float64),
+            _positions=np.asarray(pts, dtype=np.float64),
+        )
+
+    def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        pos, _ = self._at(origin_m, sim_time_s)
+        return pos
+
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        _, vel = self._at(origin_m, sim_time_s)
+        return vel
+
+    def _at(self, origin_m: NDArrayF, sim_time_s: float) -> tuple[NDArrayF, NDArrayF]:
+        zeros = np.zeros(3, dtype=np.float64)
+        if self._times is None or self._positions is None or self._times.size <= 1:
+            return origin_m.copy(), zeros
+        if sim_time_s <= float(self._times[0]):
+            return self._positions[0].copy(), zeros
+        if sim_time_s >= float(self._times[-1]):
+            return self._positions[-1].copy(), zeros
+        right = int(np.searchsorted(self._times, sim_time_s, side="right"))
+        left = max(0, right - 1)
+        right = min(self._times.size - 1, right)
+        dt = float(self._times[right] - self._times[left])
+        p0, p1 = self._positions[left], self._positions[right]
+        if dt <= 0.0:
+            return p0.copy(), zeros
+        frac = (sim_time_s - float(self._times[left])) / dt
+        return p0 + frac * (p1 - p0), (p1 - p0) / dt
+
+
+MobilityModel = (
+    StaticMobility
+    | LinearMobility
+    | WaypointMobility
+    | OrbitMobility
+    | TrajectoryMobility
+    | RandomWaypointMobility
+)
 
 
 # --- Traffic -------------------------------------------------------------------
@@ -716,7 +919,60 @@ class PoissonTraffic:
         return float(-np.log(1.0 - draw()) / self.rate_pps)
 
 
-TrafficModel = CbrTraffic | PoissonTraffic
+@dataclass(frozen=True)
+class OnOffTraffic:
+    """``traffic.on_off.v1``: alternating ON burst and OFF silent periods."""
+
+    rate_pps: float = 10.0
+    on_duration_s: float = 1.0
+    off_duration_s: float = 1.0
+    distribution: Literal["exponential", "deterministic"] = "exponential"
+
+    def __post_init__(self) -> None:
+        _checked(self.rate_pps, "rate_pps", above=0.0)
+        _checked(self.on_duration_s, "on_duration_s", above=0.0)
+        _checked(self.off_duration_s, "off_duration_s", at_least=0.0)
+        if self.distribution not in ("exponential", "deterministic"):
+            raise _refusal(
+                "distribution", self.distribution, "must be 'exponential' or 'deterministic'"
+            )
+
+    def _draw_duration(self, mean_s: float, draw: Callable[[], float]) -> float:
+        if mean_s <= 0.0:
+            return 0.0
+        if self.distribution == "deterministic":
+            return mean_s
+        u = min(max(draw(), 0.0), 1.0 - 1e-15)
+        return -mean_s * math.log(1.0 - u)
+
+    def build_schedule(
+        self, draw: Callable[[], float], start_s: float, stop_s: float
+    ) -> tuple[float, ...]:
+        if start_s >= stop_s:
+            return ()
+        dt = 1.0 / self.rate_pps
+        arrivals: list[float] = []
+        cursor = float(start_s)
+        max_packets = 500_000
+        while cursor < stop_s and len(arrivals) < max_packets:
+            on_dur = self._draw_duration(self.on_duration_s, draw)
+            burst_end = round(min(cursor + on_dur, stop_s), 9)
+            step = 0
+            while len(arrivals) < max_packets:
+                pkt_t = round(cursor + step * dt, 9)
+                if pkt_t >= burst_end:
+                    break
+                arrivals.append(pkt_t)
+                step += 1
+            off_dur = self._draw_duration(self.off_duration_s, draw)
+            next_cursor = round(cursor + on_dur + off_dur, 9)
+            if next_cursor <= cursor:
+                next_cursor = round(cursor + dt, 9)
+            cursor = next_cursor
+        return tuple(arrivals)
+
+
+TrafficModel = CbrTraffic | PoissonTraffic | OnOffTraffic
 
 
 # --- Jammer waveforms ------------------------------------------------------------
@@ -738,8 +994,6 @@ class PulsedWaveform:
     def on_duration_s(self) -> float:
         return self.pulse_period_s * self.duty_cycle
 
-
-JammerWaveform = BarrageWaveform | PulsedWaveform
 
 #: What each profile of ``interf.ew_profile.v1`` reads, by name: the parameters a model slot has
 #: to give for that profile.
@@ -869,6 +1123,9 @@ class EwProfileParams:
         )
 
 
+JammerWaveform = BarrageWaveform | PulsedWaveform | EwProfileParams
+
+
 # --- Faults --------------------------------------------------------------------
 
 
@@ -888,8 +1145,8 @@ class OutageWindow:
 #: Model slots the engine resolves itself; any other slot is a Materialized Plugin whose
 #: ``DISCRETE_EVENT_STREAM`` drives it (traffic packets, jammer windows, fault windows).
 OUTAGE_PRIMITIVE_IDS = frozenset({"fault.node_outage.v1", "fault.link_outage.v1"})
-WAVEFORM_PRIMITIVE_IDS = frozenset({"jammer.barrage.v1", "jammer.pulsed.v1"})
-TRAFFIC_PRIMITIVE_IDS = frozenset({"traffic.cbr.v1", "traffic.poisson.v1"})
+WAVEFORM_PRIMITIVE_IDS = frozenset({"jammer.barrage.v1", "jammer.pulsed.v1", EW_PROFILE_PRIMITIVE})
+TRAFFIC_PRIMITIVE_IDS = frozenset({"traffic.cbr.v1", "traffic.poisson.v1", ON_OFF_TRAFFIC})
 
 
 def _checked(
@@ -994,12 +1251,17 @@ def build_propagation(ref: ModelSpecRef) -> PropagationModel:
     _require(ref, PrimitiveCategory.CHANNEL)
     params = ref.params
     if ref.type == "prop.free_space.v1":
-        return FreeSpacePropagation()
+        acir = params.get("acir_db")
+        return FreeSpacePropagation(
+            acir_db=None if acir is None else _checked_parameter(params, "acir_db", at_least=0.0)
+        )
     if ref.type == "prop.log_distance.v1":
+        acir = params.get("acir_db")
         return LogDistancePropagation(
             exponent=_number(params, "exponent", 3.0),
             reference_distance_m=_number(params, "reference_distance_m", 1.0),
             reference_loss_db=_optional_number(params, "reference_loss_db"),
+            acir_db=None if acir is None else _checked_parameter(params, "acir_db", at_least=0.0),
         )
     if ref.type == "prop.passthrough.v1":
         exponent = _optional_number(params, "interference_coupling_exponent")
@@ -1017,6 +1279,7 @@ def build_propagation(ref: ModelSpecRef) -> PropagationModel:
         return PassthroughPropagation(coupling=coupling)
     if ref.type == "prop.doppler_fast_fading.v1":
         reference_loss = params.get("reference_loss_db")
+        acir = params.get("acir_db")
         return DopplerFastFadingPropagation(
             exponent=_checked_parameter(
                 params, "exponent", DEFAULT_FADING_EXPONENT, at_least=1.0, at_most=6.0
@@ -1027,12 +1290,17 @@ def build_propagation(ref: ModelSpecRef) -> PropagationModel:
             ),
             k_factor_db=_checked_parameter(params, "k_factor_db", 6.0),
             coherence_scale=_checked_parameter(params, "coherence_scale", 1.0, above=0.0),
+            acir_db=None if acir is None else _checked_parameter(params, "acir_db", at_least=0.0),
         )
     if ref.type == NTN_PROPAGATION:
         scintillation = params.get("scintillation", False)
         if not isinstance(scintillation, bool):
             raise _refusal("scintillation", scintillation, "must be true or false")
+        fwd_ul = params.get("forward_uplink_interference", False)
+        if not isinstance(fwd_ul, bool):
+            raise _refusal("forward_uplink_interference", fwd_ul, "must be true or false")
         reference_loss = params.get("terrestrial_reference_loss_db")
+        acir = params.get("acir_db")
         return NtnPropagation(
             environment=str(params.get("environment", NTN_DEFAULT_ENVIRONMENT)),
             rain_rate_mm_h=_checked_parameter(params, "rain_rate_mm_h", 0.0, at_least=0.0),
@@ -1048,23 +1316,16 @@ def build_propagation(ref: ModelSpecRef) -> PropagationModel:
                 if reference_loss is None
                 else _checked_parameter(params, "terrestrial_reference_loss_db")
             ),
+            acir_db=None if acir is None else _checked_parameter(params, "acir_db", at_least=0.0),
+            handover_interruption_s=_checked_parameter(
+                params, "handover_interruption_s", 0.0, at_least=0.0
+            ),
+            forward_uplink_interference=fwd_ul,
         )
     if ref.type == NTN_RAIN_PRIMITIVE:
-        raise _read_elsewhere(
-            ref,
-            PrimitiveCategory.CHANNEL,
-            slot="the channel of a link",
-            what="carries the parameters of the rain on a slant path",
-            builder="build_ntn_rain",
-        )
+        return build_ntn_rain(ref)
     if ref.type == TERRAIN_DEM_PRIMITIVE:
-        raise _read_elsewhere(
-            ref,
-            PrimitiveCategory.CHANNEL,
-            slot="the channel of a link",
-            what="carries a digital elevation model and how a line of sight is read over it",
-            builder="build_terrain_dem",
-        )
+        return build_terrain_dem(ref)
     raise _unknown(ref, PrimitiveCategory.CHANNEL)
 
 
@@ -1180,6 +1441,41 @@ def build_mobility(ref: ModelSpecRef) -> MobilityModel:
             closed_loop=bool(params.get("closed_loop", False)),
             dwell_s=_checked_parameter(params, "dwell_s", 0.0, at_least=0.0),
         )
+    if ref.type == TRAJECTORY_MOBILITY:
+        params = ref.params
+        raw_asset = params.get("asset_id")
+        if raw_asset is not None and (not isinstance(raw_asset, str) or not raw_asset.strip()):
+            raise _refusal("asset_id", raw_asset, "must be a non-empty string or null")
+        rel = params.get("relative_to_origin", False)
+        if not isinstance(rel, bool):
+            raise _refusal("relative_to_origin", rel, "must be true or false")
+        return TrajectoryMobility(asset_id=raw_asset, relative_to_origin=rel)
+    if ref.type == RANDOM_WAYPOINT_MOBILITY:
+        params = ref.params
+        raw_bounds = params.get("bounds_m")
+        bounds = (-100.0, 100.0, -100.0, 100.0)
+        if raw_bounds is not None:
+            if not isinstance(raw_bounds, (list, tuple)) or len(raw_bounds) != 4:
+                raise _refusal("bounds_m", raw_bounds, "must be [min_x, max_x, min_y, max_y]")
+            bounds = (
+                _checked(raw_bounds[0], "bounds_m"),
+                _checked(raw_bounds[1], "bounds_m"),
+                _checked(raw_bounds[2], "bounds_m"),
+                _checked(raw_bounds[3], "bounds_m"),
+            )
+        min_spd = _checked_parameter(params, "min_speed_mps", 0.5, above=0.0)
+        max_spd = _checked_parameter(params, "max_speed_mps", max(2.0, min_spd), at_least=min_spd)
+        pause_s = _checked_parameter(params, "pause_s", 1.0, at_least=0.0)
+        rel = params.get("relative_to_origin", False)
+        if not isinstance(rel, bool):
+            raise _refusal("relative_to_origin", rel, "must be true or false")
+        return RandomWaypointMobility(
+            bounds_m=bounds,
+            min_speed_mps=min_spd,
+            max_speed_mps=max_spd,
+            pause_s=pause_s,
+            relative_to_origin=rel,
+        )
     if ref.type == ORBIT_MOBILITY:
         raise CapabilityMismatchError(
             f"'{ORBIT_MOBILITY}' is the mobility of a Satellite Node, which the engine builds for"
@@ -1207,6 +1503,19 @@ def build_mac(
             details={"model_type": ref.type, "parameter": NTN_TIMING},
         )
     timing = parse_timing(params)
+    harq_raw = str(params.get("harq_combining", "none"))
+    if harq_raw not in ("none", "chase", "ir"):
+        raise _refusal("harq_combining", harq_raw, "must be 'none', 'chase' or 'ir'")
+    harq_combining: Literal["none", "chase", "ir"] = harq_raw  # type: ignore[assignment]
+    max_q_raw = params.get("max_queue_packets")
+    max_queue_packets = (
+        None if max_q_raw is None else _checked_count(params, "max_queue_packets", 1, at_least=1)
+    )
+    beta_raw = str(params.get("eesm_beta_profile", "legacy_unity"))
+    if beta_raw not in ("legacy_unity", "nr_3gpp"):
+        raise _refusal("eesm_beta_profile", beta_raw, "must be 'legacy_unity' or 'nr_3gpp'")
+    eesm_beta_profile: Literal["legacy_unity", "nr_3gpp"] = beta_raw  # type: ignore[assignment]
+    use_nr_mcs_table = bool(params.get("use_nr_mcs_table", False))
     if ref.type == "mac.tdma.v1":
         tx_slots = params.get("tx_slots")
         return TdmaParams(
@@ -1215,6 +1524,10 @@ def build_mac(
             tx_slots=None if tx_slots is None else tuple(sorted(int(slot) for slot in tx_slots)),
             max_tx_attempts=_integer(params, "max_tx_attempts", MAX_TX_ATTEMPTS),
             timing=timing,
+            harq_combining=harq_combining,
+            max_queue_packets=max_queue_packets,
+            eesm_beta_profile=eesm_beta_profile,
+            use_nr_mcs_table=use_nr_mcs_table,
         )
     if ref.type == "mac.csma.v1":
         return CsmaParams(
@@ -1226,6 +1539,12 @@ def build_mac(
                 params, "cca_threshold_i_over_n_db", CSMA_CCA_I_OVER_N_DB
             ),
             max_tx_attempts=_integer(params, "max_tx_attempts", MAX_TX_ATTEMPTS),
+            enable_beb=bool(params.get("enable_beb", False)),
+            cw_max_slots=_checked_count(params, "cw_max_slots", 1024, at_least=1),
+            harq_combining=harq_combining,
+            max_queue_packets=max_queue_packets,
+            eesm_beta_profile=eesm_beta_profile,
+            use_nr_mcs_table=use_nr_mcs_table,
         )
     if ref.type == "mac.tx_only.v1":
         return TxOnlyParams()
@@ -1237,6 +1556,10 @@ def build_mac(
                 f" with {', '.join(PRB_SCHEDULERS)}",
                 details={"scheduler": str(scheduler), "known_schedulers": list(PRB_SCHEDULERS)},
             )
+        ofdma_raw = str(params.get("ofdma_mode", "tdma_legacy"))
+        if ofdma_raw not in ("tdma_legacy", "subband_concurrent"):
+            raise _refusal("ofdma_mode", ofdma_raw, "must be 'tdma_legacy' or 'subband_concurrent'")
+        ofdma_mode: Literal["tdma_legacy", "subband_concurrent"] = ofdma_raw  # type: ignore[assignment]
         return PrbOfdmaParams(
             slot_duration_s=_checked_parameter(
                 params, "slot_duration_s", PRB_SLOT_S, at_least=PRB_MIN_SLOT_S
@@ -1246,6 +1569,11 @@ def build_mac(
             priority_node_ids=tuple(str(node) for node in params.get("priority_node_ids", ())),
             max_tx_attempts=_checked_count(params, "max_tx_attempts", MAX_TX_ATTEMPTS, at_least=1),
             timing=timing,
+            ofdma_mode=ofdma_mode,
+            harq_combining=harq_combining,
+            max_queue_packets=max_queue_packets,
+            eesm_beta_profile=eesm_beta_profile,
+            use_nr_mcs_table=use_nr_mcs_table,
         )
     if ref.type == UL_GRANT_MAC:
         scheduler = params.get("scheduler", UL_GRANT_SCHEDULER)
@@ -1266,12 +1594,30 @@ def build_mac(
             scheduler=str(scheduler),
             max_tx_attempts=_checked_count(params, "max_tx_attempts", MAX_TX_ATTEMPTS, at_least=1),
             slot_offset_s=_checked_parameter(params, "slot_offset_s", 0.0, at_least=0.0),
+            harq_combining=harq_combining,
+            max_queue_packets=max_queue_packets,
+            eesm_beta_profile=eesm_beta_profile,
+            use_nr_mcs_table=use_nr_mcs_table,
         )
     raise _unknown(ref, PrimitiveCategory.MAC)
 
 
 def build_traffic(ref: ModelSpecRef) -> TrafficModel:
     _require(ref, PrimitiveCategory.TRAFFIC)
+    if ref.type == ON_OFF_TRAFFIC:
+        params = ref.params
+        dist_raw = params.get("distribution", "exponential")
+        if dist_raw not in ("exponential", "deterministic"):
+            raise _refusal("distribution", dist_raw, "must be 'exponential' or 'deterministic'")
+        dist: Literal["exponential", "deterministic"] = (
+            "deterministic" if dist_raw == "deterministic" else "exponential"
+        )
+        return OnOffTraffic(
+            rate_pps=_checked_parameter(params, "rate_pps", 10.0, above=0.0),
+            on_duration_s=_checked_parameter(params, "on_duration_s", 1.0, above=0.0),
+            off_duration_s=_checked_parameter(params, "off_duration_s", 1.0, at_least=0.0),
+            distribution=dist,
+        )
     rate = float(ref.params["rate_pps"])
     if ref.type == "traffic.cbr.v1":
         return CbrTraffic(rate)
@@ -1290,13 +1636,7 @@ def build_waveform(ref: ModelSpecRef) -> JammerWaveform:
             duty_cycle=float(ref.params["duty_cycle"]),
         )
     if ref.type == EW_PROFILE_PRIMITIVE:
-        raise _read_elsewhere(
-            ref,
-            PrimitiveCategory.JAMMER,
-            slot="the waveform of a jammer",
-            what="says how a jammer fills its band",
-            builder="build_ew_profile",
-        )
+        return build_ew_profile(ref)
     raise _unknown(ref, PrimitiveCategory.JAMMER)
 
 

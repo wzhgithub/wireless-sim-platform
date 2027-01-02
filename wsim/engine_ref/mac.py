@@ -25,13 +25,15 @@ A scenario on the ground has no delay: a signal arrives as it is sent, and nothi
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from wsim.contracts import FailureReasonCode
 from wsim.engine_ref import interference, knob_runtime, ntn_timing, prb, traffic
 from wsim.engine_ref.adjudication import ChainVerdict
 from wsim.engine_ref.ntn_link import RadioLeg, is_satellite
-from wsim.engine_ref.primitives import CsmaParams, TdmaParams
+from wsim.engine_ref.primitives import CsmaParams, PrbOfdmaParams, TdmaParams, UlGrantParams
 from wsim.engine_ref.world import (
     PRIORITY_COMPLETION,
     PRIORITY_SIGNAL,
@@ -90,13 +92,23 @@ def on_csma_attempt(world: SimulationWorld, interface: InterfaceRuntime) -> None
     params = interface.mac
     assert isinstance(params, CsmaParams)
     if interference.channel_busy(world, interface):
-        # The medium stays busy: wait longer each time, up to the MAC's maximum backoff.
-        wait_s = min(max(interface.busy_wait_s, params.slot_s) * 2.0, params.max_backoff_s)
+        if params.enable_beb and interface.rng is not None:
+            cw = min(
+                params.contention_window_slots * (2**interface.backoff_stage), params.cw_max_slots
+            )
+            interface.backoff_stage = min(interface.backoff_stage + 1, 10)
+            slots = int(interface.rng.random() * cw) + 1
+            wait_s = min(slots * params.slot_s, params.max_backoff_s)
+        else:
+            # The medium stays busy: wait longer each time, up to the MAC's maximum backoff.
+            wait_s = min(max(interface.busy_wait_s, params.slot_s) * 2.0, params.max_backoff_s)
         interface.busy_wait_s = wait_s
         world.schedule(world.now + wait_s, PRIORITY_START, "csma_attempt", interface)
         interface.opportunity_pending = True
         return
     interface.busy_wait_s = 0.0
+    if params.enable_beb:
+        interface.backoff_stage = 0
     drain_queue(world, interface)
     traffic.schedule_next(world, interface)
 
@@ -147,6 +159,11 @@ def pre_tx_failure(
     """The MAC/topology condition that forbids transmitting ``packet`` now, if any."""
     if not interface.node.in_service:
         return FailureReasonCode.NODE_FAILED
+    if (
+        interface.node.handover_resume_s > 0.0
+        and world.now < interface.node.handover_resume_s - 1e-12
+    ):
+        return FailureReasonCode.LINK_OUTAGE
     link = packet.link
     if link is not None and link.outage:
         return FailureReasonCode.LINK_OUTAGE
@@ -214,7 +231,13 @@ def departure_of(
 
 
 def start_data_tx(
-    world: SimulationWorld, interface: InterfaceRuntime, packet: QueuedPacket
+    world: SimulationWorld,
+    interface: InterfaceRuntime,
+    packet: QueuedPacket,
+    *,
+    subband_center_hz: float | None = None,
+    subband_bandwidth_hz: float | None = None,
+    concurrent: bool = False,
 ) -> bool:
     """Put ``packet`` on the air from ``interface`` towards the next hop of its ``Logical Link``.
 
@@ -233,38 +256,65 @@ def start_data_tx(
     destination = departure.destination
     mcs = interface.mcs_override if interface.mcs_override is not None else packet.mcs
     timing = None
-    if interface.timing is not None and departure.legs is not None:
-        # The transmission goes over a Transparent Payload under the timing of Release 17: a HARQ
-        # process carries it from the slot of the interface's own frame it is sent in.
-        route = ntn_timing.route_of(world, departure.legs, uplink=_leaves_on_a_service_link(packet))
-        interface.timing.route = route
-        timing = ntn_timing.timing_of_departure(
-            world,
-            interface,
-            route,
-            ntn_timing.slot_index_at(world, interface, world.now),
-            world.now,
-        )
-        try:
-            process = ntn_timing.take_process(interface, packet)
-        except AssertionError:
-            # No process can carry it after all: it waits, as one whose slot has not come.
-            traffic.enqueue(world, interface.node, packet, admitted=False)
-            return False
-        if process.index in interface.timing.declaration.feedback_disabled:
-            timing = replace(timing, feedback_off=True)
+    if interface.timing is not None:
+        route: ntn_timing.TimingRoute | None = None
+        if departure.legs is not None:
+            route = ntn_timing.route_of(
+                world, departure.legs, uplink=_leaves_on_a_service_link(packet)
+            )
+        elif destination.node.regenerative_payload or interface.node.regenerative_payload:
+            # Opt-in Release 17 timing over a Regenerative Payload single service hop:
+            # RTT = 2 * service_delay_s (gateway_id == satellite_id signals zero feeder leg).
+            uplink = _leaves_on_a_service_link(packet)
+            sat_id = (
+                destination.node.node_id
+                if destination.node.regenerative_payload
+                else interface.node.node_id
+            )
+            term_id = (
+                interface.node.node_id
+                if destination.node.regenerative_payload
+                else destination.node.node_id
+            )
+            route = ntn_timing.TimingRoute(uplink, sat_id, term_id, sat_id)
+        if route is not None:
+            interface.timing.route = route
+            timing = ntn_timing.timing_of_departure(
+                world,
+                interface,
+                route,
+                ntn_timing.slot_index_at(world, interface, world.now),
+                world.now,
+            )
+            try:
+                process = ntn_timing.take_process(interface, packet)
+            except AssertionError:
+                # No process can carry it after all: it waits, as one whose slot has not come.
+                traffic.enqueue(world, interface.node, packet, admitted=False)
+                return False
+            if process.index in interface.timing.declaration.feedback_disabled:
+                timing = replace(timing, feedback_off=True)
+    effective_bw = (
+        subband_bandwidth_hz if subband_bandwidth_hz is not None else interface.bandwidth_hz
+    )
+    phy_for_tx = destination.chain._phy if destination.chain is not None else world.phy
     tx = Transmission(
         kind="data",
         src=interface,
         start_s=world.now,
-        end_s=world.now + world.phy.airtime_s(packet.size_bytes, mcs),
+        end_s=world.now + phy_for_tx.airtime_s(packet.size_bytes, mcs, bandwidth_hz=effective_bw),
         dst=destination,
         packet=packet,
         mcs=mcs,
         delay_s=departure.delay_s,
         timing=timing,
+        subband_center_hz=subband_center_hz,
+        subband_bandwidth_hz=subband_bandwidth_hz,
     )
-    interface.current_tx = tx
+    if concurrent:
+        interface.concurrent_txs.append(tx)
+    else:
+        interface.current_tx = tx
     world.active.append(tx)
     if not world.delays_propagation:
         # A half-duplex Radio Interface that is transmitting cannot receive at the same time.
@@ -305,7 +355,10 @@ def on_tx_end(world: SimulationWorld, tx: Transmission) -> None:
         return
     interface = tx.src
     interference.end_transmission(world, tx)
-    interface.current_tx = None
+    if tx in interface.concurrent_txs:
+        interface.concurrent_txs.remove(tx)
+    if interface.current_tx is tx:
+        interface.current_tx = None
     ntn_timing.note_transmission_end(interface, tx.end_s)
     if tx.kind == "data" and not world.delays_propagation:
         # Adjudicate with the state that applied while the packet was on the air: a Control Knob
@@ -379,6 +432,8 @@ def cut_transmission(world: SimulationWorld, tx: Transmission, reason: FailureRe
     tx.finished = True
     interference.end_transmission(world, tx)
     ntn_timing.note_transmission_end(interface, world.now)
+    if tx in interface.concurrent_txs:
+        interface.concurrent_txs.remove(tx)
     if interface.current_tx is tx:
         interface.current_tx = None
     if packet is None or reception is None:
@@ -438,6 +493,18 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
         if reception.wanted is not None
         else world.channel.wanted_channel(interface, destination, tx.start_s)
     )
+    if (
+        tx.subband_bandwidth_hz is not None
+        and tx.subband_bandwidth_hz < interface.bandwidth_hz
+        and wanted.rx_power_dbm is not None
+        and wanted.noise_dbm is not None
+    ):
+        bw_ratio_db = 10.0 * math.log10(tx.subband_bandwidth_hz / interface.bandwidth_hz)
+        wanted = replace(
+            wanted,
+            rx_power_dbm=wanted.rx_power_dbm + bw_ratio_db,
+            noise_dbm=wanted.noise_dbm + bw_ratio_db,
+        )
     interferers = [
         replace(
             interval,
@@ -447,13 +514,41 @@ def complete_data_tx(world: SimulationWorld, tx: Transmission) -> None:
         for interval in reception.interferers.values()
     ]
     lineage = packet.lineage
+    harq_mode: Literal["none", "chase", "ir"] = (
+        interface.mac.harq_combining
+        if isinstance(interface.mac, (TdmaParams, CsmaParams, PrbOfdmaParams, UlGrantParams))
+        else "none"
+    )
+    prior_linear, prior_attempts = (
+        destination.harq_buffer.get(lineage.flow_packet_id, (0.0, 0))
+        if harq_mode != "none"
+        else (0.0, 0)
+    )
     verdict = destination.chain.adjudicate(
         wanted,
         interferers,
         payload_bytes=packet.size_bytes,
         mcs=tx.mcs,
         crc_stream_key=f"crc/{lineage.transmission_id}/a{lineage.attempt_id}",
+        harq_combining=harq_mode,
+        harq_prior_sinr_linear=prior_linear,
+        harq_attempt=prior_attempts + 1,
+        bandwidth_hz=tx.subband_bandwidth_hz,
     )
+    if harq_mode != "none":
+        if verdict.delivered or lineage.attempt_id >= interface.max_tx_attempts:
+            destination.harq_buffer.pop(lineage.flow_packet_id, None)
+        elif verdict.effective_sinr_db is not None and math.isfinite(verdict.effective_sinr_db):
+            # Store accumulated linear SINR for soft combining on the next HARQ attempt.
+            destination.harq_buffer[lineage.flow_packet_id] = (
+                10.0 ** (verdict.effective_sinr_db / 10.0),
+                prior_attempts + 1,
+            )
+    if isinstance(interface.mac, CsmaParams) and interface.mac.enable_beb:
+        if verdict.delivered:
+            interface.backoff_stage = 0
+        else:
+            interface.backoff_stage = min(interface.backoff_stage + 1, 10)
     _observe(world, destination, verdict)
     ntn_timing.note_reception_end(destination, tx.arrival_end_s)
     prb.note_verdict(world, interface, destination, verdict)

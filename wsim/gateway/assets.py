@@ -42,7 +42,7 @@ from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
 
-from wsim.adapters import ADAPTERS_BY_KIND, adapter_for
+from wsim.adapters import ADAPTERS_BY_KIND
 from wsim.contracts import (
     BindingMap,
     DataAlignmentPolicy,
@@ -157,26 +157,15 @@ def assets_router(
 
 
 def _adapter(name: str) -> DataAdapterPlugin:
-    """The data adapter ``name`` names, from the same registry ``wsim ingest`` chooses from.
-
-    The platform's own adapters first (the registry :data:`wsim.cli.main.BUILTIN_ADAPTERS`
-    holds), then the adapter of a ``DataAssetKind`` the Digital Twin added, as an archive
-    curve, then the official plugins' registered data adapters. An unknown name is a 404
-    that lists what the gateway does know.
+    """The data adapter ``name`` names, from the canonical ``ADAPTERS_BY_KIND`` registry first,
+    then the official plugins' registered data adapters. An unknown name is a 404 that lists what
+    the gateway does know.
     """
-    # Imported here, not at module level: wsim.cli.main imports wsim.gateway, so importing
-    # it while this package is still loading would be a cycle.
-    from wsim.cli.main import BUILTIN_ADAPTERS
-
-    built_in = BUILTIN_ADAPTERS.get(name)
-    if built_in is not None:
-        return built_in()
-    if name in {kind.value for kind in ADAPTERS_BY_KIND}:
-        return adapter_for(name)
+    built_in = {kind.value: cls for kind, cls in ADAPTERS_BY_KIND.items()}
+    if name in built_in:
+        return built_in[name]()
     registered = official_plugins().data_adapters.get(name)
     if registered is None:
-        # An adapter can stand in two of the registries, as the ephemeris adapter does: it is
-        # named once, where the first registry that holds it comes.
         raise ResourceNotFoundError(
             f"unknown data adapter {name!r}",
             details={
@@ -184,8 +173,7 @@ def _adapter(name: str) -> DataAdapterPlugin:
                 "known": list(
                     dict.fromkeys(
                         (
-                            *BUILTIN_ADAPTERS,
-                            *sorted(kind.value for kind in ADAPTERS_BY_KIND),
+                            *built_in,
                             *sorted(official_plugins().data_adapters),
                         )
                     )

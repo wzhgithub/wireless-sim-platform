@@ -27,6 +27,43 @@
       "title": "GltfAssetRef",
       "type": "object"
     },
+    "InlineDemGrid": {
+      "additionalProperties": false,
+      "description": "Lightweight inline elevation grid for compact terrains or programmatic tests.",
+      "properties": {
+        "elevations_m": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "title": "Elevations M",
+          "type": "array"
+        },
+        "origin_x_m": {
+          "default": 0.0,
+          "title": "Origin X M",
+          "type": "number"
+        },
+        "origin_y_m": {
+          "default": 0.0,
+          "title": "Origin Y M",
+          "type": "number"
+        },
+        "step_m": {
+          "exclusiveMinimum": 0,
+          "title": "Step M",
+          "type": "number"
+        }
+      },
+      "required": [
+        "step_m",
+        "elevations_m"
+      ],
+      "title": "InlineDemGrid",
+      "type": "object"
+    },
     "PrecomputedFieldRef": {
       "additionalProperties": false,
       "description": "A field computed before a run and stored with a venue: a ray-traced field, or the record of\na measured walk.",
@@ -143,6 +180,57 @@
       "title": "SiteBoundaryConfig",
       "type": "object"
     },
+    "TerrainDemRef": {
+      "additionalProperties": false,
+      "description": "Content-addressed Digital Elevation Model grid stored beside a ``TwinVenue``.",
+      "properties": {
+        "artifact_sha256": {
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Artifact Sha256",
+          "type": "string"
+        },
+        "dem_id": {
+          "minLength": 1,
+          "title": "Dem Id",
+          "type": "string"
+        },
+        "origin_x_m": {
+          "default": 0.0,
+          "title": "Origin X M",
+          "type": "number"
+        },
+        "origin_y_m": {
+          "default": 0.0,
+          "title": "Origin Y M",
+          "type": "number"
+        },
+        "source_note": {
+          "default": "",
+          "title": "Source Note",
+          "type": "string"
+        },
+        "step_m": {
+          "default": 10.0,
+          "exclusiveMinimum": 0,
+          "title": "Step M",
+          "type": "number"
+        },
+        "uri": {
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dem_id",
+        "uri",
+        "artifact_sha256"
+      ],
+      "title": "TerrainDemRef",
+      "type": "object"
+    },
     "VenueCoordinateSystem": {
       "additionalProperties": false,
       "description": "The frame in which a venue's metres are read: a flat plane with the origin where the venue\nsays, and the picture drawn under the venue in the console's two-dimensional view.",
@@ -178,6 +266,31 @@
           "default": "",
           "title": "Origin Note",
           "type": "string"
+        },
+        "origin_wgs84": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Origin Wgs84"
         }
       },
       "title": "VenueCoordinateSystem",
@@ -665,6 +778,28 @@
     },
     "site_boundary": {
       "$ref": "#/$defs/SiteBoundaryConfig"
+    },
+    "terrain_dem": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InlineDemGrid"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "terrain_dem_ref": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TerrainDemRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "venue_id": {
       "minLength": 1,

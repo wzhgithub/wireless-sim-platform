@@ -71,11 +71,10 @@ class Written:
         self.gateway_mounts_on_the_cluster: dict[str, str] = {
             mount["name"]: mount["mountPath"] for mount in gateway["volumeMounts"]
         }
-        engine = object_named(objects, "Deployment", "wsim-engine")["spec"]["template"]["spec"]
-        self.engine_on_the_cluster: list[str] = engine["containers"][0]["args"]
-        self.engine_mount_on_the_cluster: str = engine["containers"][0]["volumeMounts"][0][
-            "mountPath"
-        ]
+        pod = gateway_pod(objects)
+        engine = next(c for c in pod["containers"] if c["name"] == "engine")
+        self.engine_on_the_cluster: list[str] = engine["args"]
+        self.engine_mount_on_the_cluster: str = engine["volumeMounts"][0]["mountPath"]
         compose = yaml.safe_load((rig.output / "compose.yaml").read_text(encoding="utf-8"))
         self.gateway_under_compose: dict[str, Any] = compose["services"]["gateway"]
         self.engine_under_compose: dict[str, Any] = compose["services"]["engine"]

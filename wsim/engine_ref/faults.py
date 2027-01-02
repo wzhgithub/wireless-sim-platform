@@ -27,6 +27,7 @@ from wsim.engine_ref.primitives import (
     OUTAGE_PRIMITIVE_IDS,
     WAVEFORM_PRIMITIVE_IDS,
     BarrageWaveform,
+    EwProfileParams,
     PulsedWaveform,
     build_outage_rule,
     build_waveform,
@@ -94,15 +95,21 @@ def build_jammers(world: SimulationWorld) -> None:
                     f" which schedules {pulses} pulses over the run (limit {MAX_PULSES})",
                     details={"jammer_id": jammer_id, "pulses": pulses},
                 )
-            for index in range(pulses):
-                pulse_start = runtime.start_s + index * waveform.pulse_period_s
-                world.schedule(pulse_start, PRIORITY_STATE, "jammer_edge", (runtime, True))
-                world.schedule(
-                    min(pulse_start + waveform.on_duration_s, runtime.stop_s),
-                    PRIORITY_STATE,
-                    "jammer_edge",
-                    (runtime, False),
-                )
+            if pulses > 0 and runtime.start_s < runtime.stop_s:
+                world.schedule(runtime.start_s, PRIORITY_STATE, "jammer_edge", (runtime, True))
+        elif isinstance(waveform, EwProfileParams) and scheduled:
+            if waveform.profile == "sweep" and runtime.start_s < runtime.stop_s:
+                low_hz, high_hz = waveform.band_at(runtime.start_s)
+                interface.center_freq_hz = 0.5 * (low_hz + high_hz)
+                world.schedule(runtime.start_s, PRIORITY_STATE, "jammer_edge", (runtime, True))
+                world.schedule(runtime.stop_s, PRIORITY_STATE, "jammer_edge", (runtime, False))
+                assert waveform.sweep_period_s is not None
+                step_s = max(waveform.sweep_period_s / 16.0, 1e-4)
+                first_step = runtime.start_s + step_s
+                if first_step < runtime.stop_s - 1e-12:
+                    world.schedule(first_step, PRIORITY_STATE, "ew_sweep_step", (runtime, step_s))
+            # Reactive and follower EW profiles activate on detected data transmissions via
+            # :func:`on_signal_detected` inside ``[start_s, stop_s)``.
         elif scheduled:
             world.schedule(runtime.start_s, PRIORITY_STATE, "jammer_edge", (runtime, True))
             world.schedule(runtime.stop_s, PRIORITY_STATE, "jammer_edge", (runtime, False))
@@ -158,8 +165,84 @@ def build_event_stream(world: SimulationWorld) -> None:
 def on_jammer_edge(world: SimulationWorld, payload: tuple[JammerRuntime, bool]) -> None:
     """A jammer's emission window or pulse opened (``True``) or closed."""
     jammer, on = payload
+    waveform = jammer.waveform
+    if (
+        not on
+        and isinstance(waveform, EwProfileParams)
+        and waveform.profile in {"reactive", "follower"}
+        and world.now < jammer.ew_active_until_s - 1e-9
+    ):
+        return
     jammer.window_open = on
     sync_jammer(world, jammer)
+    if on and isinstance(waveform, PulsedWaveform):
+        # Lazy self-rescheduling: enqueue only the falling edge of the current pulse and the
+        # rising edge of the next pulse, instead of pushing up to 2 * MAX_PULSES events upfront.
+        pulse_index = max(0, int(round((world.now - jammer.start_s) / waveform.pulse_period_s)))
+        pulse_start = jammer.start_s + pulse_index * waveform.pulse_period_s
+        off_time = min(pulse_start + waveform.on_duration_s, jammer.stop_s)
+        world.schedule(off_time, PRIORITY_STATE, "jammer_edge", (jammer, False))
+        next_start = jammer.start_s + (pulse_index + 1) * waveform.pulse_period_s
+        if next_start < jammer.stop_s - 1e-12:
+            world.schedule(next_start, PRIORITY_STATE, "jammer_edge", (jammer, True))
+
+
+def on_ew_sweep_step(world: SimulationWorld, payload: tuple[JammerRuntime, float]) -> None:
+    """Advance a ``sweep`` EW jammer's center frequency along its sawtooth sweep band."""
+    jammer, step_s = payload
+    waveform = jammer.waveform
+    if not isinstance(waveform, EwProfileParams) or waveform.profile != "sweep":
+        return
+    if world.now >= jammer.stop_s - 1e-12:
+        return
+    low_hz, high_hz = waveform.band_at(world.now)
+    jammer.interface.center_freq_hz = 0.5 * (low_hz + high_hz)
+    interference.refresh_coupling(world, (jammer.interface.target_id,))
+    interference.resync_receptions(world)
+    next_time = world.now + step_s
+    if next_time < jammer.stop_s - 1e-12:
+        world.schedule(next_time, PRIORITY_STATE, "ew_sweep_step", (jammer, step_s))
+
+
+def on_signal_detected(world: SimulationWorld, tx: Transmission) -> None:
+    """Notify reactive and follower EW jammers when a data transmission enters the air."""
+    if tx.is_jammer or not world.jammers:
+        return
+    for jammer in world.jammers:
+        waveform = jammer.waveform
+        if not isinstance(waveform, EwProfileParams):
+            continue
+        if not (jammer.start_s <= world.now < jammer.stop_s):
+            continue
+        if jammer.forced_enabled is False:
+            continue
+        if waveform.profile == "reactive":
+            assert waveform.dwell_s is not None
+            on_at = world.now + waveform.reaction_delay_s
+            if on_at >= jammer.stop_s:
+                continue
+            off_at = min(on_at + waveform.dwell_s, jammer.stop_s)
+            jammer.ew_active_until_s = max(jammer.ew_active_until_s, off_at)
+            if waveform.reaction_delay_s <= 0.0:
+                jammer.window_open = True
+                sync_jammer(world, jammer)
+            else:
+                world.schedule(on_at, PRIORITY_STATE, "jammer_edge", (jammer, True))
+            world.schedule(off_at, PRIORITY_STATE, "jammer_edge", (jammer, False))
+        elif waveform.profile == "follower":
+            detected_hz = (
+                tx.subband_center_hz if tx.subband_center_hz is not None else tx.src.center_freq_hz
+            )
+            low_hz, high_hz = waveform.band_about(detected_hz)
+            jammer.interface.center_freq_hz = 0.5 * (low_hz + high_hz)
+            interference.refresh_coupling(world, (jammer.interface.target_id,))
+            off_at = min(tx.end_s, jammer.stop_s)
+            jammer.ew_active_until_s = max(jammer.ew_active_until_s, off_at)
+            jammer.window_open = True
+            sync_jammer(world, jammer)
+            interference.resync_receptions(world)
+            if off_at > world.now:
+                world.schedule(off_at, PRIORITY_STATE, "jammer_edge", (jammer, False))
 
 
 def sync_jammer(world: SimulationWorld, jammer: JammerRuntime) -> None:

@@ -212,7 +212,7 @@ from wsim.contracts.errors import (
     TriggerPolicyViolationError,
     WsimError,
 )
-from wsim.contracts.models import EngineCapabilityManifest
+from wsim.contracts.models import EngineCapabilityManifest, GroundOrigin, OrbitSlot
 from wsim.engine_ref import reference_capability_manifest
 from wsim.engine_ref.adjudication import PhyConfig
 
@@ -220,12 +220,19 @@ MacMode = Literal["tdma", "ul_grant", "csma", "prb_ofdma"]
 
 SUPPORTED_MAC_MODES: tuple[MacMode, ...] = ("tdma", "ul_grant", "csma", "prb_ofdma")
 #: The roles a composed node has, as a declaration writes them.
-SUPPORTED_ROLES: tuple[str, ...] = ("gateway", "terminal", "jammer", "passive_monitor")
+SUPPORTED_ROLES: tuple[str, ...] = (
+    "gateway",
+    "terminal",
+    "relay",
+    "satellite",
+    "jammer",
+    "passive_monitor",
+)
 #: The roles of a ``Logical Link`` on the ground, as a declaration writes them.
 SUPPORTED_LINK_ROLES: tuple[str, ...] = ("access", "relay", "backup", "backbone")
 
-MAX_COMPOSED_NODES = 128
-MAX_COMPOSED_LINKS = 2048
+MAX_COMPOSED_NODES = 1024
+MAX_COMPOSED_LINKS = 16384
 MAX_COMPOSED_FLOWS = 512
 MAX_COMPOSED_JAMMERS = 64
 
@@ -294,6 +301,9 @@ _TOP_KEYS = (
     "title",
     "description",
     "version",
+    "deduplicate_profiles",
+    "constellation_ref",
+    "ground_origin",
 )
 _ENVIRONMENT_KEYS = (
     "path_loss_exponent",
@@ -301,6 +311,8 @@ _ENVIRONMENT_KEYS = (
     "reference_loss_db",
     "noise_figure_db",
     "ambient_psd_dbm_hz",
+    "propagation",
+    "fallback_propagation",
 )
 _NODE_KEYS = (
     "node_id",
@@ -309,7 +321,12 @@ _NODE_KEYS = (
     "terminal_type",
     "route_id",
     "speed_mps",
+    "mobility",
     "mac",
+    "antenna",
+    "propagation",
+    "interfaces",
+    "orbit",
     "center_freq_hz",
     "bandwidth_hz",
     "tx_power_dbm",
@@ -320,6 +337,19 @@ _NODE_KEYS = (
     "ul_scheduler",
     "slot_offset_s",
     "metadata",
+)
+_INTERFACE_KEYS = (
+    "interface_id",
+    "center_freq_hz",
+    "bandwidth_hz",
+    "tx_power_dbm",
+    "mac",
+    "antenna",
+    "propagation",
+    "noise_figure_db",
+    "total_prbs",
+    "ul_scheduler",
+    "slot_offset_s",
 )
 _LINK_KEYS = (
     "link_id",
@@ -336,6 +366,9 @@ _FLOW_KEYS = (
     "rate_pps",
     "packet_size_bytes",
     "model",
+    "on_duration_s",
+    "off_duration_s",
+    "distribution",
     "start_s",
     "end_s",
     "mcs",
@@ -347,6 +380,7 @@ _JAMMER_KEYS = (
     "waveform",
     "pulse_period_s",
     "duty_cycle",
+    "ew_profile",
     "start_s",
     "end_s",
 )
@@ -650,6 +684,19 @@ def _walkable(value: object) -> None:
 
 
 @dataclass(frozen=True)
+class _Interface:
+    interface_id: str
+    mode: str
+    params: dict[str, Any]
+    center_hz: float
+    bandwidth_hz: float
+    power_dbm: float
+    antenna: ModelSpecRef
+    noise_figure_db: float | None = None
+    propagation: ModelSpecRef | None = None
+
+
+@dataclass(frozen=True)
 class _Node:
     """One node as its entry declares it, read but not yet built."""
 
@@ -668,6 +715,9 @@ class _Node:
     noise_figure_db: float | None
     """The noise figure the node gives, or ``None`` where it leaves it to the environment."""
     metadata: dict[str, str]
+    interfaces: tuple[_Interface, ...] = ()
+    custom_mobility: ModelSpecRef | None = None
+    orbit: OrbitSlot | None = None
 
 
 @dataclass(frozen=True)
@@ -687,7 +737,8 @@ class _Flow:
     dst_node_id: str
     rate_pps: float
     packet_size_bytes: int
-    poisson: bool
+    model_type: str
+    model_params: dict[str, Any]
     start_s: float
     stop_s: float
     mcs: int
@@ -703,6 +754,7 @@ class _Jammer:
     duty_cycle: float | None
     start_s: float
     stop_s: float | None
+    ew_params: dict[str, Any] | None = None
 
 
 #: The keys of a node that stand for a parameter of its MAC, and the parameter each names.
@@ -712,10 +764,17 @@ _MAC_SHORTCUTS = {
     "slot_offset_s": "slot_offset_s",
 }
 #: The roles through which a node grants the uplink of a cell, and so names the slot of its MAC.
-_STATION_ROLES = (NodeRole.GATEWAY,)
+_STATION_ROLES = (NodeRole.GATEWAY, NodeRole.RELAY, NodeRole.SATELLITE)
 #: What a flow is carried by, as a declaration names it.
-_CBR, _POISSON = "traffic.cbr.v1", "traffic.poisson.v1"
-_FLOW_MODELS = {"cbr": _CBR, _CBR: _CBR, "poisson": _POISSON, _POISSON: _POISSON}
+_CBR, _POISSON, _ON_OFF = "traffic.cbr.v1", "traffic.poisson.v1", "traffic.on_off.v1"
+_FLOW_MODELS = {
+    "cbr": _CBR,
+    _CBR: _CBR,
+    "poisson": _POISSON,
+    _POISSON: _POISSON,
+    "on_off": _ON_OFF,
+    _ON_OFF: _ON_OFF,
+}
 
 
 def _model(primitive: str, **params: Any) -> ModelSpecRef:
@@ -751,17 +810,30 @@ def _registry() -> dict[tuple[str, str], PluginManifest]:
     return official_manifests()
 
 
-def _role(value: object, index: int) -> NodeRole:
+def _role(
+    value: object,
+    index: int,
+    *,
+    has_explicit_links: bool = False,
+    has_constellation: bool = False,
+) -> NodeRole:
     """``role`` of one node as a role a composed node can have, or a refusal."""
     at = _At("nodes", "role", index)
     if isinstance(value, str):
-        if value in ("relay", "satellite"):
-            why = (
-                "a relay has no place among the links a scene makes for itself"
-                if value == "relay"
-                else "a satellite needs a constellation, which a declaration does not carry"
+        if value == "relay" and not has_explicit_links:
+            raise _refused(
+                "unsupported_role",
+                f"{at} cannot be 'relay': a relay has no place among the links a scene makes for"
+                " itself; declare links explicitly",
+                **at.details(),
             )
-            raise _refused("unsupported_role", f"{at} cannot be {value!r}: {why}", **at.details())
+        if value == "satellite" and not has_constellation:
+            raise _refused(
+                "unsupported_role",
+                f"{at} cannot be 'satellite': a satellite needs a constellation, which this"
+                " declaration does not carry",
+                **at.details(),
+            )
         if value in SUPPORTED_ROLES:
             return NodeRole(value)
     raise _refused(
@@ -931,11 +1003,110 @@ def _mac(
     return mode, params
 
 
+def _antenna_spec(raw: object, at: _At, manifest: EngineCapabilityManifest) -> ModelSpecRef:
+    if raw is None:
+        return _model("ant.isotropic.v1")
+    if isinstance(raw, str):
+        prim = {"isotropic": "ant.isotropic.v1", "directional": "ant.directional.v1"}.get(raw, raw)
+        params: dict[str, Any] = {}
+    else:
+        mapped = _mapping(raw, at)
+        raw_type = _text(
+            mapped.get("type", "directional"), _At(at.section, f"{at.field}.type", at.index)
+        )
+        prim = {"isotropic": "ant.isotropic.v1", "directional": "ant.directional.v1"}.get(
+            raw_type, raw_type
+        )
+        raw_params = mapped.get("params")
+        if raw_params is not None:
+            params = copy.deepcopy(
+                dict(_mapping(raw_params, _At(at.section, f"{at.field}.params", at.index)))
+            )
+        else:
+            params = copy.deepcopy(
+                {k: v for k, v in mapped.items() if k != "type" and v is not None}
+            )
+    declared = {item.primitive_id: item for item in manifest.primitives}
+    if prim not in declared or declared[prim].category.value != "antenna":
+        raise _refused("invalid_choice", f"{at} names unknown antenna {prim!r}", **at.details())
+    try:
+        validate_against_schema(params, declared[prim].params_json_schema, subject=str(at))
+    except SchemaValidationError as exc:
+        raise _refused("invalid_spec", exc.message, **at.details()) from None
+    return ModelSpecRef(type=prim, version=_PRIMITIVE_VERSION, params=params)
+
+
+def _propagation_spec(raw: object, at: _At, manifest: EngineCapabilityManifest) -> ModelSpecRef:
+    mapped = _mapping(raw, at)
+    raw_type = _text(_given(mapped, "type", at), _At(at.section, f"{at.field}.type", at.index))
+    aliases = {
+        "log_distance": "prop.log_distance.v1",
+        "free_space": "prop.free_space.v1",
+        "doppler_fast_fading": "prop.doppler_fast_fading.v1",
+        "ntn_38_811": "prop.ntn_38_811.v1",
+        "ntn_rain": "prop.ntn_rain.v1",
+        "terrain_dem": "prop.terrain_dem.v1",
+        "passthrough": "prop.passthrough.v1",
+    }
+    prim = aliases.get(raw_type, raw_type)
+    raw_params = mapped.get("params")
+    if raw_params is not None:
+        params = copy.deepcopy(
+            dict(_mapping(raw_params, _At(at.section, f"{at.field}.params", at.index)))
+        )
+    else:
+        params = copy.deepcopy({k: v for k, v in mapped.items() if k != "type" and v is not None})
+    declared = {item.primitive_id: item for item in manifest.primitives}
+    if prim not in declared or declared[prim].category.value != "channel":
+        raise _refused(
+            "invalid_choice", f"{at} names unknown propagation model {prim!r}", **at.details()
+        )
+    try:
+        validate_against_schema(params, declared[prim].params_json_schema, subject=str(at))
+    except SchemaValidationError as exc:
+        raise _refused("invalid_spec", exc.message, **at.details()) from None
+    return ModelSpecRef(type=prim, version=_PRIMITIVE_VERSION, params=params)
+
+
+def _mobility_spec(raw: object, at: _At, manifest: EngineCapabilityManifest) -> ModelSpecRef:
+    mapped = _mapping(raw, at)
+    raw_type = _text(_given(mapped, "type", at), _At(at.section, f"{at.field}.type", at.index))
+    aliases = {
+        "static": "mob.static.v1",
+        "linear": "mob.linear.v1",
+        "waypoints": "mob.waypoints.v1",
+        "random_waypoint": "mob.random_waypoint.v1",
+        "trajectory_trace": "mob.trajectory_trace.v1",
+        "orbit": "mob.orbit.v1",
+    }
+    prim = aliases.get(raw_type, raw_type)
+    raw_params = mapped.get("params")
+    if raw_params is not None:
+        params = copy.deepcopy(
+            dict(_mapping(raw_params, _At(at.section, f"{at.field}.params", at.index)))
+        )
+    else:
+        params = copy.deepcopy({k: v for k, v in mapped.items() if k != "type" and v is not None})
+    declared = {item.primitive_id: item for item in manifest.primitives}
+    if prim not in declared or declared[prim].category.value != "mobility":
+        raise _refused(
+            "invalid_choice", f"{at} names unknown mobility model {prim!r}", **at.details()
+        )
+    try:
+        validate_against_schema(params, declared[prim].params_json_schema, subject=str(at))
+    except SchemaValidationError as exc:
+        raise _refused("invalid_spec", exc.message, **at.details()) from None
+    return ModelSpecRef(type=prim, version=_PRIMITIVE_VERSION, params=params)
+
+
 def _node(
     entry: Mapping[str, Any],
     index: int,
     venue: TwinVenue | None,
     manifest: EngineCapabilityManifest,
+    *,
+    has_explicit_links: bool = False,
+    has_constellation: bool = False,
 ) -> _Node:
     """One entry of ``nodes`` as a node, standing inside the venue where there is one."""
     at = _At("nodes", "", index)
@@ -949,9 +1120,17 @@ def _node(
                 **key_at.details(),
             )
     node_id = _text(_given(fields, "node_id", at), _At("nodes", "node_id", index))
-    role = _role(_given(fields, "role", at), index)
-    place = _place(_given(fields, "position_m", at), _At("nodes", "position_m", index))
-    if venue is not None and not _inside(place, venue.bounds_m):
+    role = _role(
+        _given(fields, "role", at),
+        index,
+        has_explicit_links=has_explicit_links,
+        has_constellation=has_constellation,
+    )
+    if role is NodeRole.SATELLITE and "position_m" not in fields:
+        place: Position = (0.0, 0.0, 0.0)
+    else:
+        place = _place(_given(fields, "position_m", at), _At("nodes", "position_m", index))
+    if role is not NodeRole.SATELLITE and venue is not None and not _inside(place, venue.bounds_m):
         place_at = _At("nodes", "position_m", index)
         raise _refused(
             "node_out_of_bounds",
@@ -962,10 +1141,163 @@ def _node(
             position_m=list(place),
             bounds_m=list(venue.bounds_m),
         )
+    orbit: OrbitSlot | None = None
+    if "orbit" in fields:
+        orbit_at = _At("nodes", "orbit", index)
+        orbit_map = _fields(
+            _mapping(fields["orbit"], orbit_at),
+            ("shell_id", "plane_index", "satellite_index"),
+            orbit_at,
+        )
+        orbit = OrbitSlot(
+            shell_id=_text(
+                _given(orbit_map, "shell_id", orbit_at),
+                _At("nodes", "orbit.shell_id", index),
+            ),
+            plane_index=_whole(
+                _given(orbit_map, "plane_index", orbit_at),
+                _At("nodes", "orbit.plane_index", index),
+                at_least=0,
+            ),
+            satellite_index=_whole(
+                _given(orbit_map, "satellite_index", orbit_at),
+                _At("nodes", "orbit.satellite_index", index),
+                at_least=0,
+            ),
+        )
+    elif role is NodeRole.SATELLITE:
+        raise _refused(
+            "missing_field",
+            f"nodes[{index}].orbit is left out and must be given for a satellite node",
+            **_At("nodes", "orbit", index).details(),
+        )
     kind = None
     if "terminal_type" in fields:
         kind = _text(fields["terminal_type"], _At("nodes", "terminal_type", index))
     route, speed = _walk_of(fields, venue, index)
+    custom_mobility: ModelSpecRef | None = None
+    if "mobility" in fields:
+        custom_mobility = _mobility_spec(
+            fields["mobility"], _At("nodes", "mobility", index), manifest
+        )
+    elif role is NodeRole.SATELLITE:
+        custom_mobility = _model("mob.orbit.v1")
+
+    default_antenna = _antenna_spec(fields.get("antenna"), _At("nodes", "antenna", index), manifest)
+    default_prop = (
+        _propagation_spec(fields["propagation"], _At("nodes", "propagation", index), manifest)
+        if "propagation" in fields
+        else None
+    )
+
+    built_interfaces: list[_Interface] = []
+    if "interfaces" in fields:
+        raw_ifaces = _entries(fields["interfaces"], f"nodes[{index}].interfaces")
+        if not raw_ifaces:
+            raise _refused(
+                "missing_field",
+                f"nodes[{index}].interfaces holds no interface; a node mounts at least one",
+                **_At("nodes", "interfaces", index).details(),
+            )
+        seen_if_ids: set[str] = set()
+        for if_idx, raw_if in enumerate(raw_ifaces):
+            if_at = _At("nodes", f"interfaces[{if_idx}]", index)
+            if_fields = _fields(raw_if, _INTERFACE_KEYS, if_at)
+            if_id = _text(
+                if_fields.get("interface_id", f"rf{if_idx}"),
+                _At("nodes", f"interfaces[{if_idx}].interface_id", index),
+            )
+            if if_id in seen_if_ids:
+                raise _refused(
+                    "duplicate_id",
+                    f"two interfaces share id {if_id!r} on node {node_id!r}",
+                    **if_at.details(),
+                )
+            seen_if_ids.add(if_id)
+            merged_mac_fields = dict(if_fields)
+            if "mac" not in merged_mac_fields and "mac" in fields:
+                merged_mac_fields["mac"] = fields["mac"]
+            if_mode, if_params = _mac(merged_mac_fields, index, role, manifest)
+            if_center = _number(
+                if_fields["center_freq_hz"]
+                if "center_freq_hz" in if_fields
+                else _given(fields, "center_freq_hz", if_at),
+                _At("nodes", f"interfaces[{if_idx}].center_freq_hz", index),
+                above_zero=True,
+            )
+            if_bw = _number(
+                if_fields["bandwidth_hz"]
+                if "bandwidth_hz" in if_fields
+                else _given(fields, "bandwidth_hz", if_at),
+                _At("nodes", f"interfaces[{if_idx}].bandwidth_hz", index),
+                above_zero=True,
+            )
+            if if_bw >= 2.0 * if_center:
+                raise _refused(
+                    "invalid_number",
+                    f"{if_at}.bandwidth_hz must leave the band above zero hertz",
+                    **if_at.details(),
+                )
+            if_pwr = _number(
+                if_fields["tx_power_dbm"]
+                if "tx_power_dbm" in if_fields
+                else _given(fields, "tx_power_dbm", if_at),
+                _At("nodes", f"interfaces[{if_idx}].tx_power_dbm", index),
+                at_least=-_MAX_POWER_DBM,
+                at_most=_MAX_POWER_DBM,
+            )
+            if_ant = (
+                _antenna_spec(
+                    if_fields["antenna"],
+                    _At("nodes", f"interfaces[{if_idx}].antenna", index),
+                    manifest,
+                )
+                if "antenna" in if_fields
+                else default_antenna
+            )
+            if_prop = (
+                _propagation_spec(
+                    if_fields["propagation"],
+                    _At("nodes", f"interfaces[{if_idx}].propagation", index),
+                    manifest,
+                )
+                if "propagation" in if_fields
+                else default_prop
+            )
+            if_nf = _optional_number(if_fields, "noise_figure_db", if_at, above_zero=False)
+            built_interfaces.append(
+                _Interface(
+                    interface_id=if_id,
+                    mode=if_mode,
+                    params=if_params,
+                    center_hz=if_center,
+                    bandwidth_hz=if_bw,
+                    power_dbm=if_pwr,
+                    antenna=if_ant,
+                    noise_figure_db=if_nf,
+                    propagation=if_prop,
+                )
+            )
+        first_if = built_interfaces[0]
+        return _Node(
+            node_id=node_id,
+            role=role,
+            place=place,
+            kind=kind,
+            route=route,
+            speed_mps=speed,
+            mode=first_if.mode,
+            params=first_if.params,
+            center_hz=first_if.center_hz,
+            bandwidth_hz=first_if.bandwidth_hz,
+            power_dbm=first_if.power_dbm,
+            noise_figure_db=_optional_number(fields, "noise_figure_db", at, above_zero=False),
+            metadata=_metadata(fields.get("metadata"), index),
+            interfaces=tuple(built_interfaces),
+            custom_mobility=custom_mobility,
+            orbit=orbit,
+        )
+
     mode, params = _mac(fields, index, role, manifest)
     center_hz = _number(
         _given(fields, "center_freq_hz", at), _At("nodes", "center_freq_hz", index), above_zero=True
@@ -987,6 +1319,17 @@ def _node(
         at_least=-_MAX_POWER_DBM,
         at_most=_MAX_POWER_DBM,
     )
+    single_if = _Interface(
+        interface_id=_INTERFACE_ID,
+        mode=mode,
+        params=params,
+        center_hz=center_hz,
+        bandwidth_hz=bandwidth_hz,
+        power_dbm=power_dbm,
+        antenna=default_antenna,
+        noise_figure_db=None,
+        propagation=default_prop,
+    )
     return _Node(
         node_id=node_id,
         role=role,
@@ -1001,6 +1344,9 @@ def _node(
         power_dbm=power_dbm,
         noise_figure_db=_optional_number(fields, "noise_figure_db", at, above_zero=False),
         metadata=_metadata(fields.get("metadata"), index),
+        interfaces=(single_if,),
+        custom_mobility=custom_mobility,
+        orbit=orbit,
     )
 
 
@@ -1025,21 +1371,31 @@ def _node_named(value: object, at: _At, nodes: Mapping[str, _Node]) -> str:
     return node_id
 
 
-def _interface_named(value: object, at: _At) -> str:
-    """An interface id that names the one ``Radio Interface`` a composed node mounts."""
+def _interface_named(value: object, at: _At, node: _Node | None = None) -> str:
+    """An interface id that names a ``Radio Interface`` the node mounts."""
     interface_id = _text(value, at)
-    if interface_id != _INTERFACE_ID:
+    mounted = (
+        tuple(iface.interface_id for iface in node.interfaces)
+        if node is not None and node.interfaces
+        else (_INTERFACE_ID,)
+    )
+    if interface_id not in mounted:
         raise _refused(
             "unknown_interface_id",
-            f"{at} names Radio Interface {interface_id!r}; a composed node mounts"
-            f" {_INTERFACE_ID} alone",
+            f"{at} names Radio Interface {interface_id!r}; node mounts {', '.join(mounted)}",
             **at.details(),
             interface_id=interface_id,
         )
     return interface_id
 
 
-def _link(entry: Mapping[str, Any], index: int, nodes: Mapping[str, _Node]) -> _Link:
+def _link(
+    entry: Mapping[str, Any],
+    index: int,
+    nodes: Mapping[str, _Node],
+    *,
+    has_constellation: bool = False,
+) -> _Link:
     """One entry of ``links`` as a link between two nodes the scene holds."""
     at = _At("links", "", index)
     fields = _fields(entry, _LINK_KEYS, at)
@@ -1047,14 +1403,19 @@ def _link(entry: Mapping[str, Any], index: int, nodes: Mapping[str, _Node]) -> _
     dst = _node_named(_given(fields, "dst_node_id", at), _At("links", "dst_node_id", index), nodes)
     role_at = _At("links", "link_role", index)
     role = fields.get("link_role", "access")
-    if isinstance(role, str) and role in _SATELLITE_LINK_ROLES:
+    if not has_constellation and isinstance(role, str) and role in _SATELLITE_LINK_ROLES:
         raise _refused(
             "invalid_choice",
             f"{role_at} names the role of a link that joins a satellite, and a composed scene has"
             f" none: it is one of {', '.join(SUPPORTED_LINK_ROLES)}",
             **role_at.details(),
         )
-    role = LinkRole(_choice(role, SUPPORTED_LINK_ROLES, role_at))
+    allowed_roles = (
+        (*SUPPORTED_LINK_ROLES, *_SATELLITE_LINK_ROLES)
+        if has_constellation
+        else SUPPORTED_LINK_ROLES
+    )
+    role = LinkRole(_choice(role, allowed_roles, role_at))
     ends = (
         nodes[src].role,
         nodes[dst].role,
@@ -1067,15 +1428,25 @@ def _link(entry: Mapping[str, Any], index: int, nodes: Mapping[str, _Node]) -> _
             " packets",
             **at.details(),
         )
+    default_src_if = (
+        nodes[src].interfaces[0].interface_id if nodes[src].interfaces else _INTERFACE_ID
+    )
+    default_dst_if = (
+        nodes[dst].interfaces[0].interface_id if nodes[dst].interfaces else _INTERFACE_ID
+    )
     return _Link(
         link_id=_text(fields.get("link_id", f"link-{index}"), _At("links", "link_id", index)),
         src_node_id=src,
         dst_node_id=dst,
         src_interface_id=_interface_named(
-            fields.get("src_interface_id", _INTERFACE_ID), _At("links", "src_interface_id", index)
+            fields.get("src_interface_id", default_src_if),
+            _At("links", "src_interface_id", index),
+            nodes[src],
         ),
         dst_interface_id=_interface_named(
-            fields.get("dst_interface_id", _INTERFACE_ID), _At("links", "dst_interface_id", index)
+            fields.get("dst_interface_id", default_dst_if),
+            _At("links", "dst_interface_id", index),
+            nodes[dst],
         ),
         role=role,
     )
@@ -1157,8 +1528,31 @@ def _flow(
     if not isinstance(model, str) or model not in _FLOW_MODELS:
         raise _refused(
             "invalid_choice",
-            f"{model_at} is one of cbr, poisson; found {_shown(model)}",
+            f"{model_at} is one of cbr, poisson, on_off; found {_shown(model)}",
             **model_at.details(),
+        )
+    resolved_model = _FLOW_MODELS[model]
+    model_params: dict[str, Any] = {"rate_pps": rate_pps}
+    if resolved_model == _ON_OFF:
+        if "on_duration_s" in fields:
+            model_params["on_duration_s"] = _number(
+                fields["on_duration_s"], _At("flows", "on_duration_s", index), above_zero=True
+            )
+        if "off_duration_s" in fields:
+            model_params["off_duration_s"] = _number(
+                fields["off_duration_s"], _At("flows", "off_duration_s", index), at_least=0.0
+            )
+        if "distribution" in fields:
+            model_params["distribution"] = _choice(
+                fields["distribution"],
+                ("exponential", "deterministic"),
+                _At("flows", "distribution", index),
+            )
+    elif any(k in fields for k in ("on_duration_s", "off_duration_s", "distribution")):
+        raise _refused(
+            "invalid_flow",
+            f"flows[{index}] gives on_off parameters on a {resolved_model} flow",
+            **at.details(),
         )
     return _Flow(
         flow_id=_text(fields.get("flow_id", f"flow-{index}"), _At("flows", "flow_id", index)),
@@ -1170,7 +1564,8 @@ def _flow(
             _At("flows", "packet_size_bytes", index),
             at_least=1,
         ),
-        poisson=_FLOW_MODELS[model] == _POISSON,
+        model_type=resolved_model,
+        model_params=model_params,
         start_s=start_s,
         stop_s=stop_s,
         mcs=_whole(
@@ -1200,15 +1595,16 @@ def _jammer(
         )
     waveform_at = _At("jammers", "waveform", index)
     waveform = fields.get("waveform", "barrage")
-    if not isinstance(waveform, str) or waveform not in ("barrage", "pulsed"):
+    if not isinstance(waveform, str) or waveform not in ("barrage", "pulsed", "ew_profile"):
         raise _refused(
             "invalid_choice",
-            f"{waveform_at} is one of barrage, pulsed; found {_shown(waveform)}",
+            f"{waveform_at} is one of barrage, pulsed, ew_profile; found {_shown(waveform)}",
             **waveform_at.details(),
         )
     period_at = _At("jammers", "pulse_period_s", index)
     duty_at = _At("jammers", "duty_cycle", index)
     period = duty = None
+    ew_params: dict[str, Any] | None = None
     if waveform == "pulsed":
         period = _number(_given(fields, "pulse_period_s", at), period_at, above_zero=True)
         duty = _number(_given(fields, "duty_cycle", at), duty_at)
@@ -1218,8 +1614,18 @@ def _jammer(
                 f"{duty_at} is above zero and below one; found {duty!r}",
                 **duty_at.details(),
             )
-    elif "pulse_period_s" in fields or "duty_cycle" in fields:
-        named = [key for key in ("pulse_period_s", "duty_cycle") if key in fields]
+    elif waveform == "ew_profile":
+        ew_at = _At("jammers", "ew_profile", index)
+        ew_params = copy.deepcopy(dict(_mapping(_given(fields, "ew_profile", at), ew_at)))
+        ew_schema = {p.primitive_id: p for p in _capability().primitives}[
+            "interf.ew_profile.v1"
+        ].params_json_schema
+        try:
+            validate_against_schema(ew_params, ew_schema, subject=str(ew_at))
+        except SchemaValidationError as exc:
+            raise _refused("invalid_jammer", exc.message, **ew_at.details()) from None
+    elif "pulse_period_s" in fields or "duty_cycle" in fields or "ew_profile" in fields:
+        named = [key for key in ("pulse_period_s", "duty_cycle", "ew_profile") if key in fields]
         raise _refused(
             "invalid_jammer",
             f"jammers[{index}] emits a barrage waveform, which takes none of"
@@ -1239,19 +1645,25 @@ def _jammer(
                 start_s=start_s,
                 end_s=stop_s,
             )
+    default_if = (
+        nodes[node_id].interfaces[0].interface_id if nodes[node_id].interfaces else _INTERFACE_ID
+    )
     return _Jammer(
         jammer_id=_text(
             fields.get("jammer_id", f"jammer-{index}"), _At("jammers", "jammer_id", index)
         ),
         node_id=node_id,
         interface_id=_interface_named(
-            fields.get("interface_id", _INTERFACE_ID), _At("jammers", "interface_id", index)
+            fields.get("interface_id", default_if),
+            _At("jammers", "interface_id", index),
+            nodes[node_id],
         ),
         pulsed=waveform == "pulsed",
         pulse_period_s=period,
         duty_cycle=duty,
         start_s=start_s,
         stop_s=stop_s,
+        ew_params=ew_params,
     )
 
 
@@ -1283,10 +1695,13 @@ def _scope(value: object, at: _At, nodes: Mapping[str, _Node]) -> ControlScope:
     for step, item in enumerate(given):
         ref_at = _At(at.section, f"{at.field}.interface_refs[{step}]", at.index)
         ref = _fields(_mapping(item, ref_at), ("node_id", "interface_id"), ref_at)
+        ref_node_id = _node_named(_given(ref, "node_id", ref_at), ref_at, nodes)
         refs.append(
             InterfaceTargetRef(
-                node_id=_node_named(_given(ref, "node_id", ref_at), ref_at, nodes),
-                interface_id=_interface_named(_given(ref, "interface_id", ref_at), ref_at),
+                node_id=ref_node_id,
+                interface_id=_interface_named(
+                    _given(ref, "interface_id", ref_at), ref_at, nodes[ref_node_id]
+                ),
             )
         )
     roles_at = _At(at.section, f"{at.field}.roles", at.index)
@@ -1366,6 +1781,9 @@ class _Read:
     flows: list[_Flow]
     jammers: list[_Jammer]
     policies: list[_Policy]
+    deduplicate_profiles: bool = False
+    constellation_ref: str | None = None
+    ground_origin: GroundOrigin | None = None
 
 
 @dataclass(frozen=True)
@@ -1453,19 +1871,25 @@ class _Environment:
     reference_loss_db: float | None
     noise_figure_db: float
     ambient_psd_dbm_hz: float
+    propagation: ModelSpecRef | None = None
+    fallback_propagation: ModelSpecRef | None = None
 
 
 #: The environment of a scene that says nothing of it: the contracts' own values.
 _OWN_ENVIRONMENT = _Environment(3.0, None, None, 5.0, -174.0)
 
 
-def _environment_of(fields: Mapping[str, Any], declared: Sequence[_Node]) -> _Environment:
+def _environment_of(
+    fields: Mapping[str, Any],
+    declared: Sequence[_Node],
+    manifest: EngineCapabilityManifest,
+) -> _Environment:
     """The environment of the scene, with the noise figure the nodes give where they give one.
 
     The noise figure is the environment's alone: every node that gives it must give the same one,
     and it must agree with the one the environment is given, where it is given one.
     """
-    environment = _environment(fields.get("environment"))
+    environment = _environment(fields.get("environment"), manifest)
     given = fields.get("environment")
     figures = {node.noise_figure_db for node in declared if node.noise_figure_db is not None}
     if len(figures) > 1:
@@ -1492,7 +1916,7 @@ def _environment_of(fields: Mapping[str, Any], declared: Sequence[_Node]) -> _En
     return environment
 
 
-def _environment(value: object) -> _Environment:
+def _environment(value: object, manifest: EngineCapabilityManifest) -> _Environment:
     """``environment`` as the exponent, the reference distance and loss, the noise figure and the
     ambient noise, each the contracts' own when left out."""
     at = _At("environment")
@@ -1500,6 +1924,18 @@ def _environment(value: object) -> _Environment:
         return _OWN_ENVIRONMENT
     fields = _fields(_mapping(value, at), _ENVIRONMENT_KEYS, at)
     own = _OWN_ENVIRONMENT
+    prop = (
+        _propagation_spec(fields["propagation"], _At("environment", "propagation"), manifest)
+        if "propagation" in fields
+        else None
+    )
+    fallback_prop = (
+        _propagation_spec(
+            fields["fallback_propagation"], _At("environment", "fallback_propagation"), manifest
+        )
+        if "fallback_propagation" in fields
+        else None
+    )
     return _Environment(
         exponent=_number(
             fields.get("path_loss_exponent", own.exponent),
@@ -1517,6 +1953,8 @@ def _environment(value: object) -> _Environment:
             fields.get("ambient_psd_dbm_hz", own.ambient_psd_dbm_hz),
             _At("environment", "ambient_psd_dbm_hz"),
         ),
+        propagation=prop,
+        fallback_propagation=fallback_prop,
     )
 
 
@@ -1535,6 +1973,8 @@ def _terminal_type(node: _Node) -> str:
     of_role = {
         NodeRole.GATEWAY: "base_station",
         NodeRole.TERMINAL: "fixed",
+        NodeRole.RELAY: "relay",
+        NodeRole.SATELLITE: "satellite",
         NodeRole.JAMMER: "jammer",
         NodeRole.PASSIVE_MONITOR: "passive_monitor",
     }
@@ -1545,21 +1985,26 @@ def _waypoints(node: _Node, bounds_m: Sequence[float] | None) -> list[list[float
     """The route a node walks as ``mob.waypoints.v1`` takes it: offsets from where the node
     stands, the place itself first.
 
-    The corners are followed on the ground and cut where they leave the venue, and the node keeps
-    the height it was given at whatever height the route lies. Where no corner is left to reach,
-    the place is written twice over and the node stays where it is.
+    Flat ground routes preserve the node's starting height; 3D routes with varying Z preserve
+    relative altitude deltas clamped within the venue's Z bounds. Where no corner is left to
+    reach, the place is written twice over and the node stays where it is.
     """
     route = node.route
     assert route is not None  # a node with no route mounts the mobility of a still node
+    route_start_z = route.waypoints_m[0][2]
+    is_3d = any(corner[2] != route_start_z for corner in route.waypoints_m)
     corners: list[list[float]] = []
-    for x, y, _ in route.waypoints_m:
+    for x, y, z in route.waypoints_m:
         if bounds_m is not None:
             x = min(max(x, bounds_m[0]), bounds_m[1])
             y = min(max(y, bounds_m[2]), bounds_m[3])
-        corners.append([x - node.place[0], y - node.place[1], 0.0])
+            if is_3d:
+                z = min(max(z, bounds_m[4]), bounds_m[5])
+        dz = (z - route_start_z) if is_3d else 0.0
+        corners.append([x - node.place[0], y - node.place[1], dz])
     # A corner the node stands on already is no corner to reach: it would only be a leg of no
     # length at the start of the route.
-    while corners and corners[0][:2] == [0.0, 0.0]:
+    while corners and corners[0] == [0.0, 0.0, 0.0]:
         del corners[0]
     return [[0.0, 0.0, 0.0], *(corners or [[0.0, 0.0, 0.0]])]
 
@@ -1569,35 +2014,74 @@ def _airtime_s(packet_size_bytes: int, mcs: int) -> float:
     return PhyConfig().airtime_s(packet_size_bytes, mcs)
 
 
-def _mac_of(node: _Node, station: int, stations: int, frame: tuple[float, int]) -> ModelSpecRef:
-    """The MAC a node mounts: what the caller gave, on the conventions of the composed scene.
+def _tdma_frames_by_band(
+    declared: Sequence[_Node], slot_ms: int
+) -> dict[tuple[str, str], tuple[float, int]]:
+    """Compute per-band TDMA frame sizes across overlapping TDMA Radio Interfaces."""
+    tdma_ifaces: list[tuple[tuple[str, str], float, float]] = []
+    for node in declared:
+        for iface in node.interfaces:
+            if iface.mode == "tdma":
+                low = iface.center_hz - 0.5 * iface.bandwidth_hz
+                high = iface.center_hz + 0.5 * iface.bandwidth_hz
+                tdma_ifaces.append(((node.node_id, iface.interface_id), low, high))
+    if not tdma_ifaces:
+        return {}
+    n = len(tdma_ifaces)
+    parent = list(range(n))
 
-    A TDMA node that names no frame is given the scene's own. A gateway that grants the uplink is
-    given the slot, the blocks and the turn order of a composed scene, and starts its slot grid at
-    its share of a slot where the caller gives no offset. A node that schedules its own queue is
-    given the slot and the blocks.
-    """
-    params = dict(node.params)
-    if node.mode == "tdma":
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(n):
+        _, low_i, high_i = tdma_ifaces[i]
+        for j in range(i + 1, n):
+            _, low_j, high_j = tdma_ifaces[j]
+            if min(high_i, high_j) > max(low_i, low_j):
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[ri] = rj
+    comp_counts: dict[int, int] = {}
+    for i in range(n):
+        root = find(i)
+        comp_counts[root] = comp_counts.get(root, 0) + 1
+    frames: dict[tuple[str, str], tuple[float, int]] = {}
+    for i, (key, _, _) in enumerate(tdma_ifaces):
+        slots = max(_FRAME_SLOTS, comp_counts[find(i)])
+        frames[key] = (slots * slot_ms / 1000.0, slots)
+    return frames
+
+
+def _mac_of_interface(
+    role: NodeRole,
+    iface: _Interface,
+    station: int,
+    stations: int,
+    frame: tuple[float, int],
+) -> ModelSpecRef:
+    params = dict(iface.params)
+    if iface.mode == "tdma":
         params = {"frame_duration_s": frame[0], "slots_per_frame": frame[1], **params}
-    elif node.mode == "prb_ofdma":
+    elif iface.mode == "prb_ofdma":
         params = {
             "slot_duration_s": _SLOT_S,
             "total_prbs": _TOTAL_PRBS,
             "scheduler": "pf",
             **params,
         }
-    elif node.mode == "ul_grant" and node.role in _STATION_ROLES:
-        # The share is taken from the slot the gateway itself was given.
+    elif iface.mode == "ul_grant" and role in _STATION_ROLES:
         slot_s = params.get("slot_duration_s", _SLOT_S)
         params = {
             "slot_duration_s": _SLOT_S,
-            "slot_offset_s": station * slot_s / stations,
+            "slot_offset_s": station * slot_s / max(stations, 1),
             "total_prbs": _TOTAL_PRBS,
             "scheduler": "rr",
             **params,
         }
-    return ModelSpecRef(type=f"mac.{node.mode}.v1", version=_PRIMITIVE_VERSION, params=params)
+    return ModelSpecRef(type=f"mac.{iface.mode}.v1", version=_PRIMITIVE_VERSION, params=params)
 
 
 def _scene(read: _Read, venue: TwinVenue | None, seed: int) -> ScenarioSpec:
@@ -1630,19 +2114,26 @@ def _scene(read: _Read, venue: TwinVenue | None, seed: int) -> ScenarioSpec:
         twice_over="two jammers emit from the one Radio Interface",
     )
 
-    # -- the frame of the nodes that share the band by TDMA
-    slots = max(_FRAME_SLOTS, sum(node.mode == "tdma" for node in declared))
-    frame = (slots * _slot_ms(flows) / 1000.0, slots)
+    # -- the frame of the nodes that share each band by TDMA
+    slot_ms = _slot_ms(flows)
+    default_frame = (_FRAME_SLOTS * slot_ms / 1000.0, _FRAME_SLOTS)
+    band_frames = _tdma_frames_by_band(declared, slot_ms)
     granting = [
-        node for node in declared if node.mode == "ul_grant" and node.role in _STATION_ROLES
+        node
+        for node in declared
+        if any(iface.mode == "ul_grant" for iface in node.interfaces)
+        and node.role in _STATION_ROLES
     ]
 
-    # -- profiles and nodes: one profile a node, named after it
+    # -- profiles and nodes (deduplicated when requested)
     profiles: dict[str, NodeProfile] = {}
+    profile_by_digest: dict[str, str] = {}
     nodes: dict[str, HeterogeneousNodeSpec] = {}
     for node in declared:
         metadata = {"terminal_type": _terminal_type(node), **node.metadata}
-        mobility = _model("mob.static.v1")
+        mobility = (
+            node.custom_mobility if node.custom_mobility is not None else _model("mob.static.v1")
+        )
         if node.route is not None:
             speed = node.speed_mps if node.speed_mps is not None else node.route.default_speed_mps
             mobility = _model(
@@ -1655,23 +2146,54 @@ def _scene(read: _Read, venue: TwinVenue | None, seed: int) -> ScenarioSpec:
         station = next(
             (step for step, other in enumerate(granting) if other.node_id == node.node_id), 0
         )
-        profiles[node.node_id] = NodeProfile(
+        iface_specs = tuple(
+            RadioInterfaceSpec(
+                interface_id=iface.interface_id,
+                band_center_hz=iface.center_hz,
+                bandwidth_hz=iface.bandwidth_hz,
+                tx_power_dbm=iface.power_dbm,
+                antenna=iface.antenna,
+                protocol_stack=_mac_of_interface(
+                    node.role,
+                    iface,
+                    station,
+                    len(granting),
+                    band_frames.get((node.node_id, iface.interface_id), default_frame),
+                ),
+                noise_figure_db=iface.noise_figure_db,
+                propagation=iface.propagation,
+            )
+            for iface in node.interfaces
+        )
+        candidate_profile = NodeProfile(
             profile_id=node.node_id,
             role=node.role,
             mobility=mobility,
-            interfaces=(
-                RadioInterfaceSpec(
-                    interface_id=_INTERFACE_ID,
-                    band_center_hz=node.center_hz,
-                    bandwidth_hz=node.bandwidth_hz,
-                    tx_power_dbm=node.power_dbm,
-                    antenna=_model("ant.isotropic.v1"),
-                    protocol_stack=_mac_of(node, station, len(granting), frame),
-                ),
-            ),
+            interfaces=iface_specs,
         )
+        profile_id = node.node_id
+        if read.deduplicate_profiles:
+            sig = sha256_canonical(
+                {
+                    "role": candidate_profile.role.value,
+                    "mobility": candidate_profile.mobility.model_dump(mode="json"),
+                    "interfaces": [i.model_dump(mode="json") for i in candidate_profile.interfaces],
+                }
+            )
+            existing = profile_by_digest.get(sig)
+            if existing is not None:
+                profile_id = existing
+            else:
+                profile_by_digest[sig] = profile_id
+                profiles[profile_id] = candidate_profile
+        else:
+            profiles[profile_id] = candidate_profile
         nodes[node.node_id] = HeterogeneousNodeSpec(
-            node_id=node.node_id, profile_id=node.node_id, position_m=node.place, metadata=metadata
+            node_id=node.node_id,
+            profile_id=profile_id,
+            position_m=node.place,
+            metadata=metadata,
+            orbit=node.orbit,
         )
 
     # -- the environment, the links, the traffic, the jammers and the policies
@@ -1681,12 +2203,20 @@ def _scene(read: _Read, venue: TwinVenue | None, seed: int) -> ScenarioSpec:
         reference["reference_distance_m"] = environment.reference_distance_m
     if environment.reference_loss_db is not None:
         reference["reference_loss_db"] = environment.reference_loss_db
+    env_prop = (
+        environment.propagation
+        if environment.propagation is not None
+        else _model("prop.log_distance.v1", exponent=environment.exponent, **reference)
+    )
     return ScenarioSpec(
         scenario_id=read.scenario_id,
         version=read.version,
         duration_s=read.duration_s,
+        constellation_ref=read.constellation_ref,
+        ground_origin=read.ground_origin,
         environment=EnvironmentSpec(
-            propagation=_model("prop.log_distance.v1", exponent=environment.exponent, **reference),
+            propagation=env_prop,
+            fallback_propagation=environment.fallback_propagation,
             noise_figure_db=environment.noise_figure_db,
             ambient_psd_dbm_hz=environment.ambient_psd_dbm_hz,
         ),
@@ -1708,7 +2238,7 @@ def _scene(read: _Read, venue: TwinVenue | None, seed: int) -> ScenarioSpec:
                 flow_id=flow.flow_id,
                 src_node_id=flow.src_node_id,
                 dst_node_id=flow.dst_node_id,
-                model=_model(_POISSON if flow.poisson else _CBR, rate_pps=flow.rate_pps),
+                model=_model(flow.model_type, **flow.model_params),
                 start_s=flow.start_s,
                 stop_s=flow.stop_s,
                 packet_size_bytes=flow.packet_size_bytes,
@@ -1750,6 +2280,10 @@ def _slot_ms(flows: Sequence[_Flow]) -> int:
 
 
 def _waveform_of(jammer: _Jammer) -> ModelSpecRef:
+    if jammer.ew_params is not None:
+        return ModelSpecRef(
+            type="interf.ew_profile.v1", version=_PRIMITIVE_VERSION, params=jammer.ew_params
+        )
     if not jammer.pulsed:
         return _model("jammer.barrage.v1")
     return _model(
@@ -1849,7 +2383,9 @@ def _locked(venue: TwinVenue, nodes: Mapping[str, _Node]) -> None:
         )
 
 
-def _bounding_venue(name: str, seed: int, places: Sequence[Position]) -> TwinVenue:
+def _bounding_venue(
+    name: str, seed: int, places: Sequence[Position], *, owner_scope: str | None = None
+) -> TwinVenue:
     """A venue that is a box round ``places``, with a margin on every side."""
     lows = [min(place[axis] for place in places) for axis in range(3)]
     highs = [max(place[axis] for place in places) for axis in range(3)]
@@ -1865,7 +2401,10 @@ def _bounding_venue(name: str, seed: int, places: Sequence[Position]) -> TwinVen
         lows[2] - margin,
         highs[2] + margin,
     )
-    identity = sha256_canonical({"name": name, "seed": seed, "bounds_m": bounds})
+    payload: dict[str, Any] = {"name": name, "seed": seed, "bounds_m": bounds}
+    if owner_scope is not None:
+        payload["owner_scope"] = owner_scope
+    identity = sha256_canonical(payload)
     return TwinVenue(
         venue_id=f"composed-{identity[:16]}",
         version="1.0.0",
@@ -1944,9 +2483,63 @@ def _composed(fields: Mapping[str, Any], venue: TwinVenue | None, seed: int) -> 
     name = _text(fields.get("title", scenario_id), _At("spec", "title"))
     description = _text(fields.get("description", ""), _At("spec", "description"), blank=True)
     version = _text(fields.get("version", "1.0.0"), _At("spec", "version"))
+    deduplicate_profiles = False
+    if "deduplicate_profiles" in fields:
+        if not isinstance(fields["deduplicate_profiles"], bool):
+            raise _refused(
+                "invalid_choice",
+                "spec.deduplicate_profiles must be true or false",
+                **_At("spec", "deduplicate_profiles").details(),
+            )
+        deduplicate_profiles = fields["deduplicate_profiles"]
+    constellation_ref = (
+        _text(fields["constellation_ref"], _At("spec", "constellation_ref"))
+        if "constellation_ref" in fields
+        else None
+    )
+    ground_origin: GroundOrigin | None = None
+    if "ground_origin" in fields:
+        go_at = _At("spec", "ground_origin")
+        go_map = _fields(
+            _mapping(fields["ground_origin"], go_at),
+            ("latitude_deg", "longitude_deg", "altitude_m"),
+            go_at,
+        )
+        if "altitude_m" in go_map:
+            _number(go_map["altitude_m"], _At("spec", "ground_origin.altitude_m"))
+        ground_origin = GroundOrigin(
+            latitude_deg=_number(
+                _given(go_map, "latitude_deg", go_at),
+                _At("spec", "ground_origin.latitude_deg"),
+                at_least=-90.0,
+                at_most=90.0,
+            ),
+            longitude_deg=_number(
+                _given(go_map, "longitude_deg", go_at),
+                _At("spec", "ground_origin.longitude_deg"),
+                at_least=-180.0,
+                at_most=180.0,
+            ),
+        )
+    elif (
+        venue is not None
+        and venue.coordinate_system.origin_wgs84 is not None
+        and constellation_ref is not None
+    ):
+        lon0, lat0, _ = venue.coordinate_system.origin_wgs84
+        ground_origin = GroundOrigin(latitude_deg=lat0, longitude_deg=lon0)
     manifest = _capability()
+    has_explicit_links = "links" in fields
+    has_constellation = constellation_ref is not None
     declared = [
-        _node(entry, index, venue, manifest)
+        _node(
+            entry,
+            index,
+            venue,
+            manifest,
+            has_explicit_links=has_explicit_links,
+            has_constellation=has_constellation,
+        )
         for index, entry in enumerate(
             _entries(
                 _given(fields, "nodes", spec_at), "nodes", MAX_COMPOSED_NODES, "too_many_nodes"
@@ -1965,7 +2558,7 @@ def _composed(fields: Mapping[str, Any], venue: TwinVenue | None, seed: int) -> 
     # -- what joins, carries, emits and controls
     if "links" in fields:
         links = [
-            _link(entry, index, nodes)
+            _link(entry, index, nodes, has_constellation=has_constellation)
             for index, entry in enumerate(
                 _entries(fields["links"], "links", MAX_COMPOSED_LINKS, "too_many_links")
             )
@@ -2014,12 +2607,15 @@ def _composed(fields: Mapping[str, Any], venue: TwinVenue | None, seed: int) -> 
         scenario_id=scenario_id,
         duration_s=duration_s,
         version=version,
-        environment=_environment_of(fields, declared),
+        environment=_environment_of(fields, declared, manifest),
         nodes=declared,
         links=links,
         flows=flows,
         jammers=jammers,
         policies=policies,
+        deduplicate_profiles=deduplicate_profiles,
+        constellation_ref=constellation_ref,
+        ground_origin=ground_origin,
     )
     scenario = _scene(read, venue, seed)
     _verified(scenario, registry)
@@ -2038,18 +2634,19 @@ def _composed(fields: Mapping[str, Any], venue: TwinVenue | None, seed: int) -> 
     )
 
 
-def bounding_venue(bundle: TwinSceneBundle) -> TwinVenue:
+def bounding_venue(bundle: TwinSceneBundle, *, owner_scope: str | None = None) -> TwinVenue:
     """The venue a scene composed without one stands in, built again from the scene itself.
 
     It is the venue the scene's ``TwinVenueRef`` names, under the same digest, so a store can
     hold it before the scene that names it is saved. A scene composed in a venue of its own is
-    refused: that venue is the store's or the importer's to give.
+    refused: that venue is the store's or the importer's to give. When ``owner_scope`` is given,
+    builds a tenant-scoped bounding venue with an isolated ``composed-*`` id.
     """
     if not isinstance(bundle, TwinSceneBundle):
         raise _refused("invalid_scene", "bounding_venue gives the venue of a Twin Scene Bundle")
     places = [node.position_m for node in bundle.scenario.nodes.values()]
-    venue = _bounding_venue(bundle.name, bundle.scenario.base_seed, places)
-    if sha256_canonical(venue) != bundle.venue.sha256:
+    venue = _bounding_venue(bundle.name, bundle.scenario.base_seed, places, owner_scope=owner_scope)
+    if owner_scope is None and sha256_canonical(venue) != bundle.venue.sha256:
         raise _refused(
             "invalid_venue",
             f"scene {bundle.bundle_id!r} stands in a venue of its own, {bundle.venue.venue_id!r}:"
@@ -2062,7 +2659,7 @@ def bounding_venue(bundle: TwinSceneBundle) -> TwinVenue:
 _SCOPE_KEYS = ("node_ids", "interface_refs", "subnet_ids", "roles", "all_nodes")
 _TRIGGER_KEYS = ("kind", "interval_ms", "event_kind", "min_cooldown_ms")
 #: The roles of a node a flow may start from.
-_CARRYING_ROLES = (NodeRole.GATEWAY, NodeRole.TERMINAL)
+_CARRYING_ROLES = (NodeRole.GATEWAY, NodeRole.TERMINAL, NodeRole.RELAY, NodeRole.SATELLITE)
 #: How far the venue made round a scene stands from its nodes: a tenth of its longest side, at
 #: least a metre.
 _VENUE_MARGIN_SHARE = 0.1

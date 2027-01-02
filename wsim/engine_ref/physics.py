@@ -278,25 +278,56 @@ class TimeChunk:
 def split_time_chunks(
     start_s: float, end_s: float, interferers: Iterable[InterfererInterval]
 ) -> list[TimeChunk]:
-    """Split ``[start_s, end_s)`` wherever an interferer starts or stops affecting the reception."""
+    """Split ``[start_s, end_s)`` wherever an interferer starts or stops affecting the reception.
+
+    Uses an ``O(K log K)`` sweep line over clamped interval endpoints while preserving the input
+    order of interferers inside each chunk.
+    """
     if end_s <= start_s:
         return []
     items = [item for item in interferers if item.start_s < end_s and item.end_s > start_s]
-    breaks = {start_s, end_s}
-    for item in items:
-        if start_s < item.start_s < end_s:
-            breaks.add(item.start_s)
-        if start_s < item.end_s < end_s:
-            breaks.add(item.end_s)
-    points = sorted(breaks)
-    return [
-        TimeChunk(
-            lower,
-            upper,
-            tuple(item for item in items if item.start_s <= lower and item.end_s >= upper),
-        )
-        for lower, upper in zip(points, points[1:], strict=False)
-    ]
+    if not items:
+        return [TimeChunk(start_s, end_s, ())]
+    if len(items) == 1:
+        item = items[0]
+        s = max(item.start_s, start_s)
+        e = min(item.end_s, end_s)
+        chunks: list[TimeChunk] = []
+        if s > start_s:
+            chunks.append(TimeChunk(start_s, s, ()))
+        chunks.append(TimeChunk(s, e, (item,)))
+        if e < end_s:
+            chunks.append(TimeChunk(e, end_s, ()))
+        return chunks
+    events: list[tuple[float, int, int]] = []
+    for idx, item in enumerate(items):
+        s = max(item.start_s, start_s)
+        e = min(item.end_s, end_s)
+        events.append((s, 1, idx))
+        events.append((e, 0, idx))
+    events.sort(key=lambda entry: (entry[0], entry[1]))
+    active: dict[int, InterfererInterval] = {}
+    out: list[TimeChunk] = []
+    cursor = start_s
+    pos = 0
+    total_events = len(events)
+    while pos < total_events:
+        t = events[pos][0]
+        if t > cursor:
+            active_tuple = tuple(active[i] for i in sorted(active)) if active else ()
+            out.append(TimeChunk(cursor, t, active_tuple))
+            cursor = t
+        while pos < total_events and events[pos][0] == t:
+            _, kind, idx = events[pos]
+            if kind == 1:
+                active[idx] = items[idx]
+            else:
+                active.pop(idx, None)
+            pos += 1
+    if cursor < end_s:
+        active_tuple = tuple(active[i] for i in sorted(active)) if active else ()
+        out.append(TimeChunk(cursor, end_s, active_tuple))
+    return out
 
 
 def eesm_sinr_db(sinr_db: npt.ArrayLike, weights: npt.ArrayLike, *, beta: float = 1.0) -> float:
@@ -318,3 +349,71 @@ def eesm_sinr_db(sinr_db: npt.ArrayLike, weights: npt.ArrayLike, *, beta: float 
     terms = mass[finite] * np.power(10.0, -sinrs[finite] / (10.0 * beta))
     summed = float(np.sum(terms)) / total_mass
     return float(-10.0 * beta * np.log10(summed)) if summed > 0.0 else float("inf")
+
+
+# ---------------------------------------------------------------------------
+# 3GPP TS 38.214 Table 5.1.3.1-1 NR MCS table & MCS-dependent EESM beta
+# ---------------------------------------------------------------------------
+
+#: 29-entry 3GPP NR MCS table (64QAM): ``(modulation_order, target_code_rate_x1024,
+#: spectral_efficiency_bps_hz, eesm_beta, sinr_threshold_db)``.
+NR_MCS_TABLE: tuple[tuple[int, float, float, float, float], ...] = (
+    (2, 120.0, 0.2344, 1.49, -6.5),
+    (2, 157.0, 0.3066, 1.53, -5.0),
+    (2, 193.0, 0.3770, 1.57, -3.8),
+    (2, 251.0, 0.4902, 1.61, -2.5),
+    (2, 308.0, 0.6016, 1.69, -1.4),
+    (2, 379.0, 0.7402, 1.75, -0.3),
+    (2, 449.0, 0.8770, 1.85, 0.8),
+    (2, 526.0, 1.0273, 1.98, 1.9),
+    (2, 602.0, 1.1758, 2.16, 3.0),
+    (2, 679.0, 1.3262, 2.38, 4.1),
+    (4, 340.0, 1.3281, 3.70, 4.5),
+    (4, 378.0, 1.4766, 4.15, 5.5),
+    (4, 434.0, 1.6953, 4.85, 6.6),
+    (4, 490.0, 1.9141, 5.55, 7.6),
+    (4, 553.0, 2.1602, 6.35, 8.7),
+    (4, 616.0, 2.4063, 7.35, 9.8),
+    (4, 658.0, 2.5703, 8.20, 10.6),
+    (6, 438.0, 2.5664, 11.2, 11.2),
+    (6, 466.0, 2.7305, 12.1, 12.0),
+    (6, 517.0, 3.0293, 13.6, 13.0),
+    (6, 567.0, 3.3223, 15.2, 14.0),
+    (6, 616.0, 3.6094, 16.9, 15.0),
+    (6, 666.0, 3.9023, 18.8, 16.1),
+    (6, 719.0, 4.2129, 20.8, 17.3),
+    (6, 772.0, 4.5234, 22.8, 18.6),
+    (6, 822.0, 4.8164, 24.8, 20.0),
+    (6, 873.0, 5.1152, 26.8, 21.5),
+    (6, 910.0, 5.3320, 28.5, 22.9),
+    (6, 948.0, 5.5547, 30.2, 24.4),
+)
+
+
+def nr_mcs_entry(mcs: int) -> tuple[int, float, float, float, float]:
+    """Clamp ``mcs`` to ``[0, 28]`` and return its 3GPP TS 38.214 Table 5.1.3.1-1 row."""
+    idx = min(max(int(mcs), 0), len(NR_MCS_TABLE) - 1)
+    return NR_MCS_TABLE[idx]
+
+
+def nr_eesm_beta(mcs: int) -> float:
+    """MCS-dependent EESM scaling parameter ``beta`` for 3GPP NR QPSK/16QAM/64QAM."""
+    return nr_mcs_entry(mcs)[3]
+
+
+def nr_mcs_rate_bps(mcs: int, bandwidth_hz: float, *, overhead: float = 0.14) -> float:
+    """Effective payload bitrate in bits/s from NR spectral efficiency over ``bandwidth_hz``."""
+    spectral_eff = nr_mcs_entry(mcs)[2]
+    return max(float(bandwidth_hz) * (1.0 - overhead) * spectral_eff, 1e3)
+
+
+def nr_default_per(mcs: int, sinr_db: float, *, transition_db: float = 2.5) -> float:
+    """Steeper 3GPP NR LDPC waterfall PER curve centered on the MCS SINR threshold."""
+    required = nr_mcs_entry(mcs)[4]
+    lower = required - transition_db * 0.5
+    if sinr_db <= lower:
+        return 1.0
+    position = (sinr_db - lower) / transition_db
+    if position >= 1.0:
+        return 0.0
+    return float(0.5 * (1.0 + math.cos(math.pi * position)))

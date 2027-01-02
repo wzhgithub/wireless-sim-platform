@@ -306,6 +306,7 @@ class CoverageService:
                 propagation=scenario.environment.propagation,
                 obstacles=venue.obstacles,
                 cache=self._cache,
+                terrain_dem=venue.terrain_dem,
             )
             values, source = heard.received_dbm.max(axis=1), "builtin_ray_caster"
         table = tuple(
@@ -425,32 +426,19 @@ class CoverageService:
         measured: Measured,
         *,
         make_corrected: bool = True,
+        method: Literal["bias_regression", "residual_kriging"] = "bias_regression",
     ) -> BiasRegressionResponse:
         """Fit how far ``field`` is from what was measured, and correct it by the fit.
 
-        The fit is a ``Calibration``: a straight line from the field to the measurement — the
-        measurement as a multiple of the model plus an offset — by ordinary least squares. Every
-        reading whose position lies on the field's grid takes part, and the readings are divided
-        before anything is fitted. Given several walks, all but the last are fitted on and the
-        last is held out; given one walk, the last third of its readings, in the order they were
-        taken, is held out. A walk too short to hold anything out is fitted on whole.
+        Supports two modes:
 
-        The answer reports the line's error on the readings it was fitted on (``mae_db``,
-        ``rmse_db``, and the share of the variance it explains), its ``Hold-out Error`` on the
-        readings held out, and the field's error on those before any calibration. It also says
-        whether the readings were recorded or made as synthetic reference data, when what gave
-        them said.
-
-        With ``make_corrected`` a second field is made, with the fitted line applied to every
-        point, kept under a new id and marked ``measured_calibrated``: its confidence level is
-        ``HYBRID_CALIBRATED``, as that of a model corrected by measurement is. Its grid names the
-        tracer that made the model under the line, so that a field calibrated on one asked of
-        Sionna RT and answered by the built-in caster is not passed off as Sionna RT's.
-
-        A reading on none of the field's points fits nothing. The answer then counts no sample,
-        names no corrected field — no field is kept as calibrated, since nothing corrected it —
-        and carries the confidence of the field as it stands.
+        * ``"bias_regression"`` (default): ordinary least squares straight line on grid-snapped
+          readings, bit-identical to prior releases.
+        * ``"residual_kriging"``: bilinear grid sampling at exact ``(x, y)`` coordinates, linear
+          trend fit, plus regularized 2D exponential-variogram Kriging on the spatial residuals.
         """
+        if method == "residual_kriging":
+            return self._fit_residual_kriging(field, measured, make_corrected=make_corrected)
         fitted, held_out, held_out_by, measurement_kind = self._divided(field, measured)
         model_values, measured_values = fitted.model, fitted.measured
         sample_count = len(fitted) + len(held_out)
@@ -495,14 +483,31 @@ class CoverageService:
         )
 
     def _corrected(
-        self, field: CoverageFieldResponse, slope: float, intercept: float
+        self,
+        field: CoverageFieldResponse,
+        slope: float,
+        intercept: float,
+        *,
+        residual_grid: npt.NDArray[np.float64] | None = None,
     ) -> CoverageFieldResponse:
-        """``field`` with the line applied at every point, kept as a calibrated field.
+        """``field`` with the line (and optional spatial Kriging residuals) applied at every point.
 
         The calibrated field's grid names who traced the model under the line — the field's own
         ``source``, where that is a tracer — in place of who was asked of the field it corrects.
         """
         tracer = field.source if field.source in (BUILT_IN_RAY_CASTER, SIONNA_RT) else None
+        if residual_grid is None:
+            values = tuple(
+                tuple(slope * float(value) + intercept for value in row) for row in field.values
+            )
+        else:
+            values = tuple(
+                tuple(
+                    slope * float(value) + intercept + float(residual_grid[r, c])
+                    for c, value in enumerate(row)
+                )
+                for r, row in enumerate(field.values)
+            )
         return self.keep(
             CoverageFieldResponse(
                 field_id=f"{field.field_id}-calibrated",
@@ -514,12 +519,206 @@ class CoverageService:
                 source="measured_calibrated",
                 metric=field.metric,
                 unit=field.unit,
-                values=tuple(
-                    tuple(slope * float(value) + intercept for value in row) for row in field.values
-                ),
+                values=values,
                 confidence_level=ConfidenceLevel.HYBRID_CALIBRATED,
                 artifact_sha256=None,
             )
+        )
+
+    def _paired_bilinear(
+        self, field: CoverageFieldResponse, measured: Sequence[MeasuredPoint]
+    ) -> tuple[list[float], list[float], list[tuple[float, float]]]:
+        """Bilinear grid sampling at exact ``(x, y)`` positions for spatial residual Kriging."""
+        grid = field.grid
+        min_x, _, min_y, _ = grid.bounds_m
+        rows = len(field.values)
+        cols = len(field.values[0]) if rows else 0
+        if rows == 0 or cols == 0:
+            return [], [], []
+        arr = np.asarray(field.values, dtype=np.float64)
+        model: list[float] = []
+        observed: list[float] = []
+        coords: list[tuple[float, float]] = []
+        max_x_grid = min_x + (cols - 1) * grid.step_m
+        max_y_grid = min_y + (rows - 1) * grid.step_m
+        tol = grid.step_m * 0.5
+        for point in measured:
+            px, py = float(point.position_m[0]), float(point.position_m[1])
+            if not (
+                min_x - tol <= px <= max_x_grid + tol and min_y - tol <= py <= max_y_grid + tol
+            ):
+                continue
+            fx = min(max((px - min_x) / grid.step_m, 0.0), float(cols - 1))
+            fy = min(max((py - min_y) / grid.step_m, 0.0), float(rows - 1))
+            c0 = min(int(math.floor(fx)), cols - 1)
+            r0 = min(int(math.floor(fy)), rows - 1)
+            c1 = min(c0 + 1, cols - 1)
+            r1 = min(r0 + 1, rows - 1)
+            tx = fx - c0
+            ty = fy - r0
+            val = (
+                (1.0 - tx) * (1.0 - ty) * arr[r0, c0]
+                + tx * (1.0 - ty) * arr[r0, c1]
+                + (1.0 - tx) * ty * arr[r1, c0]
+                + tx * ty * arr[r1, c1]
+            )
+            model.append(float(val))
+            observed.append(float(point.rsrp_dbm))
+            coords.append((px, py))
+        return model, observed, coords
+
+    def _fit_residual_kriging(
+        self,
+        field: CoverageFieldResponse,
+        measured: Measured,
+        *,
+        make_corrected: bool = True,
+    ) -> BiasRegressionResponse:
+        """Linear trend + regularized 2D exponential residual Kriging over bilinear samples."""
+        if isinstance(measured, MeasuredWalk):
+            walks = [measured]
+            kind: MeasurementKind | None = measured.measurement_kind
+        elif measured and isinstance(measured[0], MeasuredWalk):
+            walks = [w for w in measured if isinstance(w, MeasuredWalk)]
+            kind = _measurement_kind_of(walks) if walks else None
+        else:
+            walks = []
+            kind = None
+        if walks:
+            paired_walks = [self._paired_bilinear(field, w.points) for w in walks]
+            paired_walks = [p for p in paired_walks if p[0]]
+            if not paired_walks:
+                return self._empty_bias_response(field, kind)
+            if len(paired_walks) == 1:
+                m_all, o_all, xy_all = paired_walks[0]
+                cut = len(m_all) - (len(m_all) // 3)
+                fit_m, fit_o, fit_xy = m_all[:cut], o_all[:cut], xy_all[:cut]
+                hold_m, hold_o, hold_xy = m_all[cut:], o_all[cut:], xy_all[cut:]
+                held_out_by: Literal["walk", "group"] | None = "group" if hold_m else None
+            else:
+                fit_m = [v for p in paired_walks[:-1] for v in p[0]]
+                fit_o = [v for p in paired_walks[:-1] for v in p[1]]
+                fit_xy = [v for p in paired_walks[:-1] for v in p[2]]
+                hold_m, hold_o, hold_xy = paired_walks[-1]
+                held_out_by = "walk"
+        else:
+            pts = (
+                [p for p in measured if isinstance(p, MeasuredPoint)]
+                if not isinstance(measured, MeasuredWalk)
+                else []
+            )
+            m_all, o_all, xy_all = self._paired_bilinear(field, pts)
+            if not m_all:
+                return self._empty_bias_response(field, None)
+            cut = len(m_all) - (len(m_all) // 3)
+            fit_m, fit_o, fit_xy = m_all[:cut], o_all[:cut], xy_all[:cut]
+            hold_m, hold_o, hold_xy = m_all[cut:], o_all[cut:], xy_all[cut:]
+            held_out_by = "group" if hold_m else None
+
+        sample_count = len(fit_m) + len(hold_m)
+        model_arr = np.asarray(fit_m, dtype=np.float64)
+        obs_arr = np.asarray(fit_o, dtype=np.float64)
+        xy_arr = np.asarray(fit_xy, dtype=np.float64)
+        if len(fit_m) < 2 or len(set(fit_m)) < 2:
+            slope = 1.0
+            intercept = float(np.mean(obs_arr - model_arr)) if len(fit_m) else 0.0
+        else:
+            slope, intercept = _least_squares(model_arr, obs_arr)
+        trend_residuals = obs_arr - (slope * model_arr + intercept)
+
+        # Fit 2D exponential variogram Kriging weights on the spatial residuals.
+        min_x, max_x, min_y, max_y = field.grid.bounds_m
+        extent = max(math.hypot(max_x - min_x, max_y - min_y), field.grid.step_m)
+        length_scale = max(2.0 * field.grid.step_m, 0.25 * extent)
+        sill = float(np.var(trend_residuals)) if len(trend_residuals) > 1 else 1.0
+        sill = max(sill, 1e-4)
+        nugget = 0.05 * sill + 1e-6
+
+        def _predict_kriging(query_xy: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+            if len(xy_arr) == 0 or len(query_xy) == 0:
+                return np.zeros(len(query_xy), dtype=np.float64)
+            dist_tt = np.linalg.norm(xy_arr[:, None, :] - xy_arr[None, :, :], axis=-1)
+            k_tt = sill * np.exp(-dist_tt / length_scale) + nugget * np.eye(len(xy_arr))
+            alpha = np.linalg.solve(k_tt, trend_residuals)
+            dist_qt = np.linalg.norm(query_xy[:, None, :] - xy_arr[None, :, :], axis=-1)
+            k_qt = sill * np.exp(-dist_qt / length_scale)
+            return np.asarray(k_qt @ alpha, dtype=np.float64)
+
+        fit_krig_pred = slope * model_arr + intercept + _predict_kriging(xy_arr)
+        post_residuals = obs_arr - fit_krig_pred
+        total_var = float(((obs_arr - obs_arr.mean()) ** 2).sum()) if len(obs_arr) else 0.0
+        r_squared = float(1.0 - (post_residuals**2).sum() / total_var) if total_var > 0.0 else None
+
+        if hold_m:
+            h_model = np.asarray(hold_m, dtype=np.float64)
+            h_obs = np.asarray(hold_o, dtype=np.float64)
+            h_xy = np.asarray(hold_xy, dtype=np.float64)
+            before = h_obs - h_model
+            after = h_obs - (slope * h_model + intercept + _predict_kriging(h_xy))
+            hold_errors: dict[str, float | None] = {
+                "uncalibrated_mae_db": float(np.abs(before).mean()),
+                "uncalibrated_rmse_db": float(np.sqrt((before**2).mean())),
+                "held_out_mae_db": float(np.abs(after).mean()),
+                "held_out_rmse_db": float(np.sqrt((after**2).mean())),
+            }
+        else:
+            hold_errors = {
+                "uncalibrated_mae_db": None,
+                "uncalibrated_rmse_db": None,
+                "held_out_mae_db": None,
+                "held_out_rmse_db": None,
+            }
+
+        corrected_id: str | None = None
+        if make_corrected and sample_count:
+            rows = len(field.values)
+            cols = len(field.values[0]) if rows else 0
+            xs = [min_x + c * field.grid.step_m for c in range(cols)]
+            ys = [min_y + r * field.grid.step_m for r in range(rows)]
+            grid_xy = np.array([[x, y] for y in ys for x in xs], dtype=np.float64)
+            res_grid = _predict_kriging(grid_xy).reshape(rows, cols)
+            corrected_id = self._corrected(field, slope, intercept, residual_grid=res_grid).field_id
+
+        return BiasRegressionResponse(
+            field_id=field.field_id,
+            sample_count=sample_count,
+            intercept_db=float(intercept),
+            slope=float(slope),
+            r_squared=r_squared,
+            mae_db=float(np.abs(post_residuals).mean()) if len(post_residuals) else 0.0,
+            rmse_db=float(np.sqrt((post_residuals**2).mean())) if len(post_residuals) else 0.0,
+            corrected_field_id=corrected_id,
+            confidence_level=(
+                ConfidenceLevel.HYBRID_CALIBRATED
+                if sample_count
+                else ConfidenceLevel.MODEL_ASSUMPTION
+            ),
+            held_out_count=len(hold_m),
+            held_out_by=held_out_by,
+            **hold_errors,
+            measurement_kind=kind,
+        )
+
+    def _empty_bias_response(
+        self, field: CoverageFieldResponse, kind: MeasurementKind | None
+    ) -> BiasRegressionResponse:
+        return BiasRegressionResponse(
+            field_id=field.field_id,
+            sample_count=0,
+            intercept_db=0.0,
+            slope=1.0,
+            r_squared=None,
+            mae_db=0.0,
+            rmse_db=0.0,
+            corrected_field_id=None,
+            confidence_level=ConfidenceLevel.MODEL_ASSUMPTION,
+            held_out_count=0,
+            held_out_by=None,
+            uncalibrated_mae_db=None,
+            uncalibrated_rmse_db=None,
+            held_out_mae_db=None,
+            held_out_rmse_db=None,
+            measurement_kind=kind,
         )
 
     def _divided(

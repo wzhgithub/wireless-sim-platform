@@ -73,6 +73,24 @@ def is_base_station(world: SimulationWorld, node_id: str) -> bool:
     return world.nodes[node_id].role in BASE_STATION_ROLES
 
 
+def _measures_neighbors(world: SimulationWorld, node_id: str) -> bool:
+    """Whether ``node_id`` collects neighbor station measurements.
+
+    Terminals and passive monitors always measure. A ``RELAY`` or ``GATEWAY`` also measures peer
+    stations when it participates in peer base-station links (e.g. multi-hop MANET / peer
+    backhaul), excluding itself so single-station scenes stay unchanged.
+    """
+    role = world.nodes[node_id].role
+    if role in MEASURING_ROLES:
+        return True
+    if role in BASE_STATION_ROLES:
+        return any(
+            peer != node_id and is_base_station(world, peer)
+            for peer in world.logical.adjacent_nodes(node_id)
+        )
+    return False
+
+
 def measure(world: SimulationWorld) -> dict[str, NeighborTable]:
     """Measure every station at every node that measures, at the current virtual time."""
     stations = [
@@ -81,17 +99,15 @@ def measure(world: SimulationWorld) -> dict[str, NeighborTable]:
         if is_base_station(world, node_id) and world.nodes[node_id].in_service
         for interface in world.nodes[node_id].interfaces.values()
     ]
+    measuring_nodes = [
+        node_id for node_id in sorted(world.nodes) if _measures_neighbors(world, node_id)
+    ]
     probes = [
         interface
-        for node_id in sorted(world.nodes)
-        if world.nodes[node_id].role in MEASURING_ROLES
+        for node_id in measuring_nodes
         for interface in world.nodes[node_id].interfaces.values()
     ]
-    tables = {
-        node_id: NeighborTable({}, {}, {})
-        for node_id in sorted(world.nodes)
-        if world.nodes[node_id].role in MEASURING_ROLES
-    }
+    tables = {node_id: NeighborTable({}, {}, {}) for node_id in measuring_nodes}
     if not stations or not probes:
         return tables
 
@@ -99,6 +115,13 @@ def measure(world: SimulationWorld) -> dict[str, NeighborTable]:
     with np.errstate(divide="ignore", invalid="ignore"):
         power = np.power(10.0, power_dbm / 10.0)
     power[~np.isfinite(power_dbm)] = 0.0
+    # A station does not count its own transmitter as a neighbor signal or self-interference.
+    station_nodes = [station.node.node_id for station in stations]
+    for column, probe in enumerate(probes):
+        probe_node = probe.node.node_id
+        for row, station_id in enumerate(station_nodes):
+            if station_id == probe_node:
+                power[row, column] = 0.0
     noise = np.asarray([db_to_linear(interface.noise_dbm) for interface in probes])
     other = np.asarray([_other_interference_linear(world, interface) for interface in probes])
     received = power.sum(axis=0) + noise + other
@@ -111,12 +134,15 @@ def measure(world: SimulationWorld) -> dict[str, NeighborTable]:
     closing = np.linalg.norm(station_speed[:, None, :] - probe_speed[None, :, :], axis=-1)
     carriers = np.asarray([item.center_freq_hz for item in stations], dtype=np.float64)
     doppler = closing * carriers[:, None] / SPEED_OF_LIGHT_MPS
-    station_nodes = [station.node.node_id for station in stations]
     for column, probe in enumerate(probes):
-        rsrp: dict[str, float] = {}
-        rsrq: dict[str, float] = {}
-        shifts: dict[str, float] = {}
+        probe_node = probe.node.node_id
+        existing = tables[probe_node]
+        rsrp = dict(existing.rsrp_dbm)
+        rsrq = dict(existing.rsrq_db)
+        shifts = dict(existing.doppler_hz)
         for row, station_id in enumerate(station_nodes):
+            if station_id == probe_node:
+                continue
             value = float(power_dbm[row, column])
             if not math.isfinite(value):
                 continue  # not heard: another band, or no loss authority for the pair
@@ -125,7 +151,7 @@ def measure(world: SimulationWorld) -> dict[str, NeighborTable]:
                 rsrp[station_id] = value
                 rsrq[station_id] = float(quality[row, column])
                 shifts[station_id] = float(doppler[row, column])
-        tables[probe.node.node_id] = NeighborTable(rsrp, rsrq, shifts)
+        tables[probe_node] = NeighborTable(rsrp, rsrq, shifts)
     return tables
 
 
@@ -171,6 +197,8 @@ def on_measure(world: SimulationWorld, payload: Any) -> None:
     del payload
     refresh(world)
     for node_id, table in world.measurements.tables.items():
+        if world.nodes[node_id].role not in MEASURING_ROLES:
+            continue
         world.emit(
             MEASUREMENT_EVENT,
             f"node:{node_id}",

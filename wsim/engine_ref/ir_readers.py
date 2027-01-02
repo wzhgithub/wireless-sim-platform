@@ -19,15 +19,17 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 from wsim.contracts import MaterializedIrKind, ResampleRule
+from wsim.engine_ref.orbits import SatelliteState
 from wsim.materializer.ir_formats import read_ir_parquet
 
 NDArrayF = npt.NDArray[np.float64]
@@ -136,6 +138,17 @@ class PerLookupTable:
     mcs: NDArrayF
     snr_db: NDArrayF
     per: NDArrayF  # shape (len(mcs), len(snr_db))
+    _mcs_rows: dict[int, NDArrayF] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        rows: dict[int, NDArrayF] = {}
+        for index, value in enumerate(self.mcs.tolist()):
+            rounded = int(round(value))
+            if abs(value - rounded) <= 1e-8:
+                rows[rounded] = np.asarray(self.per[index], dtype=np.float64)
+        object.__setattr__(self, "_mcs_rows", rows)
 
     @classmethod
     def from_table(cls, table: pa.Table) -> PerLookupTable:
@@ -154,6 +167,8 @@ class PerLookupTable:
 
     def covers_mcs(self, mcs: int) -> bool:
         """True when the table has a curve for ``mcs``."""
+        if mcs in self._mcs_rows:
+            return True
         return bool(np.any(np.isclose(self.mcs, mcs)))
 
     def covers(self, mcs: int, sinr_db: float) -> bool:
@@ -186,6 +201,9 @@ class PerLookupTable:
         return float(row[lower] + fraction * (row[upper] - row[lower]))
 
     def _row(self, mcs: int) -> NDArrayF:
+        cached = self._mcs_rows.get(mcs)
+        if cached is not None:
+            return cached
         index = int(np.flatnonzero(np.isclose(self.mcs, mcs))[0])
         return np.asarray(self.per[index], dtype=np.float64)
 
@@ -367,25 +385,31 @@ class ChannelTraceStore:
     def from_table(cls, table: pa.Table) -> ChannelTraceStore:
         key_columns = ("src_node_id", "src_interface_id", "dst_node_id", "dst_interface_id")
         keys = list(zip(*(table.column(name).to_pylist() for name in key_columns), strict=True))
-        times = [float(value) for value in table.column("sim_time_s").to_pylist()]
+        times_col = np.asarray(
+            table.column("sim_time_s").to_numpy(zero_copy_only=False), dtype=np.float64
+        )
+        sources_col = table.column("sample_source").to_pylist()
+        scalar_cols = {
+            name: np.asarray(
+                [math.nan if v is None else float(v) for v in table.column(name).to_pylist()],
+                dtype=np.float64,
+            )
+            for name in _SCALARS
+        }
+        vector_cols = {name: table.column(name).to_pylist() for name in _PSD_VECTORS}
         indices_by_key: dict[LinkKey, list[int]] = {}
         for index, key in enumerate(keys):
             indices_by_key.setdefault(key, []).append(index)
         links: dict[LinkKey, _TraceLink] = {}
         for key, indices in sorted(indices_by_key.items()):
-            ordered = sorted(indices, key=lambda index: (times[index], index))
+            ordered = sorted(indices, key=lambda index: (float(times_col[index]), index))
+            order_arr = np.asarray(ordered, dtype=np.intp)
             links[key] = _TraceLink(
-                times=np.asarray([times[index] for index in ordered], dtype=np.float64),
-                sources=tuple(table.column("sample_source")[index].as_py() for index in ordered),
-                scalars={
-                    name: np.asarray(
-                        [_cell_or_nan(table, name, index) for index in ordered], dtype=np.float64
-                    )
-                    for name in _SCALARS
-                },
+                times=times_col[order_arr],
+                sources=tuple(sources_col[index] for index in ordered),
+                scalars={name: scalar_cols[name][order_arr] for name in _SCALARS},
                 vectors={
-                    name: [table.column(name)[index].as_py() for index in ordered]
-                    for name in _PSD_VECTORS
+                    name: [vector_cols[name][index] for index in ordered] for name in _PSD_VECTORS
                 },
             )
         return cls(links)
@@ -509,3 +533,194 @@ def load_ir(path: Path, kind: MaterializedIrKind, *, ir_schema_version: str) -> 
     if kind is MaterializedIrKind.PER_LOOKUP_TABLE:
         return PerLookupTable.from_table(table)
     return DiscreteEventSchedule.from_table(table)
+
+
+# ---------------------------------------------------------------------------
+# TRAJECTORY_ATTITUDE & EPHEMERIS Collected Data Asset readers
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _NodeTrajectory:
+    times: NDArrayF
+    positions: NDArrayF  # shape (N, 3)
+    attitudes: NDArrayF  # shape (N, 3), NaN when absent
+
+
+class TrajectoryTraceStore:
+    """Time-indexed ``TRAJECTORY_ATTITUDE`` reader with linear interpolation."""
+
+    def __init__(self, nodes: dict[str, _NodeTrajectory]) -> None:
+        self._nodes = nodes
+
+    @classmethod
+    def from_parquet(cls, path: Path) -> TrajectoryTraceStore:
+        return cls.from_table(pq.read_table(path))
+
+    @classmethod
+    def from_table(cls, table: pa.Table) -> TrajectoryTraceStore:
+        node_ids = [str(v) for v in table.column("node_id").to_pylist()]
+        times = _floats(table, "sim_time_s")
+        pos = np.column_stack((_floats(table, "x_m"), _floats(table, "y_m"), _floats(table, "z_m")))
+        att_cols = []
+        for col in ("yaw_deg", "pitch_deg", "roll_deg"):
+            if col in table.column_names:
+                att_cols.append(
+                    np.asarray(
+                        [
+                            math.nan if v is None else float(v)
+                            for v in table.column(col).to_pylist()
+                        ],
+                        dtype=np.float64,
+                    )
+                )
+            else:
+                att_cols.append(np.full(table.num_rows, math.nan, dtype=np.float64))
+        att = np.column_stack(att_cols)
+        by_node: dict[str, list[int]] = {}
+        for idx, nid in enumerate(node_ids):
+            by_node.setdefault(nid, []).append(idx)
+        nodes: dict[str, _NodeTrajectory] = {}
+        for nid, indices in sorted(by_node.items()):
+            ordered = sorted(indices, key=lambda i: (float(times[i]), i))
+            arr = np.asarray(ordered, dtype=np.intp)
+            nodes[nid] = _NodeTrajectory(
+                times=times[arr],
+                positions=pos[arr],
+                attitudes=att[arr],
+            )
+        return cls(nodes)
+
+    def has_node(self, node_id: str) -> bool:
+        return node_id in self._nodes
+
+    def sample(
+        self, node_id: str, sim_time_s: float
+    ) -> tuple[NDArrayF, NDArrayF, tuple[float, float, float] | None] | None:
+        traj = self._nodes.get(node_id)
+        if traj is None or traj.times.size == 0:
+            return None
+        zeros = np.zeros(3, dtype=np.float64)
+        if traj.times.size == 1 or sim_time_s <= float(traj.times[0]):
+            att0 = traj.attitudes[0]
+            attitude = (
+                (float(att0[0]), float(att0[1]), float(att0[2]))
+                if np.isfinite(att0).all()
+                else None
+            )
+            return traj.positions[0].copy(), zeros, attitude
+        if sim_time_s >= float(traj.times[-1]):
+            att_last = traj.attitudes[-1]
+            attitude = (
+                (float(att_last[0]), float(att_last[1]), float(att_last[2]))
+                if np.isfinite(att_last).all()
+                else None
+            )
+            return traj.positions[-1].copy(), zeros, attitude
+        right = int(np.searchsorted(traj.times, sim_time_s, side="right"))
+        left = max(0, right - 1)
+        right = min(traj.times.size - 1, right)
+        dt = float(traj.times[right] - traj.times[left])
+        if dt <= 0.0:
+            att_l = traj.attitudes[left]
+            attitude = (
+                (float(att_l[0]), float(att_l[1]), float(att_l[2]))
+                if np.isfinite(att_l).all()
+                else None
+            )
+            return traj.positions[left].copy(), zeros, attitude
+        frac = (sim_time_s - float(traj.times[left])) / dt
+        p0, p1 = traj.positions[left], traj.positions[right]
+        pos = p0 + frac * (p1 - p0)
+        vel = (p1 - p0) / dt
+        a0, a1 = traj.attitudes[left], traj.attitudes[right]
+        attitude = None
+        if np.isfinite(a0).all() and np.isfinite(a1).all():
+            interp_att = a0 + frac * (a1 - a0)
+            attitude = (float(interp_att[0]), float(interp_att[1]), float(interp_att[2]))
+        return pos, vel, attitude
+
+
+@dataclass(frozen=True)
+class _SatelliteEphemeris:
+    times: NDArrayF
+    positions: NDArrayF  # shape (N, 3) ECEF m
+    velocities: NDArrayF  # shape (N, 3) ECEF m/s
+
+
+class EphemerisTraceStore:
+    """Time-indexed ``EPHEMERIS`` reader with C1 cubic Hermite interpolation in ECEF."""
+
+    def __init__(self, satellites: dict[str, _SatelliteEphemeris]) -> None:
+        self._satellites = satellites
+
+    @classmethod
+    def from_parquet(cls, path: Path) -> EphemerisTraceStore:
+        return cls.from_table(pq.read_table(path))
+
+    @classmethod
+    def from_table(cls, table: pa.Table) -> EphemerisTraceStore:
+        node_ids = [str(v) for v in table.column("node_id").to_pylist()]
+        times = _floats(table, "sim_time_s")
+        pos = np.column_stack((_floats(table, "x_m"), _floats(table, "y_m"), _floats(table, "z_m")))
+        vel = np.column_stack(
+            (_floats(table, "vx_mps"), _floats(table, "vy_mps"), _floats(table, "vz_mps"))
+        )
+        by_sat: dict[str, list[int]] = {}
+        for idx, nid in enumerate(node_ids):
+            by_sat.setdefault(nid, []).append(idx)
+        sats: dict[str, _SatelliteEphemeris] = {}
+        for nid, indices in sorted(by_sat.items()):
+            ordered = sorted(indices, key=lambda i: (float(times[i]), i))
+            arr = np.asarray(ordered, dtype=np.intp)
+            sats[nid] = _SatelliteEphemeris(
+                times=times[arr],
+                positions=pos[arr],
+                velocities=vel[arr],
+            )
+        return cls(sats)
+
+    def has_satellite(self, node_id: str) -> bool:
+        return node_id in self._satellites
+
+    def state_at(self, node_id: str, sim_time_s: float) -> SatelliteState | None:
+        eph = self._satellites.get(node_id)
+        if eph is None or eph.times.size == 0:
+            return None
+        if eph.times.size == 1 or sim_time_s <= float(eph.times[0]):
+            return SatelliteState(
+                position_m=eph.positions[0].copy(),
+                velocity_mps=eph.velocities[0].copy(),
+            )
+        if sim_time_s >= float(eph.times[-1]):
+            return SatelliteState(
+                position_m=eph.positions[-1].copy(),
+                velocity_mps=eph.velocities[-1].copy(),
+            )
+        right = int(np.searchsorted(eph.times, sim_time_s, side="right"))
+        left = max(0, right - 1)
+        right = min(eph.times.size - 1, right)
+        dt = float(eph.times[right] - eph.times[left])
+        if dt <= 0.0:
+            return SatelliteState(
+                position_m=eph.positions[left].copy(),
+                velocity_mps=eph.velocities[left].copy(),
+            )
+        u = (sim_time_s - float(eph.times[left])) / dt
+        u2 = u * u
+        u3 = u2 * u
+        p0, p1 = eph.positions[left], eph.positions[right]
+        v0, v1 = eph.velocities[left], eph.velocities[right]
+        pos = (
+            (2.0 * u3 - 3.0 * u2 + 1.0) * p0
+            + (u3 - 2.0 * u2 + u) * dt * v0
+            + (-2.0 * u3 + 3.0 * u2) * p1
+            + (u3 - u2) * dt * v1
+        )
+        vel = (
+            ((6.0 * u2 - 6.0 * u) / dt) * p0
+            + (3.0 * u2 - 4.0 * u + 1.0) * v0
+            + ((-6.0 * u2 + 6.0 * u) / dt) * p1
+            + (3.0 * u2 - 2.0 * u) * v1
+        )
+        return SatelliteState(position_m=pos, velocity_mps=vel)

@@ -41,7 +41,14 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
-from wsim.contracts import SchemaValidationError, TwinVenue, sha256_canonical
+from wsim.contracts import (
+    ForbiddenError,
+    ResourceNotFoundError,
+    SchemaValidationError,
+    TwinVenue,
+    TwinVenueRef,
+    sha256_canonical,
+)
 from wsim.mcp import McpContext, McpServer, ToolSpec
 from wsim.scene_builders.scenario_composer import (
     MAX_COMPOSED_FLOWS,
@@ -338,8 +345,24 @@ def _compose_scenario(ctx: McpContext, args: dict[str, Any]) -> dict[str, Any]:
         twin = _service(ctx).twin
         if venue is None:
             # A scene belongs to a version of a venue the library holds, so the venue made round
-            # the scene is stored first, under the digest the scene names it by.
-            twin.save_venue(ctx.actor, bounding_venue(bundle))
+            # the scene is stored first, under the digest the scene names it by. If another user
+            # already owns the default composed-* id, fall back to an actor-scoped bounding venue
+            # so independent tenants never collide on identical declarations.
+            synthesized = bounding_venue(bundle)
+            try:
+                twin.save_venue(ctx.actor, synthesized)
+            except (ResourceNotFoundError, ForbiddenError):
+                scoped = bounding_venue(bundle, owner_scope=ctx.actor.user_id)
+                twin.save_venue(ctx.actor, scoped)
+                bundle = bundle.model_copy(
+                    update={
+                        "venue": TwinVenueRef(
+                            venue_id=scoped.venue_id,
+                            version=scoped.version,
+                            sha256=sha256_canonical(scoped),
+                        )
+                    }
+                )
         kept = twin.save_scene(ctx.actor, bundle)
         bundle, digest = kept.bundle, kept.sha256
     # What the caller needs to find the scene again comes first, and the scene last. An answer
@@ -461,6 +484,32 @@ def _declaration() -> dict[str, Any]:
             "slot_offset_s": _optional(
                 "number", "Where the node's slot grid starts inside its slot.", minimum=0
             ),
+            "antenna": {
+                "type": ["object", "string", "null"],
+                "description": "Optional antenna specification (isotropic or directional).",
+            },
+            "propagation": {
+                "type": ["object", "null"],
+                "description": "Optional per-interface propagation primitive override.",
+            },
+            "mobility": {
+                "type": ["object", "null"],
+                "description": (
+                    "Optional mobility primitive (random_waypoint, linear, trajectory_trace)."
+                ),
+            },
+            "interfaces": {
+                "type": ["array", "null"],
+                "description": (
+                    "Optional multi-interface RadioInterface list overriding single rf0."
+                ),
+            },
+            "orbit": {
+                "type": ["object", "null"],
+                "description": (
+                    "Orbital slot claim (shell_id, plane_index, satellite_index) for satellites."
+                ),
+            },
             "metadata": {
                 "type": ["object", "null"],
                 "description": "Any other labels of the node, as text by text.",
@@ -490,6 +539,20 @@ def _declaration() -> dict[str, Any]:
                 "string", "What the scene says of itself; nothing where left out."
             ),
             "version": _optional("string", "The version of the scenario; 1.0.0 where left out."),
+            "deduplicate_profiles": _optional(
+                "boolean",
+                "Deduplicate identical NodeProfiles across nodes for large topologies.",
+            ),
+            "constellation_ref": _optional(
+                "string",
+                "Optional Constellation preset reference (e.g. starlink-gen1@1.0.0) for NTN.",
+            ),
+            "ground_origin": {
+                "type": ["object", "null"],
+                "description": (
+                    "Optional WGS84 ground origin (latitude_deg, longitude_deg, altitude_m)."
+                ),
+            },
             "environment": {
                 "type": ["object", "null"],
                 "description": (
@@ -515,6 +578,16 @@ def _declaration() -> dict[str, Any]:
                     "reference_loss_db": _property(
                         "number", "The path loss at the reference distance, in dB."
                     ),
+                    "propagation": {
+                        "type": ["object", "null"],
+                        "description": (
+                            "Optional explicit propagation primitive (e.g. prop.ntn_38_811.v1)."
+                        ),
+                    },
+                    "fallback_propagation": {
+                        "type": ["object", "null"],
+                        "description": "Optional fallback propagation primitive for trace gaps.",
+                    },
                 },
             },
             "nodes": {
@@ -589,9 +662,23 @@ def _declaration() -> dict[str, Any]:
                         ),
                         "model": _optional(
                             "string",
-                            "How the flow offers its packets: at a constant rate, or as a Poisson"
-                            " process.",
-                            enum=["cbr", "poisson"],
+                            "How the flow offers its packets: cbr, poisson or bursty on_off.",
+                            enum=["cbr", "poisson", "on_off"],
+                        ),
+                        "on_duration_s": _optional(
+                            "number",
+                            "Mean/fixed ON duration in seconds for on_off flows.",
+                            exclusiveMinimum=0,
+                        ),
+                        "off_duration_s": _optional(
+                            "number",
+                            "Mean/fixed OFF duration in seconds for on_off flows.",
+                            minimum=0,
+                        ),
+                        "distribution": _optional(
+                            "string",
+                            "ON/OFF duration distribution.",
+                            enum=["exponential", "deterministic"],
                         ),
                         "start_s": _optional(
                             "number",
@@ -633,9 +720,15 @@ def _declaration() -> dict[str, Any]:
                         ),
                         "waveform": _optional(
                             "string",
-                            "What it emits: a barrage, or pulses.",
-                            enum=["barrage", "pulsed"],
+                            "What it emits: barrage, pulsed or ew_profile.",
+                            enum=["barrage", "pulsed", "ew_profile"],
                         ),
+                        "ew_profile": {
+                            "type": ["object", "null"],
+                            "description": (
+                                "Parameters of interf.ew_profile.v1 when waveform is ew_profile."
+                            ),
+                        },
                         "pulse_period_s": _optional(
                             "number",
                             "How far apart the pulses are, in seconds; of a pulsed waveform.",

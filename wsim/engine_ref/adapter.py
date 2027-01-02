@@ -21,6 +21,7 @@ from wsim.contracts import (
     CapabilityMismatchError,
     ControlKnobSpec,
     CpuArch,
+    DataAssetKind,
     EngineCapabilityManifest,
     SchemaValidationError,
     SemanticValidationError,
@@ -49,7 +50,9 @@ from wsim.engine_ref.ir_readers import (
     AntennaGainGrid,
     ChannelTraceStore,
     DiscreteEventSchedule,
+    EphemerisTraceStore,
     PerLookupTable,
+    TrajectoryTraceStore,
     load_ir,
 )
 from wsim.engine_ref.knob_runtime import schedule_knob_commit
@@ -57,6 +60,7 @@ from wsim.engine_ref.satellites import SamplingBudget
 from wsim.engine_ref.world import LoadedIrs, SimulationWorld
 from wsim.runtime.checkpoint import Checkpoint, read_checkpoint, write_checkpoint
 from wsim.runtime.trace import TraceEvent
+from wsim.store.artifacts import _absolute_local_path, sha256_of_file
 
 #: Default interval between two full rebuilds of the ``Interference Coupling`` graph while nodes
 #: move or traced coupling losses change over time.
@@ -92,6 +96,11 @@ class ReferenceDiscreteEventAdapter:
         self._seed = 0
         #: A checkpoint staged by ``load_checkpoint`` before ``prepare``, for ``prepare`` to resume.
         self._staged: Checkpoint | None = None
+        self._asset_paths: dict[tuple[str, str], Path] = {}
+
+    def set_asset_paths(self, asset_paths: dict[tuple[str, str], Path]) -> None:
+        """Supply verified local paths for ``BuildPlan.resolved_assets`` keyed by ``(id, ver)``."""
+        self._asset_paths = dict(asset_paths)
 
     def __repr__(self) -> str:
         state = "unprepared" if self._world is None else f"t={self._world.now:g}s"
@@ -104,13 +113,20 @@ class ReferenceDiscreteEventAdapter:
 
     def engine_image_digest(self) -> str:
         """Content digest of the engine build: identity, PHY numerics, capability manifest."""
+        phy_payload = asdict(self._phy)
+        if self._phy.eesm_beta_profile == "legacy_unity":
+            phy_payload.pop("eesm_beta_profile", None)
+        if not self._phy.use_nr_mcs_table:
+            phy_payload.pop("use_nr_mcs_table", None)
+            if self._phy.nr_reference_bandwidth_hz == 20e6:
+                phy_payload.pop("nr_reference_bandwidth_hz", None)
         return "sha256:" + sha256_canonical(
             {
                 "adapter": type(self).__name__,
                 "adapter_version": ADAPTER_VERSION,
                 "ns3_baseline_id": NS3_BASELINE_ID,
                 "engine_capability_api": self._manifest.engine_capability_api,
-                "phy": asdict(self._phy),
+                "phy": phy_payload,
                 "coupling_refresh_interval_s": self._refresh_interval_s,
                 # Only a measurement period that is not the default changes what a run produces,
                 # so only then does it change the identity of the engine build.
@@ -156,6 +172,7 @@ class ReferenceDiscreteEventAdapter:
         self._plan = None
         self._irs = None
         self._staged = None
+        self._asset_paths = {}
 
     # -- CheckpointableEngineAdapter -----------------------------------------------
 
@@ -374,9 +391,34 @@ class ReferenceDiscreteEventAdapter:
                 stores.append(reader)
             elif isinstance(reader, DiscreteEventSchedule):
                 events.extend(reader.events)
+        trajectory_stores: dict[str, TrajectoryTraceStore] = {}
+        ephemeris_stores: dict[str, EphemerisTraceStore] = {}
+        for asset in build_plan.resolved_assets:
+            if asset.kind not in (DataAssetKind.TRAJECTORY_ATTITUDE, DataAssetKind.EPHEMERIS):
+                continue
+            asset_path = self._asset_paths.get((asset.asset_id, asset.version))
+            if asset_path is None:
+                local = _absolute_local_path(asset.uri)
+                if local is not None and local.is_file():
+                    actual = sha256_of_file(local)
+                    if actual != asset.sha256:
+                        raise ArtifactIntegrityError(
+                            f"asset ({asset.asset_id}, {asset.version}) sha256 mismatch:"
+                            f" expected {asset.sha256}, found {actual}",
+                            details={"asset_id": asset.asset_id, "version": asset.version},
+                        )
+                    asset_path = local
+            if asset_path is None:
+                continue
+            if asset.kind is DataAssetKind.TRAJECTORY_ATTITUDE:
+                trajectory_stores[asset.asset_id] = TrajectoryTraceStore.from_parquet(asset_path)
+            elif asset.kind is DataAssetKind.EPHEMERIS:
+                ephemeris_stores[asset.asset_id] = EphemerisTraceStore.from_parquet(asset_path)
         return LoadedIrs(
             antenna_grids=grids,
             per_tables=tables,
             trace_stores=tuple(stores),
             events=tuple(events),
+            trajectory_stores=trajectory_stores,
+            ephemeris_stores=ephemeris_stores,
         )

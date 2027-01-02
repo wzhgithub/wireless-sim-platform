@@ -21,7 +21,11 @@ from pathlib import Path
 
 from wsim.adapters.archive_curve import ArchiveCurveAdapter
 from wsim.adapters.ephemeris import TleEphemerisAdapter
+from wsim.adapters.interference_psd import InterferencePsdAdapter
+from wsim.adapters.link_trace import LinkLossOrSnrAdapter
+from wsim.adapters.per_bler import PerBlerTableAdapter
 from wsim.adapters.raw import local_path
+from wsim.adapters.trajectory import TrajectoryAttitudeAdapter
 from wsim.contracts import (
     ArtifactIntegrityError,
     BindingMap,
@@ -37,15 +41,14 @@ from wsim.contracts.protocols import ArtifactStore, DataAdapterPlugin
 #: Object-store category that holds every canonical ``Collected Data Asset`` file.
 ASSET_CATEGORY = "assets"
 
-#: The adapter that ingests a raw export of a ``DataAssetKind`` added since the platform began,
-#: by kind: an archive curve, which the comparison of algorithms and of runs is read from, and an
-#: ephemeris, the places of satellites imported from a snapshot of two-line elements (ADR-0015).
-#: ``adapter_for`` reads this registry; ``wsim.cli.main.BUILTIN_ADAPTERS`` names the ephemeris
-#: adapter as well, as it names the four kinds the platform began with, so ``wsim ingest
-#: --adapter`` lists it beside them.
+#: The canonical registry of built-in data adapters for every ``DataAssetKind``.
 ADAPTERS_BY_KIND: dict[DataAssetKind, type[DataAdapterPlugin]] = {
-    DataAssetKind.ARCHIVE_CURVE: ArchiveCurveAdapter,
+    DataAssetKind.TRAJECTORY_ATTITUDE: TrajectoryAttitudeAdapter,
+    DataAssetKind.LINK_LOSS_OR_SNR: LinkLossOrSnrAdapter,
+    DataAssetKind.INTERFERENCE_PSD: InterferencePsdAdapter,
+    DataAssetKind.PER_BLER_TABLE: PerBlerTableAdapter,
     DataAssetKind.EPHEMERIS: TleEphemerisAdapter,
+    DataAssetKind.ARCHIVE_CURVE: ArchiveCurveAdapter,
 }
 
 

@@ -124,7 +124,7 @@ def test_ingest_asset_converts_stages_and_registers_the_asset(
             (False, False, False),
         ),
         (LinkLossOrSnrAdapter(), LINK_ROWS, DataAssetKind.LINK_LOSS_OR_SNR, (True, True, False)),
-        (InterferencePsdAdapter(), PSD_ROWS, DataAssetKind.INTERFERENCE_PSD, (False, False, False)),
+        (InterferencePsdAdapter(), PSD_ROWS, DataAssetKind.INTERFERENCE_PSD, (False, True, True)),
         (PerBlerTableAdapter(), PER_ROWS, DataAssetKind.PER_BLER_TABLE, (False, False, False)),
     ],
     ids=["trajectory", "link", "interference_psd", "per_bler"],

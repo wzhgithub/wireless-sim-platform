@@ -16,9 +16,12 @@ hardware profile — computed with the runner's own method, so it can never drif
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from wsim.contracts import (
@@ -34,23 +37,51 @@ __all__ = ["MaterializationLocks", "SingleFlightMaterializer"]
 
 
 class MaterializationLocks:
-    """One lock per cache key, created on first use and shared by every run naming that key.
+    """One lock per cache key, reference-counted and evicted when idle (zero leak).
 
-    Share one instance between everything that materializes into the same store in one process:
-    that is what makes the single flight hold across the concurrent runs of one experiment and
-    across experiments.
+    When ``lock_dir`` is supplied, also takes an advisory ``fcntl.flock`` lock on a per-key lock
+    file so concurrent ``ProcessPoolExecutor`` workers share cross-process single-flight
+    materialization instead of duplicating expensive Sionna RT / ray-casting builds.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, lock_dir: Path | None = None) -> None:
         self._guard = threading.Lock()
-        self._locks: dict[str, threading.Lock] = {}
+        self._locks: dict[str, tuple[threading.Lock, int]] = {}
+        self._lock_dir = lock_dir
 
     @contextmanager
     def hold(self, key: str) -> Iterator[None]:
         with self._guard:
-            lock = self._locks.setdefault(key, threading.Lock())
-        with lock:
-            yield
+            existing = self._locks.get(key)
+            if existing is None:
+                lock = threading.Lock()
+                self._locks[key] = (lock, 1)
+            else:
+                lock, refs = existing
+                self._locks[key] = (lock, refs + 1)
+        try:
+            with lock:
+                if self._lock_dir is not None:
+                    self._lock_dir.mkdir(parents=True, exist_ok=True)
+                    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+                    lock_path = self._lock_dir / f"mat-{digest}.lock"
+                    with lock_path.open("a+b") as handle:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                        try:
+                            yield
+                        finally:
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                else:
+                    yield
+        finally:
+            with self._guard:
+                current = self._locks.get(key)
+                if current is not None:
+                    cur_lock, refs = current
+                    if refs <= 1:
+                        self._locks.pop(key, None)
+                    else:
+                        self._locks[key] = (cur_lock, refs - 1)
 
 
 class SingleFlightMaterializer:
