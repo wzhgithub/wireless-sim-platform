@@ -2762,7 +2762,7 @@ def test_manage_gpu_host_reads_what_the_compute_host_is_and_holds(rig: Rig) -> N
 
     capabilities = _ok(rig, rig.owner, "manage_gpu_host", {"action": "capabilities"})
     assert capabilities == rig.service.capabilities().model_dump(mode="json")
-    assert len(capabilities["primitives"]) == 25
+    assert len(capabilities["primitives"]) == 28
     assert {"prop.ntn_rain.v1", "prop.terrain_dem.v1", "interf.ew_profile.v1"} <= {
         primitive["primitive_id"] for primitive in capabilities["primitives"]
     }

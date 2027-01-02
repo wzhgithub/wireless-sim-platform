@@ -328,6 +328,25 @@ class SimulationRunner(RunSimulator):
             self._lifecycle.move(RunnerState.BUILDING_SCENARIO)
             if self._stages is not None:
                 self._stages.engine_started()
+            setter = getattr(engine_adapter, "set_asset_paths", None)
+            if callable(setter) and build_plan.resolved_assets:
+                import contextlib
+
+                from wsim.contracts.enums import DataAssetKind
+                from wsim.contracts.errors import ResourceNotFoundError
+
+                asset_paths: dict[tuple[str, str], Path] = {}
+                for asset in build_plan.resolved_assets:
+                    if asset.kind in (
+                        DataAssetKind.TRAJECTORY_ATTITUDE,
+                        DataAssetKind.EPHEMERIS,
+                    ):
+                        with contextlib.suppress(ResourceNotFoundError):
+                            asset_paths[(asset.asset_id, asset.version)] = store.verify_file_sha256(
+                                asset.uri, asset.sha256
+                            )
+                if asset_paths:
+                    setter(asset_paths)
             engine_adapter.prepare(build_plan, ir_paths, build_plan.expanded_scenario.base_seed)
             self._lifecycle.move(RunnerState.READY)
             self._lifecycle.move(RunnerState.RUNNING)

@@ -309,6 +309,7 @@ def orbit_mobility(
     origin: tuple[float, float],
     *,
     orbit_model: Literal["circular", "j2"] = "circular",
+    ephemeris_state: Any = None,
 ) -> OrbitMobility:
     """The mobility of the ``Satellite Node`` ``node``: the satellite it claims, on its orbit.
 
@@ -343,6 +344,7 @@ def orbit_mobility(
         latitude_deg=origin[0],
         longitude_deg=origin[1],
         orbit_model=orbit_model,
+        ephemeris_state=ephemeris_state,
     )
 
 
@@ -970,10 +972,14 @@ class SatelliteGeometry:
 
             if self._backend is None:
                 self._backend = resolve_backend()
-            placed = (
-                at_s,
-                compute_walker_positions(self._orbits, at_s, backend=self._backend)[0],
-            )
+            positions = compute_walker_positions(self._orbits, at_s, backend=self._backend)[0]
+            if any(self._satellites[sid].has_custom_state for sid in self._satellite_ids):
+                positions = positions.copy()
+                for row, sid in enumerate(self._satellite_ids):
+                    sat_orbit = self._satellites[sid]
+                    if sat_orbit.has_custom_state:
+                        positions[row] = sat_orbit.state_at(at_s).position_m
+            placed = (at_s, positions)
             self._placed = placed
         return placed[1]
 

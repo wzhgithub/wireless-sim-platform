@@ -69,6 +69,8 @@ from __future__ import annotations
 
 import json
 import math
+import threading
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,6 +79,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
+import yaml
 from pydantic import ValidationError
 
 from wsim.compute.backend import ComputeBackend, resolve_backend
@@ -89,10 +92,12 @@ from wsim.contracts import (
     PluginKind,
     PluginManifest,
     SchemaValidationError,
+    TwinVenue,
     VenueObstacle,
     sha256_canonical,
 )
 from wsim.engine_ref.primitives import MobilityModel, build_mobility
+from wsim.engine_ref.terrain_dem import DemGrid, terrain_los_loss
 from wsim.gpu_pool.device import NUMPY_BACKEND, ComputeDevice
 from wsim.materializer import IR_SCHEMA_VERSION, ir_arrow_schema
 
@@ -257,6 +262,46 @@ CONFIG_SCHEMA: dict[str, Any] = {
             "description": "false charges a blocked path the full attenuation of what it crosses,"
             " with no way around.",
         },
+        "venue_file": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional path to a TwinVenue JSON/YAML file supplying obstacles and"
+            " terrain_dem without inlining large obstacle arrays into ScenarioSpec.",
+        },
+        "terrain_dem": {
+            "oneOf": [
+                {"type": "null"},
+                {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["elevations_m", "step_m"],
+                    "properties": {
+                        "elevations_m": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {"type": "number"},
+                            },
+                        },
+                        "origin_xy_m": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "items": {"type": "number"},
+                        },
+                        "origin_x_m": {"type": "number"},
+                        "origin_y_m": {"type": "number"},
+                        "step_m": {"type": "number", "exclusiveMinimum": 0},
+                        "nodata": {"oneOf": [{"type": "null"}, {"type": "number"}]},
+                    },
+                },
+            ],
+            "description": (
+                "Optional digital elevation model grid added as knife-edge terrain loss."
+            ),
+        },
     },
 }
 
@@ -267,6 +312,109 @@ DEFAULTS: dict[str, Any] = {
     "reference_distance_m": 1.0,
     "diffraction": True,
 }
+
+_MAX_RAY_CACHE_ENTRIES = 65_536
+_RAY_CACHE_LOCK = threading.Lock()
+_RAY_OCCLUSION_CACHE: OrderedDict[tuple[Any, ...], RayOcclusionResult] = OrderedDict()
+_RAY_CACHE_HITS = 0
+_RAY_CACHE_MISSES = 0
+
+
+def clear_ray_cache() -> None:
+    """Clear the process-local incremental per-link ray occlusion cache."""
+    global _RAY_CACHE_HITS, _RAY_CACHE_MISSES
+    with _RAY_CACHE_LOCK:
+        _RAY_OCCLUSION_CACHE.clear()
+        _RAY_CACHE_HITS = 0
+        _RAY_CACHE_MISSES = 0
+
+
+def ray_cache_stats() -> dict[str, int]:
+    """Return ``entries``, ``hits``, and ``misses`` of the per-link ray occlusion cache."""
+    with _RAY_CACHE_LOCK:
+        return {
+            "entries": len(_RAY_OCCLUSION_CACHE),
+            "hits": _RAY_CACHE_HITS,
+            "misses": _RAY_CACHE_MISSES,
+        }
+
+
+def resolve_venue_params(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Expand ``venue_file`` into ``obstacles`` and ``terrain_dem`` when present."""
+    resolved = dict(params)
+    venue_file = resolved.get("venue_file")
+    if venue_file is None:
+        return resolved
+    path = Path(str(venue_file))
+    if not path.is_file():
+        raise SchemaValidationError(
+            f"venue_file {str(venue_file)!r} does not exist",
+            details={"reason": "venue_file_not_found", "venue_file": str(venue_file)},
+        )
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+        doc = (
+            json.loads(raw_text) if raw_text.lstrip().startswith("{") else yaml.safe_load(raw_text)
+        )
+        venue = TwinVenue.model_validate(doc)
+    except Exception as exc:
+        raise SchemaValidationError(
+            f"venue_file {str(venue_file)!r} is not a valid TwinVenue: {exc}",
+            details={"reason": "invalid_venue_file", "venue_file": str(venue_file)},
+        ) from exc
+    if "obstacles" not in resolved:
+        resolved["obstacles"] = [obs.model_dump(mode="json") for obs in venue.obstacles]
+    if "terrain_dem" not in resolved and venue.terrain_dem is not None:
+        resolved["terrain_dem"] = venue.terrain_dem.model_dump(mode="json")
+    return resolved
+
+
+def _dem_grid_of(raw_dem: Any) -> DemGrid | None:
+    if raw_dem is None:
+        return None
+    if not isinstance(raw_dem, Mapping):
+        raise SchemaValidationError(
+            "terrain_dem must be a mapping holding elevations_m and step_m",
+            details={"parameter": "terrain_dem"},
+        )
+    try:
+        elev: Any = raw_dem.get("elevations_m")
+        orig: Any = raw_dem.get("origin_xy_m")
+        if orig is None:
+            orig = (float(raw_dem.get("origin_x_m", 0.0)), float(raw_dem.get("origin_y_m", 0.0)))
+        step: Any = raw_dem.get("step_m")
+        nodata: Any = raw_dem.get("nodata")
+        return DemGrid(
+            elevations_m=elev,
+            origin_xy_m=orig,
+            step_m=step,
+            nodata=nodata,
+        )
+    except (TypeError, ValueError) as exc:
+        raise SchemaValidationError(
+            f"terrain_dem is invalid: {exc}",
+            details={"parameter": "terrain_dem"},
+        ) from exc
+
+
+def _bodies_digest(bodies: Sequence[_Body]) -> str:
+    if not bodies:
+        return "empty"
+    return sha256_canonical(
+        [
+            [
+                b.obstacle_id,
+                b.shape,
+                [float(v) for v in b.centre.tolist()],
+                [float(v) for v in b.half.tolist()],
+                [float(b.z_low), float(b.z_high)],
+                [float(v) for v in b.inverse_rotation.ravel().tolist()],
+                b.attenuation_db,
+                None if b.footprint is None else b.footprint.tolist(),
+            ]
+            for b in bodies
+        ]
+    )[:24]
 
 
 # ---------------------------------------------------------------------------
@@ -810,12 +958,16 @@ class GeometryPropagationMaterializer:
         The broad phase of the trace, which judges every ray against every body in one call, runs
         on the host's compute backend.
         """
+        global _RAY_CACHE_HITS, _RAY_CACHE_MISSES
+        params = resolve_venue_params(params)
         options = {**DEFAULTS, **params}
         frequency_hz = _frequency(params["frequency_hz"])
         # A body named twice is one body, and is crossed once, as for a lone ray.
         bodies = list(
             {body.obstacle_id: body for body in map(_body, options["obstacles"])}.values()
         )
+        dem_grid = _dem_grid_of(options.get("terrain_dem"))
+        geom_digest = _bodies_digest(bodies)
         diffraction = bool(options["diffraction"])
         times = [
             _finite(value, "sample_times_s", at_least=0.0) for value in params["sample_times_s"]
@@ -841,27 +993,97 @@ class GeometryPropagationMaterializer:
         for link, link_rays in zip(params["links"], rays, strict=True):
             may_reach = may_cross[first : first + len(link_rays)]
             first += len(link_rays)
-            found = _cast(
-                link_rays,
-                bodies,
-                may_reach,
-                frequency_hz=frequency_hz,
-                diffraction=diffraction,
-            )
+            found: list[tuple[float, float, RayOcclusionResult]] = []
+            uncached_indices: list[int] = []
+            uncached_rays: list[tuple[float, npt.NDArray[np.float64], npt.NDArray[np.float64]]] = []
+            cached_results: dict[int, tuple[float, float, RayOcclusionResult]] = {}
+            for r_idx, (t_val, r_start, r_end) in enumerate(link_rays):
+                dist_m = float(np.linalg.norm(r_end - r_start))
+                if not bodies or not bool(np.any(may_reach[r_idx])):
+                    cached_results[r_idx] = (
+                        t_val,
+                        dist_m,
+                        RayOcclusionResult(False, (), 0.0),
+                    )
+                    continue
+                cache_key = (
+                    geom_digest,
+                    round(float(r_start[0]), 6),
+                    round(float(r_start[1]), 6),
+                    round(float(r_start[2]), 6),
+                    round(float(r_end[0]), 6),
+                    round(float(r_end[1]), 6),
+                    round(float(r_end[2]), 6),
+                    frequency_hz,
+                    diffraction,
+                )
+                with _RAY_CACHE_LOCK:
+                    hit = _RAY_OCCLUSION_CACHE.get(cache_key)
+                    if hit is not None:
+                        _RAY_OCCLUSION_CACHE.move_to_end(cache_key)
+                        _RAY_CACHE_HITS += 1
+                if hit is not None:
+                    cached_results[r_idx] = (t_val, dist_m, hit)
+                else:
+                    uncached_indices.append(r_idx)
+                    uncached_rays.append((t_val, r_start, r_end))
+            if uncached_rays:
+                sub_reach = may_reach[np.asarray(uncached_indices, dtype=np.intp)]
+                cast_sub = _cast(
+                    uncached_rays,
+                    bodies,
+                    sub_reach,
+                    frequency_hz=frequency_hz,
+                    diffraction=diffraction,
+                )
+                with _RAY_CACHE_LOCK:
+                    for r_idx, (t_val, r_start, r_end), (_, dist_m, res) in zip(
+                        uncached_indices, uncached_rays, cast_sub, strict=True
+                    ):
+                        cache_key = (
+                            geom_digest,
+                            round(float(r_start[0]), 6),
+                            round(float(r_start[1]), 6),
+                            round(float(r_start[2]), 6),
+                            round(float(r_end[0]), 6),
+                            round(float(r_end[1]), 6),
+                            round(float(r_end[2]), 6),
+                            frequency_hz,
+                            diffraction,
+                        )
+                        _RAY_OCCLUSION_CACHE[cache_key] = res
+                        _RAY_CACHE_MISSES += 1
+                        while len(_RAY_OCCLUSION_CACHE) > _MAX_RAY_CACHE_ENTRIES:
+                            _RAY_OCCLUSION_CACHE.popitem(last=False)
+                        cached_results[r_idx] = (t_val, dist_m, res)
+            found = [cached_results[i] for i in range(len(link_rays))]
             if found and not end_moves(link):
                 # A link whose ends stand still is cast once, and its loss is every sample's.
                 _, distance_m, result = found[0]
                 found = [(value, distance_m, result) for value in times]
+            ray_lookup = {t_val: (r_start, r_end) for t_val, r_start, r_end in link_rays}
+            default_endpoints = link_rays[0][1], link_rays[0][2]
             for value, distance_m, result in found:
                 base_db = _base_loss_db(
                     max(distance_m, float(options["reference_distance_m"])), options
                 )
+                dem_loss_db = 0.0
+                if dem_grid is not None:
+                    ep_start, ep_end = ray_lookup.get(value, default_endpoints)
+                    try:
+                        dem_loss_db = float(
+                            terrain_los_loss(
+                                dem_grid, ep_start, ep_end, frequency_hz
+                            ).diffraction_loss_db
+                        )
+                    except ValueError:
+                        dem_loss_db = 0.0
                 columns["src_node_id"].append(str(link["src_node_id"]))
                 columns["src_interface_id"].append(str(link.get("src_interface_id", "")))
                 columns["dst_node_id"].append(str(link["dst_node_id"]))
                 columns["dst_interface_id"].append(str(link.get("dst_interface_id", "")))
                 columns["sim_time_s"].append(value)
-                columns["path_loss_db"].append(base_db + result.total_attenuation_db)
+                columns["path_loss_db"].append(base_db + result.total_attenuation_db + dem_loss_db)
                 for name in ("sinr_db", "ref_signal_power_dbm", "noise_plus_interference_dbm"):
                     columns[name].append(None)
                 for name in (
@@ -974,9 +1196,12 @@ __all__ = [
     "PLUGIN_ID",
     "PLUGIN_VERSION",
     "RayOcclusionResult",
+    "clear_ray_cache",
     "end_moves",
     "geometry_propagation_manifest",
     "knife_edge_loss_db",
     "link_ends",
+    "ray_cache_stats",
+    "resolve_venue_params",
     "trace_ray_occlusion",
 ]

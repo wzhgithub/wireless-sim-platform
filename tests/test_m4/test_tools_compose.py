@@ -508,6 +508,9 @@ def test_the_declaration_the_schema_advertises_is_the_composers() -> None:
         "title",
         "description",
         "version",
+        "deduplicate_profiles",
+        "constellation_ref",
+        "ground_origin",
     }
     for name in ("title", "description", "version", "links", "flows", "jammers", "plugins"):
         # A key a declaration gives as null is read as left out, and the schema says so.
@@ -532,7 +535,11 @@ def test_the_declaration_the_schema_advertises_is_the_composers() -> None:
     assert sections["flows"]["maxItems"] == MAX_COMPOSED_FLOWS
     assert sections["jammers"]["maxItems"] == MAX_COMPOSED_JAMMERS
     assert sections["flows"]["items"]["properties"]["mcs"]["maximum"] == MAX_COMPOSED_MCS
-    assert sections["flows"]["items"]["properties"]["model"]["enum"] == ["cbr", "poisson"]
+    assert sections["flows"]["items"]["properties"]["model"]["enum"] == [
+        "cbr",
+        "poisson",
+        "on_off",
+    ]
     assert sections["links"]["items"]["properties"]["link_role"]["enum"] == list(
         SUPPORTED_LINK_ROLES
     )

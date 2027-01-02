@@ -34,9 +34,12 @@ from wsim.engine_ref.capability import (
     NTN_ENVIRONMENTS,
     NTN_PROPAGATION,
     NTN_RAIN_PRIMITIVE,
+    ON_OFF_TRAFFIC,
     ORBIT_MOBILITY,
     PRB_SCHEDULERS,
+    RANDOM_WAYPOINT_MOBILITY,
     TERRAIN_DEM_PRIMITIVE,
+    TRAJECTORY_MOBILITY,
     UL_GRANT_MAC,
     UL_GRANT_SCHEDULERS,
 )
@@ -712,9 +715,18 @@ class OrbitMobility:
     latitude_deg: float
     longitude_deg: float
     orbit_model: Literal["circular", "j2"] = "circular"
+    ephemeris_state: Callable[[float], SatelliteState | None] | None = None
+
+    @property
+    def has_custom_state(self) -> bool:
+        return self.orbit_model != "circular" or self.ephemeris_state is not None
 
     def state_at(self, sim_time_s: float) -> SatelliteState:
         """The satellite in the frame fixed to the Earth at ``sim_time_s``."""
+        if self.ephemeris_state is not None:
+            sampled = self.ephemeris_state(sim_time_s)
+            if sampled is not None:
+                return sampled
         if self.orbit_model == "j2":
             return j2_satellite_state(
                 self.shell, self.plane_index, self.satellite_index, sim_time_s
@@ -736,7 +748,151 @@ class OrbitMobility:
         return np.array([velocity @ east, velocity @ north, velocity @ up], dtype=np.float64)
 
 
-MobilityModel = StaticMobility | LinearMobility | WaypointMobility | OrbitMobility
+@dataclass(frozen=True)
+class TrajectoryMobility:
+    """``mob.trajectory_trace.v1``: node positions & attitudes interpolated from a trace asset."""
+
+    asset_id: str | None = None
+    relative_to_origin: bool = False
+    sampler: (
+        Callable[[float], tuple[NDArrayF, NDArrayF, tuple[float, float, float] | None] | None]
+        | None
+    ) = None
+
+    def with_sampler(
+        self,
+        sampler: Callable[
+            [float], tuple[NDArrayF, NDArrayF, tuple[float, float, float] | None] | None
+        ],
+    ) -> TrajectoryMobility:
+        return TrajectoryMobility(
+            asset_id=self.asset_id,
+            relative_to_origin=self.relative_to_origin,
+            sampler=sampler,
+        )
+
+    def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        if self.sampler is None:
+            return origin_m.copy()
+        found = self.sampler(sim_time_s)
+        if found is None:
+            return origin_m.copy()
+        pos = found[0]
+        return origin_m + pos if self.relative_to_origin else pos
+
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        del origin_m
+        if self.sampler is None:
+            return np.zeros(3, dtype=np.float64)
+        found = self.sampler(sim_time_s)
+        if found is None:
+            return np.zeros(3, dtype=np.float64)
+        return found[1]
+
+    def attitude_at(self, sim_time_s: float) -> tuple[float, float, float] | None:
+        if self.sampler is None:
+            return None
+        found = self.sampler(sim_time_s)
+        return None if found is None else found[2]
+
+
+@dataclass(frozen=True)
+class RandomWaypointMobility:
+    """``mob.random_waypoint.v1``: deterministic Random Waypoint roaming over a 2D box."""
+
+    bounds_m: tuple[float, float, float, float] = (-100.0, 100.0, -100.0, 100.0)
+    min_speed_mps: float = 0.5
+    max_speed_mps: float = 2.0
+    pause_s: float = 1.0
+    relative_to_origin: bool = False
+    _times: NDArrayF | None = None
+    _positions: NDArrayF | None = None
+
+    def __post_init__(self) -> None:
+        min_x, max_x, min_y, max_y = self.bounds_m
+        if min_x > max_x or min_y > max_y:
+            raise _refusal("bounds_m", self.bounds_m, "must have min_x <= max_x and min_y <= max_y")
+        _checked(self.min_speed_mps, "min_speed_mps", above=0.0)
+        _checked(self.max_speed_mps, "max_speed_mps", at_least=self.min_speed_mps)
+        _checked(self.pause_s, "pause_s", at_least=0.0)
+
+    def bind_rng(
+        self, draw: Callable[[], float], origin_m: NDArrayF, horizon_s: float
+    ) -> RandomWaypointMobility:
+        min_x, max_x, min_y, max_y = self.bounds_m
+        if self.relative_to_origin:
+            min_x += float(origin_m[0])
+            max_x += float(origin_m[0])
+            min_y += float(origin_m[1])
+            max_y += float(origin_m[1])
+        z0 = float(origin_m[2])
+        times: list[float] = [0.0]
+        pts: list[tuple[float, float, float]] = [(float(origin_m[0]), float(origin_m[1]), z0)]
+        cursor = 0.0
+        target_end = max(float(horizon_s), 1.0) + 1.0
+        max_legs = 50_000
+        legs = 0
+        while cursor < target_end and legs < max_legs:
+            legs += 1
+            if self.pause_s > 0.0:
+                cursor += self.pause_s
+                times.append(cursor)
+                pts.append(pts[-1])
+            nx = min_x + draw() * (max_x - min_x)
+            ny = min_y + draw() * (max_y - min_y)
+            speed = self.min_speed_mps + draw() * (self.max_speed_mps - self.min_speed_mps)
+            dist = math.hypot(nx - pts[-1][0], ny - pts[-1][1])
+            dt = dist / max(speed, 1e-9)
+            if dt <= 1e-9:
+                dt = 0.1
+            cursor += dt
+            times.append(cursor)
+            pts.append((nx, ny, z0))
+        return RandomWaypointMobility(
+            bounds_m=self.bounds_m,
+            min_speed_mps=self.min_speed_mps,
+            max_speed_mps=self.max_speed_mps,
+            pause_s=self.pause_s,
+            relative_to_origin=self.relative_to_origin,
+            _times=np.asarray(times, dtype=np.float64),
+            _positions=np.asarray(pts, dtype=np.float64),
+        )
+
+    def position_m(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        pos, _ = self._at(origin_m, sim_time_s)
+        return pos
+
+    def velocity_at(self, origin_m: NDArrayF, sim_time_s: float) -> NDArrayF:
+        _, vel = self._at(origin_m, sim_time_s)
+        return vel
+
+    def _at(self, origin_m: NDArrayF, sim_time_s: float) -> tuple[NDArrayF, NDArrayF]:
+        zeros = np.zeros(3, dtype=np.float64)
+        if self._times is None or self._positions is None or self._times.size <= 1:
+            return origin_m.copy(), zeros
+        if sim_time_s <= float(self._times[0]):
+            return self._positions[0].copy(), zeros
+        if sim_time_s >= float(self._times[-1]):
+            return self._positions[-1].copy(), zeros
+        right = int(np.searchsorted(self._times, sim_time_s, side="right"))
+        left = max(0, right - 1)
+        right = min(self._times.size - 1, right)
+        dt = float(self._times[right] - self._times[left])
+        p0, p1 = self._positions[left], self._positions[right]
+        if dt <= 0.0:
+            return p0.copy(), zeros
+        frac = (sim_time_s - float(self._times[left])) / dt
+        return p0 + frac * (p1 - p0), (p1 - p0) / dt
+
+
+MobilityModel = (
+    StaticMobility
+    | LinearMobility
+    | WaypointMobility
+    | OrbitMobility
+    | TrajectoryMobility
+    | RandomWaypointMobility
+)
 
 
 # --- Traffic -------------------------------------------------------------------
@@ -763,7 +919,60 @@ class PoissonTraffic:
         return float(-np.log(1.0 - draw()) / self.rate_pps)
 
 
-TrafficModel = CbrTraffic | PoissonTraffic
+@dataclass(frozen=True)
+class OnOffTraffic:
+    """``traffic.on_off.v1``: alternating ON burst and OFF silent periods."""
+
+    rate_pps: float = 10.0
+    on_duration_s: float = 1.0
+    off_duration_s: float = 1.0
+    distribution: Literal["exponential", "deterministic"] = "exponential"
+
+    def __post_init__(self) -> None:
+        _checked(self.rate_pps, "rate_pps", above=0.0)
+        _checked(self.on_duration_s, "on_duration_s", above=0.0)
+        _checked(self.off_duration_s, "off_duration_s", at_least=0.0)
+        if self.distribution not in ("exponential", "deterministic"):
+            raise _refusal(
+                "distribution", self.distribution, "must be 'exponential' or 'deterministic'"
+            )
+
+    def _draw_duration(self, mean_s: float, draw: Callable[[], float]) -> float:
+        if mean_s <= 0.0:
+            return 0.0
+        if self.distribution == "deterministic":
+            return mean_s
+        u = min(max(draw(), 0.0), 1.0 - 1e-15)
+        return -mean_s * math.log(1.0 - u)
+
+    def build_schedule(
+        self, draw: Callable[[], float], start_s: float, stop_s: float
+    ) -> tuple[float, ...]:
+        if start_s >= stop_s:
+            return ()
+        dt = 1.0 / self.rate_pps
+        arrivals: list[float] = []
+        cursor = float(start_s)
+        max_packets = 500_000
+        while cursor < stop_s and len(arrivals) < max_packets:
+            on_dur = self._draw_duration(self.on_duration_s, draw)
+            burst_end = round(min(cursor + on_dur, stop_s), 9)
+            step = 0
+            while len(arrivals) < max_packets:
+                pkt_t = round(cursor + step * dt, 9)
+                if pkt_t >= burst_end:
+                    break
+                arrivals.append(pkt_t)
+                step += 1
+            off_dur = self._draw_duration(self.off_duration_s, draw)
+            next_cursor = round(cursor + on_dur + off_dur, 9)
+            if next_cursor <= cursor:
+                next_cursor = round(cursor + dt, 9)
+            cursor = next_cursor
+        return tuple(arrivals)
+
+
+TrafficModel = CbrTraffic | PoissonTraffic | OnOffTraffic
 
 
 # --- Jammer waveforms ------------------------------------------------------------
@@ -937,7 +1146,7 @@ class OutageWindow:
 #: ``DISCRETE_EVENT_STREAM`` drives it (traffic packets, jammer windows, fault windows).
 OUTAGE_PRIMITIVE_IDS = frozenset({"fault.node_outage.v1", "fault.link_outage.v1"})
 WAVEFORM_PRIMITIVE_IDS = frozenset({"jammer.barrage.v1", "jammer.pulsed.v1", EW_PROFILE_PRIMITIVE})
-TRAFFIC_PRIMITIVE_IDS = frozenset({"traffic.cbr.v1", "traffic.poisson.v1"})
+TRAFFIC_PRIMITIVE_IDS = frozenset({"traffic.cbr.v1", "traffic.poisson.v1", ON_OFF_TRAFFIC})
 
 
 def _checked(
@@ -1232,6 +1441,41 @@ def build_mobility(ref: ModelSpecRef) -> MobilityModel:
             closed_loop=bool(params.get("closed_loop", False)),
             dwell_s=_checked_parameter(params, "dwell_s", 0.0, at_least=0.0),
         )
+    if ref.type == TRAJECTORY_MOBILITY:
+        params = ref.params
+        raw_asset = params.get("asset_id")
+        if raw_asset is not None and (not isinstance(raw_asset, str) or not raw_asset.strip()):
+            raise _refusal("asset_id", raw_asset, "must be a non-empty string or null")
+        rel = params.get("relative_to_origin", False)
+        if not isinstance(rel, bool):
+            raise _refusal("relative_to_origin", rel, "must be true or false")
+        return TrajectoryMobility(asset_id=raw_asset, relative_to_origin=rel)
+    if ref.type == RANDOM_WAYPOINT_MOBILITY:
+        params = ref.params
+        raw_bounds = params.get("bounds_m")
+        bounds = (-100.0, 100.0, -100.0, 100.0)
+        if raw_bounds is not None:
+            if not isinstance(raw_bounds, (list, tuple)) or len(raw_bounds) != 4:
+                raise _refusal("bounds_m", raw_bounds, "must be [min_x, max_x, min_y, max_y]")
+            bounds = (
+                _checked(raw_bounds[0], "bounds_m"),
+                _checked(raw_bounds[1], "bounds_m"),
+                _checked(raw_bounds[2], "bounds_m"),
+                _checked(raw_bounds[3], "bounds_m"),
+            )
+        min_spd = _checked_parameter(params, "min_speed_mps", 0.5, above=0.0)
+        max_spd = _checked_parameter(params, "max_speed_mps", max(2.0, min_spd), at_least=min_spd)
+        pause_s = _checked_parameter(params, "pause_s", 1.0, at_least=0.0)
+        rel = params.get("relative_to_origin", False)
+        if not isinstance(rel, bool):
+            raise _refusal("relative_to_origin", rel, "must be true or false")
+        return RandomWaypointMobility(
+            bounds_m=bounds,
+            min_speed_mps=min_spd,
+            max_speed_mps=max_spd,
+            pause_s=pause_s,
+            relative_to_origin=rel,
+        )
     if ref.type == ORBIT_MOBILITY:
         raise CapabilityMismatchError(
             f"'{ORBIT_MOBILITY}' is the mobility of a Satellite Node, which the engine builds for"
@@ -1360,6 +1604,20 @@ def build_mac(
 
 def build_traffic(ref: ModelSpecRef) -> TrafficModel:
     _require(ref, PrimitiveCategory.TRAFFIC)
+    if ref.type == ON_OFF_TRAFFIC:
+        params = ref.params
+        dist_raw = params.get("distribution", "exponential")
+        if dist_raw not in ("exponential", "deterministic"):
+            raise _refusal("distribution", dist_raw, "must be 'exponential' or 'deterministic'")
+        dist: Literal["exponential", "deterministic"] = (
+            "deterministic" if dist_raw == "deterministic" else "exponential"
+        )
+        return OnOffTraffic(
+            rate_pps=_checked_parameter(params, "rate_pps", 10.0, above=0.0),
+            on_duration_s=_checked_parameter(params, "on_duration_s", 1.0, above=0.0),
+            off_duration_s=_checked_parameter(params, "off_duration_s", 1.0, at_least=0.0),
+            distribution=dist,
+        )
     rate = float(ref.params["rate_pps"])
     if ref.type == "traffic.cbr.v1":
         return CbrTraffic(rate)

@@ -306,6 +306,7 @@ class CoverageService:
                 propagation=scenario.environment.propagation,
                 obstacles=venue.obstacles,
                 cache=self._cache,
+                terrain_dem=venue.terrain_dem,
             )
             values, source = heard.received_dbm.max(axis=1), "builtin_ray_caster"
         table = tuple(

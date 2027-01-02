@@ -117,6 +117,12 @@ EW_PROFILE_PRIMITIVE = "interf.ew_profile.v1"
 #: The profiles of ``interf.ew_profile.v1``, by name, as its ``profile`` parameter names them: a
 #: sweep across a band, a reaction to a detected signal, and a band about a detected signal.
 EW_PROFILES: tuple[str, ...] = ("sweep", "reactive", "follower")
+#: Mobility driven by an ingested ``TRAJECTORY_ATTITUDE`` data asset.
+TRAJECTORY_MOBILITY = "mob.trajectory_trace.v1"
+#: Stochastic Random Waypoint mobility driven by a node-scoped deterministic RNG.
+RANDOM_WAYPOINT_MOBILITY = "mob.random_waypoint.v1"
+#: Bursty ON/OFF traffic model driven by a flow-scoped deterministic RNG.
+ON_OFF_TRAFFIC = "traffic.on_off.v1"
 
 # --- knob ids -----------------------------------------------------------------
 
@@ -726,6 +732,59 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
         ),
     ),
     PrimitiveSchema(
+        primitive_id=TRAJECTORY_MOBILITY,
+        category=PrimitiveCategory.MOBILITY,
+        version="1.0.0",
+        params_json_schema=_object(
+            {
+                "asset_id": _nullable(
+                    {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Asset id of a bound TRAJECTORY_ATTITUDE asset; null binds"
+                        " the plan's only trajectory asset or holds the initial position.",
+                    }
+                ),
+                "relative_to_origin": {
+                    "type": "boolean",
+                    "description": "Add trace coordinates to node's initial position_m.",
+                },
+            }
+        ),
+    ),
+    PrimitiveSchema(
+        primitive_id=RANDOM_WAYPOINT_MOBILITY,
+        category=PrimitiveCategory.MOBILITY,
+        version="1.0.0",
+        params_json_schema=_object(
+            {
+                "bounds_m": {
+                    "type": "array",
+                    "items": _number(),
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "[min_x, max_x, min_y, max_y] roaming box in metres.",
+                },
+                "min_speed_mps": _number(
+                    exclusiveMinimum=0,
+                    description="Minimum leg speed in m/s (default 0.5).",
+                ),
+                "max_speed_mps": _number(
+                    exclusiveMinimum=0,
+                    description="Maximum leg speed in m/s (default 2.0).",
+                ),
+                "pause_s": _number(
+                    minimum=0,
+                    description="Pause duration at each waypoint in seconds (default 1.0).",
+                ),
+                "relative_to_origin": {
+                    "type": "boolean",
+                    "description": "Interpret bounds_m relative to node's initial position_m.",
+                },
+            }
+        ),
+    ),
+    PrimitiveSchema(
         primitive_id="traffic.cbr.v1",
         category=PrimitiveCategory.TRAFFIC,
         version="1.0.0",
@@ -739,6 +798,31 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
         version="1.0.0",
         params_json_schema=_object(
             {"rate_pps": _number(exclusiveMinimum=0)}, required=("rate_pps",)
+        ),
+    ),
+    PrimitiveSchema(
+        primitive_id=ON_OFF_TRAFFIC,
+        category=PrimitiveCategory.TRAFFIC,
+        version="1.0.0",
+        params_json_schema=_object(
+            {
+                "rate_pps": _number(
+                    exclusiveMinimum=0,
+                    description="Packet rate during ON bursts in packets/s (default 10.0).",
+                ),
+                "on_duration_s": _number(
+                    exclusiveMinimum=0,
+                    description="Mean or fixed ON burst duration in seconds (default 1.0).",
+                ),
+                "off_duration_s": _number(
+                    minimum=0,
+                    description="Mean or fixed OFF silent duration in seconds (default 1.0).",
+                ),
+                "distribution": {
+                    "enum": ["exponential", "deterministic"],
+                    "description": "Distribution of ON/OFF durations (default exponential).",
+                },
+            }
         ),
     ),
     PrimitiveSchema(

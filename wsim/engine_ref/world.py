@@ -61,11 +61,13 @@ from wsim.engine_ref.dual_graph import (
 from wsim.engine_ref.ir_readers import (
     AntennaGainGrid,
     ChannelTraceStore,
+    EphemerisTraceStore,
     PerLookupTable,
     StreamEvent,
+    TrajectoryTraceStore,
 )
 from wsim.engine_ref.ntn_timing import InterfaceTiming, SentTiming
-from wsim.engine_ref.orbits import EARTH_RADIUS_M
+from wsim.engine_ref.orbits import EARTH_RADIUS_M, SatelliteState
 from wsim.engine_ref.physics import SPEED_OF_LIGHT_MPS, InterfererInterval, unit_vectors
 from wsim.engine_ref.primitives import (
     AntennaModel,
@@ -75,8 +77,10 @@ from wsim.engine_ref.primitives import (
     MobilityModel,
     OrbitMobility,
     PrbOfdmaParams,
+    RandomWaypointMobility,
     TdmaParams,
     TrafficModel,
+    TrajectoryMobility,
     TxOnlyParams,
     UlGrantParams,
     WaypointMobility,
@@ -122,6 +126,8 @@ class LoadedIrs:
     per_tables: dict[str, PerLookupTable] = field(default_factory=dict)
     trace_stores: tuple[ChannelTraceStore, ...] = ()
     events: tuple[StreamEvent, ...] = ()
+    trajectory_stores: dict[str, TrajectoryTraceStore] = field(default_factory=dict)
+    ephemeris_stores: dict[str, EphemerisTraceStore] = field(default_factory=dict)
 
 
 class PacketStore(Protocol):
@@ -182,6 +188,26 @@ class RunTally:
             or self.handovers
             or self.prb_allocations
         )
+
+
+def _make_ephemeris_sampler(
+    store: EphemerisTraceStore, node_id: str
+) -> Callable[[float], SatelliteState | None]:
+    def _sample(at_s: float) -> SatelliteState | None:
+        return store.state_at(node_id, at_s)
+
+    return _sample
+
+
+def _make_trajectory_sampler(
+    store: TrajectoryTraceStore, node_id: str
+) -> Callable[[float], tuple[NDArrayF, NDArrayF, tuple[float, float, float] | None] | None]:
+    def _sample(
+        at_s: float,
+    ) -> tuple[NDArrayF, NDArrayF, tuple[float, float, float] | None] | None:
+        return store.sample(node_id, at_s)
+
+    return _sample
 
 
 def _packet_list() -> list[QueuedPacket]:
@@ -302,6 +328,7 @@ class FlowRuntime:
     model: TrafficModel | None
     rng: SeededRng
     emitted: int = 0
+    on_off_schedule: tuple[float, ...] = ()
 
 
 @dataclass
@@ -561,7 +588,16 @@ class SimulationWorld:
         faults.build_faults(self)
         faults.build_event_stream(self)
         self._needs_refresh = bool(self.irs.trace_stores) or any(
-            isinstance(node.mobility, (LinearMobility, WaypointMobility, OrbitMobility))
+            isinstance(
+                node.mobility,
+                (
+                    LinearMobility,
+                    WaypointMobility,
+                    OrbitMobility,
+                    TrajectoryMobility,
+                    RandomWaypointMobility,
+                ),
+            )
             for node in self.nodes.values()
         )
         self._validate_channel_authority()
@@ -587,17 +623,43 @@ class SimulationWorld:
                 # A Satellite Node's place is its orbit's, computed at every instant it is asked
                 # for from the constellation the plan carries (ADR-0015): it starts from nowhere.
                 orbit_model_raw = str(profile.mobility.params.get("orbit_model", "circular"))
+                eph_asset_id = profile.mobility.params.get("ephemeris_asset_id")
+                eph_store: EphemerisTraceStore | None = None
+                if isinstance(eph_asset_id, str) and eph_asset_id in self.irs.ephemeris_stores:
+                    eph_store = self.irs.ephemeris_stores[eph_asset_id]
+                elif eph_asset_id is None and len(self.irs.ephemeris_stores) == 1:
+                    eph_store = next(iter(self.irs.ephemeris_stores.values()))
+                eph_fn: Callable[[float], SatelliteState | None] | None = None
+                if eph_store is not None and eph_store.has_satellite(node_id):
+                    eph_fn = _make_ephemeris_sampler(eph_store, node_id)
                 mobility: MobilityModel = satellites.orbit_mobility(
                     node_id,
                     node_spec,
                     self.plan.constellation,
                     satellites.ground_origin_of(spec),
                     orbit_model="j2" if orbit_model_raw == "j2" else "circular",
+                    ephemeris_state=eph_fn,
                 )
                 origin_m = np.zeros(3, dtype=np.float64)
             else:
                 mobility = build_mobility(profile.mobility)
                 origin_m = np.asarray(node_spec.position_m, dtype=np.float64)
+                if isinstance(mobility, TrajectoryMobility):
+                    traj_store: TrajectoryTraceStore | None = None
+                    if (
+                        mobility.asset_id is not None
+                        and mobility.asset_id in self.irs.trajectory_stores
+                    ):
+                        traj_store = self.irs.trajectory_stores[mobility.asset_id]
+                    elif mobility.asset_id is None and len(self.irs.trajectory_stores) == 1:
+                        traj_store = next(iter(self.irs.trajectory_stores.values()))
+                    if traj_store is not None and traj_store.has_node(node_id):
+                        mobility = mobility.with_sampler(
+                            _make_trajectory_sampler(traj_store, node_id)
+                        )
+                elif isinstance(mobility, RandomWaypointMobility):
+                    rwp_rng = SeededRng(self.seed, f"rwp/{node_id}")
+                    mobility = mobility.bind_rng(rwp_rng.random, origin_m, spec.duration_s)
             node = NodeRuntime(
                 node_id=node_id,
                 role=profile.role,

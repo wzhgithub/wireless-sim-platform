@@ -81,6 +81,7 @@ from plugins_examples.geometry_propagation import (
     METHOD_METADATA_KEY,
     GeometryPropagationMaterializer,
     link_ends,
+    resolve_venue_params,
     write_trace_with_metadata,
 )
 from wsim.compute.arbiter import acquire_host_gpu_lease
@@ -202,6 +203,7 @@ class SionnaRtMaterializer:
         out_dir: Path,
     ) -> tuple[MaterializedIrKind, Path, str]:
         del upstream_assets, rng  # no random number is drawn on either path
+        params = resolve_venue_params(params)
         if not params.get("use_sionna_rt", DEFAULTS["use_sionna_rt"]):
             return self._fallback(params, out_dir, DISABLED)
         if not is_sionna_rt_available():

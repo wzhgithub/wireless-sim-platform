@@ -313,6 +313,7 @@ def link_budget(
     propagation: ModelSpecRef | None,
     obstacles: Sequence[VenueObstacle] = (),
     cache: OcclusionCache | None = None,
+    terrain_dem: Any = None,
 ) -> LinkBudget:
     """What each point hears from each transmitter, over the venue's geometry.
 
@@ -327,15 +328,52 @@ def link_budget(
     occluding: list[list[tuple[str, ...]]] = [[() for _ in range(count)] for _ in range(len(where))]
     if not count or not len(where):
         return LinkBudget(received, occlusion, tuple(map(tuple, occluding)), tuple(transmitters))
+    dem_grid = None
+    if terrain_dem is not None:
+        import contextlib
+
+        from wsim.engine_ref.terrain_dem import DemGrid, sample_elevation_m, terrain_los_loss
+
+        dem_elev = np.asarray(terrain_dem.elevations_m, dtype=np.float64)
+        dem_orig = (
+            tuple(terrain_dem.origin_xy_m)
+            if hasattr(terrain_dem, "origin_xy_m")
+            else (float(terrain_dem.origin_x_m), float(terrain_dem.origin_y_m))
+        )
+        dem_grid = DemGrid(
+            elevations_m=dem_elev,
+            origin_xy_m=dem_orig,
+            step_m=float(terrain_dem.step_m),
+            nodata=getattr(terrain_dem, "nodata", None),
+        )
+        where = where.copy()
+        for idx in range(len(where)):
+            with contextlib.suppress(ValueError):
+                where[idx, 2] += sample_elevation_m(
+                    dem_grid, float(where[idx, 0]), float(where[idx, 1])
+                )
     iso_columns: list[Vector] = []
     free_columns: list[Vector] = []
     for transmitter in transmitters:
-        offsets = where - np.asarray(transmitter.position_m, dtype=np.float64)
+        tx_pos = np.asarray(transmitter.position_m, dtype=np.float64)
+        offsets = where - tx_pos
         iso_col = transmitter.tx_power_dbm - path_loss_db(
             propagation,
             np.linalg.norm(offsets, axis=1),
             transmitter.center_freq_hz,
         )
+        if dem_grid is not None:
+            dem_penalties = np.zeros(len(where), dtype=np.float64)
+            for idx in range(len(where)):
+                try:
+                    dem_penalties[idx] = float(
+                        terrain_los_loss(
+                            dem_grid, tx_pos, where[idx], transmitter.center_freq_hz
+                        ).diffraction_loss_db
+                    )
+                except ValueError:
+                    dem_penalties[idx] = 0.0
+            iso_col = iso_col - dem_penalties
         iso_columns.append(iso_col)
         free_columns.append(iso_col + _tx_gain_db(transmitter, offsets))
     iso_free = np.stack(iso_columns, axis=1)

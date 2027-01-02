@@ -33,6 +33,7 @@ from wsim.engine_ref.primitives import (
     TRAFFIC_PRIMITIVE_IDS,
     CbrTraffic,
     CsmaParams,
+    OnOffTraffic,
     PrbOfdmaParams,
     TdmaParams,
     TxOnlyParams,
@@ -80,15 +81,28 @@ def build_flows(world: SimulationWorld) -> None:
                 details={"flow_id": flow_id, "src_node_id": entry.src_node_id},
             )
         scheduled = entry.model.type in TRAFFIC_PRIMITIVE_IDS
+        built_model = build_traffic(entry.model) if scheduled else None
+        flow_rng = SeededRng(world.seed, f"traffic/{flow_id}")
+        on_off_schedule: tuple[float, ...] = ()
+        if isinstance(built_model, OnOffTraffic):
+            schedule_rng = SeededRng(world.seed, f"traffic/{flow_id}/on_off")
+            on_off_schedule = built_model.build_schedule(
+                schedule_rng.random, entry.start_s, entry.stop_s
+            )
         flow = FlowRuntime(
             spec=entry,
             # A plugin traffic model has no primitive: its event stream supplies the packets.
-            model=build_traffic(entry.model) if scheduled else None,
-            rng=SeededRng(world.seed, f"traffic/{flow_id}"),
+            model=built_model,
+            rng=flow_rng,
+            on_off_schedule=on_off_schedule,
         )
         world.flows[flow_id] = flow
         if scheduled and entry.start_s < entry.stop_s:
-            world.schedule(entry.start_s, PRIORITY_ARRIVAL, "traffic_arrival", flow)
+            if isinstance(built_model, OnOffTraffic):
+                if on_off_schedule:
+                    world.schedule(on_off_schedule[0], PRIORITY_ARRIVAL, "traffic_arrival", flow)
+            else:
+                world.schedule(entry.start_s, PRIORITY_ARRIVAL, "traffic_arrival", flow)
 
 
 def on_traffic_arrival(world: SimulationWorld, flow: FlowRuntime) -> None:
@@ -96,6 +110,12 @@ def on_traffic_arrival(world: SimulationWorld, flow: FlowRuntime) -> None:
     assert flow.model is not None  # only primitive traffic models schedule arrivals
     generate_packet(world, flow)
     entry = flow.spec
+    if isinstance(flow.model, OnOffTraffic):
+        if flow.emitted < len(flow.on_off_schedule):
+            next_s = flow.on_off_schedule[flow.emitted]
+            if next_s < entry.stop_s:
+                world.schedule(next_s, PRIORITY_ARRIVAL, "traffic_arrival", flow)
+        return
     if isinstance(flow.model, CbrTraffic):
         # Constant bit rate is anchored to the flow start, so slots never accumulate drift.
         next_s = grid_instant(entry.start_s + flow.emitted / flow.model.rate_pps)
