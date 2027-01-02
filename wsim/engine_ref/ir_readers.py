@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -136,6 +136,17 @@ class PerLookupTable:
     mcs: NDArrayF
     snr_db: NDArrayF
     per: NDArrayF  # shape (len(mcs), len(snr_db))
+    _mcs_rows: dict[int, NDArrayF] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        rows: dict[int, NDArrayF] = {}
+        for index, value in enumerate(self.mcs.tolist()):
+            rounded = int(round(value))
+            if abs(value - rounded) <= 1e-8:
+                rows[rounded] = np.asarray(self.per[index], dtype=np.float64)
+        object.__setattr__(self, "_mcs_rows", rows)
 
     @classmethod
     def from_table(cls, table: pa.Table) -> PerLookupTable:
@@ -154,6 +165,8 @@ class PerLookupTable:
 
     def covers_mcs(self, mcs: int) -> bool:
         """True when the table has a curve for ``mcs``."""
+        if mcs in self._mcs_rows:
+            return True
         return bool(np.any(np.isclose(self.mcs, mcs)))
 
     def covers(self, mcs: int, sinr_db: float) -> bool:
@@ -186,6 +199,9 @@ class PerLookupTable:
         return float(row[lower] + fraction * (row[upper] - row[lower]))
 
     def _row(self, mcs: int) -> NDArrayF:
+        cached = self._mcs_rows.get(mcs)
+        if cached is not None:
+            return cached
         index = int(np.flatnonzero(np.isclose(self.mcs, mcs))[0])
         return np.asarray(self.per[index], dtype=np.float64)
 

@@ -319,7 +319,7 @@ class RunExecutor:
         self._lena_engine_factory = lena_engine_factory
         self._lena_manifest: EngineCapabilityManifest | None = None
         self._registration_lock = threading.Lock()
-        self._lena_lock = threading.Lock()
+        self._lena_lock = threading.RLock()
         # The stores whose catalog registration this executor has already seen through.
         self._registered: WeakKeyDictionary[ArtifactStore, bool] = WeakKeyDictionary()
 

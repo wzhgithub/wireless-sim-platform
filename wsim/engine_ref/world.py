@@ -69,13 +69,12 @@ from wsim.engine_ref.orbits import EARTH_RADIUS_M
 from wsim.engine_ref.physics import SPEED_OF_LIGHT_MPS, InterfererInterval, unit_vectors
 from wsim.engine_ref.primitives import (
     AntennaModel,
-    BarrageWaveform,
     CsmaParams,
+    JammerWaveform,
     LinearMobility,
     MobilityModel,
     OrbitMobility,
     PrbOfdmaParams,
-    PulsedWaveform,
     TdmaParams,
     TrafficModel,
     TxOnlyParams,
@@ -243,6 +242,9 @@ class Transmission:
     #: The timing of Release 17 the transmission was sent under, where its source declares it: the
     #: slot it was sent in and what times a feedback or a retransmission from it.
     timing: SentTiming | None = None
+    #: Opt-in sub-band OFDMA frequency allocation (``None`` for full interface bandwidth).
+    subband_center_hz: float | None = None
+    subband_bandwidth_hz: float | None = None
 
     @property
     def arrival_s(self) -> float:
@@ -282,12 +284,14 @@ class JammerRuntime:
 
     jammer_id: str
     interface: InterfaceRuntime
-    waveform: BarrageWaveform | PulsedWaveform
+    waveform: JammerWaveform
     start_s: float
     stop_s: float
     transmission: Transmission | None = None
     window_open: bool = False
     forced_enabled: bool | None = None
+    #: Active stop deadline for reactive/follower EW profiles.
+    ew_active_until_s: float = -1.0
 
 
 @dataclass
@@ -315,6 +319,8 @@ class NodeRuntime:
     next_hop_overrides: dict[str, str | None] = field(default_factory=dict)
     #: ``Cell Handover`` the node has had: changes of its ``Serving Base Station``.
     handover_count: int = 0
+    #: Virtual time until which this node pauses transmissions after a Satellite Handover.
+    handover_resume_s: float = 0.0
     #: ``True`` for a ``Satellite Node`` of a constellation whose payload is transparent: it
     #: forwards a packet to the ground without judging it, and a route may pass through it.
     transparent_payload: bool = False
@@ -376,12 +382,18 @@ class InterfaceRuntime:
     # run state
     queue: PacketStore = field(default_factory=_packet_list)
     current_tx: Transmission | None = None
+    #: Active concurrent sub-band transmissions when ``ofdma_mode == "subband_concurrent"``.
+    concurrent_txs: list[Transmission] = field(default_factory=list)
     receptions: int = 0
     opportunity_pending: bool = False
     #: Bumped whenever the TDMA slot table changes, to disarm opportunities armed on the
     #: previous grid.
     slot_table_epoch: int = 0
     busy_wait_s: float = 0.0
+    #: Binary exponential backoff stage for CSMA when ``enable_beb`` is enabled.
+    backoff_stage: int = 0
+    #: Opt-in HARQ soft-combining buffer keyed by ``flow_packet_id`` -> ``(linear_sinr, attempts)``.
+    harq_buffer: dict[str, tuple[float, int]] = field(default_factory=dict)
     rng: SeededRng | None = None
     #: Scheduler state of an interface that plans slots of blocks — one mounting
     #: ``mac.prb_ofdma.v1``, or a station mounting ``mac.ul_grant.v1``; ``None`` on every other.
@@ -410,12 +422,12 @@ class InterfaceRuntime:
     @property
     def busy(self) -> bool:
         """True while the Radio Interface is transmitting (it can then not receive)."""
-        return self.current_tx is not None
+        return self.current_tx is not None or bool(self.concurrent_txs)
 
     @property
     def idle(self) -> bool:
         """True while the Radio Interface is neither transmitting nor receiving."""
-        return self.current_tx is None and self.receptions == 0
+        return self.current_tx is None and not self.concurrent_txs and self.receptions == 0
 
     @property
     def tx_psd_dbm_hz(self) -> float:
@@ -514,8 +526,21 @@ class SimulationWorld:
             )
             interface.can_receive = not isinstance(interface.mac, TxOnlyParams)
             interface.policy = self.channel.policy_for(interface)
+            iface_phy = self.phy
+            if isinstance(
+                interface.mac, (TdmaParams, CsmaParams, PrbOfdmaParams, UlGrantParams)
+            ) and (
+                interface.mac.eesm_beta_profile != self.phy.eesm_beta_profile
+                or interface.mac.use_nr_mcs_table != self.phy.use_nr_mcs_table
+            ):
+                iface_phy = replace(
+                    self.phy,
+                    eesm_beta_profile=interface.mac.eesm_beta_profile,
+                    use_nr_mcs_table=interface.mac.use_nr_mcs_table,
+                    nr_reference_bandwidth_hz=interface.bandwidth_hz,
+                )
             interface.chain = UnifiedAdjudicationChain(
-                phy=self.phy,
+                phy=iface_phy,
                 per_table=interface.per_table,
                 out_of_range_policy=interface.policy.out_of_range_policy,
                 seed=self.seed,
@@ -561,8 +586,13 @@ class SimulationWorld:
             if profile.role is NodeRole.SATELLITE:
                 # A Satellite Node's place is its orbit's, computed at every instant it is asked
                 # for from the constellation the plan carries (ADR-0015): it starts from nowhere.
+                orbit_model_raw = str(profile.mobility.params.get("orbit_model", "circular"))
                 mobility: MobilityModel = satellites.orbit_mobility(
-                    node_id, node_spec, self.plan.constellation, satellites.ground_origin_of(spec)
+                    node_id,
+                    node_spec,
+                    self.plan.constellation,
+                    satellites.ground_origin_of(spec),
+                    orbit_model="j2" if orbit_model_raw == "j2" else "circular",
                 )
                 origin_m = np.zeros(3, dtype=np.float64)
             else:
@@ -949,6 +979,8 @@ class SimulationWorld:
         # The timing advance and the scheduling offset, for an interface that declares the timing
         # of Release 17 (ADR-0015, "The timing of the radio interface").
         extra.update(ntn_timing.node_view(self, owners))
+        if self.satellite_routing is not None and self.satellite_routing.has_inter_satellite_links:
+            extra["isl_edges"] = self.satellite_routing.isl_edges_snapshot(self.now)
         # The residual of the Carrier Doppler Shift after the terminal's compensation is read
         # beside the shift: the scenario's parameter, zero unless it sets one (ADR-0015).
         shift = extra.get("satellite_carrier_doppler_shift_hz")
@@ -1005,6 +1037,7 @@ def _handlers() -> dict[str, Callable[[SimulationWorld, Any], None]]:
         "csma_attempt": mac.on_csma_attempt,
         "traffic_arrival": traffic.on_traffic_arrival,
         "jammer_edge": faults.on_jammer_edge,
+        "ew_sweep_step": faults.on_ew_sweep_step,
         "fault_edge": faults.on_fault_edge,
         "ir_event": faults.on_ir_event,
         "knob_due": knob_runtime.on_knob_due,

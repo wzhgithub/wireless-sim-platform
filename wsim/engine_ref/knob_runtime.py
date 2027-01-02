@@ -27,12 +27,14 @@ from wsim.contracts import (
 )
 from wsim.engine_ref import interference, measurements, prb, traffic
 from wsim.engine_ref.capability import (
+    BEAM_TARGET_KNOB,
     CENTER_FREQ_KNOB,
     CONTROL_FRAME_DURATION_S,
     JAMMER_ENABLED_KNOB,
     MCS_KNOB,
     NEXT_HOP_KNOB,
     NODE_ENABLED_KNOB,
+    POINTING_EL_KNOB,
     POINTING_KNOB,
     PRB_SCHEDULER_KNOB,
     SLOT_TABLE_KNOB,
@@ -146,6 +148,17 @@ def apply_commit(world: SimulationWorld, pending: PendingKnobCommit) -> None:
             _check_slot_table(interface, commit.value)
     if commit.knob_id == NODE_ENABLED_KNOB:
         set_node_enabled(world, commit.target_id[len("node:") :], bool(commit.value))
+    elif commit.knob_id == BEAM_TARGET_KNOB:
+        node_id = commit.target_id[len("node:") :]
+        value = commit.value
+        if value is None:
+            world.satellites._beam_targets.pop(node_id, None)
+            world.channel.set_beam_target(node_id, None)
+        else:
+            pos = value["target_position_m"]
+            max_off = float(value.get("max_off_nadir_deg", 45.0))
+            world.satellites.set_beam_target(node_id, pos, max_off_nadir_deg=max_off)
+            world.channel.set_beam_target(node_id, pos, max_off_nadir_deg=max_off)
     elif commit.knob_id == NEXT_HOP_KNOB:
         node_id = commit.target_id[len("node:") :]
         previous = measurements.serving_station(world, node_id)
@@ -158,12 +171,20 @@ def apply_commit(world: SimulationWorld, pending: PendingKnobCommit) -> None:
             world, node_id, previous, str(value.get("reason", "routing.next_hop"))
         )
         # So, between satellites, a new serving satellite is a Satellite Handover (ADR-0015).
+        new_satellite = world.satellites.serving_satellite(node_id)
         world.satellites.note_satellite_handover(
             node_id,
             previous_satellite,
-            world.satellites.serving_satellite(node_id),
+            new_satellite,
             str(value.get("reason", "routing.next_hop")),
         )
+        if (
+            previous_satellite is not None
+            and new_satellite is not None
+            and new_satellite != previous_satellite
+            and world.channel.handover_interruption_s > 0.0
+        ):
+            node.handover_resume_s = world.now + world.channel.handover_interruption_s
         # What the node has not sent yet follows its new next hops.
         traffic.reroute_queued(world, node)
     for interface in targets:
@@ -218,6 +239,8 @@ def _write_knob(
         interface.mcs_override = int(value)
     elif knob_id == POINTING_KNOB:
         interface.pointing_az_deg = float(value) % 360.0
+    elif knob_id == POINTING_EL_KNOB:
+        interface.pointing_el_deg = float(value)
     elif knob_id == SLOT_TABLE_KNOB:
         assert isinstance(interface.mac, TdmaParams)
         interface.mac = replace(

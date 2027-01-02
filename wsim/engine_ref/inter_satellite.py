@@ -259,6 +259,50 @@ class InterSatelliteRouting:
         """The nodes on the ground the ``Feeder Link`` s of the scenario lead down to, by id."""
         return self._stations
 
+    @property
+    def has_inter_satellite_links(self) -> bool:
+        """True when the scenario declares at least one ``Inter-Satellite Link``."""
+        return bool(self._isl)
+
+    def isl_edges_snapshot(
+        self, at_s: float, *, queue_penalty_s_per_packet: float = 0.0
+    ) -> list[dict[str, Any]]:
+        """Current ISL + feeder link snapshot as ``IslEdge``-compatible dicts."""
+        world = self._world
+        default_cap_mbps = 100.0
+        edges: list[dict[str, Any]] = []
+        for link in self._isl:
+            up = (not link.outage) and self._up.get(link.link_id, self.isl_is_up(link, at_s))
+            src_iface = world.interface(link.source)
+            delay_s = self.isl_delay_s(link, at_s)
+            if queue_penalty_s_per_packet > 0.0:
+                delay_s += queue_penalty_s_per_packet * len(src_iface.queue)
+            edges.append(
+                {
+                    "src_id": link.src_node_id,
+                    "dst_id": link.dst_node_id,
+                    "delay_s": delay_s,
+                    "capacity_mbps": max(src_iface.bandwidth_hz / 1e6, default_cap_mbps),
+                    "link_up": bool(up),
+                }
+            )
+        for link in self._feeder:
+            up = (not link.outage) and self._feeder_leg_is_up(link, at_s)
+            src_iface = world.interface(link.source)
+            delay_s = world.propagation_delay_s(src_iface, world.interface(link.target), at_s)
+            if queue_penalty_s_per_packet > 0.0:
+                delay_s += queue_penalty_s_per_packet * len(src_iface.queue)
+            edges.append(
+                {
+                    "src_id": link.src_node_id,
+                    "dst_id": link.dst_node_id,
+                    "delay_s": delay_s,
+                    "capacity_mbps": max(src_iface.bandwidth_hz / 1e6, 1.0),
+                    "link_up": bool(up),
+                }
+            )
+        return edges
+
     def stations_reached(self, satellite_id: str) -> tuple[str, ...]:
         """The ``Feeder Station`` s ``satellite_id`` reaches over the grid at the last update, by
         id."""

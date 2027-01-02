@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import numpy.typing as npt
 
+from wsim.compute.backend import ComputeBackend
+from wsim.compute.kernels.coupling import coupling_prune_mask
 from wsim.contracts import InterferencePruningPolicy, LinkRole
 
 NDArrayF = npt.NDArray[np.float64]
@@ -268,6 +270,10 @@ class InterferenceCouplingGraph:
         self._into_sorted[dst_id] = ordered
         return ordered
 
+    def edges_out_of(self, src_id: str) -> dict[str, CouplingEdge]:
+        """Couplings whose transmitter is ``src_id``, keyed by receiver id."""
+        return self._out_of.get(src_id, {})
+
     def edge(self, src_id: str, dst_id: str) -> CouplingEdge | None:
         return self._into.get(dst_id, {}).get(src_id)
 
@@ -428,22 +434,22 @@ def _passes(
     policy: InterferencePruningPolicy,
     transmitters: npt.NDArray[np.intp],
     receivers: npt.NDArray[np.intp],
+    *,
+    backend: ComputeBackend | None = None,
 ) -> NDArrayB:
     """Evaluate the pruning rules on the cross product ``transmitters x receivers``."""
     tx_rows = transmitters[:, None]
     rx_columns = receivers[None, :]
-    overlap = snapshot.overlap_hz[tx_rows, rx_columns]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        in_band_dbm = (
-            snapshot.tx_psd_dbm_hz[tx_rows]
-            + snapshot.coupling_db[tx_rows, rx_columns]
-            + snapshot.rx_gain_db[tx_rows, rx_columns]
-            + 10.0 * np.log10(np.where(overlap > 0.0, overlap, np.nan))
-        )
-    keep = snapshot.candidate[tx_rows, rx_columns] & (overlap > 0.0)
-    keep &= in_band_dbm - snapshot.noise_dbm[rx_columns] >= policy.min_i_over_n_db
-    if policy.min_rx_interference_dbm is not None:
-        keep &= in_band_dbm >= policy.min_rx_interference_dbm
-    if policy.max_distance_m is not None:
-        keep &= snapshot.distance_m[tx_rows, rx_columns] <= policy.max_distance_m
-    return np.asarray(keep, dtype=np.bool_)
+    return coupling_prune_mask(
+        snapshot.candidate[tx_rows, rx_columns],
+        snapshot.overlap_hz[tx_rows, rx_columns],
+        snapshot.tx_psd_dbm_hz[transmitters],
+        snapshot.noise_dbm[receivers],
+        snapshot.coupling_db[tx_rows, rx_columns],
+        snapshot.rx_gain_db[tx_rows, rx_columns],
+        snapshot.distance_m[tx_rows, rx_columns],
+        min_i_over_n_db=policy.min_i_over_n_db,
+        min_rx_interference_dbm=policy.min_rx_interference_dbm,
+        max_distance_m=policy.max_distance_m,
+        backend=backend,
+    )

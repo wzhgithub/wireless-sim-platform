@@ -214,6 +214,7 @@ class NtnLinks:
             None if constellation is None else constellation.inter_satellite_links
         )
         self._regenerative_feeder: dict[tuple[str, str], bool] = {}
+        self._isl_pairs: frozenset[frozenset[str]] | None = None
         # The place on the ground the beams of each satellite given a beam target point at, with
         # the greatest angle off the nadir they may be tilted by: ``(a position in metres, an angle
         # in degrees)``. No satellite has one until :meth:`set_beam_target` is called for it, and
@@ -332,6 +333,10 @@ class NtnLinks:
     ) -> _Geometry:
         state = self._world.satellites.satellite_state(satellite.node.node_id, at_s)
         ground_at = self._world.satellites.ground_position_m(ground.node.node_id, at_s)
+        return self._geometry_from_positions(ground_at, state)
+
+    @staticmethod
+    def _geometry_from_positions(ground_at: NDArrayF, state: SatelliteState) -> _Geometry:
         offset = state.position_m - ground_at
         slant_range = float(np.linalg.norm(offset))
         up = ground_at / float(np.linalg.norm(ground_at))
@@ -345,6 +350,73 @@ class NtnLinks:
             direction=np.asarray(-offset / slant_range, dtype=np.float64),
             state=state,
         )
+
+    def coupling_pair_overlay(
+        self,
+        ground: InterfaceRuntime,
+        satellite: InterfaceRuntime,
+        ground_at: NDArrayF,
+        sat_state: SatelliteState,
+    ) -> tuple[float, float, float | None, float | None]:
+        """Compute ``(loss_s_to_g, loss_g_to_s, sat_tx_gain_db, sat_rx_gain_db)`` in one pass.
+
+        Reuses precomputed ``ground_at`` and ``sat_state``, short-circuits immediately when the
+        satellite is at or below the ground node's horizon or outside its beam pattern, and
+        evaluates off-axis beam angles once instead of four times per pair.
+        """
+        geometry = self._geometry_from_positions(ground_at, sat_state)
+        if geometry.elevation_deg <= 0.0:
+            return float("inf"), float("inf"), None, None
+        is_regen_feeder = self.is_regenerative_feeder(ground, satellite)
+        off_axis, pattern = self._off_axis_deg(satellite, geometry, self.band_of(satellite))
+        min_off_axis = float(np.min(off_axis))
+        if (
+            not is_regen_feeder
+            and min_off_axis > pattern.half_power_beamwidth_deg / 2.0 + _AT_CONTOUR_TOLERANCE_DEG
+        ):
+            return float("inf"), float("inf"), None, None
+        sat_freq = satellite.center_freq_hz
+        ground_freq = ground.center_freq_hz
+        self._check_frequency(sat_freq)
+        loss_s_to_g = float(
+            total_path_loss_db(
+                free_space_path_loss_db_38_811(geometry.slant_range_m, sat_freq),
+                atmospheric_loss_db=atmospheric_gas_attenuation_db(
+                    sat_freq, geometry.elevation_deg
+                ),
+            )
+        )
+        if ground_freq == sat_freq:
+            loss_g_to_s = loss_s_to_g
+        else:
+            self._check_frequency(ground_freq)
+            loss_g_to_s = float(
+                total_path_loss_db(
+                    free_space_path_loss_db_38_811(geometry.slant_range_m, ground_freq),
+                    atmospheric_loss_db=atmospheric_gas_attenuation_db(
+                        ground_freq, geometry.elevation_deg
+                    ),
+                )
+            )
+        tx_gain = (
+            None
+            if is_regen_feeder
+            else float(
+                beam_gain_db(
+                    min_off_axis,
+                    max_gain_db=pattern.tx_max_gain_db,
+                    half_power_beamwidth_deg=pattern.half_power_beamwidth_deg,
+                )
+            )
+        )
+        rx_gain = float(
+            beam_gain_db(
+                min_off_axis,
+                max_gain_db=pattern.rx_max_gain_db,
+                half_power_beamwidth_deg=pattern.half_power_beamwidth_deg,
+            )
+        )
+        return loss_s_to_g, loss_g_to_s, tx_gain, rx_gain
 
     def _off_axis_deg(
         self, satellite: InterfaceRuntime, geometry: _Geometry, band: FrequencyBand
@@ -624,20 +696,20 @@ class NtnLinks:
     def on_an_inter_satellite_link(self, src: InterfaceRuntime, dst: InterfaceRuntime) -> bool:
         """Whether a declared ``Inter-Satellite Link`` joins ``src`` to ``dst``, in either
         direction: the antenna the constellation gives the link points at its other end."""
-        ends = {src.target_id, dst.target_id}
-        return (
-            is_satellite(src.node)
-            and is_satellite(dst.node)
-            and any(
-                link.link_role is LinkRole.INTER_SATELLITE
-                and ends
-                == {
-                    f"iface:{link.src_node_id}:{link.src_interface_id}",
-                    f"iface:{link.dst_node_id}:{link.dst_interface_id}",
-                }
+        if not (is_satellite(src.node) and is_satellite(dst.node)):
+            return False
+        if self._isl_pairs is None:
+            self._isl_pairs = frozenset(
+                frozenset(
+                    (
+                        f"iface:{link.src_node_id}:{link.src_interface_id}",
+                        f"iface:{link.dst_node_id}:{link.dst_interface_id}",
+                    )
+                )
                 for link in self._world.logical.links.values()
+                if link.link_role is LinkRole.INTER_SATELLITE
             )
-        )
+        return frozenset((src.target_id, dst.target_id)) in self._isl_pairs
 
     def inter_satellite_link_is_up(
         self, src: InterfaceRuntime, dst: InterfaceRuntime, at_s: float

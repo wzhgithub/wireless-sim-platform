@@ -24,6 +24,7 @@ bindings whose ``Binding Map`` covers it (the compiler's own coverage rule).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -77,8 +78,10 @@ from wsim.engine_ref.primitives import (
     DopplerFastFadingPropagation,
     IsotropicAntenna,
     NtnPropagation,
+    NtnRainParams,
     PassthroughPropagation,
     PropagationModel,
+    TerrainDemParams,
     build_propagation,
 )
 
@@ -177,6 +180,8 @@ class ChannelAuthority:
         self._trace_stores: list[ChannelTraceStore] = []
         #: Phasor tables of the fast fading, by directed link: derived from the seed, never drawn.
         self._phasors: dict[tuple[str, str], npt.NDArray[np.complex128]] = {}
+        self._last_snapshot: CouplingSnapshot | None = None
+        self._last_snapshot_time_s: float = -1.0
         kinds = {asset.asset_id: asset.kind for asset in world.plan.resolved_assets}
         self._policies: dict[str, DataAlignmentPolicy] = {
             interface.target_id: resolve_runtime_policy(
@@ -199,6 +204,44 @@ class ChannelAuthority:
     def is_passthrough(self) -> bool:
         """True when the environment applies no synthetic loss of its own."""
         return isinstance(self._propagation, PassthroughPropagation)
+
+    @property
+    def acir_db(self) -> float | None:
+        """Opt-in Adjacent-Channel Interference Ratio (dB) on the environment propagation model."""
+        return getattr(self._propagation, "acir_db", None)
+
+    @property
+    def handover_interruption_s(self) -> float:
+        """Opt-in satellite handover interruption duration in seconds (0.0 when disabled)."""
+        if isinstance(self._propagation, NtnPropagation):
+            return self._propagation.handover_interruption_s
+        return 0.0
+
+    @property
+    def forward_uplink_interference(self) -> bool:
+        """Whether a transparent transponder forwards uplink co-channel interference."""
+        if isinstance(self._propagation, NtnPropagation):
+            return self._propagation.forward_uplink_interference
+        return False
+
+    def set_beam_target(
+        self,
+        satellite_node_id: str,
+        target_ground_position_m: npt.ArrayLike | None,
+        *,
+        max_off_nadir_deg: float = 45.0,
+    ) -> None:
+        """Steer or clear the beams of ``satellite_node_id`` in the NTN channel when active."""
+        if self._ntn is None:
+            return
+        if target_ground_position_m is None:
+            self._ntn._beam_targets.pop(satellite_node_id, None)
+        else:
+            self._ntn.set_beam_target(
+                satellite_node_id,
+                target_ground_position_m,
+                max_off_nadir_deg=max_off_nadir_deg,
+            )
 
     def has_synthetic_authority_for(self, interface: InterfaceRuntime) -> bool:
         """True when ``interface`` has a synthetic propagation model (own, env, or fallback)."""
@@ -435,7 +478,10 @@ class ChannelAuthority:
         if mode is ChannelAuthorityMode.PHYSICAL_MODEL:
             if legs is not None:
                 if self._ntn is not None:
-                    return self._ntn.path_channel(legs, sim_time_s)
+                    base = self._ntn.path_channel(legs, sim_time_s)
+                    if self.forward_uplink_interference and base.rx_power_dbm is not None:
+                        return self._apply_transparent_uplink_interference(base, legs, sim_time_s)
+                    return base
                 return self._lossless_path_channel(legs, sim_time_s)
             return WantedChannel(
                 mode,
@@ -580,6 +626,25 @@ class ChannelAuthority:
         self._apply_traced_losses(loss_db, ids)
         band = compute_band_overlap(centers, bandwidths, centers, bandwidths, backend=self._backend)
         low_hz, high_hz, overlapping = band.low_hz, band.high_hz, band.overlapping
+        acir = self.acir_db
+        if acir is not None:
+            src_low = centers - bandwidths / 2.0
+            src_high = centers + bandwidths / 2.0
+            gap_hz = np.maximum(
+                0.0,
+                np.maximum(
+                    src_low[:, None] - src_high[None, :], src_low[None, :] - src_high[:, None]
+                ),
+            )
+            adjacent = (~overlapping) & (
+                gap_hz <= 0.5 * (bandwidths[:, None] + bandwidths[None, :])
+            )
+            if np.any(adjacent):
+                eff_bw = np.minimum(bandwidths[:, None], bandwidths[None, :])
+                loss_db = np.where(adjacent, loss_db + acir, loss_db)
+                low_hz = np.where(adjacent, src_low[None, :], low_hz)
+                high_hz = np.where(adjacent, src_low[None, :] + eff_bw, high_hz)
+                overlapping = overlapping | adjacent
         node_index = {node_id: index for index, node_id in enumerate(sorted(self._world.nodes))}
         owners = np.asarray(
             [node_index[interface.node.node_id] for interface in interfaces], dtype=np.intp
@@ -605,7 +670,7 @@ class ChannelAuthority:
             # and it is not a pair without a loss authority.
             & ~unreachable
         )
-        return CouplingSnapshot(
+        snapshot = CouplingSnapshot(
             ids=ids,
             tx_psd_dbm_hz=np.asarray(
                 [interface.tx_psd_dbm_hz for interface in interfaces], dtype=np.float64
@@ -624,6 +689,121 @@ class ChannelAuthority:
             distance_m=distance_m,
             candidate=candidate,
         )
+        self._last_snapshot = snapshot
+        self._last_snapshot_time_s = self._world.now
+        return snapshot
+
+    def coupling_snapshot_for(self, interfaces: tuple[str, ...] | None) -> CouplingSnapshot:
+        """Incremental ``CouplingSnapshot`` when only a small subset of interfaces changed at the
+        current instant; falls back to full :meth:`coupling_snapshot` otherwise."""
+        if (
+            interfaces is None
+            or self._last_snapshot is None
+            or self._last_snapshot_time_s != self._world.now
+            or self._ntn is not None
+            or self._trace_stores
+            or self.acir_db is not None
+            or isinstance(self._propagation, (TerrainDemParams, NtnRainParams))
+        ):
+            return self.coupling_snapshot()
+        all_ifaces = self._world.interfaces
+        size = len(all_ifaces)
+        if len(interfaces) * 2 >= size or len(self._last_snapshot.ids) != size:
+            return self.coupling_snapshot()
+        prev = self._last_snapshot
+        dirty_indices = sorted({prev.index_of(item) for item in interfaces if item in prev.ids})
+        if not dirty_indices:
+            return prev
+        positions = self._world.interface_positions()
+        dirty_arr = np.asarray(dirty_indices, dtype=np.intp)
+        dirty_pos = positions[dirty_arr]
+        geom_rows = pairwise_geometry(dirty_pos, positions, backend=self._backend)
+        distance_m = prev.distance_m.copy()
+        distance_m[dirty_arr, :] = geom_rows.distance_m
+        distance_m[:, dirty_arr] = geom_rows.distance_m.T
+        coupling_db = prev.coupling_db.copy()
+        rx_gain_db = prev.rx_gain_db.copy()
+        centers = np.asarray([item.center_freq_hz for item in all_ifaces], dtype=np.float64)
+        bandwidths = np.asarray([item.bandwidth_hz for item in all_ifaces], dtype=np.float64)
+        # Recompute TX/RX gains and synthetic loss for dirty rows & columns.
+        row_gains = np.zeros((len(dirty_indices), size), dtype=np.float64)
+        for local_i, global_i in enumerate(dirty_indices):
+            iface = all_ifaces[global_i]
+            if not isinstance(iface.antenna, IsotropicAntenna):
+                row_gains[local_i, :] = iface.antenna.gain_db(
+                    iface.pointing_az_deg,
+                    iface.pointing_el_deg,
+                    unit_vectors_rows(geom_rows.offsets_m[local_i]),
+                )
+        col_gains = np.zeros((size, len(dirty_indices)), dtype=np.float64)
+        col_offsets = positions[None, dirty_arr, :] - positions[:, None, :]
+        for global_i, iface in enumerate(all_ifaces):
+            if not isinstance(iface.antenna, IsotropicAntenna):
+                col_gains[global_i, :] = iface.antenna.gain_db(
+                    iface.pointing_az_deg,
+                    iface.pointing_el_deg,
+                    unit_vectors_rows(col_offsets[global_i]),
+                )
+        row_loss = self._synthetic_loss_matrix(
+            geom_rows.distance_m, centers[dirty_arr], receivers=all_ifaces
+        )
+        dirty_ifaces = [all_ifaces[idx] for idx in dirty_indices]
+        col_loss = self._synthetic_loss_matrix(
+            geom_rows.distance_m.T, centers, receivers=dirty_ifaces
+        )
+        coupling_db[dirty_arr, :] = row_gains - row_loss
+        coupling_db[:, dirty_arr] = col_gains - col_loss
+        rx_gain_db[:, dirty_arr] = row_gains.T
+        rx_gain_db[dirty_arr, :] = col_gains.T
+        band_rows = compute_band_overlap(
+            centers[dirty_arr], bandwidths[dirty_arr], centers, bandwidths, backend=self._backend
+        )
+        low_hz = prev.low_hz.copy()
+        high_hz = prev.high_hz.copy()
+        low_hz[dirty_arr, :] = band_rows.low_hz
+        low_hz[:, dirty_arr] = band_rows.low_hz.T
+        high_hz[dirty_arr, :] = band_rows.high_hz
+        high_hz[:, dirty_arr] = band_rows.high_hz.T
+        tx_psd_dbm_hz = prev.tx_psd_dbm_hz.copy()
+        noise_dbm = prev.noise_dbm.copy()
+        for idx in dirty_indices:
+            iface = all_ifaces[idx]
+            tx_psd_dbm_hz[idx] = iface.tx_psd_dbm_hz
+            noise_dbm[idx] = self.noise_dbm(iface.bandwidth_hz, iface.spec.noise_figure_db)
+        node_index = {node_id: idx for idx, node_id in enumerate(sorted(self._world.nodes))}
+        owners = np.asarray([node_index[item.node.node_id] for item in all_ifaces], dtype=np.intp)
+        may_tx = np.asarray(
+            [item.may_transmit and item.node.enabled for item in all_ifaces], dtype=np.bool_
+        )
+        can_rx = np.asarray(
+            [item.can_receive and item.node.enabled for item in all_ifaces], dtype=np.bool_
+        )
+        candidate = prev.candidate.copy()
+        candidate[dirty_arr, :] = (
+            may_tx[dirty_arr, None]
+            & can_rx[None, :]
+            & (owners[dirty_arr, None] != owners[None, :])
+            & band_rows.overlapping
+        )
+        candidate[:, dirty_arr] = (
+            may_tx[:, None]
+            & can_rx[None, dirty_arr]
+            & (owners[:, None] != owners[None, dirty_arr])
+            & band_rows.overlapping.T
+        )
+        snapshot = CouplingSnapshot(
+            ids=prev.ids,
+            tx_psd_dbm_hz=tx_psd_dbm_hz,
+            noise_dbm=noise_dbm,
+            coupling_db=coupling_db,
+            rx_gain_db=np.ascontiguousarray(rx_gain_db),
+            low_hz=low_hz,
+            high_hz=high_hz,
+            distance_m=distance_m,
+            candidate=candidate,
+        )
+        self._last_snapshot = snapshot
+        return snapshot
 
     def _overlay_ntn(
         self,
@@ -644,32 +824,45 @@ class ChannelAuthority:
         satellites = [index for index, item in enumerate(interfaces) if is_satellite(item.node)]
         grounds = [index for index, item in enumerate(interfaces) if not is_satellite(item.node)]
         unreachable = np.zeros(loss_db.shape, dtype=np.bool_)
+        # Precompute Earth-fixed positions once per unique satellite / ground node instead of
+        # re-evaluating orbital kinematics 4x per (satellite, ground) interface pair.
+        sat_states = {
+            interfaces[idx].node.node_id: self._world.satellites.satellite_state(
+                interfaces[idx].node.node_id, now
+            )
+            for idx in satellites
+        }
+        ground_positions = {
+            interfaces[idx].node.node_id: self._world.satellites.ground_position_m(
+                interfaces[idx].node.node_id, now
+            )
+            for idx in grounds
+        }
+        sat_rx_gains: list[tuple[int, int, float]] = []
         for row_s in satellites:
             satellite = interfaces[row_s]
+            sat_state = sat_states[satellite.node.node_id]
             for column_g in grounds:
                 ground = interfaces[column_g]
-                loss_db[row_s, column_g] = self._ntn.coupling_loss_db(
-                    ground, satellite, now, frequency_hz=satellite.center_freq_hz
+                loss_s_to_g, loss_g_to_s, tx_gain, rx_gain = self._ntn.coupling_pair_overlay(
+                    ground,
+                    satellite,
+                    ground_positions[ground.node.node_id],
+                    sat_state,
                 )
-                loss_db[column_g, row_s] = self._ntn.coupling_loss_db(
-                    ground, satellite, now, frequency_hz=ground.center_freq_hz
-                )
-                unreachable[row_s, column_g] = not np.isfinite(loss_db[row_s, column_g])
-                unreachable[column_g, row_s] = not np.isfinite(loss_db[column_g, row_s])
-                if not unreachable[row_s, column_g] and not self._ntn.is_regenerative_feeder(
-                    ground, satellite
-                ):
-                    gain_db[row_s, column_g] = self._ntn.satellite_gain_db(
-                        ground, satellite, now, receiving=False
-                    )
+                loss_db[row_s, column_g] = loss_s_to_g
+                loss_db[column_g, row_s] = loss_g_to_s
+                unreach_dl = not np.isfinite(loss_s_to_g)
+                unreach_ul = not np.isfinite(loss_g_to_s)
+                unreachable[row_s, column_g] = unreach_dl
+                unreachable[column_g, row_s] = unreach_ul
+                if not unreach_dl and tx_gain is not None:
+                    gain_db[row_s, column_g] = tx_gain
+                if not unreach_ul and rx_gain is not None:
+                    sat_rx_gains.append((column_g, row_s, rx_gain))
         rx_gain_db = gain_db.T.copy()
-        for row_s in satellites:
-            satellite = interfaces[row_s]
-            for column_g in grounds:
-                if not unreachable[column_g, row_s]:
-                    rx_gain_db[column_g, row_s] = self._ntn.satellite_gain_db(
-                        interfaces[column_g], satellite, now, receiving=True
-                    )
+        for column_g, row_s, rx_gain in sat_rx_gains:
+            rx_gain_db[column_g, row_s] = rx_gain
         # Two satellites of a constellation that declares its Inter-Satellite Links have the free
         # space loss of TR 38.811 between them where they see each other, and no link where they
         # do not, whatever radios they speak with — the cut is by sight alone, and the pruning
@@ -735,7 +928,124 @@ class ChannelAuthority:
                     result[:, col] = np.asarray(
                         override.path_loss_db(distance_m[:, col], centers_hz), dtype=np.float64
                     )
+        # Apply geometry-dependent extra loss for M4 opt-in primitives (prop.terrain_dem.v1,
+        # prop.ntn_rain.v1) across all pairs when active.
+        if (
+            receivers is not None
+            and len(receivers) == distance_m.shape[1]
+            and len(self._world.interfaces) == distance_m.shape[0]
+            and (
+                isinstance(base_model, (TerrainDemParams, NtnRainParams))
+                or any(
+                    isinstance(m, (TerrainDemParams, NtnRainParams))
+                    for m in self._interface_propagations.values()
+                )
+            )
+        ):
+            at_s = self._world.now
+            sources = self._world.interfaces
+            for row, src in enumerate(sources):
+                for col, dst in enumerate(receivers):
+                    if src.node.node_id == dst.node.node_id:
+                        continue
+                    model = self._effective_propagation(dst)
+                    extra = self._geometry_extra_loss_db(model, src, dst, at_s)
+                    if extra != 0.0:
+                        result[row, col] += extra
         return result
+
+    def _geometry_extra_loss_db(
+        self,
+        model: PropagationModel | None,
+        src: InterfaceRuntime,
+        dst: InterfaceRuntime,
+        at_s: float,
+    ) -> float:
+        """Additional path loss (dB) from ``prop.terrain_dem.v1`` or ``prop.ntn_rain.v1``."""
+        if isinstance(model, TerrainDemParams):
+            tx_pos = src.node.position_at(at_s)
+            rx_pos = dst.node.position_at(at_s)
+            if math.hypot(float(rx_pos[0] - tx_pos[0]), float(rx_pos[1] - tx_pos[1])) <= 1e-6:
+                return 0.0
+            try:
+                return float(model.los_loss(tx_pos, rx_pos, src.center_freq_hz).diffraction_loss_db)
+            except ValueError:
+                return 0.0
+        if isinstance(model, NtnRainParams):
+            if model.rain_rate_mm_h <= 0.0:
+                return 0.0
+            freq_ghz = src.center_freq_hz / 1e9
+            if not 1.0 <= freq_ghz <= 100.0:
+                return 0.0
+            if is_satellite(src.node) != is_satellite(dst.node):
+                ground, satellite = (dst, src) if is_satellite(src.node) else (src, dst)
+                sat_pos = self._world.satellites.satellite_state(
+                    satellite.node.node_id, at_s
+                ).position_m
+                gnd_pos = self._world.satellites.ground_position_m(ground.node.node_id, at_s)
+                offset = sat_pos - gnd_pos
+                slant = float(np.linalg.norm(offset))
+                if slant <= 0.0:
+                    return 0.0
+                up = gnd_pos / float(np.linalg.norm(gnd_pos))
+                el_deg = math.degrees(
+                    math.asin(float(np.clip(float(offset @ up) / slant, -1.0, 1.0)))
+                )
+            else:
+                tx_pos = src.node.position_at(at_s)
+                rx_pos = dst.node.position_at(at_s)
+                delta = rx_pos - tx_pos
+                horiz = math.hypot(float(delta[0]), float(delta[1]))
+                vert = abs(float(delta[2]))
+                el_deg = math.degrees(math.atan2(vert, horiz)) if horiz > 0.0 else 90.0
+            if el_deg <= 0.0:
+                return 0.0
+            return float(model.attenuation_db(freq_ghz, max(el_deg, 1.0)).attenuation_db)
+        return 0.0
+
+    def _apply_transparent_uplink_interference(
+        self,
+        base: WantedChannel,
+        legs: tuple[RadioLeg, RadioLeg],
+        at_s: float,
+    ) -> WantedChannel:
+        """Fold active co-channel uplink interference at the transparent satellite into noise."""
+        uplink = legs[0]
+        sat_rx = uplink.receiver
+        uplink_tx = uplink.transmitter
+        if base.noise_dbm is None or base.rx_power_dbm is None:
+            return base
+        # Sum linear interference power from any other active transmitter coupled into sat_rx.
+        i_ul_linear = 0.0
+        for active_tx in self._world.active:
+            if active_tx.src is uplink_tx or active_tx.src.node is sat_rx.node:
+                continue
+            edge = self._world.coupling.edge(active_tx.src.target_id, sat_rx.target_id)
+            if edge is None or edge.overlap_hz <= 0.0:
+                continue
+            i_ul_linear += physics.db_to_linear(
+                active_tx.src.tx_psd_dbm_hz
+                + edge.coupling_db
+                + edge.rx_gain_db
+                + 10.0 * math.log10(edge.overlap_hz)
+            )
+        if i_ul_linear <= 0.0:
+            return base
+        # Uplink signal power at satellite; fold uplink I/S into effective end-to-end noise floor.
+        s_ul_dbm = self.synthetic_rx_power_dbm(uplink_tx, sat_rx, at_s)
+        s_ul_linear = physics.db_to_linear(s_ul_dbm)
+        if s_ul_linear <= 0.0:
+            return base
+        s_dl_linear = physics.db_to_linear(base.rx_power_dbm)
+        n_dl_linear = physics.db_to_linear(base.noise_dbm)
+        # 1/SINR_e2e = (N_dl / S_dl) + (I_ul / S_ul)  =>  N_eff = N_dl + S_dl * (I_ul / S_ul)
+        n_eff_linear = n_dl_linear + s_dl_linear * (i_ul_linear / s_ul_linear)
+        return WantedChannel(
+            mode=base.mode,
+            thermal_noise_dbm=base.thermal_noise_dbm,
+            rx_power_dbm=base.rx_power_dbm,
+            noise_dbm=linear_to_db(n_eff_linear),
+        )
 
     def _fading_matrix(
         self,
@@ -840,6 +1150,8 @@ class ChannelAuthority:
                     at_s,
                 )
             )
+        else:
+            loss += self._geometry_extra_loss_db(model, src, dst, at_s)
         return loss
 
     def _link_power(

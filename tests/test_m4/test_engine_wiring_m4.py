@@ -68,8 +68,10 @@ from wsim.engine_ref.orbits import (
     to_local_frame,
 )
 from wsim.engine_ref.primitives import (
+    EwProfileParams,
     NtnPropagation,
     NtnRainParams,
+    TerrainDemParams,
     build_ew_profile,
     build_ntn_rain,
     build_propagation,
@@ -1188,16 +1190,20 @@ def test_the_opt_in_primitives_refuse_what_their_pure_modules_cannot_read() -> N
 
 
 def test_a_model_slot_that_names_an_opt_in_primitive_where_it_is_not_read_is_refused() -> None:
-    """The two propagation primitives carry parameters and are not the channel of a link, and the
-    profile is not the waveform of a jammer: named where those are read, each is refused with a
-    typed error that says what reads it, and nothing is simulated as if it were something else."""
+    """M5 wires the three M4 opt-in primitives directly into ``build_propagation`` and
+    ``build_waveform`` while still refusing unknown primitive versions (e.g. 1.1.0)."""
+    assert isinstance(build_propagation(_model(NTN_RAIN_PRIMITIVE)), NtnRainParams)
+    grid = {"elevations_m": [[0.0, 0.0], [0.0, 0.0]], "origin_xy_m": [0.0, 0.0], "step_m": 10.0}
+    assert isinstance(build_propagation(_model(TERRAIN_DEM_PRIMITIVE, dem=grid)), TerrainDemParams)
+    assert isinstance(
+        build_waveform(_model(EW_PROFILE_PRIMITIVE, profile="reactive", dwell_s=0.01)),
+        EwProfileParams,
+    )
     for name, builder in (
         (NTN_RAIN_PRIMITIVE, build_propagation),
         (TERRAIN_DEM_PRIMITIVE, build_propagation),
         (EW_PROFILE_PRIMITIVE, build_waveform),
     ):
-        with pytest.raises(CapabilityMismatchError, match="build_"):
-            builder(_model(name))
         with pytest.raises(CapabilityMismatchError):
             builder(ModelSpecRef(type=name, version="1.1.0", params={}))
 

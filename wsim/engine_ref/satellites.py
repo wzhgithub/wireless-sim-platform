@@ -78,7 +78,7 @@ import math
 import numbers
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
@@ -307,6 +307,8 @@ def orbit_mobility(
     node: HeterogeneousNodeSpec,
     constellation: Constellation | None,
     origin: tuple[float, float],
+    *,
+    orbit_model: Literal["circular", "j2"] = "circular",
 ) -> OrbitMobility:
     """The mobility of the ``Satellite Node`` ``node``: the satellite it claims, on its orbit.
 
@@ -340,6 +342,7 @@ def orbit_mobility(
         satellite_index=orbit.satellite_index,
         latitude_deg=origin[0],
         longitude_deg=origin[1],
+        orbit_model=orbit_model,
     )
 
 
@@ -1107,7 +1110,16 @@ class SatelliteGeometry:
         packet, under a propagation model other than the channel of TR 38.811
         (:meth:`wsim.engine_ref.channel.ChannelAuthority.leg_is_up`). That is no sampling instant
         and no view a policy reads, so the rule above is not charged for it."""
-        return self.observation_of(ground_node_id, satellite_id, at_s).visible
+        self._read_links()
+        state = self.satellite_state(satellite_id, at_s)
+        ground = self.ground_position_m(ground_node_id, at_s)
+        offset = state.position_m - ground
+        slant_range = float(np.linalg.norm(offset))
+        up = ground / float(np.linalg.norm(ground))
+        elevation = math.degrees(math.asin(float(np.clip(offset @ up / slant_range, -1.0, 1.0))))
+        if elevation < self._min_elevation_deg - _AT_MASK_TOLERANCE_DEG:
+            return False
+        return bool(elevation >= 0.0 or _segment_is_clear(ground, state.position_m))
 
     def node_view(self, owners: set[str]) -> dict[str, Any]:
         """The satellite observables of a view whose nodes are ``owners``, each by satellite id.

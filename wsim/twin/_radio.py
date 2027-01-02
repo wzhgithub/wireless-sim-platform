@@ -327,20 +327,20 @@ def link_budget(
     occluding: list[list[tuple[str, ...]]] = [[() for _ in range(count)] for _ in range(len(where))]
     if not count or not len(where):
         return LinkBudget(received, occlusion, tuple(map(tuple, occluding)), tuple(transmitters))
+    iso_columns: list[Vector] = []
     free_columns: list[Vector] = []
     for transmitter in transmitters:
         offsets = where - np.asarray(transmitter.position_m, dtype=np.float64)
-        free_columns.append(
-            transmitter.tx_power_dbm
-            + _tx_gain_db(transmitter, offsets)
-            - path_loss_db(
-                propagation,
-                np.linalg.norm(offsets, axis=1),
-                transmitter.center_freq_hz,
-            )
+        iso_col = transmitter.tx_power_dbm - path_loss_db(
+            propagation,
+            np.linalg.norm(offsets, axis=1),
+            transmitter.center_freq_hz,
         )
+        iso_columns.append(iso_col)
+        free_columns.append(iso_col + _tx_gain_db(transmitter, offsets))
+    iso_free = np.stack(iso_columns, axis=1)
+    iso_strongest = iso_free.max(axis=1)
     free = np.stack(free_columns, axis=1)
-    strongest = free.max(axis=1)
     spheres = bounding_spheres(obstacles)
     # The caster builds a body's form from the venue's obstacle on every call; built once here,
     # the same form serves every path of the estimate.
@@ -393,7 +393,7 @@ def link_budget(
         origin = np.asarray(transmitter.position_m, dtype=np.float64)
         untraced: list[int] = []
         for row in range(len(where)):
-            if free[row, column] < strongest[row] - CONSIDER_MARGIN_DB:
+            if iso_free[row, column] < iso_strongest[row] - CONSIDER_MARGIN_DB:
                 continue  # however clear, it is not the strongest heard here
             if cache is None:
                 untraced.append(row)

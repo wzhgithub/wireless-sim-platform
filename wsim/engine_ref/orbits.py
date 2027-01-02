@@ -47,6 +47,11 @@ EARTH_SIDEREAL_DAY_S = 86_164.0905
 EARTH_GRAVITATIONAL_PARAMETER_M3_S2 = 398_600_441_800_000.0
 #: The angular velocity of the Earth's turning, in rad/s.
 EARTH_ANGULAR_VELOCITY_RADPS = 2.0 * math.pi / EARTH_SIDEREAL_DAY_S
+#: WGS-84 Earth equatorial radius (semi-major axis), flattening, and J2 zonal harmonic.
+WGS84_SEMI_MAJOR_M = 6_378_137.0
+WGS84_FLATTENING = 1.0 / 298.257223563
+WGS84_ECCENTRICITY_SQ = WGS84_FLATTENING * (2.0 - WGS84_FLATTENING)
+EARTH_J2 = 1.08262668e-3
 
 #: An elevation at the mask is visible: this absorbs the rounding of a floating-point sum.
 _AT_MASK_TOLERANCE_DEG = 1e-9
@@ -200,6 +205,103 @@ def initial_phase_deg(shell: OrbitalShell, plane_index: int, satellite_index: in
         shell.phase_offset_deg
         + satellite_index * step_deg
         + plane_index * shell.phasing_factor_f * pattern_step_deg
+    )
+
+
+def j2_orbit_state(
+    altitude_m: float,
+    inclination_deg: float,
+    raan_deg: float,
+    phase_deg: float,
+    sim_time_s: float,
+) -> SatelliteState:
+    """Circular orbit state with first-order J2 secular RAAN precession and nodal-rate drift.
+
+    Opt-in higher-fidelity propagator (:math:`J_2 = 1.08262668 \\times 10^{-3}`) over the WGS-84
+    equatorial radius. At ``sim_time_s = 0`` the position matches :func:`circular_orbit_state`.
+    """
+    radius_m = EARTH_RADIUS_M + altitude_m
+    mean_motion = mean_motion_radps(altitude_m)
+    inclination = math.radians(inclination_deg)
+    cos_i, sin_i = math.cos(inclination), math.sin(inclination)
+    re_over_r_sq = (WGS84_SEMI_MAJOR_M / radius_m) ** 2
+    # Secular RAAN precession rate dOmega/dt and argument-of-latitude drift du/dt (Vallado).
+    raan_rate_radps = -1.5 * EARTH_J2 * mean_motion * re_over_r_sq * cos_i
+    u_rate_radps = mean_motion * (
+        1.0
+        + 0.75 * EARTH_J2 * re_over_r_sq * (4.0 * cos_i * cos_i - 1.0 + 3.0 * cos_i * cos_i - 1.0)
+    )
+    node = math.radians(raan_deg) + raan_rate_radps * sim_time_s
+    argument_of_latitude = math.radians(phase_deg) + u_rate_radps * sim_time_s
+    cos_node, sin_node = math.cos(node), math.sin(node)
+    cos_arg, sin_arg = math.cos(argument_of_latitude), math.sin(argument_of_latitude)
+    position_inertial = radius_m * np.array(
+        [
+            cos_node * cos_arg - sin_node * sin_arg * cos_i,
+            sin_node * cos_arg + cos_node * sin_arg * cos_i,
+            sin_arg * sin_i,
+        ]
+    )
+    # Time derivative of position_inertial including both u_rate and raan_rate.
+    vel_from_u = (
+        radius_m
+        * u_rate_radps
+        * np.array(
+            [
+                -cos_node * sin_arg - sin_node * cos_arg * cos_i,
+                -sin_node * sin_arg + cos_node * cos_arg * cos_i,
+                cos_arg * sin_i,
+            ]
+        )
+    )
+    vel_from_node = (
+        radius_m
+        * raan_rate_radps
+        * np.array(
+            [
+                -sin_node * cos_arg - cos_node * sin_arg * cos_i,
+                cos_node * cos_arg - sin_node * sin_arg * cos_i,
+                0.0,
+            ]
+        )
+    )
+    velocity_inertial = vel_from_u + vel_from_node
+    angle = earth_rotation_angle_rad(sim_time_s)
+    position = _rotate_about_z(position_inertial, angle)
+    velocity = _rotate_about_z(velocity_inertial, angle) - EARTH_ANGULAR_VELOCITY_RADPS * np.array(
+        [-position[1], position[0], 0.0]
+    )
+    return SatelliteState(position_m=position, velocity_mps=velocity)
+
+
+def j2_satellite_state(
+    shell: OrbitalShell, plane_index: int, satellite_index: int, sim_time_s: float
+) -> SatelliteState:
+    """J2-perturbed state at ``sim_time_s`` of one satellite of an ``OrbitalShell``."""
+    return j2_orbit_state(
+        shell.altitude_km * 1000.0,
+        shell.inclination_deg,
+        plane_raan_deg(shell, plane_index),
+        initial_phase_deg(shell, plane_index, satellite_index),
+        sim_time_s,
+    )
+
+
+def wgs84_ground_position_m(
+    latitude_deg: float, longitude_deg: float, altitude_m: float = 0.0
+) -> NDArrayF:
+    """Geodetic ``(lat, lon, alt)`` converted to WGS-84 ECEF Cartesian coordinates in metres."""
+    lat, lon = math.radians(latitude_deg), math.radians(longitude_deg)
+    sin_lat, cos_lat = math.sin(lat), math.cos(lat)
+    sin_lon, cos_lon = math.sin(lon), math.cos(lon)
+    prime_vertical = WGS84_SEMI_MAJOR_M / math.sqrt(1.0 - WGS84_ECCENTRICITY_SQ * sin_lat * sin_lat)
+    return np.asarray(
+        [
+            (prime_vertical + altitude_m) * cos_lat * cos_lon,
+            (prime_vertical + altitude_m) * cos_lat * sin_lon,
+            (prime_vertical * (1.0 - WGS84_ECCENTRICITY_SQ) + altitude_m) * sin_lat,
+        ],
+        dtype=np.float64,
     )
 
 

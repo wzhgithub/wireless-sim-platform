@@ -162,6 +162,17 @@ def enqueue(
             None,
         )
         return
+    max_queue_packets = getattr(source.mac, "max_queue_packets", None)
+    if admitted and max_queue_packets is not None and len(source.queue) >= max_queue_packets:
+        record(
+            world,
+            queued,
+            (node.node_id, source.interface_id),
+            next_link.target,
+            FailureReasonCode.NO_SLOT,
+            None,
+        )
+        return
     if admitted and source.timing is not None:
         queued = admit(world, source, queued)
     source.queue.append(queued)

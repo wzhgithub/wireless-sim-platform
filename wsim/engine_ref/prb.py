@@ -420,12 +420,69 @@ def on_prb_grant(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     assert state is not None
     # While this opportunity runs nothing arms another: a requeue must not cut into the slot.
     interface.opportunity_pending = True
+    params = interface.mac
+    concurrent_ofdma = (
+        isinstance(params, PrbOfdmaParams) and params.ofdma_mode == "subband_concurrent"
+    )
     try:
         # The two parts of the satellite line, joined: a grant is sent by the station for a
         # downlink grant and by the terminal for an uplink grant, and where the sender declares
         # the timing of Release 17 only a packet a HARQ process can carry now is taken, the rest
         # of a slot a signal interrupts being given up.
-        while state.grants and not interface.busy and state.inflight is None:
+        if concurrent_ofdma and state.grants and not interface.busy and state.inflight is None:
+            assert isinstance(params, PrbOfdmaParams)
+            prb_bw_hz = interface.bandwidth_hz / params.total_prbs
+            low_edge_hz = interface.center_freq_hz - 0.5 * interface.bandwidth_hz
+            used_prb_ranges: list[tuple[int, int]] = []
+            launched = False
+            while state.grants:
+                if ntn_timing.blocks_transmit(world, interface):
+                    state.grants.clear()
+                    break
+                nxt = state.grants[0]
+                if nxt.direction != "downlink":
+                    break
+                rng_start, rng_end = nxt.start_prb, nxt.start_prb + nxt.prb_count
+                if any(not (rng_end <= a or rng_start >= b) for a, b in used_prb_ranges):
+                    break
+                grant = state.grants.pop(0)
+                lines = _lines(interface)
+                packet = (
+                    lines.take(grant.link)
+                    if interface.timing is None
+                    else _take_sendable(interface, lines, grant.link)
+                )
+                if packet is None:
+                    continue
+                reason = mac.pre_tx_failure(world, interface, packet)
+                if reason is None:
+                    sub_bw = grant.prb_count * prb_bw_hz
+                    sub_center = low_edge_hz + (grant.start_prb + 0.5 * grant.prb_count) * prb_bw_hz
+                    if mac.start_data_tx(
+                        world,
+                        interface,
+                        packet,
+                        subband_center_hz=sub_center,
+                        subband_bandwidth_hz=sub_bw,
+                        concurrent=True,
+                    ):
+                        used_prb_ranges.append((rng_start, rng_end))
+                        launched = True
+                    continue
+                link = packet.link
+                assert link is not None
+                traffic.record(
+                    world,
+                    packet,
+                    (interface.node.node_id, interface.interface_id),
+                    link.target,
+                    reason,
+                    None,
+                )
+                traffic.requeue_for_retry(world, interface, packet)
+        else:
+            launched = False
+        while not launched and state.grants and not interface.busy and state.inflight is None:
             if ntn_timing.blocks_transmit(world, interface):
                 # A signal began arriving at the interface: the rest of the slot is given up. The
                 # grants still held are dropped here, and not left to be asked for again at this
@@ -528,16 +585,16 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     # that schedules its own queue keeps the line it has always kept.
     turning = isinstance(params, UlGrantParams) and params.scheduler == "rr"
     line = _round_robin_order(state.rotation, waiting)
+    fixed_order = None if turning else _scheduling_order(world, interface, waiting, eligible)
     progress = True
     while progress:
         progress = False
         served: list[str] = []
+        served_set: set[str] = set()
         # The line a station that grants the uplink in turn keeps is turned as it plans; any
-        # other scheduler is ordered by its own order, over the links that may be sent in this
-        # slot where the timing of Release 17 applies.
-        for destination in (
-            line if turning else _scheduling_order(world, interface, waiting, eligible)
-        ):
+        # other scheduler is ordered by its own order (hoisted once per slot since PF averages
+        # update once at slot open).
+        for destination in line if turning else fixed_order or ():
             count = granted.get(destination, 0)
             if count >= waiting[destination]:
                 continue
@@ -569,10 +626,12 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
             used += demand
             granted[destination] = count + 1
             served.append(destination)
+            served_set.add(destination)
             history = state.history.setdefault(destination, LinkHistory())
             history.granted_bits += packet.size_bytes * 8
             progress = True
-        line = [item for item in line if item not in served] + served
+        if turning and served:
+            line = [item for item in line if item not in served_set] + served
 
     for grant in grants:
         entry = PrbAllocationEntry(
@@ -593,11 +652,14 @@ def plan_slot(world: SimulationWorld, interface: InterfaceRuntime) -> None:
     else:
         # In the round-robin line a link that was granted goes to the back, in the order it was
         # served.
-        served = list(granted)
+        served_final = list(granted)
+        served_final_set = set(served_final)
         state.rotation = [
-            item for item in _round_robin_order(state.rotation, waiting) if item not in served
+            item
+            for item in _round_robin_order(state.rotation, waiting)
+            if item not in served_final_set
         ]
-        state.rotation += served
+        state.rotation += served_final
     state.grants = grants
     state.slot_index = slot_index
     state.used_prbs = used

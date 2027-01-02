@@ -170,6 +170,16 @@ NEW_KNOBS = {
         ApplyBoundary.NEXT_FRAME_BOUNDARY,
         (DirtyGraphKind.NONE,),
     ),
+    "antenna.pointing_el_deg": (
+        KnobTargetLevel.INTERFACE,
+        ApplyBoundary.NEXT_TX_BOUNDARY,
+        (DirtyGraphKind.INTERFERENCE_GRAPH,),
+    ),
+    "antenna.beam_target": (
+        KnobTargetLevel.NODE,
+        ApplyBoundary.NEXT_FRAME_BOUNDARY,
+        (DirtyGraphKind.INTERFERENCE_GRAPH,),
+    ),
 }
 
 

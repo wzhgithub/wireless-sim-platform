@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -47,6 +48,9 @@ from wsim.engine_ref.physics import (
     db_to_linear,
     eesm_sinr_db,
     linear_to_db,
+    nr_default_per,
+    nr_eesm_beta,
+    nr_mcs_rate_bps,
     split_time_chunks,
 )
 from wsim.store.rng import SeededRng
@@ -65,19 +69,34 @@ class PhyConfig:
     default_required_sinr_db: float = 4.0
     default_sinr_step_db: float = 3.0
     default_transition_db: float = 12.0
+    #: Opt-in 3GPP NR EESM beta & MCS table profile (defaults preserve legacy golden digests).
+    eesm_beta_profile: Literal["legacy_unity", "nr_3gpp"] = "legacy_unity"
+    use_nr_mcs_table: bool = False
+    nr_reference_bandwidth_hz: float = 20e6
 
     @property
     def header_duration_s(self) -> float:
         """Airtime of the header, always sent at the base rate."""
         return self.header_bytes * 8.0 / self.base_rate_bps
 
-    def rate_bps(self, mcs: int) -> float:
-        """Payload rate of an MCS index: the base rate doubled per index."""
+    def rate_bps(self, mcs: int, *, bandwidth_hz: float | None = None) -> float:
+        """Payload rate of an MCS index (legacy power-of-two or opt-in 3GPP NR table)."""
+        if self.use_nr_mcs_table:
+            bw = self.nr_reference_bandwidth_hz if bandwidth_hz is None else bandwidth_hz
+            return nr_mcs_rate_bps(mcs, bw)
         return float(self.base_rate_bps * (2**mcs))
 
-    def airtime_s(self, payload_bytes: int, mcs: int) -> float:
+    def airtime_s(
+        self, payload_bytes: int, mcs: int, *, bandwidth_hz: float | None = None
+    ) -> float:
         """Total airtime of a packet: header at the base rate plus payload at its MCS rate."""
-        return self.header_duration_s + payload_bytes * 8.0 / self.rate_bps(mcs)
+        return self.header_duration_s + payload_bytes * 8.0 / self.rate_bps(
+            mcs, bandwidth_hz=bandwidth_hz
+        )
+
+    def eesm_beta_for(self, mcs: int) -> float:
+        """EESM scaling factor ``beta`` for ``mcs`` under the active profile."""
+        return nr_eesm_beta(mcs) if self.eesm_beta_profile == "nr_3gpp" else 1.0
 
     def default_per(self, mcs: int, sinr_db: float) -> float:
         """Built-in raised-cosine PER curve, defined for every SINR.
@@ -85,6 +104,8 @@ class PhyConfig:
         ``required = default_required_sinr_db + mcs · default_sinr_step_db``: the PER is 1 up to
         ``required − transition / 3`` and 0 from ``required + 2 · transition / 3``.
         """
+        if self.use_nr_mcs_table:
+            return nr_default_per(mcs, sinr_db)
         required = self.default_required_sinr_db + mcs * self.default_sinr_step_db
         lower = required - self.default_transition_db / 3.0
         if sinr_db <= lower:
@@ -193,6 +214,11 @@ class UnifiedAdjudicationChain:
         payload_bytes: int,
         mcs: int,
         crc_stream_key: str,
+        eesm_beta: float | None = None,
+        harq_combining: Literal["none", "chase", "ir"] = "none",
+        harq_prior_sinr_linear: float = 0.0,
+        harq_attempt: int = 1,
+        bandwidth_hz: float | None = None,
     ) -> ChainVerdict:
         """Adjudicate one reception of ``payload_bytes`` at ``mcs`` under ``interferers``.
 
@@ -209,16 +235,21 @@ class UnifiedAdjudicationChain:
                 per=None,
                 rng_stream_id="",
             )
-        airtime = self._phy.airtime_s(payload_bytes, mcs)
+        airtime = self._phy.airtime_s(payload_bytes, mcs, bandwidth_hz=bandwidth_hz)
+        beta = self._phy.eesm_beta_for(mcs) if eesm_beta is None else float(eesm_beta)
         chunks = split_time_chunks(0.0, airtime, interferers)
         if wanted.has_psd:
-            measured = [_ChunkSinr(c.duration_s, *self._psd_chunk(wanted, c)) for c in chunks]
+            measured = [
+                _ChunkSinr(c.duration_s, *self._psd_chunk(wanted, c, beta=beta)) for c in chunks
+            ]
         else:
             measured = [_ChunkSinr(c.duration_s, *self._scalar_chunk(wanted, c)) for c in chunks]
         measured_tuple = tuple(measured)
 
-        effective = eesm_sinr_db([c.sinr_db for c in measured], [c.duration_s for c in measured])
-        header = self._header_sinr(measured_tuple)
+        effective = eesm_sinr_db(
+            [c.sinr_db for c in measured], [c.duration_s for c in measured], beta=beta
+        )
+        header = self._header_sinr(measured_tuple, beta=beta)
         if header < self._phy.header_sync_sinr_db:
             return self._assemble(
                 wanted,
@@ -244,6 +275,13 @@ class UnifiedAdjudicationChain:
                 sinr=effective,
                 header_sinr=header,
             )
+        # Opt-in HARQ Chase / Incremental Redundancy soft combining across retries of the same TB.
+        if harq_combining != "none" and harq_prior_sinr_linear > 0.0 and math.isfinite(effective):
+            combined_linear = harq_prior_sinr_linear + db_to_linear(effective)
+            effective = linear_to_db(combined_linear)
+            if harq_combining == "ir" and harq_attempt > 1:
+                # Incremental Redundancy coding gain from lower effective code rate (capped at RV4).
+                effective += 1.5 * math.log2(min(harq_attempt, 4))
         per = self._packet_error_rate(mcs, effective)
         if per >= 1.0:
             failure: FailureReasonCode | None = FailureReasonCode.LOW_SINR
@@ -342,7 +380,9 @@ class UnifiedAdjudicationChain:
         noise_linear = db_to_linear(noise)
         return linear_to_db(signal_linear / (noise_linear + interference)), interference, jamming
 
-    def _psd_chunk(self, wanted: WantedChannel, chunk: TimeChunk) -> tuple[float, float, float]:
+    def _psd_chunk(
+        self, wanted: WantedChannel, chunk: TimeChunk, *, beta: float = 1.0
+    ) -> tuple[float, float, float]:
         """``(sinr_db, interference, jamming)`` of a chunk for a measured PSD channel."""
         edges = np.asarray(wanted.psd_bin_edges_hz, dtype=np.float64)
         signal = np.asarray(wanted.signal_psd_dbm_per_hz, dtype=np.float64)
@@ -365,12 +405,12 @@ class UnifiedAdjudicationChain:
         with np.errstate(divide="ignore", invalid="ignore"):
             bin_sinr = 10.0 * np.log10(signal_power / (floor_power + delta))
         return (
-            eesm_sinr_db(bin_sinr, widths),
+            eesm_sinr_db(bin_sinr, widths, beta=beta),
             float(np.sum(delta)),
             float(np.sum(delta_jamming)),
         )
 
-    def _header_sinr(self, measured: tuple[_ChunkSinr, ...]) -> float:
+    def _header_sinr(self, measured: tuple[_ChunkSinr, ...], *, beta: float = 1.0) -> float:
         """Effective SINR over the header portion of the packet."""
         header_end = self._phy.header_duration_s
         elapsed = 0.0
@@ -382,7 +422,7 @@ class UnifiedAdjudicationChain:
                 sinrs.append(chunk.sinr_db)
                 weights.append(covered)
             elapsed += chunk.duration_s
-        return eesm_sinr_db(sinrs, weights)
+        return eesm_sinr_db(sinrs, weights, beta=beta)
 
     def _floor_linear(self, wanted: WantedChannel) -> float:
         """Power (linear) the jamming must exceed to be the dominant impairment."""

@@ -104,13 +104,20 @@ class ReferenceDiscreteEventAdapter:
 
     def engine_image_digest(self) -> str:
         """Content digest of the engine build: identity, PHY numerics, capability manifest."""
+        phy_payload = asdict(self._phy)
+        if self._phy.eesm_beta_profile == "legacy_unity":
+            phy_payload.pop("eesm_beta_profile", None)
+        if not self._phy.use_nr_mcs_table:
+            phy_payload.pop("use_nr_mcs_table", None)
+            if self._phy.nr_reference_bandwidth_hz == 20e6:
+                phy_payload.pop("nr_reference_bandwidth_hz", None)
         return "sha256:" + sha256_canonical(
             {
                 "adapter": type(self).__name__,
                 "adapter_version": ADAPTER_VERSION,
                 "ns3_baseline_id": NS3_BASELINE_ID,
                 "engine_capability_api": self._manifest.engine_capability_api,
-                "phy": asdict(self._phy),
+                "phy": phy_payload,
                 "coupling_refresh_interval_s": self._refresh_interval_s,
                 # Only a measurement period that is not the default changes what a run produces,
                 # so only then does it change the identity of the engine build.

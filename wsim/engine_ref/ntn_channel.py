@@ -36,6 +36,7 @@ direction cosines of the boresight about the line towards the centre of the Eart
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass
 from enum import StrEnum
@@ -206,6 +207,49 @@ def bessel_j1(x: float) -> float:
     return -j1 if x < 0 else j1
 
 
+def _bessel_j1_array(values: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """Vectorized Numerical Recipes rational approximation of ``J1(x)`` (exact formula parity)."""
+    ax = np.abs(values)
+    small_mask = ax < 8.0
+    out = np.empty_like(values, dtype=np.float64)
+    if np.any(small_mask):
+        xs = values[small_mask]
+        axs = ax[small_mask]
+        y = xs * xs
+        numerator = axs * (
+            72362614232.0
+            + y
+            * (
+                -7895059235.0
+                + y * (242396853.1 + y * (-2972611.439 + y * (15704.48260 + y * (-30.16036606))))
+            )
+        )
+        denominator = 144725228442.0 + y * (
+            2300535178.0 + y * (18583304.74 + y * (99447.43394 + y * (376.9991397 + y)))
+        )
+        j1_small = numerator / denominator
+        out[small_mask] = np.where(xs < 0.0, -j1_small, j1_small)
+    large_mask = ~small_mask
+    if np.any(large_mask):
+        xl = values[large_mask]
+        axl = ax[large_mask]
+        z = 8.0 / axl
+        y = z * z
+        angle = axl - 2.356194491
+        amplitude_1 = 1.0 + y * (
+            0.00183105 - y * (0.00003516396496 - y * (0.000002457520174 - y * 0.000000240337019))
+        )
+        amplitude_2 = 0.04687499995 + y * (
+            -0.0002002690873
+            + y * (0.000008449199096 - y * (0.00000088228987 - y * 0.0000001057874129))
+        )
+        j1_large = np.sqrt(0.636619772 / axl) * (
+            np.cos(angle) * amplitude_1 - z * np.sin(angle) * amplitude_2
+        )
+        out[large_mask] = np.where(xl < 0.0, -j1_large, j1_large)
+    return out
+
+
 def circular_aperture_pattern_db(x: npt.ArrayLike) -> Any:
     """The normalised pattern of a reflector with a circular aperture,
     ``10·log10(4·(J1(x)/x)²)``, as TR 38.811 clause 6.4.1 draws it.
@@ -216,12 +260,19 @@ def circular_aperture_pattern_db(x: npt.ArrayLike) -> Any:
     null is held at −300 dB so that a gain stays finite.
     """
     values = np.asarray(x, dtype=np.float64)
+    if values.ndim == 0:
+        scalar = float(values)
+        if abs(scalar) < 1e-6:
+            return np.float64(0.0)
+        ratio = bessel_j1(scalar) / scalar
+        power = 4.0 * ratio * ratio
+        return np.float64(10.0 * math.log10(max(power, 1e-30)))
     small = np.abs(values) < 1e-6
     safe = np.where(small, 1.0, values)
-    ratio = np.vectorize(bessel_j1, otypes=[np.float64])(safe) / safe
-    power = 4.0 * ratio**2
-    power = np.where(small, 1.0, power)
-    return 10.0 * np.log10(np.maximum(power, 1e-30))
+    ratio_arr = _bessel_j1_array(safe) / safe
+    power_arr = 4.0 * ratio_arr**2
+    power_arr = np.where(small, 1.0, power_arr)
+    return 10.0 * np.log10(np.maximum(power_arr, 1e-30))
 
 
 def aperture_max_gain_db(
@@ -947,6 +998,7 @@ def _equivalent_heights_km(frequency_hz: float, pressure_hpa: float) -> tuple[fl
     return h_o, h_w
 
 
+@functools.lru_cache(maxsize=512)
 def zenith_gas_attenuation_db(
     frequency_hz: float,
     *,

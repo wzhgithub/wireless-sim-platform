@@ -124,6 +124,8 @@ CENTER_FREQ_KNOB = "radio.center_freq_hz"
 TX_POWER_KNOB = "radio.tx_power_dbm"
 MCS_KNOB = "radio.mcs"
 POINTING_KNOB = "antenna.pointing_az_deg"
+POINTING_EL_KNOB = "antenna.pointing_el_deg"
+BEAM_TARGET_KNOB = "antenna.beam_target"
 SLOT_TABLE_KNOB = "tdma.slot_table"
 NEXT_HOP_KNOB = "routing.next_hop"
 JAMMER_ENABLED_KNOB = "jammer.enabled"
@@ -347,6 +349,23 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 "max_tx_attempts": _integer(
                     minimum=1, description="ARQ attempts per hop before the packet is abandoned."
                 ),
+                "harq_combining": {
+                    "enum": ["none", "chase", "ir"],
+                    "description": "Opt-in HARQ soft combining across retries (none by default).",
+                },
+                "max_queue_packets": _nullable(
+                    _integer(
+                        minimum=1, description="Opt-in bounded TX queue depth; null is unbounded."
+                    )
+                ),
+                "eesm_beta_profile": {
+                    "enum": ["legacy_unity", "nr_3gpp"],
+                    "description": "Opt-in EESM beta profile (legacy_unity by default).",
+                },
+                "use_nr_mcs_table": {
+                    "type": "boolean",
+                    "description": "Opt-in 3GPP TS 38.214 NR MCS bitrate & waterfall PER curve.",
+                },
                 NTN_TIMING_PARAMETER: _ntn_timing_schema(),
             }
         ),
@@ -366,6 +385,21 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 "max_tx_attempts": _integer(
                     minimum=1, description="ARQ attempts per hop before the packet is abandoned."
                 ),
+                "enable_beb": {
+                    "type": "boolean",
+                    "description": "Opt-in Binary Exponential Backoff on contention/retry.",
+                },
+                "cw_max_slots": _integer(
+                    minimum=1,
+                    description="Maximum contention window in slots when enable_beb is true.",
+                ),
+                "harq_combining": {
+                    "enum": ["none", "chase", "ir"],
+                    "description": "Opt-in HARQ soft combining across retries.",
+                },
+                "max_queue_packets": _nullable(_integer(minimum=1)),
+                "eesm_beta_profile": {"enum": ["legacy_unity", "nr_3gpp"]},
+                "use_nr_mcs_table": {"type": "boolean"},
             }
         ),
     ),
@@ -387,6 +421,13 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                     _number(
                         description="Path loss at the reference distance; null uses free space at"
                         " the transmitter frequency."
+                    )
+                ),
+                "acir_db": _nullable(
+                    _number(
+                        minimum=0.0,
+                        description="Opt-in Adjacent-Channel Interference Ratio (dB); null keeps"
+                        " strictly co-channel overlap.",
                     )
                 ),
             },
@@ -422,6 +463,14 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 "max_tx_attempts": _integer(
                     minimum=1, description="ARQ attempts per hop before the packet is abandoned."
                 ),
+                "ofdma_mode": {
+                    "enum": ["tdma_legacy", "subband_concurrent"],
+                    "description": "Opt-in frequency-domain sub-band concurrent PRB OFDMA.",
+                },
+                "harq_combining": {"enum": ["none", "chase", "ir"]},
+                "max_queue_packets": _nullable(_integer(minimum=1)),
+                "eesm_beta_profile": {"enum": ["legacy_unity", "nr_3gpp"]},
+                "use_nr_mcs_table": {"type": "boolean"},
                 NTN_TIMING_PARAMETER: _ntn_timing_schema(),
             }
         ),
@@ -460,6 +509,10 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                 "max_tx_attempts": _integer(
                     minimum=1, description="ARQ attempts per hop before the packet is abandoned."
                 ),
+                "harq_combining": {"enum": ["none", "chase", "ir"]},
+                "max_queue_packets": _nullable(_integer(minimum=1)),
+                "eesm_beta_profile": {"enum": ["legacy_unity", "nr_3gpp"]},
+                "use_nr_mcs_table": {"type": "boolean"},
             }
         ),
     ),
@@ -467,7 +520,7 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
         primitive_id="prop.free_space.v1",
         category=PrimitiveCategory.CHANNEL,
         version="1.0.0",
-        params_json_schema=_EMPTY_OBJECT,
+        params_json_schema=_object({"acir_db": _nullable(_number(minimum=0.0))}),
     ),
     PrimitiveSchema(
         primitive_id="prop.passthrough.v1",
@@ -515,6 +568,7 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                     description="How many times longer the channel keeps its state than under the"
                     " classical model: the fading varies at the Doppler frequency divided by this.",
                 ),
+                "acir_db": _nullable(_number(minimum=0.0)),
             }
         ),
     ),
@@ -558,6 +612,15 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
                         " null uses free space at the transmitter frequency."
                     )
                 ),
+                "acir_db": _nullable(_number(minimum=0.0)),
+                "handover_interruption_s": _number(
+                    minimum=0.0,
+                    description="Opt-in satellite handover interruption duration in seconds.",
+                ),
+                "forward_uplink_interference": {
+                    "type": "boolean",
+                    "description": "Opt-in transparent transponder uplink interference forwarding.",
+                },
             }
         ),
     ),
@@ -646,10 +709,21 @@ _PRIMITIVES: tuple[PrimitiveSchema, ...] = (
         primitive_id=ORBIT_MOBILITY,
         category=PrimitiveCategory.MOBILITY,
         version="1.0.0",
-        # The orbit itself is not a parameter: a Satellite Node claims a satellite of the
-        # scenario's Constellation by its ``orbit``, and the engine builds the mobility from the
-        # constellation's orbital shell (ADR-0015).
-        params_json_schema=_EMPTY_OBJECT,
+        params_json_schema=_object(
+            {
+                "orbit_model": {
+                    "enum": ["circular", "j2"],
+                    "description": "Opt-in orbit propagator: circular or J2 secular precession.",
+                },
+                "ephemeris_asset_id": _nullable(
+                    {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Opt-in EPHEMERIS data asset id for sampled trajectories.",
+                    }
+                ),
+            }
+        ),
     ),
     PrimitiveSchema(
         primitive_id="traffic.cbr.v1",
@@ -1099,6 +1173,28 @@ _KNOBS: tuple[ControlKnobSpec, ...] = (
         ApplyBoundary.NEXT_TX_BOUNDARY,
         (DirtyGraphKind.INTERFERENCE_GRAPH,),
         _number(minimum=0.0, maximum=360.0),
+    ),
+    _knob(
+        POINTING_EL_KNOB,
+        KnobTargetLevel.INTERFACE,
+        ApplyBoundary.NEXT_TX_BOUNDARY,
+        (DirtyGraphKind.INTERFERENCE_GRAPH,),
+        _number(minimum=-90.0, maximum=90.0),
+    ),
+    _knob(
+        BEAM_TARGET_KNOB,
+        KnobTargetLevel.NODE,
+        ApplyBoundary.NEXT_FRAME_BOUNDARY,
+        (DirtyGraphKind.INTERFERENCE_GRAPH,),
+        _nullable(
+            _object(
+                {
+                    "target_position_m": _vector3(),
+                    "max_off_nadir_deg": _number(minimum=0.0, exclusiveMaximum=90.0),
+                },
+                required=("target_position_m",),
+            )
+        ),
     ),
     _knob(
         SLOT_TABLE_KNOB,
